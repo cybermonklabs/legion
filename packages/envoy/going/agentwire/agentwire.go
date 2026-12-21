@@ -1,28 +1,7 @@
-// Package agentwire is agent/v1, the contract between the Dispatch server and its agent process
-// (envoy-dispatch agent): the seven calls the agent makes of the server over a Unix socket, each
-// request and answer with a fixed JSON shape and a size limit, the frame each travels in, and a
-// client that makes them. Both processes import it, so neither can send a shape the other does
-// not read.
-//
-// The agent holds no Dispatch data and no Dispatch secret. It keeps the model loop of each run it
-// works on, and makes every read and write of Dispatch as a call to the server, which runs it as
-// the run's person. The calls:
-//
-//   - hello: the agent started, under a new instance id; the server frees the leases of the
-//     instances it started before.
-//   - claim: wait for a ready run and take it under a lease.
-//   - renew: renew the instance's leases, carrying its health figures; answered after a wait, or
-//     at once when a run of it is stopped.
-//   - step: save one step of a run, with the frames the person's bar shows of it.
-//   - frames: append frames the person's bar shows of a run to its events, saving no step: the
-//     frame of a tool call as the call starts.
-//   - call: one read or write of Dispatch, a read of GitHub, or a read of the web, as the run's
-//     person.
-//   - end: end the run's turn.
-//
-// Each call is one connection: the agent dials the socket, writes one request frame, and reads
-// one answer frame. A call that waits (a claim, a renew) holds only its own connection, and a
-// connection the agent closes tells the server it stopped waiting.
+// Package agentwire defines agent/v1, the Unix socket protocol shared by the Dispatch server
+// and envoy-dispatch agent. The server executes Dispatch reads and writes as the run's person.
+// Each call uses a separate connection, so a claim or renew can wait without blocking other
+// calls. Closing a connection cancels the wait.
 package agentwire
 
 import (
@@ -37,7 +16,6 @@ const Version = "agent/v1"
 // starts it, which the agent sends with every call.
 const SecretSize = 32
 
-// The seven calls, as Request.Call names them.
 const (
 	CallHello  = "hello"
 	CallClaim  = "claim"
@@ -48,7 +26,6 @@ const (
 	CallEnd    = "end"
 )
 
-// The seven kinds of call (CallRequest.Kind).
 const (
 	// KindRoute is one read or write of Dispatch: a tool by its name and its arguments, run
 	// through the server's route table as the run's person. A write runs only as a row of the
@@ -138,14 +115,11 @@ type PlanRowRead struct {
 	Waits     []string        `json:"waits,omitempty"`
 }
 
-// ReviewAnswer is a review call's answer: the rows to run now, in order, and how many rows of the
-// plan still wait for the person.
 type ReviewAnswer struct {
 	Run     []PlanRun `json:"run"`
 	Waiting int       `json:"waiting"`
 }
 
-// PlanRow names one row of one of a run's plans.
 type PlanRow struct {
 	Plan int `json:"plan"`
 	Row  int `json:"row"`
@@ -174,7 +148,6 @@ type PersonStep struct {
 	Rows     []PlanRun `json:"rows,omitempty"`
 }
 
-// The states an end leaves a run in (EndRequest.State).
 const (
 	StateDone    = "done"
 	StateWaiting = "waiting"
@@ -215,7 +188,6 @@ const (
 	// most CallBodyLimit, beside the frames it shows.
 	stepRequestLimit = 2 << 20
 	stepAnswerLimit  = 4 << 10
-	// A frames call holds frames alone, bounded as the frames of a step are: by a step's limits.
 	framesRequestLimit = stepRequestLimit
 	framesAnswerLimit  = stepAnswerLimit
 	// A call's arguments are what the model wrote, at most a reply's 512 KiB.
@@ -271,8 +243,6 @@ func AnswerLimit(call string) int {
 	return helloAnswerLimit
 }
 
-// Request is the frame of every call: the contract's version, the secret, the call's name, and
-// its body, the call's own request shape.
 type Request struct {
 	Version string          `json:"version"`
 	Secret  []byte          `json:"secret"`
@@ -286,7 +256,6 @@ type Answer struct {
 	Body  json.RawMessage `json:"body,omitempty"`
 }
 
-// The codes of an Error.
 const (
 	// CodeUnauthorized is a request without the secret or with another one.
 	CodeUnauthorized = "UNAUTHORIZED"
@@ -295,7 +264,6 @@ const (
 	// CodeBadRequest is a request that does not decode as its call's shape, or names no call of
 	// this contract.
 	CodeBadRequest = "BAD_REQUEST"
-	// CodeTooLarge is a frame past its call's size limit.
 	CodeTooLarge = "TOO_LARGE"
 	// CodeStaleLease is a step, frames, call, end or renew whose lease token is not the run's
 	// own, or whose run no longer works: another owner claimed it, or it was stopped. Nothing of
@@ -324,7 +292,6 @@ const (
 	CodeCallUnknown = "CALL_UNKNOWN"
 	// CodeCallPanicked is a call whose route panicked; the server recovered it and serves on.
 	CodeCallPanicked = "CALL_PANICKED"
-	// CodeCallFailed is a call that failed in the server for another reason, named in the message.
 	CodeCallFailed = "CALL_FAILED"
 	// CodeBlockRefused is a block call whose block the server does not draw: a spec that holds a
 	// number or does not fit going.RunBlock, or saved results that are not whole or hold no rows
@@ -350,11 +317,9 @@ const (
 	CodeAddressRefused = "WEB_ADDRESS_REFUSED"
 	// CodeWebFailed is a web read that failed for another reason, named in the message.
 	CodeWebFailed = "WEB_READ_FAILED"
-	// CodeInternal is a failure of the server's own, named in the message.
 	CodeInternal = "INTERNAL"
 )
 
-// Error is a call the server refused or could not answer.
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -376,7 +341,6 @@ type HelloAnswer struct {
 	Freed int `json:"freed"`
 }
 
-// ClaimRequest asks for one ready run for Instance.
 type ClaimRequest struct {
 	Instance string `json:"instance"`
 }
@@ -403,10 +367,6 @@ type Budget struct {
 	Tokens    int   `json:"tokens"`
 }
 
-// ClaimedRun is a run under the lease a claim took: what the person asked, the conversation it
-// belongs to and the run it continues, its kind, the line on top it was started from and whether
-// the server can ask Jev of its words, its level and mode, what it spent, its lease, its history,
-// and the turns of its conversation before it.
 type ClaimedRun struct {
 	ID           string          `json:"id"`
 	Conversation string          `json:"conversation"`
@@ -467,7 +427,6 @@ type Turn struct {
 	Notes []string `json:"notes"`
 }
 
-// SavedStep is one step of a run's history.
 type SavedStep struct {
 	Step int             `json:"step"`
 	Kind string          `json:"kind"`
@@ -498,7 +457,6 @@ func WholeFrom(history []SavedStep) int {
 	return 0
 }
 
-// Lease is one run the instance holds, under the token its claim made.
 type Lease struct {
 	Run        string `json:"run"`
 	LeaseToken string `json:"lease_token"`
@@ -517,7 +475,6 @@ type Health struct {
 	StuckGoroutines  int    `json:"stuck_goroutines"`
 }
 
-// RenewRequest renews the leases the instance holds and carries its health.
 type RenewRequest struct {
 	Instance string  `json:"instance"`
 	Leases   []Lease `json:"leases"`
@@ -533,20 +490,16 @@ type RenewAnswer struct {
 	Lost    []string       `json:"lost"`
 }
 
-// RenewedLease is a lease renewed until EndsAt.
 type RenewedLease struct {
 	Run    string    `json:"run"`
 	EndsAt time.Time `json:"ends_at"`
 }
 
-// Frame is one frame the person's bar shows of a run: its name and its data.
 type Frame struct {
 	Name string          `json:"name"`
 	Data json.RawMessage `json:"data"`
 }
 
-// StepRequest saves step Step of a run: one model call with its reply, or one tool call with its
-// result (Kind), its whole body, its one-line note, and the frames it shows.
 type StepRequest struct {
 	Run        string          `json:"run"`
 	LeaseToken string          `json:"lease_token"`
@@ -638,13 +591,10 @@ type EndRequest struct {
 // conversation, with a new budget of the same level.
 const OfferContinue = "continue"
 
-// OfferUndo is the offer of a new-issue run that filed its issue (EndFrame.Issue): Undo, which
-// closes that issue and posts nothing on it (POST /api/v1/going/runs/{id}/undo). The server adds
-// it to the run's end frame; an agent's end offers OfferContinue alone.
+// OfferUndo is added by the server after a new-issue run files its issue (EndFrame.Issue).
+// The agent only sends OfferContinue.
 const OfferUndo = "undo"
 
-// FrameEnd is the frame an end appends to the run's events: its state, its reason and its offers
-// (EndFrame).
 const FrameEnd = "end"
 
 // EndFrame is the data of a run's end frame: the state the run's turn ended in, why, what its
@@ -656,5 +606,4 @@ type EndFrame struct {
 	Issue  string   `json:"issue,omitempty"`
 }
 
-// EndAnswer acknowledges an end.
 type EndAnswer struct{}

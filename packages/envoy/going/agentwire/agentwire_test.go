@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// countingReader counts the bytes read from it.
 type countingReader struct {
 	r    io.Reader
 	read int
@@ -26,9 +25,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// A frame whose header names more bytes than its reader's limit is refused at the header: the
-// reader reads the 4 bytes of the length and none of the payload behind them, so a peer cannot
-// make it hold more than its limit. A frame within the limit reads back whole.
 func TestAFramePastItsLimitIsRefusedAtItsHeader(t *testing.T) {
 	var stream bytes.Buffer
 	header := make([]byte, 4)
@@ -99,10 +95,6 @@ func fakeServer(t *testing.T, answer func(Request) []byte) string {
 	return path
 }
 
-// The client sends the contract's version, the secret and the call's own body, decodes the
-// answer's body into the call's shape, hands back the server's refusal as an *Error with its code
-// and reason, and refuses an answer frame past the call's answer limit. A frames call carries its
-// run, its lease token and its frames, and reads back the sequence the server answers.
 func TestTheClientSpeaksTheContract(t *testing.T) {
 	secret := bytes.Repeat([]byte{7}, SecretSize)
 	path := fakeServer(t, func(request Request) []byte {
@@ -163,8 +155,6 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 	}
 }
 
-// A frames call carries frames alone, and is bounded as the frames of a step are: by a step's own
-// request and answer limits, which the server reads every request within.
 func TestAFramesCallIsBoundedAsAStepsFramesAre(t *testing.T) {
 	if request, step := RequestLimit(CallFrames), RequestLimit(CallStep); request != step || request > MaxRequestLimit {
 		t.Errorf("a frames request is bounded at %d bytes, want a step's %d, within the %d the server reads", request, step, MaxRequestLimit)
