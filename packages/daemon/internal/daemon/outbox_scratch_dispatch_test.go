@@ -253,12 +253,14 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 // addresses: an agent's, a role's and a person's in prose, an agent whose session no route
 // reaches, more agents than Dispatch takes in one comment, an agent after a stray backtick, inside
 // a code span of several words, in an inline HTML tag and in a fenced code block, an agent as a
-// link's address with words after the link, and a reference to an agent's document. The outbox
-// posts a backward move's notice and a status write's reason that quote them, each with a
-// backslash before the colon of each party address (record.MessagePost.Posted): Dispatch takes
-// each comment, reads no mention in either and makes no delivery attempt, and the reference to
-// the document stays as written. A reader of the rendered comment sees each address of the prose,
-// the one after the stray backtick among them, as the agent wrote it.
+// link's address with words after the link, an agent and a role each written right after a link's
+// `)` with no space, which Dispatch reads as one span with the link's address, and a reference to
+// an agent's document. The outbox posts a backward move's notice and a status write's reason that
+// quote them, each with a backslash before the colon of each party address
+// (record.MessagePost.Posted): Dispatch takes each comment, reads no mention in either and makes
+// no delivery attempt, and the reference to the document stays as written. A reader of the
+// rendered comment sees each address of the prose, the one after the stray backtick among them, as
+// the agent wrote it.
 func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -303,7 +305,15 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	party("dispatch://agent/ses_fence", false)
 	text("\n```\n\nSee [the reviewer](")
 	party("dispatch://agent/ses_link", false)
-	text(")/artifact/x and dispatch://agent/ses_reviewer/artifact/notes-md.")
+	text(")/artifact/x and dispatch://agent/ses_reviewer/artifact/notes-md.\n\nSent back at [the reviewer](")
+	party("dispatch://agent/ses_linked", false)
+	text(")")
+	party("dispatch://agent/legion-daemon:LEGION", true)
+	text("'s request, after [the tester](")
+	party("dispatch://agent/ses_tester", false)
+	text(")")
+	party("dispatch://role/legion-legion-legion-1-tester", true)
+	text("'s.")
 	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))

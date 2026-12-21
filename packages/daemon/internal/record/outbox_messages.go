@@ -105,7 +105,24 @@ var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f
 // refusal of the whole post, and a notice names a party only to say who acted. A reference to an
 // agent's document names no party, and stays a link. A reader of the rendered comment sees the
 // address, since markdown drops a backslash before punctuation.
+//
+// An escape can split a span Dispatch reads as one: a link's address and the address written
+// right after the link's `)` are one span, which reads as the link's party alone, and once the
+// link's address is escaped the address after it is a span of its own. So the escape passes over
+// its own text again until a pass finds no party. Each pass that finds one escapes a `dispatch://`
+// for good, so the passes end.
 func escapeParties(body string) string {
+	for {
+		escaped := escapePartiesOnce(body)
+		if escaped == body {
+			return body
+		}
+		body = escaped
+	}
+}
+
+// escapePartiesOnce is one pass of escapeParties over the spans Dispatch reads in body.
+func escapePartiesOnce(body string) string {
 	var escaped strings.Builder
 	last := 0
 	for _, span := range referenceSpan.FindAllStringIndex(body, -1) {

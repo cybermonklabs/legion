@@ -471,8 +471,11 @@ func directPost(session, owner, id string, eventID int64, attempt int, body stri
 // comment and message reply routes, and answers the router's 404 to every other path. A mention
 // on a document comment, which names its document and no issue or session, is answered at the
 // comment reply route, and a message at the message reply route. A Define side question's frame,
-// which lists no delivery attempt, is answered nowhere and records no question. Nothing is passed
-// on.
+// which lists no delivery attempt, is answered nowhere and records no question. A person's direct
+// post handed off again at the same attempt, under a new envelope id, is no new question: Dispatch
+// gets one post at that attempt and the model runs once for it. The same post at attempt 2, which a
+// Retry delivers with the same stored event, is a question of its own, answered as the reply of
+// attempt 2. Nothing is passed on.
 func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -533,6 +536,13 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 		r.receive(h)
 	}
 	r.drain()
+	again := personal
+	again.Envelope.EventID, again.Envelope.DedupeKey, again.Envelope.SourceEventID = "dispatch-2", "dispatch-2", "2"
+	retried, _ := directPost("ses_tester", "ses_tester", "d-1", 501, 2, "Why plum?", nil)
+	retried.Envelope.EventID, retried.Envelope.DedupeKey, retried.Envelope.SourceEventID = "dispatch-3", "dispatch-3", "3"
+	r.receive(again)
+	r.receive(retried)
+	r.drain()
 	questions := r.questions()
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
 	for _, row := range []struct {
@@ -540,6 +550,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 		attempt             int
 	}{
 		{"a person's direct post", personalRoute, "session:ses_tester", 1},
+		{"a person's direct post at its Retry's attempt 2", personalRoute, "session:ses_tester", 2},
 		{"a broadcast copy", copiedRoute, "session:ses_tester", 2},
 		{"an Ask Rewrite side question", sideRoute, "session:ses_tester", 1},
 		{"a carried direct post", carriedRoute, "session:ses_tester", 1},
@@ -547,19 +558,19 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 	} {
 		var at []request
 		for _, post := range r.dispatch.posts() {
-			if post.Path == row.route {
+			if post.Path == row.route && post.Body["attempt"] == float64(row.attempt) {
 				at = append(at, post)
 			}
 		}
 		if len(at) != 1 {
-			t.Errorf("%s: posts = %s; want its answer posted once at %s", row.name, describe(r.dispatch.posts()), row.route)
+			t.Errorf("%s: posts = %s; want its answer posted once at %s at attempt %d", row.name, describe(r.dispatch.posts()), row.route, row.attempt)
 			continue
 		}
 		body := at[0].Body
 		text, _ := body["body"].(string)
 		marked := strings.LastIndex(text, intake.AnswerMarker)
-		if len(body) != 4 || !reflect.DeepEqual(body["actor"], agent) || body["attempt"] != float64(row.attempt) || body["target"] != row.target || marked < 0 {
-			t.Errorf("%s: the direct reply is %v; want only the actor %v, the attempt %d, the target %s and the marked body", row.name, body, agent, row.attempt, row.target)
+		if len(body) != 4 || !reflect.DeepEqual(body["actor"], agent) || body["target"] != row.target || marked < 0 {
+			t.Errorf("%s: the direct reply is %v; want only the actor %v, the attempt, the target %s and the marked body", row.name, body, agent, row.target)
 			continue
 		}
 		q, ok := questions[strings.TrimSuffix(text[marked+len(intake.AnswerMarker):], " -->")]
@@ -580,10 +591,10 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 	requests := len(r.dispatch.requests)
 	r.dispatch.mu.Unlock()
 	switch {
-	case requests != 7:
-		t.Errorf("Dispatch took %d requests: %s; want the seven answers alone, none to the Define side question", requests, describe(r.dispatch.posts()))
-	case len(questions) != 7 || r.answerCount() != 7:
-		t.Errorf("%d questions, %d answers; want one of each but the Define side question", len(questions), r.answerCount())
+	case requests != 8:
+		t.Errorf("Dispatch took %d requests: %s; want the eight answers alone, none to the repeated hand-off or the Define side question", requests, describe(r.dispatch.posts()))
+	case len(questions) != 8 || r.answerCount() != 8:
+		t.Errorf("%d questions, %d answers; want one of each but the repeated hand-off and the Define side question", len(questions), r.answerCount())
 	case len(r.rec.passed) != 0 || len(r.rec.wakes) != 0:
 		t.Errorf("passed on %+v, wakes %+v; want nothing passed on", r.rec.passed, r.rec.wakes)
 	}
@@ -1710,67 +1721,103 @@ func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
 	}
 }
 
-// An answer to a post of the agent's direct conversation that meets a Dispatch process serving no
-// route for it at every send is sent four times, after waits of 1, 2 and 4 seconds each jittered by
-// a quarter at most (the factor pinned at each end of its range), and is then not posted: the
-// question is passed on to the controller as post_no_route and ends. For an agent whose claim the
-// daemon released, the same answer gives the question to the agent through its wake, and nothing
-// reaches the controller. In both claim states the question holds no later question of its
-// conversation: a comment mentioning the agent on its issue, asked after it, is answered and
-// stored.
+// An answer that meets a Dispatch process serving no route for it at every send is sent four
+// times, after waits of 1, 2 and 4 seconds each jittered by a quarter at most (the factor pinned at
+// each end of its range), and is then not posted: the question is passed on to the controller as
+// post_no_route and ends. So it goes at each route the loop posts an answer at: a post of the
+// agent's direct conversation at the direct-reply route, a comment mentioning the agent at the
+// comment reply route, a message at the message reply route, and a reply on the agent's ask and a
+// reply in its comment thread at the issue's comments. The loop logs each wait with its send and
+// its length, and the question it passes on with its sends. For an agent whose claim the daemon
+// released, the same answer gives the question to the agent through its wake, and nothing reaches
+// the controller. In both claim states the question holds no later question of its conversation:
+// a comment mentioning the agent on its issue, asked after it, is answered and stored.
 func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
 	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-	for _, released := range []bool{false, true} {
-		for _, end := range jitterEnds {
-			t.Run(fmt.Sprintf("released %t, %s", released, end.name), func(t *testing.T) {
-				r := newRig(t)
-				r.conversation("ses_tester", testerToken, 0)
-				r.gate.set(r.gate.released, "ses_tester", released)
-				r.factor = end.factor
-				asked, route := noRouteAsked("c-1")
-				later, laterRoute := issueMention("c-2")
-				r.noRoute = map[string]int{route: -1}
-				r.receive(asked)
-				r.receive(later)
-				r.drain()
-				if sends, laterSends := postsTo(r, route), postsTo(r, laterRoute); sends != 4 || laterSends != 1 {
-					t.Fatalf("posts = %s; want 4 sends of the first answer and the later one stored", describe(r.dispatch.posts()))
-				}
-				waits := waited(r)
-				if len(waits) != len(schedule) {
-					t.Fatalf("waits = %v; want one before each of the 3 sends again", waits)
-				}
-				for i, delay := range schedule {
-					if waits[i] < delay*3/4 || waits[i] > delay*5/4 || waits[i] != end.wait(delay) {
-						t.Errorf("wait %d = %v; want from %v to %v, %v at this factor", i+1, waits[i], delay*3/4, delay*5/4, end.wait(delay))
+	direct, directRoute := noRouteAsked("c-1")
+	mention, mentionRoute := issueMention("c-1")
+	for _, kind := range []struct {
+		name, route, text string
+		asked             intake.Handoff
+	}{
+		{"a direct post", directRoute, "Why c-1?", direct},
+		{"a comment mentioning the agent", mentionRoute, "@tester why c-1?", mention},
+		{"a message", "/api/v1/messages/m-1/reply", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
+		{"a reply on the agent's ask", "/api/v1/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
+			bare("comment.created", person, new("LEGION-9"), map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": "Why on the ask?", "ask_id": askID}))},
+		{"a reply in the agent's thread", "/api/v1/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
+	} {
+		for _, released := range []bool{false, true} {
+			for _, end := range jitterEnds {
+				t.Run(fmt.Sprintf("%s, released %t, %s", kind.name, released, end.name), func(t *testing.T) {
+					r := newRig(t)
+					var logs bytes.Buffer
+					r.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+					r.restart()
+					r.conversation("ses_tester", testerToken, 0)
+					r.gate.set(r.gate.released, "ses_tester", released)
+					r.factor = end.factor
+					later, laterRoute := issueMention("c-2")
+					r.noRoute = map[string]int{kind.route: -1}
+					r.receive(kind.asked)
+					r.receive(later)
+					r.drain()
+					if sends, laterSends := postsTo(r, kind.route), postsTo(r, laterRoute); sends != 4 || laterSends != 1 {
+						t.Fatalf("posts = %s; want 4 sends of the first answer and the later one stored", describe(r.dispatch.posts()))
 					}
-				}
-				var first, next store.AnswerQuestion
-				for _, q := range r.questions() {
-					if q.Identity == "dispatch:c-2" {
-						next = q
-					} else {
-						first = q
+					waits := waited(r)
+					if len(waits) != len(schedule) {
+						t.Fatalf("waits = %v; want one before each of the 3 sends again", waits)
 					}
-				}
-				if next.State != store.QuestionPosted {
-					t.Errorf("the later question = %s; want it answered and stored", next.State)
-				}
-				if first.PassReason != string(ReasonPostNoRoute) {
-					t.Errorf("the first question's pass_reason = %q; want post_no_route", first.PassReason)
-				}
-				if released {
-					if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 || r.rec.wakes[0].Key != first.ID ||
-						!strings.Contains(r.rec.wakes[0].Text, "Why c-1?") {
-						t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it given to the agent through one wake and nothing passed on", first.State, r.rec.passed, r.rec.wakes)
+					for i, delay := range schedule {
+						if waits[i] < delay*3/4 || waits[i] > delay*5/4 || waits[i] != end.wait(delay) {
+							t.Errorf("wait %d = %v; want from %v to %v, %v at this factor", i+1, waits[i], delay*3/4, delay*5/4, end.wait(delay))
+						}
 					}
-					return
-				}
-				if first.State != store.QuestionDropped || len(r.rec.wakes) != 0 || len(r.rec.passed) != 1 || r.rec.passed[0].ID != first.ID ||
-					r.rec.passed[0].Reason != string(ReasonPostNoRoute) {
-					t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it ended and passed on to the controller once as post_no_route", first.State, r.rec.passed, r.rec.wakes)
-				}
-			})
+					var first, next store.AnswerQuestion
+					for _, q := range r.questions() {
+						if q.Identity == "dispatch:c-2" {
+							next = q
+						} else {
+							first = q
+						}
+					}
+					if next.State != store.QuestionPosted {
+						t.Errorf("the later question = %s; want it answered and stored", next.State)
+					}
+					if first.PassReason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question's pass_reason = %q; want post_no_route", first.PassReason)
+					}
+					var logged []time.Duration
+					passedOn := 0
+					for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+						var entry map[string]any
+						if err := json.Unmarshal([]byte(line), &entry); err != nil || entry["question"] != first.ID {
+							continue
+						}
+						if wait, ok := entry["wait"].(float64); ok && entry["send"] == float64(len(logged)+1) {
+							logged = append(logged, time.Duration(wait))
+						}
+						if entry["sends"] == float64(len(schedule)+1) && entry["level"] == "WARN" {
+							passedOn++
+						}
+					}
+					if !slices.Equal(logged, waits) || passedOn != 1 {
+						t.Errorf("logged the waits %v and %d pass-ons of the first question; want the waits %v and one pass-on after 4 sends:\n%s", logged, passedOn, waits, logs.String())
+					}
+					if released {
+						if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 || r.rec.wakes[0].Key != first.ID ||
+							!strings.Contains(r.rec.wakes[0].Text, kind.text) {
+							t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it given to the agent through one wake and nothing passed on", first.State, r.rec.passed, r.rec.wakes)
+						}
+						return
+					}
+					if first.State != store.QuestionDropped || len(r.rec.wakes) != 0 || len(r.rec.passed) != 1 || r.rec.passed[0].ID != first.ID ||
+						r.rec.passed[0].Reason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it ended and passed on to the controller once as post_no_route", first.State, r.rec.passed, r.rec.wakes)
+					}
+				})
+			}
 		}
 	}
 }

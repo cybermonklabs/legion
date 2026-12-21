@@ -1795,7 +1795,8 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 
 // A post mentions a party wherever its body writes that party's address, so the runner writes
 // each party address with a backslash before its colon: a bare agent's, a role's and a person's.
-// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, and a
+// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, an address
+// written right after that `)` is one Dispatch reads once the link's address is escaped, and a
 // `dispatch://` inside another URL is that URL's. A reference to an agent's document names no
 // party, and stays a link as written, as does every other Dispatch address.
 func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
@@ -1811,6 +1812,10 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
 		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
 		{"Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.", `Ask [the reviewer](dispatch\://agent/ses_a)/artifact/x now.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://agent/legion-daemon:LEGION's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://agent/legion-daemon:LEGION's request.`},
+		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
+			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://role/legion-legion-legion-1-tester's request.`},
 		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
 		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
 		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
