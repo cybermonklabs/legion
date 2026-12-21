@@ -359,6 +359,7 @@ var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 	"Workflow.Witnesses.TechnicalRead.missing_join_flag_plant",
 	"Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
 	"Workflow.Witnesses.TechnicalRead.read_before_open_plant",
+	"Workflow.Witnesses.TechnicalRead.report_tail_is_not_plain_settle",
 	"Workflow.Witnesses.TechnicalRead.ordinary_round_close_is_last_plant",
 	"Workflow.Witnesses.TechnicalRead.passed_review_read_plant")
 

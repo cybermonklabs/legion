@@ -1,4 +1,4 @@
-import Cores.Workflow.Step
+import Cores.Workflow.Proofs
 
 /-! The pre-write row and the join flag are loader inputs, not fields of a GitHub event. -/
 namespace Workflow.Witnesses.TechnicalRead
@@ -136,6 +136,17 @@ private def moveLastCloseFirst (effects : List Effect) : List Effect :=
   | last :: rest =>
     if last.kind == EffectClose && last.close.kind == "round" then last :: rest.reverse else effects
   | [] => []
+
+/-- The review report opens a work-only episode after ordinary settlement. The old settlement
+equation omits the open and read; the new equation includes both. -/
+theorem report_tail_is_not_plain_settle :
+    let r := reportAtConflict.report
+    let st := afterTaken reporting 200 r
+    let out := step reporting reportAtConflict
+    out = finishTaken reporting 200 r st ∧
+    out ≠ ((settleAttestations st).s, (settleAttestations st).effects) ∧
+    out.2.map (·.kind) = [EffectOpen, EffectReadMergeState] := by
+  decide +kernel
 
 theorem ordinary_round_close_is_last_plant :
     let active := { reporting with lastEffect := 7, tasks := reporting.tasks.map fun t => {t with round := 7} }

@@ -98,7 +98,7 @@ theorem returnWork_ite {p : Prop} [Decidable p] (a b : Stepping) (ti : Nat) (rt 
 
 /-- The output of a taken report: some stepping `ReachAt` reaches, after the attestations settle. -/
 def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, ReachAt s t r st ∧ ReportTail s r st out
+  ∃ st, ReachAt s t r st ∧ ReportTail s t r st out
 
 theorem finishesAt_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
     {a b : Id (State × List Effect)} (ha : p → FinishesAt s t r a.run) (hb : ¬ p → FinishesAt s t r b.run) :
@@ -121,7 +121,7 @@ theorem finishesAt_settle' {s : State} {t : Core.Time} {r : Report} {st : Steppi
 
 theorem finishesAt_main {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (deferred : Bool) (row : Row) (task : String) (answered : Int64) (h : ReachAt s t r st) :
-    FinishesAt s t r (report.finishStep s st deferred row s.pullRequest r.role task answered) :=
+    FinishesAt s t r (report.finishStep s t st deferred row s.pullRequest r.role task answered) :=
   ⟨st, h, .inr ⟨deferred, row, task, answered, rfl⟩⟩
 
 theorem Pre.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)

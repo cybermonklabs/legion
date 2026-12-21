@@ -1849,7 +1849,7 @@ where
     (st.s, st.effects)
   finishStep (st : Stepping) (deferred : Bool) (row : Row) (pr : PullRequest)
       (role task : String) (answered : Int64) : State × List Effect :=
-    let st := reportTechnical (settleAttestations st) deferred row pr role task
+    let st := reportTechnical { settleAttestations st with «at» } deferred row pr role task
     let st := closeAnswered (reconcileTechnicalReads st s default) s.issue task answered
     (st.s, st.effects)
 

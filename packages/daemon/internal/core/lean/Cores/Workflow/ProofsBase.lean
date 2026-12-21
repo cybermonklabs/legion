@@ -804,17 +804,18 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The two tails of a taken report, after its normal stepping. -/
-def ReportTail (s : State) (r : Report) (st : Stepping) (out : State × List Effect) : Prop :=
+def ReportTail (s : State) (t : Core.Time) (r : Report) (st : Stepping) (out : State × List Effect) : Prop :=
   out = report.settleStep s st ∨
     ∃ (deferred : Bool) (row : Row) (task : String) (answered : Int64),
-      out = report.finishStep s st deferred row s.pullRequest r.role task answered
+      out = report.finishStep s t st deferred row s.pullRequest r.role task answered
 
 /-- A tail with no technical action, reconciliation change or prior episode has the old result. -/
-theorem report_finish_without_suffix (s : State) (st : Stepping) (deferred : Bool) (row : Row)
+theorem report_finish_without_suffix (s : State) (t : Core.Time) (st : Stepping) (deferred : Bool) (row : Row)
     (role task : String)
-    (noRead : reportTechnical (settleAttestations st) deferred row s.pullRequest role task = settleAttestations st)
+    (noRead : reportTechnical { settleAttestations st with «at» := t } deferred row s.pullRequest role task =
+      settleAttestations st)
     (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
-    report.finishStep s st deferred row s.pullRequest role task 0 =
+    report.finishStep s t st deferred row s.pullRequest role task 0 =
       ((settleAttestations st).s, (settleAttestations st).effects) := by
   simp [report.finishStep, closeAnswered, noRead, noReconcile]
 
@@ -825,7 +826,7 @@ theorem report_early_without_suffix (s : State) (st : Stepping)
 
 /-- A taken report reaches the same normal stepping before taking one of its exact tails. -/
 def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, Reach s t r st ∧ ReportTail s r st out
+  ∃ st, Reach s t r st ∧ ReportTail s t r st out
 
 theorem ite_app {α β : Type} {p : Prop} [Decidable p] (f : α → β) (a b : α) :
     (if p then f a else f b) = f (if p then a else b) := by
@@ -872,7 +873,7 @@ theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping
 
 theorem finishes_main {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (deferred : Bool) (row : Row) (task : String) (answered : Int64) (h : Reach s t r st) :
-    Finishes s t r (report.finishStep s st deferred row s.pullRequest r.role task answered) :=
+    Finishes s t r (report.finishStep s t st deferred row s.pullRequest r.role task answered) :=
   ⟨st, h, .inr ⟨deferred, row, task, answered, rfl⟩⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)

@@ -140,7 +140,7 @@ through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes 
 not at 0 where that time is not 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
     (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+    step s (NewReport «at» r) = finishTaken s «at» r (afterTaken s «at» r) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
       (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
