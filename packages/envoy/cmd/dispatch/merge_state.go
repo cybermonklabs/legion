@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -32,7 +33,7 @@ const mergeStateCaller = "merge_state"
 // lease: each record is claimed for its read (mergestate.Record.Take), so two processes never read
 // one pull request at once.
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
-	if natsClient == nil {
+	if natsClient == nil || os.Getenv("DISPATCH_TEST_HOOKS") == "1" {
 		return nil, nil
 	}
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted))
