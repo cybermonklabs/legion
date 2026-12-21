@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -43,12 +45,21 @@ func init() {
 	var err error
 	switch os.Args[1] {
 	case "proof-daemon":
-		err = runAnswerKindDaemon(ctx, os.Getenv("ANSWER_KIND_CONFIG"))
+		err = runAnswerKindDaemon(ctx, os.Getenv("ANSWER_KIND_CONFIG"), false)
+	case "proof-browser-daemon":
+		err = runAnswerKindDaemon(ctx, os.Getenv("ANSWER_KIND_CONFIG"), true)
+	case "proof-browser-model":
+		err = runAnswerBrowserModel(ctx)
 	case "proof-model":
 		err = runAnswerKindModel(ctx, os.Getenv("NATS_URLS"))
 	default:
-		const legion = "/opt/legion/bin/legion"
-		err = syscall.Exec(legion, append([]string{legion}, os.Args[1:]...), os.Environ())
+		legion := "/opt/legion/bin/legion"
+		if os.Getenv("ANSWER_BROWSER_LEGION_BIN") != "" {
+			legion, err = answerBrowserCLI()
+		}
+		if err == nil {
+			err = syscall.Exec(legion, append([]string{legion}, os.Args[1:]...), os.Environ())
+		}
 	}
 	stop()
 	if err != nil {
@@ -58,17 +69,138 @@ func init() {
 	os.Exit(0)
 }
 
-func runAnswerKindDaemon(ctx context.Context, file string) error {
+// Only this e2e test executable uses the host CLI path. The Kind entry still uses its image CLI.
+func answerBrowserCLI() (string, error) {
+	path := os.Getenv("ANSWER_BROWSER_LEGION_BIN")
+	if !filepath.IsAbs(path) {
+		return "", errors.New("ANSWER_BROWSER_LEGION_BIN must name the absolute path of the compiled Legion CLI")
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	self, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return "", err
+	}
+	if !file.Mode().IsRegular() || file.Mode()&0o111 == 0 || os.SameFile(file, self) {
+		return "", errors.New("ANSWER_BROWSER_LEGION_BIN must be executable and distinct from the e2e test binary")
+	}
+	return path, nil
+}
+
+var answerBrowserSavedFact = regexp.MustCompile(`\bA3-(?:VIOLET-FINCH-17|AMBER-KITE-42)\b`)
+
+func answerBrowserModel(w http.ResponseWriter, req *http.Request) {
+	var body answerKindRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 16<<20)).Decode(&body); err != nil || body.Model != answerKindModel {
+		writeInvalidRequest(w, anthropicRefusal("the browser proof serves only its fixture model"))
+		return
+	}
+	var question json.RawMessage
+	var fact string
+	for _, message := range body.Messages {
+		switch message.Role {
+		case "user":
+			question = message.Content
+		case "assistant":
+			for _, found := range answerBrowserSavedFact.FindAll(message.Content, -1) {
+				if fact != "" && fact != string(found) {
+					writeInvalidRequest(w, anthropicRefusal("the stopped transcript supplied both saved facts"))
+					return
+				}
+				fact = string(found)
+			}
+		}
+	}
+	if fact != "" && strings.Contains(string(question), "(browser proof ") {
+		for _, tool := range body.Tools {
+			if tool.Name == "reply" {
+				streamAnthropicBlocks(w, body.Model, "tool_use", anthropicToolUse("toolu_a3_answer", "reply", map[string]any{
+					"kind": "answered", "text": "The saved marker is " + fact + ".", "needs": "",
+				}))
+				return
+			}
+		}
+	}
+	writeInvalidRequest(w, anthropicRefusal("the browser proof request has no saved fact, current question or reply tool"))
+}
+
+func runAnswerBrowserModel(ctx context.Context) error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /v1/messages", answerBrowserModel)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	fmt.Printf("browser model listening url=http://%s\n", listener.Addr())
+	go func() { <-ctx.Done(); server.Close() }()
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func TestAnswerBrowserModelReadsTheSavedAssistantFact(t *testing.T) {
+	for _, tc := range []struct {
+		name, messages, fact string
+	}{
+		{"tester", `[{"role":"assistant","content":[{"type":"text","text":"A3-VIOLET-FINCH-17"}]},{"role":"user","content":"Question (browser proof positive)"}]`, "A3-VIOLET-FINCH-17"},
+		{"alternate", `[{"role":"assistant","content":[{"type":"text","text":"A3-AMBER-KITE-42"}]},{"role":"user","content":"Question (browser proof control)"}]`, "A3-AMBER-KITE-42"},
+		{"question alone is not a saved fact", `[{"role":"user","content":"A3-VIOLET-FINCH-17 (browser proof control)"}]`, ""},
+		{"mixed transcripts", `[{"role":"assistant","content":"A3-AMBER-KITE-42 A3-VIOLET-FINCH-17"},{"role":"user","content":"Question (browser proof control)"}]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"model":%q,"messages":%s,"tools":[{"name":"reply"}]}`, answerKindModel, tc.messages)
+			request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			response := httptest.NewRecorder()
+			answerBrowserModel(response, request)
+			output := response.Body.String()
+			answered := response.Code == http.StatusOK && strings.Contains(output, "toolu_a3_answer")
+			if answered != (tc.fact != "") || (answered && !strings.Contains(output, tc.fact)) {
+				t.Fatalf("stand-in response: status=%d, body=%s; want saved fact %q", response.Code, output, tc.fact)
+			}
+		})
+	}
+}
+
+func runAnswerKindDaemon(ctx context.Context, file string, browser bool) error {
 	cfg, err := config.Load(file, nil)
 	if err != nil {
 		return err
 	}
+	var fixture overrides
+	if browser {
+		fixture.paneLegion, err = answerBrowserCLI()
+		if err != nil {
+			return err
+		}
+		const listenVariable = "LEGION_LISTEN_FD"
+		socket, err := listenfd.Inspect(listenVariable, os.Getenv(listenVariable))
+		if err != nil {
+			return err
+		}
+		if cfg.Bind != "127.0.0.1" || socket.Addr().IP.String() != cfg.Bind || socket.Addr().Port != cfg.Port {
+			return fmt.Errorf("browser fixture requires a held loopback socket at the configured address, got %s", socket)
+		}
+		listener, err := listenfd.Adopt(socket)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if err := os.Unsetenv(listenVariable); err != nil {
+			return err
+		}
+		fixture.listen = func(_, _ string) (net.Listener, error) { return listener, nil }
+	}
 	gh := httptest.NewServer(answerKindGitHub(cfg.StateDir))
 	defer gh.Close()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	return run(ctx, cfg, log, overrides{
-		githubAPI: gh.URL, workflowTokens: idleRigAppTokens{&workflowTokenRecorder{}},
-	})
+	fixture.githubAPI = gh.URL
+	fixture.workflowTokens = idleRigAppTokens{&workflowTokenRecorder{}}
+	return run(ctx, cfg, log, fixture)
 }
 
 func answerKindGitHub(stateDir string) http.Handler {
