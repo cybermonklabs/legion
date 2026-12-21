@@ -292,7 +292,8 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
 			rewrite(t, w.in.verdict, passed, tc.b)
-			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD"`)
+			// //a:a_test failed to build on a compile error: its class and log line name the member.
+			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"a/a_test.sh:1: syntax error"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -453,5 +454,158 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	}
 	if cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {
 		t.Fatalf("the reader does not read the file: %s", cause.Unknown)
+	}
+}
+
+// A target that failed to build carries the verdict's failure class and log line into the file,
+// with whether its class is infrastructure: every class but the action's own error,
+// spawn.NON_ZERO_EXIT. That holds Bazel's exit-1 failures that are no action's own, such as a
+// persistent worker that gave no response or could not be borrowed or prepared, a lost input and a
+// Docker sandbox's failure, beside those of exits 34, 36 and 39, and a class Bazel 8.9.0 does not
+// name. Each is read with its log line kept, so a stderr that reads like an error still names no
+// member. A test that failed carries none. The reader names the member a compile error reaches.
+//
+// One rule decides an unknown cause for the whole verdict (legInfrastructure), and the table holds
+// every path by which a failure that names no member reaches the reader: an exit of none of 0, 1
+// and 3, an infrastructure class, no class, no log line, such a target that the writer leaves out
+// for inputs that did not read whole, and one that the cut to the reader's size drops. In each, a
+// failed test //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown,
+// for the group and for #8 alone, so no member leaves. The control, a compile error with its log
+// line, names #7 and #8.
+func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
+	t.Parallel()
+	const line = "a/a_test.sh:1: syntax error"
+	built := func(t *testing.T, class string) mergebot.FailedTargetsFile {
+		t.Helper()
+		w := newLegWorkspace(t)
+		rewrite(t, w.in.verdict, `"reasons":["TestSummary reports FAILED"],"status":"FAILED"`,
+			fmt.Sprintf(`"reasons":["TargetCompleted aspect \"\" reports a failed target build"],"status":"FAILED_TO_BUILD","failure":{"class":%q,"log":%q}`, class, line))
+		file := failedTargetsFile(w.in)
+		if !file.Complete || len(file.Targets) != 1 || file.Targets[0].Status != "FAILED_TO_BUILD" {
+			t.Fatalf("file %+v, want one target that failed to build, complete", file)
+		}
+		return file
+	}
+	cause := func(t *testing.T, file mergebot.FailedTargetsFile) mergebot.Cause {
+		t.Helper()
+		b, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}})
+	}
+	own := built(t, "spawn.NON_ZERO_EXIT")
+	if target := own.Targets[0]; target.Class != "spawn.NON_ZERO_EXIT" || target.Log != line || target.Infrastructure {
+		t.Fatalf("target %+v, want class spawn.NON_ZERO_EXIT and its log line, not infrastructure", target)
+	}
+	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
+		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
+	}
+	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_READ_IO_EXCEPTION", "worker.NO_RESPONSE",
+		"worker.BORROW_FAILURE", "worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE", "execution.ACTION_INPUT_LOST",
+		"sandbox.DOCKER_COMMAND_FAILURE", "spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES",
+		"spawn.A_CODE_BAZEL_ADDS_LATER"} {
+		infra := built(t, class)
+		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
+			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
+		}
+		c := cause(t, infra)
+		if verdict, leave := c.Verdict(); c.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
+			t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
+		}
+	}
+	paths := []struct {
+		name    string
+		failure string // //a:a_test's verdict entry after its label, or "" to keep its failed test
+		exit    bool   // the run exited 36
+		omit    bool   // no query names //a:a_test's inputs
+		cut     bool   // cut until the file holds //b:b_test alone
+		mark    string
+		kept    []string
+	}{
+		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}},
+		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
+			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}},
+		{name: "no class", failure: `"","log":"` + line + `"`, mark: "//a:a_test failed to build with no failure class", kept: []string{"//a:a_test", "//b:b_test"}},
+		{name: "no log line", failure: `"spawn.NON_ZERO_EXIT","log":""`, mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//a:a_test", "//b:b_test"}},
+		{name: "left out by the writer", failure: `"spawn.NON_ZERO_EXIT","log":""`, omit: true,
+			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}},
+		{name: "cut to the reader's size", failure: `"spawn.NON_ZERO_EXIT","log":""`, cut: true,
+			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}},
+		{name: "control: the action's own error", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `"`, kept: []string{"//a:a_test", "//b:b_test"}},
+	}
+	members := []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"b/BUILD.bazel"}}}
+	for _, tc := range paths {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLegWorkspace(t)
+			// //b:b_test failed too, and its inputs read whole: #8 alone reaches it.
+			rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`,
+				`{"label":"//b:b_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`)
+			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rules, err := os.OpenFile(w.in.rules, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = rules.WriteString(`{"type":"RULE","rule":{"name":"//b:b_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}` + "\n")
+			if cerr := rules.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.failure != "" {
+				rewrite(t, w.in.verdict, `"reasons":["TestSummary reports FAILED"],"status":"FAILED"}]`,
+					`"reasons":["TargetCompleted aspect \"\" reports a failed target build"],"status":"FAILED_TO_BUILD","failure":{"class":`+tc.failure+`}}]`)
+			}
+			if tc.exit {
+				rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`, `{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 36"],"infrastructure_exit":36,`)
+			}
+			if tc.omit {
+				if err := os.Remove(filepath.Join(w.in.inputs, "1.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := failedTargetsFile(w.in)
+			if tc.cut {
+				whole, err := json.Marshal(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for limit := len(whole); len(file.Targets) != 1; limit-- {
+					if _, file, err = limited(file, limit); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var kept []string
+			for _, target := range file.Targets {
+				kept = append(kept, target.Label)
+			}
+			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark {
+				t.Fatalf("the file keeps %q and has the mark %q; want %q and %q (%s)", kept, file.Infrastructure, tc.kept, tc.mark, file.Reason)
+			}
+			b, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			group, alone := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members), mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members[1:])
+			verdict, leave := group.Verdict()
+			if tc.mark == "" {
+				if group.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7, 8}) {
+					t.Fatalf("the control: %s leaving %v (unknown %q), want #7 and #8 to leave", verdict, leave, group.Unknown)
+				}
+				return
+			}
+			if group.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 || alone.Unknown == "" {
+				t.Fatalf("%s leaving %v (unknown %q, #8 alone %q); want an unknown cause for both and no member to leave", verdict, leave, group.Unknown, alone.Unknown)
+			}
+		})
+	}
+	file := failedTargetsFile(newLegWorkspace(t).in)
+	if target := file.Targets[0]; target.Class != "" || target.Log != "" || target.Infrastructure || file.Infrastructure != "" {
+		t.Fatalf("a failed test %+v (file mark %q) carries a build failure's class, log line or mark", target, file.Infrastructure)
 	}
 }

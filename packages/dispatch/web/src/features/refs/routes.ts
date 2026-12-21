@@ -346,8 +346,8 @@ export function parseAgentArtifactPath(
  *  The builder lives in `features/refs` with the other paths the app builds, so a page links to
  *  a machine without importing `features/machines`; it is in this module and not in
  *  `page-routes.ts` because the shell does not read it. */
-export function buildMachinePath(host: string): string {
-  return `/machines/${encodeURIComponent(host)}`;
+export function buildMachinePath(machine: string): string {
+  return `/machines/${encodeURIComponent(machine)}`;
 }
 
 /** The `?component=` the Architecture pane holds its selected component in, the page a
