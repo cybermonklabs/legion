@@ -145,8 +145,8 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 // false, which the release before reads and releases. LEGION-208 is held from merging on a run
 // that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
 // retro on a run that started before it, on the line of the release before; the record's own
-// writers write both, the task's move (record.Postgres.MoveTask), its hold
-// (record.Postgres.HoldTask) and the issue's seed over its task (recordtest.SeedAt). The store holds
+// writers write both, the task's move (record.Postgres.MoveTask), its hold as that release wrote
+// it (recordtest.SeedHeldTask) and the issue's seed over its task (recordtest.SeedAt). The store holds
 // every migration of this release, 20261204000100_task_held's plan_tasks_hold_reason_held_check
 // among them, as a rollback to the release of that migration keeps it, so the way back runs
 // against that check, which a move that wrote the task running with its hold reason kept would
@@ -193,8 +193,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				}
 			default:
 				// The issue's hold holds its task for the same reason, as the move into the hold
-				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
-				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
+				// wrote it in that release (workflow's arrive, holdTask), and the escalation of a
+				// held claim did.
+				if err := recordtest.SeedHeldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}
 			}
@@ -329,7 +330,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err != nil {
 			return err
 		}
-		if err := records.HoldTask(ctx, tx, held, record.HoldForChildren); err != nil {
+		if err := recordtest.SeedHeldTask(ctx, tx, held, record.HoldForChildren); err != nil {
 			return err
 		}
 		for _, seed := range seeds {

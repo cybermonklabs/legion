@@ -220,7 +220,7 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge
 // false, and merging on the line of the retro beside the merge. That hold, which only an earlier
 // release wrote, stands in place of the retro, and of the merge too where it is from merging;
-// store migration 20261221144118_obsolete_holds turns it into the wait on its children
+// store migration 20261221162813_obsolete_holds turns it into the wait on its children
 // (ChildrenWait), whose end alone starts either (workflow's ReconcileChildrenWait). So no rule reads
 // such a parent at its merge: no merger is asked, started, told or woken for it while the hold
 // stands, as none is where the hold is from retro. Its running steps are read at its retro too

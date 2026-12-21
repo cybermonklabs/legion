@@ -176,6 +176,27 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 	return none, fmt.Errorf("read task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
 }
 
+// SeedHeldTask writes task, running or held, held at the place it stands for reason: "" for a
+// failed claim, record.HoldEscalated, or record.HoldForChildren, as an earlier release's hold left
+// the row. No writer of this release holds a task, so a test that needs a held row writes it here,
+// with the statement the deleted record.Postgres.HoldTask ran: a held task takes the new reason and
+// keeps whether its hold's origin is unknown (record.PlanTask.HoldOriginUnknown). The table refuses
+// any other reason (plan_tasks_hold_reason_check) and a hold for children of a task whose hold's
+// origin is unknown (plan_tasks_hold_origin_unknown_check); a task that is not running or held, or
+// that the plan does not hold, is refused, naming it.
+func SeedHeldTask(ctx context.Context, tx pgx.Tx, task record.TaskID, reason record.HoldReason) error {
+	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task, task.Issue(), task.Generation(), reason)
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.Issue(), int64(task.Generation()), task.String(), string(reason))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
+	}
+	return nil
+}
+
 // SeedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
 // keyed key stands on, in tx, through records, where the raise of a phase worker's entry writes it:
 // on the run that raise starts (record.RunStart.Entry, workflow's enter), never on the role's phases
@@ -475,7 +496,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	switch s.state {
 	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		if err := SeedHeldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case record.TaskStopped:

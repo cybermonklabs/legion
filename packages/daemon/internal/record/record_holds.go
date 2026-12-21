@@ -50,7 +50,7 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // approval still in the workflow, or an open Dispatch child of it (dispatch://INFRA-3320 R8). From
 // is the phase the pass of the last step moved into, the place its task stands at (PlacedAt), and
 // the issue stands at its retro on every line (StandsAt), which holds no slot. This release writes
-// none: store migration 20261221144118_obsolete_holds turns each into the wait on its children
+// none: store migration 20261221162813_obsolete_holds turns each into the wait on its children
 // before its retro or its merge (ChildrenWait), which workflow's ReconcileChildrenWait ends.
 const HoldForChildren HoldReason = "children"
 

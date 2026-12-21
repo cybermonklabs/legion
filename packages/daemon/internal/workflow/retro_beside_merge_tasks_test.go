@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // heldParentOfTwoTasks seeds a legacy child hold on the task that merges in a two-task owner plan.
@@ -39,7 +40,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			}
 			branches[task] = branch
 		}
-		return st.HoldTask(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, "b"), record.HoldForChildren)
+		return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, "b"), record.HoldForChildren)
 	})
 	standAsRows(t, pool, root.Key)
 	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {

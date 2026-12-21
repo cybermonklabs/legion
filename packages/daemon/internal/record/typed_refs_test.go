@@ -15,13 +15,15 @@ import (
 // A task operation changes only the task its identity names. Task a stands in three plans: of
 // one issue at its generation 3, of another issue at generation 3, and of the first at generation 2,
 // each running at its step 1, and each identity is read from its stored plan. Each operation, a
-// move to step 2, a hold, a release and a stop, is made on each identity in turn while the other
-// two rows stand running or held, so a write that dropped the issue or the generation from its key
-// would change one of them. After each, the named row reads what the operation writes, and every
-// other field of it and both other rows read as before.
+// move to step 2, a release and a stop, is made on each identity in turn while the other two rows
+// stand running or held, so a write that dropped the issue or the generation from its key would
+// change one of them; before the release, each row is seeded held as an earlier release's hold
+// left it (recordtest.SeedHeldTask), since no writer of this release holds a task. After each, the
+// named row reads what the operation writes, and every other field of it and both other rows read
+// as before.
 //
 // The fault it catches is a task write keyed by the task's name alone, or by its issue and name
-// (its control: HoldTask's key taking generation <= $2, which holds generation 2 beside 3).
+// (its control: ReleaseTask's key taking generation <= $2, which releases generation 2 beside 3).
 func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -63,7 +65,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		}{
 			{"MoveTask", func(id record.TaskID) error { return records.MoveTask(ctx, tx, id, step2, record.TaskRunning) },
 				func(row *record.PlanTask) { row.State, row.Place = record.TaskRunning, step2 }},
-			{"HoldTask", func(id record.TaskID) error { return records.HoldTask(ctx, tx, id, record.HoldEscalated) },
+			{"SeedHeldTask", func(id record.TaskID) error { return recordtest.SeedHeldTask(ctx, tx, id, record.HoldEscalated) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
@@ -264,9 +266,9 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 			}
 		}
 		noRuns()
-		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, a, record.HoldEscalated))
 		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
-			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
+			t.Fatalf("UNKNOWN: the pre-run hold seeded reads %+v, want held at no act: the case's premise", held)
 		}
 		// A release at no act, where no act ran, leaves the task waiting there for its first act:
 		// no act is no place a task runs at.

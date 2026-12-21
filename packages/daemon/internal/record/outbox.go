@@ -527,11 +527,11 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
+// or by a step whose role the deployment no longer defines, stopped on a move onto it, at the
+// daemon's boot or kept stopped at a person's todo (workflow's lostStop), whose notice names that
+// role. The task's owner reads which task, and which step, which architect or which role, in its
+// reason. A failed step that no step before it of the type implementation can take the work back
+// from stops no task: it runs again, its own step owed, as far as the limit on its runs allows.
 //
 // `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
 // issue's architect once, whatever number of versions it passed over, after it deleted their

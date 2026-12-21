@@ -346,8 +346,8 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	checker, implementer := stepPlace(2), stepPlace(1)
 	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
 	hold := func(reason record.HoldReason) taskOf {
-		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-			return records.HoldTask(ctx, tx, task, reason)
+		return func(ctx context.Context, tx pgx.Tx, _ record.Store, task record.TaskID) error {
+			return recordtest.SeedHeldTask(ctx, tx, task, reason)
 		}
 	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {

@@ -365,7 +365,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	}
 	switch s.state {
 	case TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		if err := seedHeldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case TaskStopped:

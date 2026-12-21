@@ -1209,18 +1209,18 @@ type Store interface {
 	// rows as a running step is read; for task "" the step of the first stopped task while a stop
 	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
-	// start kept for after that wait, and clears the hold's unknown-origin mark.
+	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held (no
+	// writer of this release holds a task), clears a stop's reason and ends a hold's reason, its
+	// step's wait and what its start kept for after that wait, and clears the hold's unknown-origin
+	// mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
-	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
-	// failed claim, HoldEscalated or HoldForChildren.
-	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
 	// ReleaseTask releases a held task at its place: waiting at no act, running at an act. It
-	// clears the hold reason and unknown-origin mark.
+	// clears the hold reason and unknown-origin mark. No writer of this release holds a task, so
+	// the held rows it releases are ones an earlier release left; it stays for the rework of the
+	// owner's stop.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.

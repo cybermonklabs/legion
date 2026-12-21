@@ -52,7 +52,7 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 	v, tasks, steps := build(issue.Key, issue.Generation, written, place)
 	putPlan(t, tx, v, tasks, steps)
 	if state == TaskHeld {
-		must(t, NewStore().HoldTask(context.Background(), tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, issue.Hold.Reason))
+		must(t, seedHeldTask(context.Background(), tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, issue.Hold.Reason))
 	}
 }
 
@@ -246,7 +246,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 			putPlan(t, tx, v, tasks, steps)
 		}
 		for _, task := range []string{"a", "b"} {
-			must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))
+			must(t, seedHeldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))
 		}
 		for i, issue := range []Issue{planned, held, bare, admitted} {
 			seedAt(t, tx, issue, issue.Phase)

@@ -127,7 +127,7 @@ func TestAFailedClaimIsItsOwnTasksAndARetryRestartsItsOwnTasksStep(t *testing.T)
 // that upgrade writes it (store migration 20261204000100_task_held: held, with the issue's hold
 // reason, none for a failed claim; seeded through recordtest.Seed's hold over the plan the test
 // writes first), derives held from testing for that empty reason. Store migration
-// 20261221144118_obsolete_holds turns such a row into an ordinary start
+// 20261221162813_obsolete_holds turns such a row into an ordinary start
 // (TestHeldEntryRecoveryThroughMigration).
 func TestAnIssueHeldAtTheReleaseDerivesItsHoldFromItsTask(t *testing.T) {
 	t.Parallel()
@@ -197,7 +197,7 @@ func TestAFailedClaimOfThePlansOneTaskHoldsNothingAndItsRetryNamesThePullRequest
 // issue held then (store migration 20261204000100_task_held: held, with the issue's hold reason,
 // none for a failed claim; seeded through seedAt's hold, holdFrom, over the plan the test writes
 // first). A version that changes the task's steps is refused, naming the task, and writes nothing.
-// No retry of such a hold remains: store migration 20261221144118_obsolete_holds turns it into an
+// No retry of such a hold remains: store migration 20261221162813_obsolete_holds turns it into an
 // ordinary start (TestHeldEntryRecoveryThroughMigration).
 //
 // The fault it catches is a held task read as one that does not run, whose steps a version may
@@ -236,7 +236,7 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), "")
+		return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), "")
 	})
 	standAsRows(t, pool, key)
 }
