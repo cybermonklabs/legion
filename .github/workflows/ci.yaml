@@ -5,7 +5,7 @@ on:
       mode:
         description: Verify affected graph or measure the cold proof gate.
         type: choice
-        options: [graph, cold]
+        options: [graph, cold, cold-preview]
         required: true
       source-sha:
         description: Exact task-branch commit to check out and verify.
@@ -28,8 +28,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MODE" == graph || "$MODE" == cold ]]
-          cp ".github/scripts/goose-receipt-$MODE.sh" "$RUNNER_TEMP/goose-receipt.sh"
+          case "$MODE" in
+            graph) driver=graph ;;
+            cold|cold-preview) driver=cold ;;
+            *) exit 2 ;;
+          esac
+          cp ".github/scripts/goose-receipt-$driver.sh" "$RUNNER_TEMP/goose-receipt.sh"
           git fetch --depth=1 --no-tags origin "$SOURCE_SHA"
           git switch --detach FETCH_HEAD
           [[ $(git rev-parse HEAD) == "$SOURCE_SHA" ]]
@@ -40,6 +44,8 @@ jobs:
           bazel-diff: ${{ inputs.mode == 'graph' }}
           restore-cache: ${{ inputs.mode == 'graph' }}
       - name: Run the receipt driver
+        env:
+          GOOSE_RECEIPT_MODE: ${{ inputs.mode }}
         run: bash "$RUNNER_TEMP/goose-receipt.sh"
       - name: Keep the graph or cold test evidence
         if: always()
@@ -49,7 +55,7 @@ jobs:
           path: |
             ${{ runner.temp }}/goose-receipt/*.txt
             ${{ runner.temp }}/goose-receipt/*.tsv
-            ${{ runner.temp }}/goose-receipt/bep.json
+            ${{ runner.temp }}/goose-receipt/*bep.json
             ${{ runner.temp }}/goose-receipt/cases/*/hash.log
             ${{ runner.temp }}/goose-receipt/cases/*/select.log
           if-no-files-found: warn

@@ -7,6 +7,23 @@ label=//packages/daemon/internal/core/goose:gate_test
 project=packages/daemon/internal/core/goose
 [[ $(uname -m) == aarch64 && ${RUNNER_ARCH:?} == ARM64 ]]
 
+# This only diagnoses the pre-pin tree in the disposable checkout. It is not
+# a final receipt and must never commit the earlier published blob.
+if [[ ${GOOSE_RECEIPT_MODE:?} == cold-preview ]]; then
+  # shellcheck source=packages/daemon/internal/core/goose/archive-inputs.sh
+  source "$project/archive-inputs.sh"
+  expected=e2604844d3dd659547727a80bef88304928c328ddfc93fee96827d7d5717adb0
+  [[ $(goose_input_digest) == "$expected" ]]
+  jq -e --arg inputs "$expected" '
+    if .archives != {} then error("preview requires an unpinned lock")
+    else .archives["linux/arm64"] = {
+      sha256: "2f04bfae0f1293f6df5bdc88b56291aa0411c794dd5dd055449ee9378d8b87a0",
+      inputs_sha256: $inputs
+    } end
+  ' "$goose_lock" > "$out/preview-lock.json"
+  cp "$out/preview-lock.json" "$goose_lock"
+fi
+
 # The standard setup action skips sandbox setup when restores are off. Apply the
 # very same CI sandbox setup without warming either cache or the Bazel server.
 sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -20,6 +37,7 @@ commit=$(git rev-parse HEAD)
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
 {
   printf 'source_sha=%s\n' "$commit"
+  printf 'mode=%s\n' "$GOOSE_RECEIPT_MODE"
   printf 'runner=%s arch=%s kernel=%s image=%s image_version=%s\n' "$PRETTY_NAME" "$RUNNER_ARCH" "$(uname -sr)" "${ImageOS-}" "${ImageVersion-}"
   printf 'output_base=%s (absent before test)\n' "$cold/output"
   printf 'repository_cache=%s (absent before test)\n' "$cold/repository-cache"
@@ -50,3 +68,8 @@ git diff --cached --exit-code -- "${paths[@]}"
 [[ -z $(git ls-files --others --exclude-standard -- "${paths[@]}") ]]
 printf '%s\n' 'bazel run update left both generated trees unchanged (including untracked files)' | tee "$out/update.txt"
 cat "$out/environment.txt" "$out/time.txt" "$out/update.txt" >> "$GITHUB_STEP_SUMMARY"
+if [[ $GOOSE_RECEIPT_MODE == cold ]]; then
+  bazel --output_base="$cold/output" test "${bazel_args[@]}" \
+    --noremote_accept_cached --noremote_upload_local_results --nocache_test_results \
+    --build_event_json_file="$out/ci-checks-bep.json" //:gazelle_test //.github/scripts:ci_route_test
+fi
