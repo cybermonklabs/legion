@@ -3,8 +3,8 @@
 // and groups, the groups, and each person's member kind.
 //
 // The rule. A person P with member kind M sees project p when p's owner is P, when p's access
-// list names P, when M is full and a group p's list names has P as a member whose people row is
-// a full member's, or when p is public and M is full. A browser sees what its person sees. An
+// list names P directly or names a group that lists P, or when p is public and M is full. A
+// browser sees what its person sees. An
 // agent credential sees what its person sees and its list covers (CredentialCovers): a full
 // member's list decides only which private projects it sees, so it sees each public project its
 // person sees and the private ones it lists; a restricted member's list narrows what its person
