@@ -21,6 +21,6 @@ go_test(
     embed = [":agentwire"],
     deps = [
         "//packages/envoy/internal/testtmp",
-        "@org_uber_go_goleak//:goleak",
+        "@org_uber_go_goleak//:go_default_library",
     ],
 )

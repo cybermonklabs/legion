@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 )
 
 // A frame is a payload's length as 4 big-endian bytes, then the payload: one JSON document. The
@@ -33,10 +35,17 @@ func WriteFrame(w io.Writer, payload []byte, limit int) error {
 	if len(payload) > limit {
 		return FrameTooLargeError{Size: len(payload), Limit: limit}
 	}
-	frame := make([]byte, frameHeader+len(payload))
-	binary.BigEndian.PutUint32(frame, uint32(len(payload)))
-	copy(frame[frameHeader:], payload)
-	_, err := w.Write(frame)
+	if wireLimit := uint64(math.MaxUint32); uint64(len(payload)) > wireLimit {
+		return FrameTooLargeError{Size: len(payload), Limit: int(wireLimit)}
+	}
+	var header [frameHeader]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
+	// A native socket can send the prefix and payload together without a payload copy.
+	frame := net.Buffers{header[:], payload}
+	n, err := frame.WriteTo(w)
+	if err == nil && n != frameHeader+int64(len(payload)) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -49,7 +58,7 @@ func ReadFrame(r io.Reader, limit int) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:])
-	if uint64(size) > uint64(limit) {
+	if limit < 0 || uint64(size) > uint64(limit) {
 		return nil, FrameTooLargeError{Size: int(size), Limit: limit}
 	}
 	payload := make([]byte, size)
