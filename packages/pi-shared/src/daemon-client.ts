@@ -567,6 +567,7 @@ export class LegionDaemonContractError extends Error {
     this.name = "LegionDaemonContractError";
   }
 }
+markClass(LegionDaemonContractError, "legion.pi-shared.LegionDaemonContractError");
 
 // Bounds retries of the transient `claims/ready` request: three attempts, the waits between them
 // 1 s, or as long as the answer's `Retry-After` asks but never longer than 30 s. So the retry

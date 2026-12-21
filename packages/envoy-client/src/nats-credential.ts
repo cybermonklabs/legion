@@ -250,6 +250,7 @@ export class SessionMovedError extends LoggableError {
     this.name = "SessionMovedError";
   }
 }
+markClass(SessionMovedError, "legion.envoy-client.SessionMovedError");
 
 /**
  * The broker token of `env`'s machine, or of a person signed in on it, for the session `session`
