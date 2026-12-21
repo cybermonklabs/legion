@@ -569,12 +569,15 @@ cat <<EOF
     # The runner mounts answer-files at the same paths, so both containers name the same files.
     - {name: settings, mountPath: /etc/answer-kind, readOnly: true}
     - {name: driver, mountPath: /proof, readOnly: true}
+    - {name: daemon-state, mountPath: $state_dir}
 EOF
 if [ "$control" != 1 ]; then
   printf '    - {name: answer-runner, mountPath: /run/legion-answers}\n'
 fi
 cat <<EOF
   volumes:
+  - name: daemon-state
+    emptyDir: {}
   - name: driver
     hostPath: {path: /var/local-path-provisioner/driver, type: Directory}
   - name: settings
@@ -711,6 +714,90 @@ assert_reply() {
   note "$id: $(jq -r '.[0] | .payload // .payload_summary' <<<"$replies")"
 }
 
+runner_child_stat() {
+  # An exec failure is not evidence that the child is absent. Read the runner's PID namespace.
+  exec_in runner sh -ec '
+    if [ ! -e "/proc/$1/stat" ]; then printf "%s\n" absent; exit 0; fi
+    if ! IFS= read -r line <"/proc/$1/stat"; then exit 1; fi
+    fields=${line##*) }
+    set -- $fields
+    [ "$#" -ge 20 ]
+    printf "%s %s\n" "$1" "${20}"
+  ' sh "$1"
+}
+runner_match_exit() {
+  local pid=$1 ticks=$2 stat actual_state actual_ticks
+  stat=$(runner_child_stat "$pid") || return 2
+  [ "$stat" = absent ] && return 0
+  read -r actual_state actual_ticks <<<"$stat"
+  [[ $actual_state =~ ^[A-Za-z]$ && $actual_ticks =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ $actual_ticks != "$ticks" ]]
+}
+
+if [ "$control" = 0 ]; then
+  begin runner-child-before-resume
+  cancel_session=${sessions[0]}
+  cancel_token=$(jq -er --arg s "$cancel_session" '.[] | select(.session == $s) | .token' "$evidence/stopped.json")
+  ask_batch cancel 1
+  cancel_call_held() {
+    request "$model/calls" | jq -e '.["A27-cancel-1"] == {active:1,total:1}' >/dev/null
+  }
+  await 90 'the real RPC child to make the held model call' cancel_call_held
+  cancel_child=$(exec_in runner cat "$answer_volume/cancel-child")
+  [[ $cancel_child =~ ^[1-9][0-9]*$ ]] || fail 'the fixture did not identify the real child'
+  cancel_stat=$(runner_child_stat "$cancel_child")
+  read -r cancel_state cancel_ticks <<<"$cancel_stat"
+  [[ $cancel_state =~ ^[A-Za-z]$ && $cancel_ticks =~ ^[1-9][0-9]*$ ]] || fail 'the held child has no kernel start identity'
+  printf '%s %s\n' "$cancel_child" "$cancel_ticks" >"$evidence/cancel-child.txt"
+  # Deliberately emit a premature frame, then ask the same kernel reader used after resume.
+  jq -cn --argjson pid "$cancel_child" --arg ticks "$cancel_ticks" \
+    '{msg:"answers: RPC child exited",child_kind:"omp",pid:$pid,process_start_ticks:$ticks,exit_status:0}' \
+    >"$evidence/cancel-premature-frame.json"
+  premature_status=0
+  runner_match_exit "$(jq -er .pid "$evidence/cancel-premature-frame.json")" \
+    "$(jq -er .process_start_ticks "$evidence/cancel-premature-frame.json")" || premature_status=$?
+  [ "$premature_status" = 1 ] || fail "the kernel reader accepted the premature frame or failed to read: $premature_status"
+
+  exec_in runner sh -ec 'kill -STOP "$1"' sh "$cancel_child"
+  k logs "$pod" -c daemon >"$evidence/cancel-before.log"
+  cancel_offset=$(wc -l <"$evidence/cancel-before.log")
+  claims resume --claim "$cancel_token" >"$evidence/cancel-resume.out" 2>"$evidence/cancel-resume.err" &
+  cancel_resume_job=$!
+  cancel_log() {
+    k logs "$pod" -c daemon | tail -n "+$((cancel_offset + 1))" >"$evidence/cancel-daemon.log"
+  }
+  cancel_requested() {
+    cancel_log && jq -e -s --arg s "$cancel_session" \
+      'any(.[]; .msg == "answers: stopping runner child" and .session == $s)' \
+      "$evidence/cancel-daemon.log" >/dev/null
+  }
+  await 15 'the daemon to request cancellation during resume' cancel_requested
+  cancel_held_stat=$(runner_child_stat "$cancel_child")
+  [ "$cancel_held_stat" = "T $cancel_ticks" ] || fail "child was not held through attempted launch: $cancel_held_stat"
+  jq -e -s --arg c "$cancel_token" 'all(.[]; .msg != "supervise: launched" or .claim != $c)' \
+    "$evidence/cancel-daemon.log" >/dev/null || fail 'the worker launched while the exact old child was still held'
+  exec_in runner sh -ec 'kill -CONT "$1"' sh "$cancel_child"
+  wait "$cancel_resume_job" || fail 'normal worker resume did not pass after the child exited'
+  cancel_finished() {
+    cancel_log && jq -e -s --arg c "$cancel_token" \
+      'any(.[]; .msg == "supervise: launched" and .claim == $c and .resumed == true)' \
+      "$evidence/cancel-daemon.log" >/dev/null
+  }
+  await 60 'worker launch on the same claim' cancel_finished
+  jq -e -s --arg s "$cancel_session" --arg c "$cancel_token" --argjson pid "$cancel_child" --arg ticks "$cancel_ticks" '
+    [to_entries[] | select(.value.msg == "answers: RPC child exited" and .value.session == $s and
+      .value.child_kind == "omp" and .value.pid == $pid and .value.process_start_ticks == $ticks and
+      (.value.exit_status | type) == "number") | .key] as $exit |
+    [to_entries[] | select(.value.msg == "supervise: launched" and .value.claim == $c) | .key] as $launch |
+    ($exit | length) == 1 and ($launch | length) == 1 and $exit[0] < $launch[0]
+  ' "$evidence/cancel-daemon.log" >/dev/null || fail 'the exact runner frame was missing or did not precede the matching worker launch'
+  runner_match_exit "$cancel_child" "$cancel_ticks" || fail 'the kernel still reports the same child after resume'
+  claims suspend --claim "$cancel_token" >/dev/null
+  await 60 'the resumed claim to stop again' four_stopped
+  await 120 'the resumed session to leave the listener' registry_gone "$cancel_session"
+  pass
+fi
+
 pod_status() { k --request-timeout=2s get pod "$pod" -o json; }
 restart_count() {
   jq -er --arg container "$1" '[.status.containerStatuses[]?, .status.initContainerStatuses[]?] | .[] | select(.name == $container) | .restartCount'
@@ -813,12 +900,12 @@ sample_next_oom() {
   wait "$tick"
 }
 inspect_controller() {
-  local batch=$1 count=$2 file=$3 i id
+  local batch=$1 count=$2 file=$3 reason=${4:-omp_failed} i id
   legion state --json >"$file" || return 1
   for ((i=0; i<count; i++)); do
     id=A27-$batch-$((i + 1))
-    jq -e --arg s "${sessions[i]}" --arg ref "envoy:${events[$id]}" \
-      '[.questionsForController[] | select(.session == $s and .ref == $ref and .reason == "omp_failed")] | length == 1' \
+    jq -e --arg s "${sessions[i]}" --arg ref "envoy:${events[$id]}" --arg reason "$reason" \
+      '[.questionsForController[] | select(.session == $s and .ref == $ref and .reason == $reason)] | length == 1' \
       "$file" >/dev/null || return 1
   done
 }
@@ -1051,18 +1138,80 @@ report_service_ready
 pass
 
 begin faults-and-controller
-for n in {1..4}; do
-  assert_reply "A27-oom-$n" "$fault_reply"
+await 60 'the four original questions passed to the controller' \
+  inspect_controller oom 4 "$evidence/daemon-state.json" runner_exit_unknown
+for token in "${tokens[@]}"; do
+  if claims resume --claim "$token" >>"$evidence/oom-resumes.out" 2>>"$evidence/oom-resumes.err"; then
+    fail "operator resume passed for $token without an exact runner exit frame"
+  fi
 done
-await 60 'the four faulted questions in legion state --json' inspect_controller oom 4 "$evidence/daemon-state.json"
+four_stopped || fail 'an answer claim with an unconfirmed exit did not stay stopped'
 jq -c '.questionsForController' "$evidence/daemon-state.json"
 pass
 
 begin answer-after-restart
 # The sidecar's native status can be ready before its socket is bound after a restart.
 await 30 'the replacement runner socket' exec_in runner legion answer-relay --socket "$socket" -- /bin/true
-ask_batch after 1
+# Keep two unrelated, previously seeded conversations stopped across the daemon restart.
+after_claim_state() {
+  claim_rows | jq -e --arg issue "$1" --arg state "$2" \
+    'any(.claims[]; .issue == $issue and .state == $state and .pending == null and (.session | length > 0))' >/dev/null
+}
+after_sessions=()
+for n in 1 2; do
+  after_issue=$(dispatch_human POST issues "{\"project\":\"A27\",\"title\":\"Unrelated recovery session $n\",\"force\":true}" | jq -er .key)
+  prepare_workspace "$after_issue"
+  claims spawn --json --tree "$after_issue" --issue "$after_issue" --role architect --prompt-file /tmp/answer-prompt \
+    --task "Complete unrelated seed turn $n without a tool call." >/dev/null
+  await 240 'the unrelated seed turn' after_claim_state "$after_issue" idle
+  after_row=$(claim_rows | jq -cer --arg issue "$after_issue" '.claims[] | select(.issue == $issue)')
+  after_token=$(jq -er .token <<<"$after_row")
+  after_session=$(jq -er .session <<<"$after_row")
+  after_sessions+=("$after_session")
+  printf '%s\t%s\n' "$after_token" "$after_session" >>"$evidence/unrelated-claims.tsv"
+  claims suspend --claim "$after_token" >/dev/null
+  await 60 'the unrelated claim to stop' after_claim_state "$after_issue" suspended
+  await 120 'the unrelated session to leave the listener' registry_gone "$after_session"
+done
+
+before_daemon_restart=$(pod_status)
+old_daemon_restarts=$(restart_count daemon <<<"$before_daemon_restart")
+old_runner_restarts=$(restart_count runner <<<"$before_daemon_restart")
+exec_in daemon sh -ec 'kill -TERM 1'
+daemon_restarted() {
+  local status
+  status=$(pod_status) || return 1
+  [[ $(restart_count daemon <<<"$status") == "$((old_daemon_restarts + 1))" &&
+    $(restart_count runner <<<"$status") == "$old_runner_restarts" ]] || return 1
+  jq -e 'any(.status.containerStatuses[]; .name == "daemon" and .ready == true)' <<<"$status" >/dev/null
+}
+await 180 'the daemon alone to restart and become ready' daemon_restarted
+daemon_before=$((old_daemon_restarts + 1))
+pod_status >"$evidence/pod-after-daemon-restart.json"
+
+uncertain_token=$cancel_token
+uncertain_session=${sessions[0]}
+note "uncertain claim $uncertain_token session $uncertain_session"
+if claims resume --claim "$uncertain_token" >"$evidence/fenced-restart-resume.out" 2>"$evidence/fenced-restart-resume.err"; then
+  fail "non-controller resume passed after daemon restart for $uncertain_token"
+fi
+grep -Fq 'the answer runner did not prove its Oh My Pi child exited' "$evidence/fenced-restart-resume.err" ||
+  fail "resume failed for a reason other than the persisted fence on $uncertain_token"
+claim_rows | jq -e --arg token "$uncertain_token" --arg session "$uncertain_session" \
+  'any(.claims[]; .token == $token and .session == $session and .state == "suspended")' >/dev/null ||
+  fail "the uncertain claim $uncertain_token did not stay stopped"
+ask_batch blocked 1
+await 60 'the fenced question to pass on without a model request' \
+  inspect_controller blocked 1 "$evidence/fenced-new-question.json" runner_exit_unknown
+inspect_controller oom 4 "$evidence/fenced-original-questions.json" runner_exit_unknown ||
+  fail 'daemon restart or a new question duplicated or lost an original controller pass'
+request "$model/calls" | jq -e 'has("A27-blocked-1") | not' >/dev/null ||
+  fail "a new answer reached the uncertain conversation $uncertain_session"
+
+sessions=("${after_sessions[@]}")
+ask_batch after 2
 assert_reply A27-after-1 'Answered A27-after-1'
+assert_reply A27-after-2 'Answered A27-after-2'
 snapshot=$(pod_status)
 sample_daemon "$snapshot"
 request "$model/calls" >"$evidence/model-calls.json"
@@ -1071,10 +1220,10 @@ for n in {1..4}; do
   id=A27-oom-$n
   jq -e --arg id "$id" '.[$id] | .active == 0 and .total == 1' "$evidence/model-calls.json" >/dev/null ||
     fail "$id was attempted again, or the old model request is still open"
-  jq -e --arg event "${events[$id]}" '[.[] | select(.in_reply_to == $event)] | unique_by(.event_id) | length == 1' \
-    "$evidence/replies.json" >/dev/null || fail "$id did not keep exactly one reply through the recovery"
+  jq -e --arg event "${events[$id]}" 'all(.[]; .in_reply_to != $event)' \
+    "$evidence/replies.json" >/dev/null || fail "$id posted a reply before or after the controller received it"
 done
-note 'four killed answers each made one model request and had one reply after recovery'
+note 'each killed answer went only to the controller; both unrelated claims answered after daemon restart'
 pass
 
 begin disk-peaks

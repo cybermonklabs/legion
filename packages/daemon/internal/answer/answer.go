@@ -158,7 +158,12 @@ const (
 	// ended; the daemon posts nothing for it, not even its own reply: the question goes to the agent
 	// it starts, or to its own next run, which answers it again (Request.Again).
 	Ended Fault = "ended"
+	// RunnerExitUnknown means the daemon has no post-Wait evidence for the remote child.
+	RunnerExitUnknown Fault = "runner_exit_unknown"
 )
+
+// ErrRunnerExitUnknown keeps this claim stopped and sends its question to the controller.
+var ErrRunnerExitUnknown = errors.New("the answer runner did not prove its Oh My Pi child exited")
 
 // GH runs one gh call the model makes (GHCall). The daemon's is GHTool.
 type GH interface {
@@ -482,13 +487,15 @@ func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 		attrs = append(attrs, "detail", reply.Detail)
 	}
 	log.Info("answers: answered", attrs...)
+	if reply.Fault == RunnerExitUnknown {
+		return reply, fmt.Errorf("%w: %s", ErrRunnerExitUnknown, reply.Detail)
+	}
 	return reply, nil
 }
 
-// End ends the answer running on session, if one is, at once: its context ends with errEnded, so
-// the answer aborts its process and closes it, posting nothing (Ended). It returns once that
-// answer has returned, its process reaped and the session's lease free, which is why the daemon
-// calls it before it starts the session's agent. It says whether an answer was running.
+// End cancels the answer running on session and waits for its outcome. This joins the local
+// process; the answer reports a missing remote exit to the daemon's launch gate separately.
+// End says whether an answer was running.
 func (e *Engine) End(session string) bool {
 	e.mu.Lock()
 	running := e.running[session]

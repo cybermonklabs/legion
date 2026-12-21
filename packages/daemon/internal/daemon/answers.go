@@ -616,6 +616,9 @@ func (p controllerPassOn) PassOn(ctx context.Context, q store.AnswerQuestion, re
 			ID: q.ID, Issue: q.Issue, Session: q.Session, Asker: origin.Asker, Ref: origin.Ref,
 			Text: record.AgentQuestionText(origin.Text, origin.Ref), Writes: ghtool.Writes(calls[q.ID]),
 		}
+		if reason == answerloop.Reason(answer.RunnerExitUnknown) {
+			question.Claim = string(q.Token)
+		}
 		row, err := record.NewOutboxRow(q.Issue, record.ControllerNotice{
 			Kind: record.AgentQuestionNotice, Role: q.Role, Reason: string(reason), Question: question,
 		}, p.now())
@@ -629,7 +632,7 @@ func (p controllerPassOn) PassOn(ctx context.Context, q store.AnswerQuestion, re
 	}
 	if queued {
 		p.log.Info("answers: question passed to the controller", "question", q.ID, "issue", q.Issue, "role", q.Role, "session", q.Session,
-			"reason", reason, "asker", origin.Asker, "ref", origin.Ref)
+			"claim", q.Token, "reason", reason, "asker", origin.Asker, "ref", origin.Ref)
 	}
 	return nil
 }

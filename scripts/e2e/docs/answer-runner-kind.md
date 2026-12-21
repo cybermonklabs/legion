@@ -3,7 +3,7 @@
 - `answer-runner-kind.sh`
 
   four stopped Oh My Pi sessions answer in a native sidecar under 4Gi on a throwaway kind cluster.
-  An out-of-memory kill restarts that sidecar alone, and the daemon faults each interrupted answer once and answers a new question.
+  An out-of-memory kill restarts that sidecar alone. The daemon sends questions with no child-exit frame to the controller and answers on a separate claim.
 
 ```sh
 gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
@@ -37,13 +37,14 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 | :--- | :--- |
 | `daemon-pod` | The native sidecar and daemon share a disk-backed `answer-runner` volume capped at 2Gi, and the script prints both container memory limits. |
 | `stopped-sessions` | The daemon suspends four real Oh My Pi tmux panes, and the script reads each completed turn from PostgreSQL. |
+| `runner-child-before-resume` | The runner's PID namespace rejects a premature exit record while the exact child lives. The child is held through an attempted resume; its exact exit frame precedes the worker launch. |
 | `four-concurrent-answers` | With four requests held, the daemon runs no Oh My Pi process and the runner's cgroup peak stays below 4Gi. |
 | `watch-stops-one-answer` | The runner stops the marked Oh My Pi group without restarting, the daemon stays ready, and only that answer fails. |
 | `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
 | `daemon-readiness-through-oom` | Once per second the script reads pod `Ready`, daemon readiness and both restart counts while the runner restarts after a kernel OOM kill. |
 | `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the replacement runner's ready transition in pod status (`state.running.startedAt`, not the first ready sample). |
-| `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question, and `legion state --json` lists all four questions in `questionsForController`. |
-| `answer-after-restart` | The replacement runner answers a new question without a second model call or reply for any interrupted answer. |
+| `faults-and-controller` | `legion state --json` lists one `runner_exit_unknown` pass per interrupted question. The operator's resume cannot bypass a missing frame. |
+| `answer-after-restart` | After a daemon restart, the recorded uncertain claim still refuses an operator resume and admits no new model call. The original controller pass remains once per question, and two unrelated claims answer. |
 | `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
 | `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
 | `negative-control-watch-off` | The watch leg fails at the runner restart check with `OOMKilled` after the marked answer starts to grow. |

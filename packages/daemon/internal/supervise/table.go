@@ -733,6 +733,9 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 type RequestResume struct {
 	Claim claim.Token
 	By    SuspendSource
+	// ConfirmRunnerExitOverride is set only by the authorized controller's explicit resume
+	// endpoint. A rule, retry, or fresh-session request cannot override an unknown answer exit.
+	ConfirmRunnerExitOverride bool
 }
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
@@ -4078,6 +4081,15 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
+	}
+	if ev.(RequestResume).ConfirmRunnerExitOverride && by == SuspendedByController {
+		if gate, ok := m.deps.Store.(interface {
+			ClearRunnerWriteForControllerResume(context.Context, claim.Token) error
+		}); ok {
+			if err := gate.ClearRunnerWriteForControllerResume(ctx, m.claim.Token); err != nil {
+				return err
+			}
+		}
 	}
 	return m.revive(ctx, "resume", exemptWake(ev), nil, StartWork{}, "", nil)
 }

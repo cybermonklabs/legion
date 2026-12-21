@@ -167,7 +167,7 @@ func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
-		return supervise.RequestResume{Claim: target.token, By: target.by}, true
+		return supervise.RequestResume{Claim: target.token, By: target.by, ConfirmRunnerExitOverride: true}, true
 	})
 }
 

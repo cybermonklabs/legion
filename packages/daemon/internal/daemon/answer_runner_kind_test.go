@@ -166,7 +166,7 @@ const answerKindWarm = "A27 seed turn complete."
 
 // Each answer carries its own marker. The most recent marked user message is the question,
 // not a marker that remains in the resumed session from a previous batch.
-var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after|watch)-[1-4]\b`)
+var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after|watch|cancel|blocked)-[1-4]\b`)
 
 type answerKindRequest struct {
 	Model    string `json:"model"`
@@ -252,7 +252,7 @@ func (m *answerKindModelRig) messages(w http.ResponseWriter, req *http.Request) 
 		case <-req.Context().Done():
 			return
 		}
-	case strings.HasPrefix(id, "A27-oom-"), id == "A27-watch-1":
+	case strings.HasPrefix(id, "A27-oom-"), id == "A27-watch-1", id == "A27-cancel-1":
 		// No success or error is sent for this batch. The container exit must break the request.
 		<-req.Context().Done()
 		return

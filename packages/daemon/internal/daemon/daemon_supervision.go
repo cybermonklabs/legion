@@ -370,18 +370,18 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	launches := gateLaunch(tokens.Recording(st), p.checkLaunch)
-	var gate *answerGate
-	if cfg.Answers != nil {
-		gate = newAnswerGate(launches, func(token claim.Token) (supervise.ClaimView, bool) {
-			// CheckLaunch reads the view while holding the machine's decision lock.
-			m, ok := sup.supervisedMachine(token)
-			if !ok {
-				return supervise.ClaimView{}, false
-			}
-			return m.View(), true
-		})
-		launches = gate
-	}
+	gate := newAnswerGate(launches, func(token claim.Token) (supervise.ClaimView, bool) {
+		// CheckLaunch reads the view while holding the machine's decision lock.
+		m, ok := sup.supervisedMachine(token)
+		if !ok {
+			return supervise.ClaimView{}, false
+		}
+		return m.View(), true
+	})
+	// Refuse a previous unconfirmed runner exit even if this boot has answers disabled.
+	gate.exits = st
+	gate.remoteAnswers = cfg.Answers != nil && cfg.Answers.RunnerSocket != ""
+	launches = gate
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
