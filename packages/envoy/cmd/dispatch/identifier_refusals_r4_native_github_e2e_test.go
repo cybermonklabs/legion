@@ -305,10 +305,11 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 // checked it is, and the status it answered. Its key pairs it with the other program's: the window
 // of windows whose span holds its receipt, or "between" where none does, its method and its target
 // with each created window the target asks for left out, since each program's window is its own
-// pass's and the target's binding checks it, and, in the order the stand-in received them, an
-// ordinal for each later row of the same key, so a call repeated is a row of its own. A grant read
-// a window's comparison leaves out as its mint race's has no row (r4NativeWireGrantReads), and the
-// log names it. It fails t where selectCall, the exchange the case drives, picks none.
+// pass's and the target's binding checks it, and its query's members in name order
+// (r4NativeWireKeyTarget), and, in the order the stand-in received them, an ordinal for each later
+// row of the same key, so a call repeated is a row of its own. A grant read a window's comparison
+// leaves out as its mint race's has no row (r4NativeWireGrantReads), and the log names it. It fails
+// t where selectCall, the exchange the case drives, picks none.
 func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, windows map[string]*identifierRequestEffectDelta, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
 	t.Helper()
 	calls := gh.exchanges()
@@ -365,7 +366,7 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 		for index := len(windowsAsked) - 1; index >= 0; index-- {
 			target = target[:windowsAsked[index].At] + "<created>" + target[windowsAsked[index].End:]
 		}
-		key := segments[i] + " " + call.method + " " + target
+		key := segments[i] + " " + call.method + " " + r4NativeWireKeyTarget(target)
 		ordinals[key]++
 		if n := ordinals[key]; n > 1 {
 			key += "#" + strconv.Itoa(n)
@@ -387,6 +388,47 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 	gh.wire = r4NativeWireLayout{calls: calls, segments: segments, keys: keys}
 	gh.mu.Unlock()
 	return rows, passKeys
+}
+
+// r4NativeWireKeyTarget is target with its query's members in name order, so that a row pairs
+// with the other program's row of the same request whichever order its client wrote the members
+// in: B's go-github client writes them in name order, W's per_page before page (WB-24). The row's
+// target keeps the bytes the stand-in received, so the order stays compared.
+func r4NativeWireKeyTarget(target string) string {
+	path, query, ok := strings.Cut(target, "?")
+	if !ok {
+		return target
+	}
+	members := strings.Split(query, "&")
+	slices.SortStableFunc(members, func(a, b string) int {
+		aName, _, _ := strings.Cut(a, "=")
+		bName, _, _ := strings.Cut(b, "=")
+		return strings.Compare(aName, bName)
+	})
+	return path + "?" + strings.Join(members, "&")
+}
+
+// TestIdentifierR4NativeWireKeyPairsAQueryInEitherOrder holds a github_wire row's key to the
+// request it names: W's and B's targets of one page query key alike, whichever order each writes
+// the members in, and a target of another page, member or path keys apart.
+func TestIdentifierR4NativeWireKeyPairsAQueryInEitherOrder(t *testing.T) {
+	t.Parallel()
+	w := r4NativeWireKeyTarget("/repos/acme/r/actions/runs?per_page=100&page=1")
+	if b := r4NativeWireKeyTarget("/repos/acme/r/actions/runs?page=1&per_page=100"); b != w {
+		t.Errorf("one page query written in two orders keys apart: W %q, B %q", w, b)
+	}
+	for name, other := range map[string]string{
+		"another page":   "/repos/acme/r/actions/runs?page=2&per_page=100",
+		"another member": "/repos/acme/r/actions/runs?page=1&per_page=100&status=failure",
+		"another path":   "/repos/acme/s/actions/runs?page=1&per_page=100",
+	} {
+		if r4NativeWireKeyTarget(other) == w {
+			t.Errorf("%s keys with W's request", name)
+		}
+	}
+	if got := r4NativeWireKeyTarget("/app/installations/1"); got != "/app/installations/1" {
+		t.Errorf("a target with no query keys as %q", got)
+	}
 }
 
 // r4NativeWireGrantReads is, by its index in calls, the exchanges the stand-in received in the order
