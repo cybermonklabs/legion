@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -92,45 +93,105 @@ func TestFailLandingKeepsAFailureStoredEarlierByteForByte(t *testing.T) {
 	}
 }
 
-// RefuseMerge records one refusal on a journal row: a retry of the same refusal takes the row
-// again, and another refusal does not. The guard reads a refusal stored with a lone carriage return
-// as that carriage return a line feed, as RefuseMerge stores a refusal, so a refusal that differs
-// from the stored one only in a lone carriage return against a line feed takes the row too, and the
-// row then holds the refusal with the line feed.
-func TestRefuseMergeTakesARefusalThatDiffersOnlyInALoneCR(t *testing.T) {
+// refusalRow is what a journal row records of its refusal; at is zero where refused_at is null.
+type refusalRow struct {
+	reason, kind string
+	at           time.Time
+}
+
+func (r refusalRow) same(o refusalRow) bool {
+	return r.reason == o.reason && r.kind == o.kind && r.at.Equal(o.at)
+}
+
+func refusalOf(t *testing.T, p *store.Pool, id int64) refusalRow {
+	t.Helper()
+	var r refusalRow
+	var at *time.Time
+	if err := p.QueryRow(t.Context(), `select refused_reason,refused_kind,refused_at from merge_bot_merges where id=$1`, id).Scan(&r.reason, &r.kind, &at); err != nil {
+		t.Fatal(err)
+	}
+	if at != nil {
+		r.at = *at
+	}
+	return r
+}
+
+// RefuseMerge stores the reason of a refusal of each kind, which can hold GitHub's text, with each
+// lone carriage return a line feed, and every other form of the reason as given. Its guard reads a
+// stored reason with each lone carriage return a line feed too, so a reason stored raw before that
+// conversion, by a release before the kind (refused_kind empty, refused_at null) or by one after it,
+// takes a retry of the same refusal, which RefuseMerge converts: the row then holds the converted
+// reason and the kind, and keeps refused_at, null where that release left none. A reason that
+// differs from the stored one only in a lone carriage return against a line feed is the same
+// refusal. A second retry takes the row again and changes nothing; another reason, or another kind
+// over the kinded row, takes none. RefuseMerge answers nil only where its update took one row.
+func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(t *testing.T) {
 	t.Parallel()
 	s, p, g := stagingFixture(t)
-	const (
-		withCR = "status 405: Required status check \"pr-title\"\ris failing."
-		withLF = "status 405: Required status check \"pr-title\"\nis failing."
-	)
-	for i, row := range []struct{ name, stored, retry string }{
-		{"the same refusal over one stored with a lone CR", withCR, withCR},
-		{"a line feed over a lone CR stored", withCR, withLF},
-		{"a lone CR over a line feed stored", withLF, withCR},
-		{"the same refusal over one stored with a line feed", withLF, withLF},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var id int64
-			layers := fmt.Sprintf(`[{"number":%d,"head":"head-%d","commit":""}]`, i+1, i+1)
-			if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,staging,action,layers,refused_reason) values($1,$2,'success_posted',$3::jsonb,$4) returning id`,
-				g.Repo, g.ID, layers, row.stored).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				if err := s.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, row.retry); err != nil {
-					t.Fatalf("RefuseMerge(%q) over %q = %v; want it recorded", row.retry, row.stored, err)
-				}
-				var refused string
-				if err := p.QueryRow(t.Context(), `select refused_reason from merge_bot_merges where id=$1`, id).Scan(&refused); err != nil {
-					t.Fatal(err)
-				}
-				if refused != withLF {
-					t.Fatalf("refused_reason = %q after RefuseMerge(%q) over %q, want %q", refused, row.retry, row.stored, withLF)
-				}
-			}
-			if err := s.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, "status 405: Pull Request is not mergeable"); err == nil {
-				t.Fatalf("another refusal was recorded over %q", withLF)
+	earlier := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	number := 0
+	journalRow := func(t *testing.T, stored refusalRow) int64 {
+		t.Helper()
+		number++
+		var at any
+		if !stored.at.IsZero() {
+			at = stored.at
+		}
+		var id int64
+		layers := fmt.Sprintf(`[{"number":%d,"head":"head-%d","commit":""}]`, number, number)
+		if err := p.QueryRow(t.Context(), `insert into merge_bot_merges(repo,staging,action,layers,refused_kind,refused_reason,refused_at) values($1,$2,'success_posted',$3::jsonb,$4,$5,$6) returning id`,
+			g.Repo, g.ID, layers, stored.kind, stored.reason, at).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for k, kind := range mergebot.RefusalKinds {
+		other := mergebot.RefusalKinds[(k+1)%len(mergebot.RefusalKinds)]
+		t.Run(kind, func(t *testing.T) {
+			for _, text := range loneCRTexts() {
+				t.Run(text.name, func(t *testing.T) {
+					t.Run("first refusal", func(t *testing.T) {
+						id := journalRow(t, refusalRow{})
+						if err := s.RefuseMerge(t.Context(), id, kind, text.text); err != nil {
+							t.Fatalf("RefuseMerge(%s, %q) = %v; want it recorded", kind, text.text, err)
+						}
+						if got := refusalOf(t, p, id); got.reason != text.stored || got.kind != kind || got.at.IsZero() {
+							t.Errorf("the row records %+v, want reason %q, kind %s and a time", got, text.stored, kind)
+						}
+					})
+					for _, seed := range []struct {
+						name   string
+						stored refusalRow
+					}{
+						{"stored raw before the kind", refusalRow{text.text, "", time.Time{}}},
+						{"stored raw with the kind", refusalRow{text.text, kind, earlier}},
+						{"stored converted before the kind", refusalRow{text.stored, "", time.Time{}}},
+						{"stored converted with the kind", refusalRow{text.stored, kind, earlier}},
+					} {
+						for _, retry := range []struct{ name, reason string }{{"as given", text.text}, {"converted", text.stored}} {
+							t.Run("retry "+retry.name+" over a reason "+seed.name, func(t *testing.T) {
+								id := journalRow(t, seed.stored)
+								want := refusalRow{text.stored, kind, seed.stored.at}
+								for i := range 2 {
+									if err := s.RefuseMerge(t.Context(), id, kind, retry.reason); err != nil {
+										t.Fatalf("retry %d: RefuseMerge(%s, %q) over %+v = %v; want it recorded", i+1, kind, retry.reason, seed.stored, err)
+									}
+									if got := refusalOf(t, p, id); !got.same(want) {
+										t.Fatalf("after retry %d of %q over %+v the row records %+v, want %+v", i+1, retry.reason, seed.stored, got, want)
+									}
+								}
+								for _, refused := range []struct{ kind, reason string }{{kind, "status 405: Pull Request is not mergeable"}, {other, retry.reason}} {
+									if err := s.RefuseMerge(t.Context(), id, refused.kind, refused.reason); err == nil {
+										t.Errorf("RefuseMerge(%s, %q) was recorded over %+v", refused.kind, refused.reason, want)
+									}
+								}
+								if got := refusalOf(t, p, id); !got.same(want) {
+									t.Errorf("after the refused refusals the row records %+v, want %+v", got, want)
+								}
+							})
+						}
+					}
+				})
 			}
 		})
 	}
