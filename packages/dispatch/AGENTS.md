@@ -32,7 +32,6 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
 
 - `bun run lint` checks the editor-stack imports described in `ARCHITECTURE.md`.
   It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
-  It also refuses a `.transact(`, an `applyUpdate(` and an `UndoManager` in every file of `web/src` that is not a test, `features/doc/editor.ts` included.
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
 

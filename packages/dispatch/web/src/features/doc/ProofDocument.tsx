@@ -87,7 +87,6 @@ import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
-import { clearDeclinedEdit, noteDeclinedEdit } from "./declined-edit";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -430,8 +429,8 @@ export function ProofDocument({
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   /** The live editor's connection, for a reopened issue's re-admission (`readmit`). */
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
-  /** The live connection an update refusal or a backstop trip stopped, from the stop until the
-   *  teardown after its outcome settles: its editor takes no edit and it is not admitted again. */
+  /** The live connection an update refusal stopped, from the stop until the teardown after its
+   *  outcome settles: its editor takes no edit and it is not admitted again. */
   const stoppedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
   const isClosedRef = useRef(isClosed);
   /** Whether the issue was closed when the access effect last ran, so it sees a reopen. */
@@ -566,8 +565,8 @@ export function ProofDocument({
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
   /** What the live editor of `connection` lets the reader do: nothing but read while an update
-   *  refusal or a backstop trip has stopped that connection (`stoppedConnectionRef`), else as
-   *  `editorAccess` decides. Like `page`, it is fixed for the life of a mount. */
+   *  refusal has stopped that connection (`stoppedConnectionRef`), else as `editorAccess` decides.
+   *  Like `page`, it is fixed for the life of a mount. */
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === stoppedConnectionRef.current
@@ -997,8 +996,6 @@ export function ProofDocument({
     // edits from its first, so the teardown and an admission reach the editor being built through
     // this. Its `destroy` and `setAccess` are the bound handle's own.
     let construction: EditorConstruction | undefined;
-    // The editor's own place in the status corner's notice of a declined edit.
-    const declineOwner = {};
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
@@ -1007,9 +1004,6 @@ export function ProofDocument({
     // Refusals of an update that changed nothing in the store, in a row since this effect began: a
     // sync does not end the run, since each admission restores the same rows and is refused again.
     let updateRefusals = 0;
-    // Backstop trips that parked nothing, in a row since this effect began: each load makes the
-    // same write again, so a sync does not end the run either.
-    let emptyTrips = 0;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
@@ -1047,7 +1041,6 @@ export function ProofDocument({
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
       void construction?.destroy();
-      clearDeclinedEdit(declineOwner);
       document?.destroy();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
@@ -1259,10 +1252,10 @@ export function ProofDocument({
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
-          // A refused update and a backstop trip each stop the editor taking edits at once, since
-          // each edit typed from now on would follow the refused or kept one, and keep it read-only
-          // through an access refresh while the pending store settles `outcome`. The connection
-          // then goes, and `settled` decides what follows.
+          // A refused update stops the editor taking edits at once, since each edit typed from now
+          // on would follow the refused one, and keeps it read-only through an access refresh
+          // while the pending store settles `outcome`. The connection then goes, and `settled`
+          // decides what follows.
           const stopUntil = <T,>(outcome: Promise<T>, settled: (value: T) => void): void => {
             if (!mounted || document !== connection) {
               return;
@@ -1314,28 +1307,6 @@ export function ProofDocument({
                   "the server keeps refusing this page's edits; reload the page to try again"
                 );
                 updateRefusals += 1;
-              }),
-            // The outcome settles once the trip's parking is done, after the provider's handling
-            // of the room's frame has ended. A trip that parked edits is settled as a refused
-            // update that changed the store: a fresh read admits a new connection with no back-off,
-            // whose restore judges every edit the trip parked, and the status corner says the edits
-            // were not sent. A trip that parked nothing kept a write no edit of the person's
-            // carries, which the next load makes again, so the page backs off as from a refusal
-            // that changed nothing, and stops. The notice follows the teardown, which clears this
-            // view's last one.
-            onBackstopTripped: (outcome) =>
-              stopUntil(outcome, ({ parked }) => {
-                if (parked > 0) {
-                  noteDeclinedEdit(declineOwner, { kind: "unsent" });
-                  setConnection("connecting");
-                  admit();
-                  return;
-                }
-                backOff(
-                  emptyTrips,
-                  "this page keeps making a write that would delete content this version of Dispatch cannot create; reload the page to try again"
-                );
-                emptyTrips += 1;
               }),
             onStatus: (status) => {
               if (mounted && currentSync === sync && !failed) {
@@ -1389,10 +1360,6 @@ export function ProofDocument({
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
-                // The status corner says why the editor declined a deletion or a move, until the
-                // person's next edit here or this editor's teardown (./declined-edit.ts).
-                onEditDeclined: (edit) => noteDeclinedEdit(declineOwner, edit),
-                onLocalEdit: () => clearDeclinedEdit(declineOwner),
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":

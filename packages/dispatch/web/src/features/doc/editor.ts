@@ -19,7 +19,6 @@ import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
 export type {
-  EditDeclined,
   MarkAction,
   RecordMarkPlacement,
   RemarkOutcome,

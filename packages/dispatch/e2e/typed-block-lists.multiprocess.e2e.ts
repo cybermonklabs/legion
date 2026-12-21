@@ -1,17 +1,15 @@
 /** A requirement, a check, a plan task and a reading read a list and other blocks inside them and
  *  this release creates none: a page of this build, served beside a process of main, adds no list
  *  to any of them however the person types, pastes or retypes, a block a store holds that way
- *  survives the reader editor's typing and every edit it declines, a shared Undo of the page's own
- *  insertion keeps the list another process wrote inside it, and a page holding the largest such
- *  document records its heap.
+ *  survives the reader editor's typing, and a page holding the largest such document records its
+ *  heap.
  *
  *  @stack real two Dispatch processes over one Postgres, the first a build of main where a row
- *  starts one or a process that creates what this build stages where a row restarts it so, each
- *  process's room and store read at its own port, and a schema change the store announces to both */
+ *  starts one, each process's room and store read at its own port, and a schema change the store
+ *  announces to both */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { declinedEditWords } from "../web/src/features/doc/declined-edit-words";
-import { baseUrl, createIssue, createProject, editArtifact } from "./api";
+import { createIssue, createProject } from "./api";
 import {
   builtSchemaVersion,
   makeContentCapabilityCreatable,
@@ -27,19 +25,11 @@ import {
 } from "./content-shapes-corpus";
 import { contextOn, routedPage, servingCommits } from "./document-checks";
 import { insertMenu } from "./document-pages";
-import {
-  connectedDot,
-  type DocumentTransport,
-  documentEditor,
-  mountedEditorHandle,
-  paste,
-  placeCaret,
-} from "./editor";
+import { connectedDot, documentEditor, mountedEditorHandle, paste, placeCaret } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
 import { liveHeapBytes } from "./live-views";
 import { restoreProcesses, startProcess } from "./process-control";
 import { processRequest, readTree, type TreeNode, treeText, yjsStateOn } from "./process-hooks";
-import type { ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 
 /** An envoy-dispatch built from `main`, which the first row runs as Dispatch A: a path, absolute
@@ -174,20 +164,6 @@ function widenedInEditor(page: Page): Promise<string[]> {
   }, CONTENT_SHAPE_TYPES);
 }
 
-/** The block of the page's mounted editor whose id is `id`, as JSON: what an edit the editor
- *  declines leaves as it was. */
-function editorBlock(page: Page, id: string): Promise<string | undefined> {
-  return documentEditor(page).evaluate((dom, id) => {
-    const handle = window.__dispatchEditorHandles?.get(dom);
-    if (handle === undefined) throw new Error("the page's document editor has no handle");
-    let found: string | undefined;
-    handle.view.state.doc.descendants((node) => {
-      if (node.attrs.blockId === id) found = JSON.stringify(node.toJSON());
-    });
-    return found;
-  }, id);
-}
-
 /** The id of the first top-level node of type `type` in the page's mounted editor. */
 function topLevelBlockId(page: Page, type: string): Promise<string | undefined> {
   return documentEditor(page).evaluate((dom, type) => {
@@ -208,13 +184,9 @@ async function openOn(
   target: DispatchProcess,
   issueKey: string,
   text: string
-): Promise<{
-  readonly context: BrowserContext;
-  readonly page: Page;
-  readonly transport: DocumentTransport;
-}> {
+): Promise<{ readonly context: BrowserContext; readonly page: Page }> {
   const context = await contextOn(browser, target);
-  const { page, transport } = await routedPage(context);
+  const { page } = await routedPage(context);
   await page.goto(`/issues/${issueKey}/spec`);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
@@ -225,7 +197,7 @@ async function openOn(
     "true"
   );
   await mountedEditorHandle(page);
-  return { context, page, transport };
+  return { context, page };
 }
 
 /** The words of `markdown` a reader reads: every run of letters, digits and inner dashes or
@@ -486,211 +458,8 @@ test("a seeded widened block survives the reader editor", async ({ browser }) =>
         expect(after && shapeOf(after), "the block keeps its structure").toEqual(shapeOf(before));
       }
     });
-
-    const typedBlock = await editorBlock(page, WIDENED_ID);
-    const storedBlock = JSON.stringify(await blockBefore("b"));
-    const first = items[0] ?? "";
-    const second = items[1] ?? "";
-    for (const [name, place, key] of [
-      ["Enter", () => placeCaret(page, "after", first.slice(0, 30)), "Enter"],
-      ["Backspace", () => placeCaret(page, "before", second.slice(0, 30)), "Backspace"],
-      ["Shift-Tab", () => placeCaret(page, "after", second.slice(0, 30)), "Shift+Tab"],
-    ] as const) {
-      await test.step(`${name} inside the block is declined`, async () => {
-        await place();
-        await page.keyboard.press(key);
-        expect(await editorBlock(page, WIDENED_ID), `${name} leaves the editor's block`).toBe(
-          typedBlock
-        );
-      });
-    }
-    await test.step("select-all then Delete is declined, with the notice in view", async () => {
-      await placeCaret(page, "after", "A neighbouring paragraph after the widened block.");
-      await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.press("Delete");
-      const notice = page.getByTestId("declined-edit");
-      await expect(notice).toHaveText(declinedEditWords({ kind: "deletion", node: "requirement" }));
-      await expect(notice).toBeInViewport();
-      await expect(block).toBeInViewport();
-      expect(await editorBlock(page, WIDENED_ID), "the deletion leaves the editor's block").toBe(
-        typedBlock
-      );
-    });
-    for (const target of ["a", "b"] as const) {
-      expect(
-        JSON.stringify(await blockBefore(target)),
-        `the declined edits leave the stored block, read on ${target.toUpperCase()}`
-      ).toBe(storedBlock);
-      const text = await storedText(target, id);
-      expect(
-        wordsOf(requirement).filter((word) => !text.includes(word)),
-        `every word of the block stays stored, read on ${target.toUpperCase()}`
-      ).toEqual([]);
-    }
   } finally {
     await context.close();
-  }
-});
-
-/** The Undo row's document: two paragraphs, the page's requirement going between them. */
-const UNDO_SEED = ["Opening paragraph of the Undo row.", "Closing paragraph of the Undo row."].join(
-  "\n\n"
-);
-
-/** The words of the paragraph-only requirement the Undo row's page inserts. */
-const UNDO_WORDS = "Requirement words the page inserted.";
-
-/** The items of the list the Undo row's second process writes inside that requirement. */
-const UNDO_LIST = [
-  "first listed item the other process wrote",
-  "second listed item the other process wrote",
-];
-
-/** Every document socket of document `id` the round-robin proxy relayed, in the order they opened,
- *  each with its path and the query the page presented on it. */
-async function documentSocketsOf(id: string): Promise<ProxiedSocket[]> {
-  const response = await fetch(new URL("/_proxy/sockets", baseUrl));
-  expect(response.status, "GET /_proxy/sockets").toBe(200);
-  return ((await response.json()) as ProxiedSocket[]).filter(
-    ({ path }) => new URL(path, baseUrl).pathname === `/ws/doc/${id}`
-  );
-}
-
-// SLOW(>=2s): two processes, one restarted to write a list this build reads and never creates
-test("an Undo of the requirement the page inserted keeps the list another process wrote inside it", async ({
-  browser,
-}) => {
-  test.setTimeout(240_000);
-  await startProcess("a", { createStaged: true });
-  try {
-    await createProject({ key: PROJECT, name: "Typed block lists" });
-    const issue = await createIssue({
-      project: PROJECT,
-      spec: UNDO_SEED,
-      title: "An Undo beside another writer's list",
-    });
-    const id = issue.primary_artifact_id;
-    const { context, page, transport } = await openOn(
-      browser,
-      "b",
-      issue.key,
-      "Opening paragraph of the Undo row."
-    );
-    try {
-      await test.step("the page inserts a paragraph-only requirement", async () => {
-        await placeCaret(page, "after", "Opening paragraph of the Undo row.");
-        await page.keyboard.press("Enter");
-        await paste(page, { html: "", text: `:::requirement{#r-undo}\n${UNDO_WORDS}\n:::\n` });
-      });
-      // The paste's event ran inside the evaluate above, which applied and stamped the block.
-      const requirement = await topLevelBlockId(page, "requirement");
-      expect(requirement, "the editor holds the requirement the page inserted").toBeDefined();
-      if (requirement === undefined) return;
-      await expect
-        .poll(
-          async () => {
-            const { stored } = await yjsStateOn("a", id);
-            return stored !== null && blockOf(readTree(stored).tree, requirement) !== undefined;
-          },
-          {
-            message: "the store holds the requirement the page inserted, read on A",
-            timeout: 30_000,
-          }
-        )
-        .toBe(true);
-
-      await test.step("the second process writes a list inside the requirement", async () => {
-        await editArtifact(
-          id,
-          {
-            ops: [
-              {
-                into: `block:${requirement}`,
-                markdown: UNDO_LIST.map((item) => `- ${item}`).join("\n"),
-                op: "insert",
-              },
-            ],
-          },
-          { as: "agent", process: "a" }
-        );
-      });
-      const block = documentEditor(page).locator(
-        `[data-proof-block-type="requirement"][data-block-id="${requirement}"]`
-      );
-      await expect(
-        block.locator("li"),
-        "the page draws the list inside the requirement"
-      ).toHaveCount(UNDO_LIST.length);
-      for (const item of UNDO_LIST) await expect(block).toContainText(item);
-      await expect(block).toContainText(UNDO_WORDS);
-      const held = await editorBlock(page, requirement);
-
-      await test.step("the page holds the manifest and the admission it loaded with", async () => {
-        const sockets = await documentSocketsOf(id);
-        expect(
-          sockets.map(({ upstream }) => upstream),
-          "the page opened one document socket, on B, and no other since"
-        ).toEqual(["b"]);
-        expect(transport.closes(), "no document socket of the page closed").toEqual([]);
-        const presented = new URL(sockets[0]?.path ?? "/", baseUrl).searchParams.get(
-          "schema_creatable"
-        );
-        expect(presented, "the page presents its creatable version").toMatch(/^[1-9][0-9]*$/);
-        expect(
-          Number(presented),
-          "the page creates nothing from the version that reads the list-bearing shape"
-        ).toBeLessThan(shippedContentShape().since);
-        await servedOnBoth(null);
-      });
-
-      await placeCaret(page, "after", "Closing paragraph of the Undo row.");
-      await page.keyboard.press("ControlOrMeta+z");
-      // One read, not a poll: once the backstop keeps the frame of an Undo that deleted the list,
-      // the page loads the document again with the list in it, so a retried read passes after the
-      // loss. That reload can come before even this read, so the socket read below shows the trip.
-      expect(
-        await editorBlock(page, requirement),
-        "the Undo leaves the requirement, its words and the list in the editor"
-      ).toBe(held);
-      expect(transport.closes(), "the declined Undo closed no document socket").toEqual([]);
-      const notice = page.getByTestId("declined-edit");
-      await expect(notice, "the notice names Undo and the requirement").toHaveText(
-        declinedEditWords({ kind: "undo", node: "requirement" })
-      );
-
-      // The page's frames reach a process in the order it wrote them, so once a later edit is
-      // stored, a deletion the Undo sent would be stored too.
-      await placeCaret(page, "after", "Closing paragraph of the Undo row.");
-      await page.keyboard.type(" Typed after the Undo.");
-      for (const target of ["a", "b"] as const) {
-        const where = target.toUpperCase();
-        await expect
-          .poll(() => storedText(target, id), {
-            message: `the edit typed after the Undo is stored, read on ${where}`,
-            timeout: 30_000,
-          })
-          .toContain("Typed after the Undo.");
-        const { stored } = await yjsStateOn(target, id);
-        const kept = stored === null ? undefined : blockOf(readTree(stored).tree, requirement);
-        expect(
-          kept && itemTexts(kept),
-          `the stored requirement keeps the list, read on ${where}`
-        ).toEqual(UNDO_LIST);
-        expect(
-          kept && textOf(kept),
-          `the stored requirement keeps its words, read on ${where}`
-        ).toContain(UNDO_WORDS);
-        const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
-        expect(read.status, `${where} reads the document`).toBe(200);
-        for (const words of [UNDO_WORDS, ...UNDO_LIST]) {
-          expect(read.body, `${where}'s read of the document holds "${words}"`).toContain(words);
-        }
-      }
-    } finally {
-      await context.close();
-    }
-  } finally {
-    await restoreProcesses();
   }
 });
 
