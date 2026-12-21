@@ -283,11 +283,11 @@ func ReadGitRemotes(ctx context.Context, env []string) ([]Remote, error) {
 
 // ReadGitBranch reads the branch used by gh api to expand its branch placeholder.
 func ReadGitBranch(ctx context.Context, env []string) (string, error) {
-	lines, err := gitLines(ctx, env, "symbolic-ref", "--short", "HEAD")
+	lines, err := gitLines(ctx, env, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || len(lines) != 1 {
 		return "", errors.New("cannot read the current branch")
 	}
-	return lines[0], nil
+	return strings.TrimPrefix(lines[0], "refs/heads/"), nil
 }
 
 // GitReadBound is the longest `legion gh` waits for one of the git reads it makes of the

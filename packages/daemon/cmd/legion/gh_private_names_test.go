@@ -48,6 +48,9 @@ func TestLegionGhChecksPrivateNamesBeforeWriting(t *testing.T) {
 		{"api review update", "", []string{"api", "repos/cybermonklabs/legion/pulls/42/reviews/17", "--method", "PUT", "-f", "body=Text {fixture}"}},
 		{"api raw field", "", []string{"api", "repos/cybermonklabs/legion/issues/42/comments", "-f", "body=Text {fixture}"}},
 		{"api implicit POST update", "", []string{"api", "repos/cybermonklabs/legion/issues/42", "-f", "body=Text {fixture}"}},
+		{"api issue number suffix", "", []string{"api", "repos/cybermonklabs/legion/issues/42x", "-X", "PATCH", "-f", "body=Text {fixture}"}},
+		{"api issue encoded sign", "", []string{"api", "repos/cybermonklabs/legion/issues/%2B42", "-X", "PATCH", "-f", "body=Text {fixture}"}},
+		{"api merge number suffix", "", []string{"api", "repos/cybermonklabs/legion/pulls/42.json/merge", "-X", "PUT", "-f", "commit_message=Text {fixture}"}},
 		{"api composite repository placeholder", "", []string{"api", "repos/{owner}/leg{repo}/issues", "-f", "title=Title {fixture}"}},
 		{"api typed field file", "", []string{"api", "repos/sjawhar/legion/pulls/42", "-X", "PATCH", "-F", "body=@{file}"}},
 		{"api typed field stdin", "Text {fixture}\n", []string{"api", "repos/cybermonklabs/legion/pulls/42/reviews", "-F", "body=@-", "-f", "event=COMMENT"}},
@@ -221,19 +224,35 @@ func TestLegionGhLeavesOtherCallsUnchangedByPrivateNamesRules(t *testing.T) {
 func TestLegionGhChecksABranchPlaceholderThatSelectsLegion(t *testing.T) {
 	t.Parallel()
 	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
-	for _, branch := range []string{"legion", "other"} {
-		dir := t.TempDir()
-		fixturegit.Isolated(t, t.TempDir()).Run(dir, fixturegit.InitWorkTree("", branch)...)
-		run := privateNamesGh(t, dir)
-		args := []string{"api", "repos/cybermonklabs/{branch}/issues", "-f", "title=" + fakePrivateName}
-		code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
-		if branch == "legion" {
-			if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
-				t.Errorf("Legion branch: exit %d, sent %q, stderr %q; want a refusal before gh runs", code, sent, stderr)
+	for _, tc := range []struct {
+		name, branch, forwarded string
+		tag                     bool
+	}{
+		{"Legion branch", "legion", "", false},
+		{"Legion branch and same-named tag", "legion", "", true},
+		{"other branch", "other", "other", true},
+		{"braces are literal after expansion", "{branch}", "%7Bbranch%7D", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			git := fixturegit.Isolated(t, t.TempDir())
+			git.Run(dir, fixturegit.InitWorkTree("", tc.branch)...)
+			if tc.tag {
+				git.Run(dir, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture")
+				git.Run(dir, "git", "tag", tc.branch)
 			}
-		} else if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
-			t.Errorf("other branch: exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
-		}
+			run := privateNamesGh(t, dir)
+			args := []string{"api", "repos/cybermonklabs/{branch}/issues/42/comments", "-f", "body=" + fakePrivateName}
+			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
+			if tc.branch == "legion" {
+				if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") {
+					t.Errorf("exit %d, sent %q, stderr %q; want a refusal before gh runs", code, sent, stderr)
+				}
+			} else if want := strings.ReplaceAll(strings.Join(args, " "), "{branch}", tc.forwarded) + "\n"; code != 0 || sent != want || stderr != "" {
+				t.Errorf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+			}
+		})
 	}
 }
 
@@ -437,6 +456,23 @@ func TestLegionGhScopesTypedGraphQLPlaceholders(t *testing.T) {
 				t.Errorf("lookup %q; want lookup=%t using only the issue ID", read, tc.lookup)
 			}
 		})
+	}
+}
+
+func TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	lookup := filepath.Join(t.TempDir(), "lookup")
+	env := map[string]string{
+		"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": lookup,
+		"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/other"}]}}`,
+	}
+	const query = `mutation($input:CreateIssueInput!){createIssue(input:$input){clientMutationId}}`
+	code, sent, stderr := run(t, env, "", "api", "graphql", "-f", "query="+query,
+		"-f", "input[repositoryId]=R_kgDOExampleOutside", "-f", "input[title]=Clean title", "-F", "input[labelIds][]=LA_kgDO{repo}")
+	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the GraphQL request") || readRecord(t, lookup) != "" {
+		t.Errorf("exit %d, sent %q, stderr %q; want a refusal before lookup or write", code, sent, stderr)
 	}
 }
 

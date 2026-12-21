@@ -101,10 +101,12 @@ func isLegionRepository(owner, repo string) bool {
 }
 
 // These REST routes write pull request or issue text, or write into the repository's history.
+// GitHub also routes numeric parameters with a suffix or a sign, so each ID is a path segment,
+// not a sequence of digits.
 var privateNamesRESTPaths = map[string]*regexp.Regexp{
-	http.MethodPost:   regexp.MustCompile(`^(issues(/[0-9]+(/comments)?|/comments/[0-9]+)?|pulls(/[0-9]+(/(comments(/[0-9]+/replies)?|reviews(/[0-9]+/events)?))?|/comments/[0-9]+)?|merges|git/(blobs|trees|commits|tags|refs))$`),
-	http.MethodPatch:  regexp.MustCompile(`^(issues|pulls)/(comments/)?[0-9]+$`),
-	http.MethodPut:    regexp.MustCompile(`^(pulls/[0-9]+/(merge|reviews/[0-9]+)|contents/.+)$`),
+	http.MethodPost:   regexp.MustCompile(`^(issues(/[^/]+(/comments)?|/comments/[^/]+)?|pulls(/[^/]+(/(comments(/[^/]+/replies)?|reviews(/[^/]+/events)?))?|/comments/[^/]+)?|merges|git/(blobs|trees|commits|tags|refs))$`),
+	http.MethodPatch:  regexp.MustCompile(`^(issues|pulls)/(comments/)?[^/]+$`),
+	http.MethodPut:    regexp.MustCompile(`^(pulls/[^/]+/(merge|reviews/[^/]+)|contents/.+)$`),
 	http.MethodDelete: regexp.MustCompile(`^contents/.+$`),
 }
 
@@ -168,6 +170,7 @@ func privateNamesAPIMethod(parsed ghArgs) string {
 }
 
 var ghBranchPlaceholder = regexp.MustCompile(`:branch\b|\{branch\}`)
+var ghBranchBraces = strings.NewReplacer("{", "%7B", "}", "%7D")
 
 func privateNamesBranchEndpoint(parsed ghArgs, readBranch func() (string, error)) (string, error) {
 	if readBranch == nil || len(parsed.positionals) != 1 || privateNamesRESTPaths[privateNamesAPIMethod(parsed)] == nil {
@@ -181,6 +184,8 @@ func privateNamesBranchEndpoint(parsed ghArgs, readBranch func() (string, error)
 	if err != nil {
 		return "", errors.New("cannot resolve the branch placeholder in the GitHub API endpoint. Name the branch or repository explicitly")
 	}
+	// The CLI must treat braces supplied by the branch as data, not replace them again.
+	branch = ghBranchBraces.Replace(branch)
 	return ghBranchPlaceholder.ReplaceAllStringFunc(endpoint, func(string) string { return branch }), nil
 }
 

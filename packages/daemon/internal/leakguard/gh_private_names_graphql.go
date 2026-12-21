@@ -108,7 +108,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		}
 		var value any = text
 		if expanded {
-			value = ghPrivateUnexpandedText{}
+			value = ghPrivateUnexpandedText(text)
 		}
 		if !putPrivateGraphQLField(fields, key, value, valued) {
 			// An odd bracket form can still set the query or the operation name in gh.
@@ -184,7 +184,7 @@ func privateGraphQLScansQuery(path string, sent *GhSent) bool {
 // at a word boundary, so :repository is not an expansion of :repo.
 var ghAPIPlaceholder = regexp.MustCompile(`:(owner|repo|branch)\b|\{(owner|repo|branch)\}`)
 
-type ghPrivateUnexpandedText struct{}
+type ghPrivateUnexpandedText string
 
 // putPrivateGraphQLField builds nested objects and both forms of gh arrays.
 // Reject duplicate scalars and unrecognized bracket forms instead of guessing.

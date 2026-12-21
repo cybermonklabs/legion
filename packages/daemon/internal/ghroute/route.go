@@ -64,7 +64,7 @@ type Target struct {
 	PrivateNamesGraphQL        bool           // A GraphQL write whose repository may need a node lookup.
 	PrivateNamesEncodedHistory bool           // Contents and blob writes may carry base64 instead of text.
 	FileArguments              []FileArgument // For a protected write, the operands to replace with scanned copies.
-	RewrittenArgs              []string       // Non-nil only when a protected endpoint was expanded.
+	RewrittenArgs              []string       // Non-nil only when an endpoint was expanded.
 	PrintsOnly                 bool
 }
 
@@ -397,9 +397,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		privateNames, encodedHistory, err = privateNamesWrite(cmd, parsed, sel.named)
 		if err != nil {
 			return Target{}, err
-		}
-		if !privateNames {
-			expandedEndpoint = ""
 		}
 		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
 	}

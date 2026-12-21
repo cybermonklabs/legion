@@ -457,6 +457,8 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 	switch value := value.(type) {
 	case ghMissingGraphQLVariable:
 		return false
+	case ghPrivateUnexpandedText:
+		return !couldExpandToPrivateGraphQLID(string(value))
 	case string:
 		if privateGraphQLLooksLikeID(value) {
 			ids[value] = struct{}{}
@@ -479,10 +481,6 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 			repos[repo] = struct{}{}
 		}
 		for key, child := range value {
-			if _, unexpanded := child.(ghPrivateUnexpandedText); unexpanded &&
-				len(key) >= 2 && strings.EqualFold(key[len(key)-2:], "id") {
-				return false
-			}
 			// Encoded file text must not escape as a node lookup variable.
 			if key == "contents" {
 				if text, ok := child.(string); ok && privateGraphQLLooksLikeID(text) {
@@ -501,6 +499,28 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 		}
 	}
 	return true
+}
+
+// The placeholders can change part of a value, but cannot remove literal
+// characters. An expanded ID still has to use a GraphQL node ID alphabet.
+func couldExpandToPrivateGraphQLID(text string) bool {
+	for {
+		match := ghAPIPlaceholder.FindStringIndex(text)
+		literal := text
+		if match != nil {
+			literal = text[:match[0]]
+		}
+		for i := range len(literal) {
+			b := literal[i]
+			if !privateGraphQLNameStart(b) && !gqlDigit(b) && !strings.ContainsRune("+-/=", rune(b)) {
+				return false
+			}
+		}
+		if match == nil {
+			return true
+		}
+		text = text[match[1]:]
+	}
 }
 
 // GitHub's modern IDs have an uppercase type prefix and an opaque base64url suffix. Its legacy
