@@ -13,14 +13,14 @@
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
-// that lacks a part fails the suite, naming the parts it lacks. The rows of
-// twobuild_ranks_across_projects_test.go run another earlier build instead, the rank-first build
-// named by DISPATCH_RANK_FIRST_BUILD, on the same terms, held to rankFirstRelease. The current
-// side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
-// build is this tree's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
-// corpus read from the working tree. Where a Bazel target declares them (twoBuildCurrentSource),
-// the current side's servers, CLI and commit are the target's, and no row reads the checkout or
-// git.
+// that lacks a part fails the suite, naming the parts it lacks. The owner lock refusal rows
+// use the protocol-0 build named by DISPATCH_FIRST_ROLLOUT_BUILD and held to firstRolloutRelease;
+// the rows of twobuild_ranks_across_projects_test.go run the rank-first build named by
+// DISPATCH_RANK_FIRST_BUILD on the same terms, held to rankFirstRelease. The current side is this
+// tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier build is
+// this tree's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its corpus read
+// from the working tree. Where a Bazel target declares them (twoBuildCurrentSource), the current
+// side's servers, CLI and commit are the target's, and no row reads the checkout or git.
 //
 // The suite has its own build tag, twobuild, and its own targets
 // (//packages/envoy/cmd/dispatch:dispatch_twobuild_*_test, packages/envoy/scripts/defs.bzl's
@@ -52,9 +52,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -67,6 +65,15 @@ import (
 
 // previousBuildVariable names the directory build-dispatch-build.sh wrote for the previous build.
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
+
+// firstRolloutBuildVariable names the directory of the protocol-0 build the refusal rows run.
+const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
+
+// firstRolloutRelease is the protocol-0 build used by the publish, registration and migration
+// refusal rows (twobuild_owner_lock_test.go). The tag legion-envoy-v30.20.2 is lightweight and can
+// move, so the pin is the commit. FIRST_ROLLOUT_COMMIT in
+// packages/envoy/scripts/dispatch-build-pins.txt holds the same commit.
+const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // rankFirstBuildVariable names the directory build-dispatch-build.sh wrote for the rank-first
 // build, rankFirstRelease, which the rows of twobuild_ranks_across_projects_test.go run as their
@@ -104,22 +111,35 @@ type previousBuild struct {
 	variable string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openRankFirstBuild
-// DISPATCH_RANK_FIRST_BUILD (openBuild).
+// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, openFirstRolloutBuild
+// DISPATCH_FIRST_ROLLOUT_BUILD and openRankFirstBuild DISPATCH_RANK_FIRST_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
-// openRankFirstBuild also fails the test when the build's COMMIT is another commit than
-// rankFirstRelease, before any server starts.
+// openFirstRolloutBuild and openRankFirstBuild also fail the test when the build's COMMIT is
+// another commit than its pin, firstRolloutRelease or rankFirstRelease, before any server starts
+// (openPinnedBuild).
+func openFirstRolloutBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
+}
+
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
-	buildArguments := "--commit " + rankFirstRelease
-	build := openBuild(t, rankFirstBuildVariable, buildArguments)
-	if build.commit != rankFirstRelease {
-		t.Fatalf("%s=%s is a build of commit %s, but the rank-first build is commit %s (rankFirstRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
-			rankFirstBuildVariable, build.dir, build.commit, rankFirstRelease, buildArguments)
+	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+// openPinnedBuild reads the build the variable names (openBuild), and fails the test when its COMMIT
+// is another commit than release: the commit of the build what, which the constant pin holds.
+func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
+	t.Helper()
+	buildArguments := "--commit " + release
+	build := openBuild(t, variable, buildArguments)
+	if build.commit != release {
+		t.Fatalf("%s=%s is a build of commit %s, but the %s build is commit %s (%s). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			variable, build.dir, build.commit, what, release, pin, buildArguments)
 	}
 	return build
 }
@@ -233,24 +253,12 @@ func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 // refuses wherever the later one edits a migration it holds: the lane would be red for every pull
 // request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+// this function with such a pair).
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateInOrderOverSeededRows(t, url, earlier, later)
-		ctx := context.Background()
-		config, err := store.ConnConfig(url)
-		if err != nil {
-			return err
-		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
-		return err
+		return nil
 	})
 }
 
@@ -450,49 +458,4 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		return readWith(protocols, process.Output), one
 	})
 	return registered.read[0]
-}
-
-// probedOwnerLockProtocols is the owner lock protocol each previous build registered when
-// previousBuildOwnerLockProtocol booted it, by the build's directory. It lasts as long as the test
-// binary, so the rows that ask boot one probe between them.
-var probedOwnerLockProtocols = struct {
-	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
-
-// previousBuildOwnerLockProtocol answers the owner lock protocol build registers, for a row that
-// must know it before build boots on the row's own database. A probe there would be the very thing
-// such a row tests: a build before the owner lock that boots on a database is an arrival there,
-// which stamps the database's mark of an earlier build (owner_lock_legacy_mark) for an hour
-// (store.OwnerLockMarkWindow) and puts every process of this tree on it in the mode beside an
-// earlier build. So the probe boots build once alone, on a database of its own (laneDatabaseAfter, a
-// clone the row's database is not, at this tree's schema in production's order, which build boots
-// on) and a NATS server of its own, reads the protocol its process registers
-// (registeredOwnerLockProtocol), and kills the process. The answer is kept by the build's directory
-// for the rest of the test binary, and a later row reads it without a boot.
-func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
-	t.Helper()
-	probed := &probedOwnerLockProtocols
-	probed.Lock()
-	defer probed.Unlock()
-	if protocol, known := probed.byDir[build.dir]; known {
-		return protocol
-	}
-	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build)
-	_, nats := multiprocessNATS(t)
-	probe := build.executable().start(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name)
-	waitTwoBuildHealthy(t, probe)
-	if err := probe.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the %s: %v", name, err)
-	}
-	select {
-	case <-probe.Exited:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the %s was still running 30s after it was killed:\n%s", name, probe.Output.String())
-	}
-	probed.byDir[build.dir] = protocol
-	return protocol
 }

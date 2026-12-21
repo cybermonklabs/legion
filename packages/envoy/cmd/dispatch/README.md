@@ -18,8 +18,8 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 
 ## Server guides
 
-Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and link it below.
-In a change that adds a setting, a route, a mounted path or a migration, `dispatch-readme-guard` refuses a README edit, so link the new page in a change of its own.
+Add new guides in `docs/site/src/content/docs/dispatch/server/`, where the site's sidebar lists them automatically.
+Add no heading, list entry or link to this README; a new server guide adds only its own page.
 
 - [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md)
 
@@ -30,8 +30,6 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 - [Dispatch store and migrations](../../internal/dispatch/store/README.md)
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
-
-- [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
 
 ## Sections that moved
 
@@ -94,8 +92,6 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
 
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
-
-### [Retired indexes](../../internal/dispatch/store/README.md#retired-indexes)
 
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
 
@@ -219,14 +215,13 @@ go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memo
 go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
-DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside the previous release and the rank-first build
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
-DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-first-rollout" go test -tags twobuild -count=1 -timeout 30m \
-  -run '^TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept$' ./cmd/dispatch   # the owner lock gate's boot row
+DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
+  DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch
 ```
 
-[Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) says what the two-build test runs and why the owner lock gate's boot row needs the first-rollout build.
+[Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) says what the two-build test runs and why the owner lock refusal rows need the first-rollout build.
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
