@@ -415,11 +415,14 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 					t.Fatalf("after the move the issue is in %s, want it left in %s", got, from)
 				}
 				// In merging a new head is told to the merger once: hold, since the approval reads
-				// no (A8); a push to a head already told tells nobody.
+				// no (A8); a push to a head already told tells nobody. The push already known reached
+				// the core as a round-only fact, so the synchronize is the first fact to move the head
+				// and the core classifies the move once: commits nobody read are new work (newWorkOf),
+				// and the hold names that reason.
 				var wantMessages []record.RoleMessage
 				if from == phase.Merging && tc.head == "code" {
 					wantMessages = []record.RoleMessage{{Role: "legion-legion-legion-208-merger",
-						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no; a review that approves the head sets it to yes."}}
+						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no (" + newWorkWhy + "); a review that approves the head sets it to yes."}}
 				}
 				assertRoleMessages(t, pool, "LEGION-208", wantMessages)
 				if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
