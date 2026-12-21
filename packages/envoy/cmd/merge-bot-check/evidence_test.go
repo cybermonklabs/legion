@@ -104,6 +104,37 @@ func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
 	}
 }
 
+// A landing's failed target that failed to build for a cause of infrastructure, or with no log
+// line, shows no failure main's record can hold, as FindCause names no member from it: the goal
+// reads it as unread, whatever input keys main's record holds. The same target failing on its
+// action's own error, with its log line, reads as the known failure it is.
+func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, class, log string
+		infrastructure   bool
+		unknown          bool
+	}{
+		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:1: cache miss", true, true},
+		{"no log line", "spawn.NON_ZERO_EXIT", "", false, true},
+		{"control: the action's own error", "spawn.NON_ZERO_EXIT", "tests/new.go:3: undefined: x", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := goalWeekRecord(t)
+			goalKnownFailure(r)
+			target := &r.Landed[0].Evidence.FailedTargets["31"].Targets[0]
+			target.Status, target.Class, target.Log, target.Infrastructure = "FAILED_TO_BUILD", tc.class, tc.log, tc.infrastructure
+			out := checkGoal(r, options{})
+			named := false
+			for _, line := range out.unknown {
+				named = named || strings.Contains(line, "evidence target //tests:new failed to build")
+			}
+			if named != tc.unknown {
+				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)
+			}
+		})
+	}
+}
+
 func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		z := zip.NewWriter(w)
