@@ -94,8 +94,11 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 			roots = append(roots, i)
 		}
 	}
-	walk := newAttestationWalk(attestationEdges(p.Tasks, implements, false))
-	walk.from(roots)
+	var walk attestationWalk
+	if len(roots) != 0 {
+		walk = newAttestationWalk(attestationEdges(p.Tasks, implements, towardAttestedWork))
+		walk.from(roots)
+	}
 	var found []unattestedTask
 	for i, task := range p.Tasks {
 		last := lastAt[i]
