@@ -1022,11 +1022,12 @@
 //
 // A Testing event e at time t decides, in task order, each report that waits, for e's cause; a
 // head-unread or a wait-bound decides only the report its Wait names, while that report stands:
-// the same task, Entry of the tester's run, Completed, Record and Serial. A wait-bound first drops
-// every entry of WaitBounds equal to its Wait, whatever it then decides and whether or not that
-// report still stands: its timer fired, so that bound is pending no more, and the bound of any
-// other report stays. Where a decision moved a task, the attestations settle; otherwise the event
-// changes nothing more than that drop, and an event while no report waits changes nothing else.
+// the same task, Entry of the tester's run, Completed, Record and Serial. Where a decision moved a
+// task, the attestations settle. A wait-bound also drops every entry of WaitBounds equal to its
+// Wait, whatever it decided and whether or not that report still stands: its timer fired, so that
+// bound is pending no more, and the bound of any other report stays; no decision at a wait-bound
+// asks a bound, so the drop is the event's last change. Otherwise the event changes nothing more,
+// and an event while no report waits changes nothing else.
 //
 // # Words
 //

@@ -324,14 +324,11 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 // testingEvent decides again the testing move of each task whose tester's report waits on the
 // check states, in task order, for e's cause. The end of a read and a wait's bound act only on the
 // task their wait names, and only while that wait's report still stands: the same run's entry,
-// taken at the same time, on the same record and serial. A wait's bound drops that wait from the
-// pending bounds first, whatever it then decides, since its timer fired. It settles attestations
-// only where a decision moved a task.
+// taken at the same time, on the same record and serial. It settles attestations only where a
+// decision moved a task. A wait's bound also drops that wait from the pending bounds, whatever it
+// decided, since its timer fired; no decision at a bound asks a bound, so the drop comes last.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	if e.Cause == CauseWaitBound {
-		st.s.WaitBounds = slices.DeleteFunc(slices.Clone(st.s.WaitBounds), func(w TestingWait) bool { return w == e.Wait })
-	}
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
@@ -351,6 +348,9 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	}
 	if moved {
 		st.settleAttestations()
+	}
+	if e.Cause == CauseWaitBound {
+		st.s.WaitBounds = slices.DeleteFunc(slices.Clone(st.s.WaitBounds), func(w TestingWait) bool { return w == e.Wait })
 	}
 	return st.s, st.effects
 }
