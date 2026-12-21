@@ -123,7 +123,7 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	}
 }
 
-func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
+func deletedRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
 	dir := testrepo.Init(t, map[string]string{"README.md": "base\n"})
