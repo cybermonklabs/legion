@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
-# The models command (tools/models: `models tools`, and `models run` of a Quint model) runs it; the
-# Bazel targets that run that command declare the same rows as tools instead (bazel/tools/defs.bzl's
-# quint and quint_java) and set MODELS_DECLARED_TOOLS. To install the tools yourself, pass a
-# directory of your choice.
+# The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
 # To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.

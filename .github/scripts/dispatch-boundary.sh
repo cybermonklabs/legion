@@ -28,22 +28,14 @@
 # that cache's action ran them: with -trimpath, and with CC named zig-cc.sh, a link to the cc
 # tool's compiler first on PATH, since an entry's key holds the compiler's name.
 #
-# It runs in the target's copy of its declared files (bazel/sh/harness.sh), which has no history.
-# The mode script reads CI_COMPARISON_KIND and GITHUB_EVENT_NAME, which the target inherits, and on
-# a pull request with a base the change from the first parent of the commit the run checked out:
-# the files it adds under tools/moves/registry/<id>/manifest.json and whether it changes
-# packages/envoy/.golangci-boundaries.yml or packages/envoy/internal/dispatch/tables/lint-packages.txt.
-# The run's change base, LEGION_BASE_SHA, is that first parent on a pull request
-# (edited-migrations-base.sh), and the target holds the base's bytes at those paths
-# (@dispatch_boundary_base, bazel/change_base.bzl), named in LEGION_DISPATCH_BOUNDARY_BASE. So this
-# script first makes the copy a git repository whose HEAD holds the declared files, and whose
-# HEAD's first parent holds the same files but the base's bytes at those paths: the mode script
-# reads the same change there as in the checkout. With no base (CI_COMPARISON_KIND=none) or none
-# named, HEAD has no parent, which the mode script refuses on a pull request as it refuses a
-# checkout without history.
+# Bazel resolves LEGION_BASE_SHA or CI_COMPARISON_KIND=none into @dispatch_boundary_base.
+# The sandbox has no checkout history, so the test makes a history of its declared files
+# with the base's bytes at the paths the mode reads. It passes that synthetic parent as
+# DISPATCH_MODULES_BASE. Without a base the mode uses check; it never reads the event.
 #
-# Run it with `bazel test //.github/scripts:dispatch_boundary`, with GITHUB_EVENT_NAME set, and
-# LEGION_BASE_SHA set to the base on a pull request.
+# Run with LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none:
+#   bazel test //.github/scripts:dispatch_boundary
+#
 set -euo pipefail
 
 fail() {
@@ -82,15 +74,18 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 config=packages/envoy/.golangci-boundaries.yml
 list=packages/envoy/internal/dispatch/tables/lint-packages.txt
 
-# The history the mode script reads. The fixed identity and dates make each commit a function of
-# its files alone.
 base_state=$runfiles/${LEGION_DISPATCH_BOUNDARY_BASE:?the target names the change base repository in LEGION_DISPATCH_BOUNDARY_BASE}
 state=$(<"$base_state") || fail "cannot read the change base's state at $base_state"
-base_files=$(dirname "$base_state")/files
-case "$state:${CI_COMPARISON_KIND-unset}" in
-  base:unset | unset:unset | none:none) ;;
-  *) fail "the change base repository says '$state' and this run's CI_COMPARISON_KIND is '${CI_COMPARISON_KIND-unset}': a run reads one base, so Bazel's repository environment and the test's must agree" ;;
+unset DISPATCH_MODULES_BASE CI_COMPARISON_KIND
+case $state in
+  base) ;;
+  none) export CI_COMPARISON_KIND=none ;;
+  *) fail "set LEGION_BASE_SHA to the change base or CI_COMPARISON_KIND=none for a run without a base" ;;
 esac
+
+# The history the mode script reads. The fixed identity and dates make each commit a function of
+# its files alone.
+base_files=$(dirname "$base_state")/files
 (
   cd "$root"
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
@@ -127,6 +122,10 @@ esac
   head=$(git commit-tree "${parent[@]}" -m 'the declared files' "$head_tree")
   git update-ref refs/heads/main "$head"
 ) || fail "could not make the declared files a git repository with the change base's history"
+if [ "$state" = base ]; then
+  DISPATCH_MODULES_BASE=$(git -C "$root" rev-parse --verify HEAD^)
+  export DISPATCH_MODULES_BASE
+fi
 
 cd "$root/packages/envoy"
 

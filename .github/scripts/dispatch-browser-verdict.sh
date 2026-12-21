@@ -12,15 +12,11 @@
 # `${{ needs.shard.result }}`, `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`,
 # `${{ needs.visual.result }}`, `${{ needs.verified-github.result }}` and
 # `${{ needs.layout.result }}`. The other two, embedder and multiprocess-witness, are not passed:
-# neither puts a blob report in the merged report, a failure of either fails the nightly workflow
-# that calls this one, and reading three names it. Each result is `success`, `skipped`, `failure` or
+# neither uploads a blob report, a failure of either fails the nightly workflow that calls this
+# one, and reading three names it. Each result is `success`, `skipped`, `failure` or
 # `cancelled`, and `failure` and `cancelled` are what this script fails on, by job name. A lane
 # whose jobs all skipped reaches no verdict: the merge job runs only where a shard, an alone leg or
 # the layout job ran, and reading one fails a leg that owed a blob report and uploaded none.
-#
-# They are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
 #
 # It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
 # run. The third of the job's failures, a leg that owed a blob report and uploaded none, is

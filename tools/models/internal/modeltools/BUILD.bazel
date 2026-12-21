@@ -2,24 +2,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "modeltools",
-    srcs = [
-        "declared.go",
-        "install.go",
-    ],
+    srcs = ["install.go"],
     importpath = "github.com/sjawhar/legion/tools/models/internal/modeltools",
     visibility = ["//tools/models:__subpackages__"],
-    deps = [
-        "//tools/models/internal/manifest",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    deps = ["//tools/models/internal/manifest"],
 )
 
 go_test(
     name = "modeltools_test",
-    srcs = [
-        "declared_test.go",
-        "install_test.go",
-    ],
+    srcs = ["install_test.go"],
     deadline = 900,  # keep
     embed = [":modeltools"],
 )

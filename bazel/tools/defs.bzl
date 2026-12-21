@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test, tool_step_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -9,13 +9,19 @@ with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages 
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
-the harness run there) under with-tools.sh, for a harness that runs tools.
+the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
+with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
-with-tools.sh loads into the test's Docker before it runs the test.
+with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
+memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
+the largest process of its tree passes the cap (race_memory_attributes).
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
-bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh does with it:
+bazel/tools/BUILD.bazel (linux_tool), or a program a build action of that file builds from such a
+pinned source (gofmt, the commands built from their modules, the push recorder prepush_strace). A
+tool's struct names what with-tools.sh does with it:
 - path: labels whose directory goes first on PATH, so the declared tool, and no host program of
   its name, answers its name;
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
@@ -33,7 +39,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -70,25 +76,51 @@ TOOLS = {
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "flock": struct(path = ["//bazel/tools:flock"]),
     "git": struct(path = ["//bazel/tools:git"]),
+    # The programs gcp:ClusteredNatsHub's live tests run (packages/envoy/infra/gcp), each in its
+    # own variable: the helm its provider renders the NATS chart with, the config reloader and
+    # exporter releases chart 2.15.1 runs by default, and nats-server 2.15.4, the release the
+    # clustered hub's natsImage pins. The reloader is built from its pinned module
+    # (//bazel/tools:nats_server_config_reloader), since nack publishes no binary.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
-    # The workspace and go-licenses' pinned module, without adding the tool's modules to every
-    # other Go test's proxy.
-    "go_notices": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_notices//:proxy"},
-        data = ["//:go_work", "//.github/scripts:go_licenses_proxy_inputs"],
-    ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
+    # go-licenses at the release tools/pinned/go-licenses/go.mod pins, built from that module
+    # (//bazel/tools:go-licenses), in GO_LICENSES, which scripts/go-third-party-notices.sh runs in
+    # place of building its own.
+    "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
+    # The formal models' tools, as the models command reads them in place of running
+    # .github/actions/install-model-tools (tools/models/internal/modeltools, declaredTools): Quint
+    # first on PATH and in QUINT; QUINT_HOME, the evaluator and Apalache where Quint and the command
+    # look for them (//bazel/tools:model_quint_home); JAVA_HOME, Temurin's runtime; and the rows
+    # each was fetched by, whose versions the command reports and lays its paths out by. It sets
+    # QUINT_HOME as the quint tool does, so tool_attributes refuses a target that names both.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
     # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
@@ -104,6 +136,15 @@ TOOLS = {
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
     "openssl": struct(path = ["//bazel/tools:openssl"]),
+    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
+    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
+    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
+    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
+    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    "playwright_chromium": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_chromium_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -114,6 +155,11 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    # The leak guard's push recorder in LEGION_PREPUSH_STRACE: strace 6.8 with upstream's
+    # next_event correction, which //bazel/tools:prepush_strace builds with
+    # .github/actions/install-strace/install.sh from the archive that directory's source.json pins.
+    # The push rig runs it by that variable and never by name, so it puts nothing on PATH.
+    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
@@ -127,23 +173,6 @@ TOOLS = {
         path = ["//bazel/tools:quint"],
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
-    ),
-    # The quint tool with the Java runs of the formal models' exhaustive checks beside it
-    # (tools/models): quint on PATH; QUINT_HOME holding the pinned evaluator at
-    # rust-evaluator-v<version> and Apalache at apalache-dist-<version>/apalache, where
-    # .github/actions/install-model-tools puts them (MODULE.bazel's quint_java_home, a tool_home);
-    # and JAVA_HOME, Temurin's runtime, which TLC and Apalache's server run on. Each of it and
-    # "quint" sets QUINT_HOME, so tool_attributes refuses a target that names both.
-    "quint_java": struct(
-        path = ["//bazel/tools:quint"],
-        dirs = {
-            "JAVA_HOME": "//bazel/tools:java_home",
-            "QUINT_HOME": "//bazel/tools:quint_java_home",
-        },
-        data = [
-            "//bazel/tools:jre",
-            "//bazel/tools:quint_java_home_files",
-        ],
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
@@ -164,12 +193,17 @@ TOOLS = {
     "ssh_keygen": struct(path = ["//bazel/tools:ssh-keygen"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys.
-    "tmux": struct(path = ["@tmux//:tmux"]),
+    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
+    # pi-envoy's tmux place test reads the tmux it runs from.
+    "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
+    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
+    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
+    "watchman": struct(path = ["//bazel/tools:watchman"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -251,13 +285,32 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
+# The sampler of a target's memory cap, which with-tools.sh runs the wrapped test under.
+_RACE_MEMORY = "//bazel/tools:race_memory.py"
+
+def race_memory_attributes(limit_kb):
+    """The data and env with which with-tools.sh runs a test under race_memory.py with the cap
+    limit_kb, in kB: the test fails when the largest process of its tree passes it, also when
+    every test passed. None gives none. The cap is in the test's env, so its key."""
+    if limit_kb == None:
+        return struct(data = [], env = {})
+    if type(limit_kb) != "int" or limit_kb <= 0:
+        fail("race_memory_limit_kb %r: a memory cap is a whole number of kB above 0" % (limit_kb,))
+    return struct(
+        data = [_RACE_MEMORY],
+        env = {
+            "LEGION_RACE_MEMORY": "$(rlocationpath %s)" % _RACE_MEMORY,
+            "RACE_MEM_LIMIT_KB": str(limit_kb),
+        },
+    )
+
 # The script that starts the Docker a requires-docker test gets and closes the network around it
 # (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
 # so a change to the rules or to the daemon's settings reruns every such test, the canary of that
 # contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
@@ -276,13 +329,18 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
     setting), as nothing outlives a test target but what it started, and the reaper's own image
     would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key."""
+    and the daemon's settings are in its key.
+
+    race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
+    (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
-    if not tools and not images:
-        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
+    if not tools and not images and race_memory_limit_kb == None:
+        fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
+    test_env.update(capped.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
@@ -298,22 +356,28 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
         env = test_env,
         tags = tags,
         cacheable = cacheable,
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, checkout = False, parts = None, deadline_variable = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
-    runfiles' main tree copied into real files, the harness run there by its own path), under
-    with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. parts and
-    deadline_variable are harness_test's: the flag that makes src list its parts, each one call of
-    src, and the variable each part reads its deadline from. A tool's own repository is not
-    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
-    (with_tools_test), with tools = [] where it runs no tool."""
+    runfiles' main tree copied into real files, the harness run there by its own path), or with
+    checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
+    tools first on PATH and sets their variables before the run.
+    src is a file of this package; data, every file it reads; args, its arguments. checkout,
+    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
+    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
+    list its parts, each one call of src; and the variable each part reads its deadline from. A
+    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
+    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    if checkout and parts:
+        fail("%s: checkout and parts are two runners; a harness takes one" % name)
+    if checkout and "no-sandbox" not in tags:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
@@ -322,7 +386,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
     with_tools_test(
         name = name,
-        test = "//bazel/sh:harness.sh",
+        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
@@ -332,13 +396,36 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         **kwargs
     )
 
+def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+    """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
+    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
+    the tools first on PATH and sets their variables before the step. command, directory, data,
+    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
+    bounds the whole run (with_tools_test)."""
+    if "no-sandbox" not in tags:
+        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:checkout.sh",
+        tools = tools,
+        args = step_args(command, directory),
+        data = data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    if sdk.license == None:
+        fail("go_sdk_tool: the Go SDK names no LICENSE (patches/rules_go-sdk-license.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list, sdk.license], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+    doc = "The go command and complete SDK selected by go.work, its LICENSE among them " +
+          "(GOROOT/LICENSE, which a license notice copies), as test runfiles.",
 )

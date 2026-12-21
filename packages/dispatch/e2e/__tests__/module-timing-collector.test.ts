@@ -623,24 +623,15 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
 
 describe("activation by GitHub Actions and by the config import alone", () => {
   let actions: FixtureRun;
-  let action: FixtureRun;
   let late: FixtureRun;
   beforeAll(
     async () => {
       actions = await runs.run("actions", {
         env: { GITHUB_ACTIONS: "true", DISPATCH_E2E_MODULE_TIMING: undefined },
       });
-      // The five identity fields are in its environment (fixtureCI), as a run's would be.
-      action = await runs.run("action", {
-        env: {
-          GITHUB_ACTIONS: "true",
-          DISPATCH_E2E_MODULE_TIMING: undefined,
-          DISPATCH_E2E_MODULE_TIMING_PROVENANCE: "action",
-        },
-      });
       late = await runs.run("late", { env: { GITHUB_ACTIONS: "true" }, early: false });
     },
-    rowLimit("short", "short", "short")
+    rowLimit("short", "short")
   );
 
   test(
@@ -649,35 +640,6 @@ describe("activation by GitHub Actions and by the config import alone", () => {
       expect(actions.code).toBe(0);
       expect(block(actions).provenance).toBe("ci");
       expect(block(actions).ci).toEqual(fixtureCI);
-    },
-    rowLimit()
-  );
-
-  test(
-    "a cached action's block records action provenance and no run identity, whatever the environment names",
-    () => {
-      expect(action.code).toBe(0);
-      const observed = block(action);
-      expect(observed.provenance).toBe("action");
-      expect(observed.ci).toEqual({
-        GITHUB_RUN_ID: null,
-        GITHUB_RUN_ATTEMPT: null,
-        GITHUB_JOB: null,
-        RUNNER_NAME: null,
-        GITHUB_SHA: null,
-      });
-      const wire = readWire(action.stderr);
-      expect(wire.contexts.length).toBeGreaterThan(1);
-      for (const context of wire.contexts) {
-        expect(context.provenance).toBe("action");
-        expect(Object.values(context.ci as Record<string, unknown>)).toEqual([
-          null,
-          null,
-          null,
-          null,
-          null,
-        ]);
-      }
     },
     rowLimit()
   );

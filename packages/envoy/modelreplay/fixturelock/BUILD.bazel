@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "fixturelock",
@@ -27,23 +27,16 @@ go_test(
     ],
 )
 
-# Sources the fixture run's Go replay compiles, including its transitive Go imports.
-# keep
-go_srcs(
-    name = "formal_model_go_srcs",
-    testonly = True,
-    deps = [":fixturelock_test"],
-)
-
 # Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture
 # --depth ci --enforce-limit` with the settings `models select` gives (Java among them), from the
-# root: Quint's tests, simulation and exhaustive check, the replay of the model against this
-# package's lock, and the fault patch, which must break its property, in a copy of the tree. The
-# tool wrapper supplies the pinned Go and jq, Quint with its evaluator, Apalache and Java
-# (quint_java), which the models command takes as they are (MODELS_DECLARED_TOOLS) rather than
-# install, and a writable copy of the declared sources; it runs in the sandbox and reads no network.
-# Its data are the files the models command reads for the manifest and this model, and the Go
-# sources of the replay; exclusive, so it runs alone, with a 25-minute deadline.
+# root of the tree of its declared files (source_tree): Quint's tests, simulation and exhaustive
+# check, the replay of the model against this package's lock, and the fault patch, which must break
+# its property, in a copy of the tree. Every tool is a declared input: go on the declared module
+# proxy with caches of the test's own (the go tool), and Quint, its evaluator, Apalache and Java
+# (the model_tools tool), which the models command reads in place of running its installer. So it
+# reads no network and no runner cache, and runs in the sandbox. Its data are
+# //tests/models:model_reads and the models command; exclusive, so it runs alone, with a 25-minute
+# deadline.
 # keep
 with_tools_test(
     name = "formal_model_fixture",
@@ -56,27 +49,25 @@ with_tools_test(
         "fixture",
     ],
     data = [
-        ":formal_model_go_srcs",
-        "//tests/models:manifest_reads",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    env = {"MODELS_DECLARED_TOOLS": "1"},
     tags = ["exclusive"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "jq",
-        "quint_java",
+        "model_tools",
+        "pyyaml",
         "source_tree",
     ],
 )
 
-# Job test-arm64: the fixture simulation as in a pod, run from the root:
-# `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the pinned Quint
-# and its evaluator (the quint tool), which the models command takes as they are
-# (MODELS_DECLARED_TOOLS), in a writable copy of the declared sources; it runs in the sandbox and
-# reads no network. `env` runs the command by its runfiles path, which checkout.sh expands.
+# Job test-arm64: the fixture simulation as in a pod, run from the root of the tree of its declared
+# files: `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, on the declared
+# tools as formal_model_fixture runs them, in the sandbox. `env` runs the command by its runfiles
+# path, which checkout.sh expands.
 # keep
 with_tools_test(
     name = "formal_model_fixture_sim",
@@ -97,16 +88,27 @@ with_tools_test(
         "12",
     ],
     data = [
-        "//:bazel_pins",
-        "//tests/models:manifest_reads",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    env = {"MODELS_DECLARED_TOOLS": "1"},
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "quint",
+        "go",
+        "model_tools",
+        "pyyaml",
         "source_tree",
     ],
+)
+
+# The source files of the packages the fixture model's Go tests compile and of every package of
+# this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "fixture_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":fixturelock_test"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

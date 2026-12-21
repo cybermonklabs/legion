@@ -366,22 +366,6 @@ describe("evidence of one real run", () => {
       );
       expect(localBlock[0]?.provenance).toBe("local");
       expect(localBlock[0]?.ci).toEqual(ci);
-      // A cacheable action's evidence carries no run identity, and one that names any field of it
-      // is refused: a cache hit would carry that run's identity into every run that reads it.
-      const actionBlock = readModuleTimingRecords(
-        evidence({ ...observed, ci, provenance: "action" })
-      );
-      expect(actionBlock[0]?.provenance).toBe("action");
-      expect(actionBlock[0]?.ci).toEqual(ci);
-      expect(() =>
-        readModuleTimingRecords(evidence({ ...observed, provenance: "action" }))
-      ).toThrow("CI provenance");
-      for (const key of ciKeys)
-        expect(() =>
-          readModuleTimingRecords(
-            evidence({ ...observed, ci: { ...ci, [key]: "1" }, provenance: "action" })
-          )
-        ).toThrow("Invalid module timing evidence: ");
     },
     rowLimit()
   );
@@ -579,57 +563,5 @@ describe("a job log of two invocations", () => {
       expect(refused.stderr).toContain("sha256 mismatch");
     },
     rowLimit("short", "short")
-  );
-
-  test(
-    "the CLI stamps a cached action's evidence with the identity of the run that read it",
-    async () => {
-      const none = {
-        GITHUB_RUN_ID: null,
-        GITHUB_RUN_ATTEMPT: null,
-        GITHUB_JOB: null,
-        RUNNER_NAME: null,
-        GITHUB_SHA: null,
-      };
-      const action = { ...block(first), ci: none, provenance: "action" as const };
-      const log = join(root, "action.log");
-      writeFileSync(log, writeBlock(encodeBlock(action)));
-      const reading = {
-        GITHUB_RUN_ID: "9001",
-        GITHUB_RUN_ATTEMPT: "2",
-        GITHUB_JOB: "test-browser",
-        RUNNER_NAME: "runner-7",
-        GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
-      };
-      const identity = join(root, "run-identity.env");
-      writeFileSync(
-        identity,
-        `${Object.entries(reading)
-          .map(([name, value]) => `${name}=${value}`)
-          .join("\n")}\nOTHER=ignored\n`
-      );
-      const stamped = await runs.probe(
-        "cli-served-by",
-        ["bun", reader, log, "--served-by", identity],
-        process.env
-      );
-      expect(stamped.code).toBe(0);
-      expect(JSON.parse(stamped.stdout)).toEqual([{ ...action, servedBy: reading }]);
-      // Without --served-by the evidence names no run at all.
-      const unstamped = await runs.probe("cli-action", ["bun", reader, log], process.env);
-      expect(unstamped.code).toBe(0);
-      expect(JSON.parse(unstamped.stdout)).toEqual([action]);
-      // An identity file without one of the five fields names no run, and is refused.
-      const partial = join(root, "partial-identity.env");
-      writeFileSync(partial, "GITHUB_RUN_ID=9001\nGITHUB_RUN_ATTEMPT=2\n");
-      const refused = await runs.probe(
-        "cli-served-by-partial",
-        ["bun", reader, log, "--served-by", partial],
-        process.env
-      );
-      expect(refused.code).not.toBe(0);
-      expect(refused.stderr).toContain("served-by GITHUB_JOB");
-    },
-    rowLimit("short", "short", "short")
   );
 });

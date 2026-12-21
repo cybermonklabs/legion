@@ -2695,48 +2695,6 @@ check "each target's notices, with CGO_ENABLED 0 and its GOOS and GOARCH, and no
 check "names each record it read, with its SHA-256" \
   "$(is "$(grep -c "^legion_\(linux_amd64\|darwin_arm64\) sha256:$digest\$" <<<"$out")" 2)"
 
-echo "Case: go-release-notices.sh resolves Bazel records and writes to its test directory"
-mkdir -p "$nf/bazel-tmp"
-mkdir -p "$nf/packages/envoy/infra/cmd/example"
-printf 'package main\n' > "$nf/packages/envoy/infra/cmd/example/main.go"
-printf 'packages/envoy/infra/cmd/example/main.go\n' > "$nf/bazel-manifest"
-printf 'packages/envoy/infra/cmd/missing/main.go\n' > "$nf/bazel-missing-manifest"
-: > "$nf/bazel.calls"
-set +e
-out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/bazel.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 CC=/declared/zig-cc.sh \
-  LEGION_RELEASE_LDFLAGS="$release_ldflags" LEGION_NOTICES_BAZEL=1 TEST_TMPDIR="$nf/bazel-tmp" \
-  TEST_SRCDIR="$nf" LEGION_NOTICES_MANIFEST=bazel-manifest PATH="$nf/bin:$PATH" "$nf/.github/scripts/go-release-notices.sh" \
-  built/legion_linux_amd64 built/legion_darwin_arm64 2>"$nf/bazel.err")
-rc=$?
-set -e
-check "Bazel records: exits 0 (got $rc: $(<"$nf/bazel.err"))" "$(is "$rc" 0)"
-check "Bazel records: writes both notices under TEST_TMPDIR" \
-  "$(is "$([ -s "$nf/bazel-tmp/notices/legion-linux-amd64" ] && [ -s "$nf/bazel-tmp/notices/legion-darwin-arm64" ] && echo yes)" yes)"
-set +e
-out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/bazel.calls" LEGION_RELEASE_LDFLAGS="$release_ldflags" CC=/declared/zig-cc.sh \
-  LEGION_NOTICES_BAZEL=1 TEST_TMPDIR="$nf/bazel-tmp" TEST_SRCDIR="$nf" LEGION_NOTICES_MANIFEST=bazel-manifest PATH="$nf/bin:$PATH" \
-  "$nf/.github/scripts/go-release-notices.sh" built/missing 2>&1)
-rc=$?
-set -e
-check "a missing Bazel record is refused" "$(is "$rc|$(contains "$out" 'no record of a built binary')" '1|true')"
-set +e
-out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/bazel.calls" LEGION_RELEASE_LDFLAGS="$release_ldflags" CC=/declared/zig-cc.sh \
-  LEGION_NOTICES_BAZEL=1 TEST_TMPDIR="$nf/bazel-tmp" TEST_SRCDIR="$nf" LEGION_NOTICES_MANIFEST=bazel-missing-manifest \
-  PATH="$nf/bin:$PATH" "$nf/.github/scripts/go-release-notices.sh" \
-  built/legion_linux_amd64 built/legion_darwin_arm64 2>&1)
-rc=$?
-set -e
-check "a command source missing from the runfiles is refused" \
-  "$(is "$rc|$(contains "$out" 'packages/envoy/infra/cmd/missing/main.go')" '1|true')"
-set +e
-out=$(env -u CC REAL_JQ="$(command -v jq)" CALLS="$nf/bazel.calls" LEGION_RELEASE_LDFLAGS="$release_ldflags" \
-  LEGION_NOTICES_BAZEL=1 TEST_TMPDIR="$nf/bazel-tmp" TEST_SRCDIR="$nf" LEGION_NOTICES_MANIFEST=bazel-manifest \
-  PATH="$nf/bin:$PATH" "$nf/.github/scripts/go-release-notices.sh" \
-  built/legion_linux_amd64 built/legion_darwin_arm64 2>&1)
-rc=$?
-set -e
-check "no CC, so no declared C compiler: refused" "$(is "$rc|$(contains "$out" 'CC is unset')" '1|true')"
-
 echo "Case: a link command the built legion does not match stops the script before any notice"
 notices_run notices-ldflags LEGION_RELEASE_LDFLAGS="${release_ldflags% -X *}"
 check "an -X list without the contract order: exits 1 (got $rc)" "$(is "$rc" 1)"

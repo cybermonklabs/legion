@@ -196,18 +196,11 @@ function begin(role, mode) {
     role === "worker"
       ? observing("invocation handoff", () => JSON.parse(process.env[handoffKey] || "null"), null)
       : null;
-  // A cacheable Bazel test action's evidence carries no run identity: a result the cache serves
-  // would carry the identity of the run that executed it into every run that reads it. The reader
-  // stamps the identity of the run that read the log instead (module-timing-records.ts, --served-by).
-  const action = process.env.DISPATCH_E2E_MODULE_TIMING_PROVENANCE === "action";
-  const ci = Object.fromEntries(
-    ciKeys.map((key) => [key, action ? null : (process.env[key] ?? null)])
-  );
-  const provenance = action
-    ? "action"
-    : process.env.GITHUB_ACTIONS === "true" ||
-        process.env.DISPATCH_E2E_MODULE_TIMING_CI === "1" ||
-        ciKeys.some((key) => ci[key] !== null)
+  const ci = Object.fromEntries(ciKeys.map((key) => [key, process.env[key] ?? null]));
+  const provenance =
+    process.env.GITHUB_ACTIONS === "true" ||
+    process.env.DISPATCH_E2E_MODULE_TIMING_CI === "1" ||
+    ciKeys.some((key) => ci[key] !== null)
       ? "ci"
       : "local";
   const cacheDir =

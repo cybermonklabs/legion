@@ -6,36 +6,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
-
-def _notice_platforms_impl(_settings, _attr):
-    return {
-        platform: {"//command_line_option:platforms": "@rules_go//go/toolchain:" + platform}
-        for platform in ["darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"]
-    }
-
-_notice_platforms = transition(
-    implementation = _notice_platforms_impl,
-    inputs = [],
-    outputs = ["//command_line_option:platforms"],
-)
-
-def _notice_sources_impl(ctx):
-    files = depset(transitive = [
-        target[DefaultInfo].files
-        for target in ctx.split_attr.sources.values()
-    ])
-    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
-
-_notice_sources = rule(
-    implementation = _notice_sources_impl,
-    attrs = {
-        "sources": attr.label(cfg = _notice_platforms, mandatory = True),
-        "_allowlist_function_transition": attr.label(
-            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
-        ),
-    },
-)
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # The scripts the release checks below run beside their own, and the files those read: the legion
 # targets release-push.sh prints, and the private-name rules it reads.
@@ -107,6 +78,7 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
+
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
     # with, the declared PyYAML workflow_conditions.py reads, and the pinned git, jq and ssh-keygen
     # (bazel/tools/alpine_tools.bzl, the jq row) the cases' repositories, rewrites and deploy key
@@ -198,10 +170,12 @@ def release_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
-    # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
-    harness_test(
+    # Job test-arm64: the legion release path check and the legion build it asks. It runs the
+    # declared go's go list (the go tool: the SDK go.work selects, with caches of this test's own)
+    # over scratch modules of its own, which require no module, so it runs in the sandbox, and
+    # Bazel reuses its result until an input changes. The check reads release.yaml with the
+    # declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
         data = [
@@ -212,14 +186,17 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
         ],
-        tags = ["no-sandbox"],
+        tools = [
+            "go",
+            "pyyaml",
+        ],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
-    harness_test(
+    # harness. Its build cases run the declared go's go build for linux/amd64 and darwin/arm64 over
+    # a scratch module of its own, with a build cache of this test's own, in the sandbox, as
+    # check_legion_release_paths_test above.
+    tool_harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
         data = [
@@ -227,7 +204,7 @@ def release_targets():
             "release-push.sh",
             "test-lib.sh",
         ],
-        tags = ["no-sandbox"],
+        tools = ["go"],
     )
 
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
@@ -258,18 +235,6 @@ def release_targets():
         tags = ["no-sandbox"],
     )
 
-    # go-licenses' pinned module, for the notices' own module tree (MODULE.bazel's
-    # @go_module_proxy_notices), which a repository outside this package builds.
-    native.filegroup(
-        name = "go_licenses_proxy_inputs",
-        srcs = ["//tools:pinned_go_licenses"],
-        visibility = ["//visibility:public"],
-    )
-
-    # The Go sources the notices read: each release command's packages and the repository's
-    # packages they import, with the files they embed, as each of the release's four platforms
-    # configures them (_notice_sources), since a platform's build constraints and selects choose
-    # their own files and imports.
     go_srcs(
         name = "go_release_notices_go_srcs",
         deps = [
@@ -280,11 +245,6 @@ def release_targets():
             "//packages/envoy/infra/cmd/envoy-infra",
             "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
         ],
-    )
-
-    _notice_sources(
-        name = "go_release_notices_all_platform_srcs",
-        sources = ":go_release_notices_go_srcs",
     )
 
     # legion linked with the release's -X list, so a variable the linker refuses to set fails its
@@ -317,36 +277,43 @@ def release_targets():
         )
 
     # Job test-arm64: "Check every Go release archive's third-party notices can be written and the
-    # cross-built commands compile", into the run's own directory, in the sandbox. Bazel builds the
-    # cross-built commands above before the test starts; the test checks that they are the ones the
-    # target lists and release-build-legion.sh name, then writes the notices with the declared go,
-    # whose modules, go-licenses' among them, come from the declared tree @go_module_proxy_notices,
-    # and the declared jq. Its data are the files the notices read, so a change to a Go package a
-    # release command links on any of its platforms, a module file, a target list or the scripts
-    # reaches it, and @go_notices_commands lists every command source go list would read below
-    # packages/envoy/infra/cmd, so a command added there is in its copy.
-    tool_harness_test(
+    # cross-built commands compile", into the run's own directory. Bazel builds the cross-built
+    # commands above before the test starts; the test checks that they are the ones the target lists
+    # and release-build-legion.sh name, then writes the notices. checkout.sh runs it in the tree of
+    # the files declared here (source_tree), where the declared go (the go tool) loads every release
+    # binary's packages from the declared module proxy and go-licenses is the go_licenses tool's,
+    # built from its pinned module: no host go, no download, so it runs in the sandbox, and Bazel
+    # reuses its result until an input changes. Its data are the files the notices read, so a change
+    # to a Go package a release command links, a module file, a target list or the scripts reaches
+    # it. The records of the binaries it is handed are runfiles, named as checkout.sh expands
+    # ${TEST_SRCDIR}.
+    with_tools_test(
         name = "go_release_notices",
         timeout = "long",
-        src = "go-release-notices.sh",
         args = [
-            "$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
+            ".github/scripts/go-release-notices.sh",
+            "$${TEST_TMPDIR}/notices",
+        ] + [
+            "$${TEST_SRCDIR}/$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
         data = _RELEASE_PUSH + [
-            ":go_release_notices_all_platform_srcs",
-            "@go_notices_commands//:manifest",
+            "go-release-notices.sh",
+            ":go_release_notices_go_srcs",
             "//:.github/agent-secrets-client-targets.json",
             "//:.github/envoy-infra-targets.json",
+            "//:bazel_pins",
             "//:go_work",
-            # The infra module's every file: go list ./cmd/... names every command below cmd/, one
-            # no target lists yet among them.
-            "//packages/envoy/infra:tree",
-            # go-third-party-notices.sh copies the LICENSE of internal/dispatch/specform/ste and of
-            # internal/natschart, and each NOTICE file beside them, into the notices of the commands
-            # that link those packages.
-            "//packages/envoy/internal/dispatch/specform/ste:all_files",
+            # go-third-party-notices.sh copies the LICENSE of internal/natschart, and each NOTICE
+            # file beside it, into the notices of pulumi-resource-envoy-infra, which links that
+            # package, and the LICENSE of internal/dispatch/specform/ste into the notices of a
+            # command that links that one.
             "//packages/envoy/infra/internal/natschart:all_files",
+            "//packages/envoy/internal/dispatch/specform/ste:all_files",
+            # Every file of the infra module, so `go list ./cmd/...` there names each of its
+            # commands, a command added later among them, which the check then holds to the list of
+            # commands built here.
+            "//packages/envoy/infra:tree",
             "//scripts:go-third-party-notices.sh",
             # go-third-party-notices.sh builds go-licenses from it.
             "//tools:pinned_go_licenses",
@@ -354,37 +321,39 @@ def release_targets():
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
-        env = {
-            "LEGION_NOTICES_BAZEL": "1",
-            "LEGION_NOTICES_MANIFEST": "$(rlocationpath @go_notices_commands//:manifest)",
-            "LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()]),
-        },
-        # In a network namespace of its own where the sandbox gives one: no go command reaches
-        # past the declared module tree.
-        tags = ["block-network"],
+        env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
+        test = "//bazel/sh:checkout.sh",
         tools = [
-            "cc",
-            "go_notices",
-            "jq",
+            "go",
+            "go_licenses",
+            "source_tree",
         ],
     )
 
     # Job test-arm64: "Check the legion release's version paths cover every package the binary
-    # links". The host go lists legion's packages for each release target, fetching the modules the
-    # job's module cache lacks, and git lists the files release.yaml's version paths cover:
-    # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
-    harness_test(
+    # links". checkout.sh runs the check in the tree of the files declared here, made a git
+    # repository of one commit (source_tree_git): the declared go (the go tool) lists legion's
+    # packages there for each release target, from the declared module proxy, and git lists the
+    # files of that commit release.yaml's version paths cover, so no host go and no download, in
+    # the sandbox, and Bazel reuses its result until an input changes. Its data are the files the
+    # step reads, legion's Go among them; a source file legion links that they do not declare is
+    # not in the tree, so go list fails rather than the check reading past it. It reads
+    # release.yaml with the declared PyYAML.
+    with_tools_test(
         name = "check_legion_release_paths",
         timeout = "long",
-        src = "check-legion-release-paths.sh",
-        checkout = True,
+        args = [".github/scripts/check-legion-release-paths.sh"],
         data = _RELEASE_PUSH + [
+            "check-legion-release-paths.sh",
             "//:.github/workflows/release.yaml",
+            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon:legion_go_srcs",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "pyyaml",
+            "source_tree_git",
         ],
     )

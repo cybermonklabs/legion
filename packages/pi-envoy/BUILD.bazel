@@ -81,6 +81,8 @@ _DELIVERY_OMP = [
 # Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
 # under the runner's Docker. That daemon is outside the sandbox's mounts, so the target runs outside
 # it, as every target that uses Docker does.
+# resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
+# leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -97,6 +99,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2300",
         "x86_64",
     ],
 )
@@ -118,9 +121,10 @@ bun_test(
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
 # server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
 # person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
-# the binary in a tmux of its own: the declared tmux tool, first on PATH, which the session also
-# runs from inside its pane. session-surface-omp.test.ts needs a process where no file mocked the
-# `nats` package before it, as envoy.test.ts does; this lane holds no such file.
+# the binary in a tmux of its own: the declared tmux tool, which names its wrapper in
+# LEGION_TEST_TMUX, the tmux the case runs and links first on the pane's PATH for the session.
+# session-surface-omp.test.ts needs a process where no file mocked the `nats` package before it, as
+# envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
@@ -160,18 +164,23 @@ bun_script_test(
 
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,
 # fixturebuckets and listener of //packages/envoy:envoy_stack_binaries, which each holds in its
-# data: the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs the
+# data and names in LEGION_ENVOY_STACK_BIN by its rlocationpath, which the stack helpers
+# (packages/envoy-client/test/envoy-stack.ts) and the smoke read under TEST_SRCDIR, so none runs the
 # host go. None reads the bundle in its own copy of the tree, so the runner copies none of its
 # binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
 # bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
-# test's key. Each runs outside the sandbox, as the session-stall suites of //packages/envoy-client
-# do, so the natsd of every stack on the runner claims its loopback address in the one claim
-# directory under /tmp.
+# test's key. Each runs in the sandbox with the network blocked, as the session-stall suites of
+# //packages/envoy-client do: linux-sandbox gives it a network namespace of its own, whose loopback
+# holds each address its natsd claims, and a /tmp of its own, whose claim directory
+# (packages/envoy/internal/testport) its own stacks alone share.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
-_STALL_ENV = {
+_STACK_BIN_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+}
+
+_STALL_ENV = _STACK_BIN_ENV | {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
 }
@@ -194,13 +203,8 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     overlay = API_GENERATED,
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # Job test-arm64: role topics across a relaunch (the test:main script on
@@ -212,12 +216,7 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
@@ -225,9 +224,9 @@ bun_test(
 # //packages/envoy:envoy_stack_binaries, as test/envoy-stack.ts does, and drives each row with real
 # clients: Oh My Pi Envoy extension instances (scripts/role-takeover/omp-client.ts, this package's
 # extensions/envoy.ts) and the Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts);
-# it needs bun, curl and jq on PATH and the install's nats package. It runs outside the sandbox, as
-# the suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
-# LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
+# it needs bun, curl and jq on PATH and the install's nats package. It runs in the sandbox, as the
+# suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it
+# reads neither LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
     command = [
@@ -237,14 +236,7 @@ bun_script_test(
     data = _STALL_DATA + ["//packages/claude-envoy:channel_server"],
     deadline = 900,
     directory = "",
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = _STACK_BIN_ENV,
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/dispatch-broker-clients.ts and

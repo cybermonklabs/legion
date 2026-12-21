@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The two pins of the supervision table (supervise_table_pins_test).
 # keep
@@ -105,7 +106,6 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
-        "identity_joined_review_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
@@ -142,7 +142,6 @@ go_test(
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",
-        "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
@@ -215,6 +214,8 @@ go_test(
         "stallbackstop_test.go",
         "standing_test.go",
         "start_at_branch_test.go",
+        "start_failure_test.go",
+        "start_refused_turn_end_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -284,6 +285,11 @@ go_test(
     ],
 )
 
+# The two pins read the package's own source as the build compiles it, type-checked with the source
+# importer (table_test.go's sealed), whose go/build lookups run the declared go with its module
+# proxy in the tree of the files declared here (source_tree, testcheckout): the sources of this
+# package and of every package of this repository it imports (table_go_srcs), and the workspace and
+# module files (the go tool's //:go_work).
 # keep
 go_test_part(
     name = "supervise_table_pins_test",
@@ -292,12 +298,22 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    data = [":table_go_srcs"],
     deadline = 900,
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
+)
+
+# The sources of this package and of every package of this repository it imports, which
+# supervise_table_pins_test's source importer reads (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "table_go_srcs",
+    deps = [":supervise"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

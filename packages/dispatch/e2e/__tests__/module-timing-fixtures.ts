@@ -149,7 +149,6 @@ export function fixtureRuns(options: { group: string; root: string; from: string
         GITHUB_ACTIONS: undefined,
         DISPATCH_E2E_MODULE_TIMING: "1",
         DISPATCH_E2E_MODULE_TIMING_CI: undefined,
-        DISPATCH_E2E_MODULE_TIMING_PROVENANCE: undefined,
         DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
         ...fixtureCI,
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}${early ? `--require ${JSON.stringify(preload)}` : ""}`,

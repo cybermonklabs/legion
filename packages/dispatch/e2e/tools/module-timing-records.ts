@@ -12,14 +12,7 @@ export const ciKeys = [
   "GITHUB_SHA",
 ] as const;
 type CIIdentity = Record<(typeof ciKeys)[number], string | null>;
-/** `ci`: a CI run's evidence, its five identity fields set. `local`: a run outside CI, all five
- *  null. `action`: a cacheable Bazel test action's evidence, all five null, since a cache hit
- *  would carry the executing run's identity into every run that reads it; the CLI stamps the
- *  identity of the run that read the log (`--served-by`). */
-type Provenance = "ci" | "local" | "action";
-function isProvenance(value: unknown): value is Provenance {
-  return value === "ci" || value === "local" || value === "action";
-}
+type Provenance = "ci" | "local";
 const moduleTimingVersion = 3;
 const moduleTimingBoundary = "playwright-1.64.1:awaited-loader-calls";
 
@@ -209,7 +202,7 @@ function resourceSnapshot(value: unknown, field: string): ResourceSnapshot {
   };
 }
 function ciIdentity(value: unknown, provenance: unknown): CIIdentity {
-  requireField(isProvenance(provenance), "provenance");
+  requireField(provenance === "ci" || provenance === "local", "provenance");
   const ci = object(value, "ci");
   const claimsCI = provenance === "ci" || ciKeys.some((key) => ci[key] !== null);
   const field = (key: (typeof ciKeys)[number]): string | null => {
@@ -240,7 +233,7 @@ function readInvocation(value: unknown): TimingInvocation {
   requireField(text(item.invocationId), "invocationId");
   requireField(strings(item.argv) && item.argv.length > 0, "argv");
   const ci = ciIdentity(item.ci, item.provenance);
-  requireField(isProvenance(item.provenance), "provenance");
+  requireField(item.provenance === "ci" || item.provenance === "local", "provenance");
   const version = nodeVersion(item.nodeVersion);
   requireField(item.version === moduleTimingVersion, "version");
   requireField(positiveInteger(item.runnerPid), "runnerPid");
@@ -772,37 +765,8 @@ export function readModuleTimingRecords(log: string): ModuleTimingBlock[] {
   requireField(blocks.length > 0, "no timing block");
   return blocks;
 }
-/** The identity of the CI run that read a log, from its run identity file: the `NAME=value` lines
- *  setup-bazel writes to $RUNNER_TEMP/run-identity.env, each of the five fields once and non-empty,
- *  every other line ignored, as .github/scripts/dispatch-browser-run-identity.sh reads it. */
-export function servedByIdentity(file: string): Record<(typeof ciKeys)[number], string> {
-  const found = new Map<string, string>();
-  for (const line of file.split("\n")) {
-    const at = line.indexOf("=");
-    const name = at < 0 ? line : line.slice(0, at);
-    if (!(ciKeys as readonly string[]).includes(name)) continue;
-    requireField(!found.has(name), `served-by ${name} given twice`);
-    found.set(name, line.slice(at + 1));
-  }
-  const identity = {} as Record<(typeof ciKeys)[number], string>;
-  for (const key of ciKeys) {
-    const value = found.get(key);
-    requireField(text(value), `served-by ${key}`);
-    identity[key] = value;
-  }
-  return identity;
-}
 if (import.meta.main) {
-  const usage =
-    "Usage: bun e2e/tools/module-timing-records.ts <job-log-file> [--served-by <run-identity.env>]";
-  const [file, flag, identityFile, ...rest] = process.argv.slice(2);
-  if (!file || rest.length > 0 || (flag !== undefined && (flag !== "--served-by" || !identityFile)))
-    throw new Error(usage);
-  const blocks = readModuleTimingRecords(readFileSync(file, "utf8"));
-  // Each block with the identity of the run that read the log, which a cached action's evidence
-  // (`action` provenance) does not carry itself.
-  const servedBy = identityFile ? servedByIdentity(readFileSync(identityFile, "utf8")) : undefined;
-  console.log(
-    JSON.stringify(servedBy ? blocks.map((block) => ({ ...block, servedBy })) : blocks, null, 2)
-  );
+  const file = process.argv[2];
+  if (!file) throw new Error("Usage: bun e2e/tools/module-timing-records.ts <job-log-file>");
+  console.log(JSON.stringify(readModuleTimingRecords(readFileSync(file, "utf8")), null, 2));
 }

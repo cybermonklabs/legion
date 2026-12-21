@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
 # Tests for `dispatch-modules-mode.sh`: the check that "Dispatch reaches Envoy through public
 # packages" (//.github/scripts:dispatch_boundary) runs first, `check --exact` or `check`, for each
-# event and each kind of change.
+# kind of change from the run's base, DISPATCH_MODULES_BASE, to HEAD, whatever the event.
 #
 # The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
 # with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)
-# and a Go package; a commit that edits the list, as main moves on under an open pull request; one
-# that adds tools/moves/registry/registry_test.go; and a pushed commit that edits the list again.
-# Each pull request's branch forks at the root, and the commit a run checks out for it is a merge
-# commit onto main, its first parent main and its second the branch, as GitHub makes
-# refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
-# edits of the list, and only the diff from the first parent is the change. A merge-group entry is
-# a commit on main, and a push's or a schedule's commit is main's tip. Each case makes the
-# checkout CI makes: a clone of its ref one commit deep, as actions/checkout leaves a run's tree
-# (over file://, so git honours --depth), and then .github/scripts/fetch-main-history.sh in it,
-# the step every job of ci.yaml that reads history runs after its checkout, which leaves the
-# checkout whole and the older files out of it. The script fetches nothing of its own: one case
-# runs it with the checkout's origin gone and reads the same answer. The last cases run it in a
-# checkout the history step did not reach, one commit deep, where it refuses the pull request
-# whose first parent it cannot read and answers every other event; at a commit that has no first
-# parent; and with the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which it
-# chooses check, reads no event and reads no history.
+# and a Go package; a commit that edits the list, as main moves on under open branches; and one
+# that adds tools/moves/registry/registry_test.go, main's tip. A merge group is two entries, each a
+# commit the queue builds on the one before it, the first on main's tip: its base is that tip, as
+# the targets job writes it to base.txt, so the change from the base holds both entries, and the
+# head's diff from its first parent holds the last entry alone. A merge onto main is a branch
+# forked at the root, whose one commit makes the change, and a merge commit, its first parent a
+# commit of main and its second the branch, as a train lands a branch: its base is that commit of
+# main, and the diff from the second parent, or from the merge base, holds main's own edits of the
+# list. Each case makes the checkout CI makes: a clone of its ref one commit deep, as
+# actions/checkout leaves a run's tree (over file://, so git honours --depth), and then
+# .github/scripts/fetch-main-history.sh in it, the step every job of ci.yaml that reads history
+# runs after its checkout, which leaves the checkout whole and the older files out of it.
+#
+# The script reads
+# no event and fetches nothing of its own: one case gives it four events and reads one answer, one
+# runs it with the checkout's origin gone. One case runs it through with-legion-base.sh with
+# the base in LEGION_BASE_SHA. The last cases refuse a base the checkout does not
+# hold (a checkout one commit deep that the history step did not reach) and a base that names no
+# commit, and run it with the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under
+# which it chooses check and reads no history; with another value of that fact; with the fact
+# beside a base; and with neither.
 #
 # Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
 # CI runs it as //.github/scripts:dispatch_modules_mode_test, in a test leg of ci.yaml.
@@ -35,8 +40,8 @@ while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-# The no-base cases set the no-base fact themselves.
-unset CI_COMPARISON_KIND
+# Each case sets the base, the no-base fact and the event it runs with itself.
+unset CI_COMPARISON_KIND DISPATCH_MODULES_BASE LEGION_BASE_SHA GITHUB_EVENT_NAME
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/dispatch-modules-mode.sh"
@@ -121,19 +126,17 @@ put "$asks" 'package asks'
 put packages/envoy/internal/dispatch/issues/issues.go 'package issues'
 root=$(commit 'the root: the outputs and two packages')
 printf '%s\n' ./internal/dispatch/notes/... >> "$seed/$list"
-listed=$(commit 'main edits the list under the open pull requests')
+listed=$(commit 'main edits the list under the open branches')
 put "$registry_test" 'package registry_test'
 registry=$(commit 'main merges the move registry and its test')
-add_to_list
-pushed=$(commit 'main edits the list again: the push')
-git_fixture -C "$seed" push -q "$origin" "$pushed:refs/heads/main" "$root:refs/heads/root"
+git_fixture -C "$seed" push -q "$origin" "$registry:refs/heads/main"
 
-# pull_request <name> <main commit> <change>: a pull request's branch forked at the root, whose
-# one commit makes <change>, and the merge commit a run checks out for it: <main commit>'s tree
-# with <change> made, its first parent <main commit> and its second the branch. Pushes the merge
-# commit to the origin as refs/heads/<name>; sets branch and merge.
-pull_request() {
-  local name=$1 base=$2 change=$3 tree
+# merge_onto <name> <main commit> <change>: a branch forked at the root, whose one commit makes
+# <change>, and its merge onto <main commit>: that commit's tree with <change> made, its first
+# parent <main commit> and its second the branch. Its base is <main commit>. Pushes the merge
+# commit to the origin as refs/heads/<name>; sets merge.
+merge_onto() {
+  local name=$1 base=$2 change=$3 branch tree
   git_fixture -C "$seed" checkout -q --detach "$root"
   "$change"
   branch=$(commit "$name: the change")
@@ -146,22 +149,37 @@ pull_request() {
   git_fixture -C "$seed" push -q "$origin" "$merge:refs/heads/$name"
 }
 
-pull_request pr-list "$registry" add_to_list
+merge_onto list "$registry" add_to_list
 list_merge=$merge
-list_branch=$branch
-pull_request pr-move "$registry" move_asks
+merge_onto move "$registry" move_asks
 move_merge=$merge
-pull_request pr-swap "$listed" swap_rules
+merge_onto swap "$listed" swap_rules
 swap_merge=$merge
-pull_request pr-neither "$registry" edit_go
+merge_onto neither "$registry" edit_go
 neither_merge=$merge
 
-# The commit the queue builds for a group's one entry: pr-list's change on main.
-git_fixture -C "$seed" checkout -q --detach "$registry"
-add_to_list
-entry=$(commit 'merge group entry: pr-list')
-queue_ref="gh-readonly-queue/main/pr-1-$list_branch"
-git_fixture -C "$seed" push -q "$origin" "$entry:refs/heads/$queue_ref"
+# group <name> <change> <change>: a merge group of two entries on main's tip, the group's base:
+# the first entry makes the first change, and the second, built on the first, the second. Pushes
+# the second entry, the group's head, to the origin as refs/heads/gh-readonly-queue/main/<name>,
+# as the queue does; sets first, head and queue_ref.
+group() {
+  git_fixture -C "$seed" checkout -q --detach "$registry"
+  "$2"
+  first=$(commit "$1: entry 1")
+  "$3"
+  head=$(commit "$1: entry 2")
+  queue_ref="gh-readonly-queue/main/$1"
+  git_fixture -C "$seed" push -q "$origin" "$head:refs/heads/$queue_ref"
+}
+
+group pr-1-pr-2-late edit_go add_to_list
+late_first=$first
+late_head=$head
+late_ref=$queue_ref
+group pr-3-pr-4-early add_to_list edit_go
+early_first=$first
+early_head=$head
+early_ref=$queue_ref
 
 # fetch-main-history.sh kills every git and git-remote-http process of the runner between its
 # attempts, which on a shared machine would be the harness's own. These stand-ins kill nothing
@@ -183,7 +201,7 @@ shallow_checkout() {
 }
 
 # checkout <branch>: that checkout after the history step, .github/scripts/fetch-main-history.sh,
-# which leaves it whole and without the older files, as the lint job's checkout is when the step
+# which leaves it whole and without the older files, as a test leg's checkout is when the step
 # that runs the script runs; prints the directory. A history step that fails leaves no fixture
 # a case could pass or fail on its own merits, so it stops the harness with git's output.
 checkout() {
@@ -197,17 +215,24 @@ checkout() {
   echo "$dir"
 }
 
-# choose <dir> <event>: runs the script in <dir> as a run of <event> would; sets out (stdout),
-# err (stderr) and status. Under `timeout`, so a git read that hung fails its case instead of the
-# job.
-# An empty <event> is a run with no event: the script reads ${GITHUB_EVENT_NAME:?}, which takes an
-# empty value for an unset one.
-choose() {
+# run <dir> <command>...: runs the command in <dir>; sets out (stdout), err (stderr) and status.
+# Under `timeout`, so a git read that hung fails its case instead of the job.
+run() {
+  local dir=$1
+  shift
   set +e
-  out=$(cd "$1" && GITHUB_EVENT_NAME=$2 timeout 60 "$script" 2> "$work/err")
+  out=$(cd "$dir" && timeout 60 "$@" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
+}
+
+# choose <dir> [<base>]: runs the script in <dir> with DISPATCH_MODULES_BASE=<base>, as
+# with-legion-base.sh sets it, or with no DISPATCH_MODULES_BASE where no <base> is given.
+choose() {
+  local dir=$1
+  shift
+  run "$dir" env ${1:+"DISPATCH_MODULES_BASE=$1"} "$script"
 }
 
 # holds <dir> <sha>: true when the commit is in the checkout, for the check to read.
@@ -216,138 +241,174 @@ holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || ech
 # changed <from> <to>: the files the origin's diff between two commits changes, one line each.
 changed() { git_fixture -C "$origin" diff --name-only --no-renames "$1" "$2"; }
 
-echo "fixture: only the diff from a merge's first parent is its change"
-check "pr-neither's diff from its second parent changes the list, which main edited" \
+echo "fixture: a merge group's change from its base holds every entry, and its head's diff from its first parent the last alone"
+check "the late group's first entry changes the Go file alone" "$(is "$(changed "$registry" "$late_first")" "$asks")"
+check "its head's diff from the first entry changes the list" "$(is "$(changed "$late_first" "$late_head")" "$list")"
+check "the early group's head's diff from its first entry changes the Go file alone" \
+  "$(is "$(changed "$early_first" "$early_head")" "$asks")"
+check "and its change from the base changes the list too" \
+  "$(contains "$(changed "$registry" "$early_head")" "^$list\$")"
+
+echo "fixture: a merge's change from its base is its diff from its first parent alone"
+check "the neither merge's diff from its second parent changes the list, which main edited" \
   "$(contains "$(changed "$neither_merge^2" "$neither_merge")" "^$list\$")"
 check "and so does its diff from its merge base with that parent" \
   "$(contains "$(changed "$(git_fixture -C "$origin" merge-base "$neither_merge^1" "$neither_merge^2")" "$neither_merge")" "^$list\$")"
-check "its diff from its first parent changes the Go file alone" \
+check "its diff from its first parent, its base, changes the Go file alone" \
   "$(is "$(changed "$neither_merge^1" "$neither_merge")" "$asks")"
 
-echo "case: a pull_request whose change edits lint-packages.txt runs check --exact"
-dir=$(checkout pr-list)
-check "the history step left the merge's first parent in the checkout" "$(holds "$dir" "$registry")"
+echo "case: a merge group whose second entry alone edits lint-packages.txt runs check --exact"
+dir=$(checkout "$late_ref")
+check "the history step left the base in the checkout" "$(holds "$dir" "$registry")"
 check "and left the checkout whole" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
-choose "$dir" pull_request
+choose "$dir" "$registry"
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact" "$(is "$out" 'check --exact')"
 check "it names the change and why" \
-  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $list_merge, changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $registry, the base, to $late_head changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 check "it leaves the checkout whole: a fetch with a depth here would cut the history of every worktree of a clone" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
 
-echo "case: the same change in a merge_group runs check"
-dir=$(checkout "$queue_ref")
-choose "$dir" merge_group
-check "it answers" "$(is "$status" 0)"
-check "it prints check" "$(is "$out" check)"
-check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this merge_group run is no pull request, and only a pull request's change to an output is held to write's bytes\$")"
+echo "case: the script reads no event: it answers the same for each"
+for event in merge_group workflow_dispatch push pull_request; do
+  run "$dir" env "GITHUB_EVENT_NAME=$event" "DISPATCH_MODULES_BASE=$registry" "$script"
+  check "$event: it prints check --exact" "$(is "$status:$out" '0:check --exact')"
+done
 
-echo "case: the same change in a push to main runs check"
-dir=$(checkout main)
-choose "$dir" push
+echo "case: a merge group whose first entry alone edits lint-packages.txt runs check --exact at the group's head"
+dir=$(checkout "$early_ref")
+choose "$dir" "$registry"
 check "it answers" "$(is "$status" 0)"
-check "it prints check" "$(is "$out" check)"
-check "it names why" "$(contains "$err" "^dispatch-modules mode: check: this push run is no pull request, ")"
+check "it prints check --exact: the base, not the head's first parent, starts the change" "$(is "$out" 'check --exact')"
+check "it names the change and why" \
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $registry, the base, to $early_head changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 
-echo "case: a pull_request that adds a move map and edits both outputs, at a head that holds $registry_test, runs check"
-dir=$(checkout pr-move)
+echo "case: a merge that edits lint-packages.txt runs check --exact"
+dir=$(checkout list)
+choose "$dir" "$registry"
+check "it answers" "$(is "$status" 0)"
+check "it prints check --exact" "$(is "$out" 'check --exact')"
+check "it names the change and why" \
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $registry, the base, to $list_merge changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+
+echo "case: a merge that adds a move map and edits both outputs, at a head that holds $registry_test, runs check"
+dir=$(checkout move)
 check "the change edits both outputs" \
-  "$(is "$(changed "$move_merge^1" "$move_merge" | grep -cxF -e "$config" -e "$list")" 2)"
-# The step runs the script from packages/envoy; from the checkout's root (other cases) or there it reads the same paths.
-choose "$dir/packages/envoy" pull_request
+  "$(is "$(changed "$registry" "$move_merge" | grep -cxF -e "$config" -e "$list")" 2)"
+# The target runs the script from packages/envoy; from the checkout's root (other cases) or there it reads the same paths.
+choose "$dir/packages/envoy" "$registry"
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names the move and why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $move_merge, is a move: it adds tools/moves/registry/asks-to-questions/manifest.json and the head holds $registry_test\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: the change from $registry, the base, to $move_merge is a move: it adds tools/moves/registry/asks-to-questions/manifest.json and the head holds $registry_test\$")"
 
-echo "case: a pull_request that adds a manifest and swaps two generated rules, at a head that holds no $registry_test, runs check --exact"
-dir=$(checkout pr-swap)
+echo "case: a merge that adds a manifest and swaps two generated rules, at a head that holds no $registry_test, runs check --exact"
+dir=$(checkout swap)
 check "the head holds no $registry_test" "$(is "$(git -C "$dir" ls-tree --name-only HEAD -- "$registry_test")" "")"
-choose "$dir" pull_request
+choose "$dir" "$listed"
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact: a manifest's name alone is no move" "$(is "$out" 'check --exact')"
 check "it names the change and why" \
-  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $listed, the first parent of $swap_merge, changes $config, and it adds tools/moves/registry/swapped/manifest.json but the head holds no $registry_test, so it is no move\$")"
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $listed, the base, to $swap_merge changes $config, and it adds tools/moves/registry/swapped/manifest.json but the head holds no $registry_test, so it is no move\$")"
 
-echo "case: a pull_request that edits neither output runs check"
-dir=$(checkout pr-neither)
-choose "$dir" pull_request
+echo "case: a merge that edits neither output runs check"
+dir=$(checkout neither)
+choose "$dir" "$registry"
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes neither $config nor $list\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: the change from $registry, the base, to $neither_merge changes neither $config nor $list\$")"
 
-echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
-dir=$(shallow_checkout main)
-for event in workflow_dispatch schedule; do
-  choose "$dir" "$event"
-  check "$event: it answers" "$(is "$status" 0)"
-  check "$event: it prints check" "$(is "$out" check)"
-  check "$event: it names why" "$(contains "$err" "^dispatch-modules mode: check: this $event run is no pull request, ")"
-done
-check "and neither leaves the checkout any deeper" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
-
-echo "case: a pull_request in a checkout one commit deep, which the history step did not reach, is refused"
-dir=$(shallow_checkout pr-list)
-check "the checkout holds no first parent of the merge" "$(is "$(holds "$dir" "$registry")" false)"
-choose "$dir" pull_request
-check "it exits 2" "$(is "$status" 2)"
-check "it prints no check" "$(is "$out" "")"
-check "it names the commit whose first parent it cannot read, what is unknown, and the step that fetches the history" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes $config or $list, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
-check "it fetches nothing to settle it: the first parent is still not in the checkout" \
-  "$(is "$(holds "$dir" "$registry")" false)"
-check "and leaves the checkout one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
-dir=$(checkout root)
-choose "$dir" pull_request
-check "at a commit with no first parent it exits 2 too" "$(is "$status" 2)"
-check "and prints no check" "$(is "$out" "")"
-check "and names the commit" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
+echo "case: the same merge read from the root, its merge base, runs check --exact: the choice reads the base it is given"
+choose "$dir" "$root"
+check "it answers" "$(is "$status" 0)"
+check "it prints check --exact: main's own edit of the list is in that change" "$(is "$out" 'check --exact')"
+check "it names the base" \
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $root, the base, to $neither_merge changes $list, ")"
 
 echo "case: the script reads the checkout alone, with nothing of its origin"
-dir=$(checkout pr-list)
+dir=$(checkout "$late_ref")
 git -C "$dir" remote set-url origin "file://$work/gone.git"
-choose "$dir" pull_request
+choose "$dir" "$registry"
 check "it answers with its origin gone" "$(is "$status" 0)"
 check "it prints check --exact, as it does with the origin in reach" "$(is "$out" 'check --exact')"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 
-echo "case: a run with no base and no event runs check, on a change a pull request would hold to check --exact"
-dir=$(shallow_checkout pr-list)
-CI_COMPARISON_KIND=none choose "$dir" ''
+echo "case: with-legion-base.sh can supply the base from LEGION_BASE_SHA"
+dir=$(checkout "$late_ref")
+# The wrapper runs its command from the root of the checkout it is in.
+mkdir -p "$dir/.github/scripts"
+cp "$script_dir/with-legion-base.sh" "$dir/.github/scripts/"
+run "$dir" env "LEGION_BASE_SHA=$registry" "$dir/.github/scripts/with-legion-base.sh" DISPATCH_MODULES_BASE "$script"
 check "it answers" "$(is "$status" 0)"
+check "it prints check --exact" "$(is "$out" 'check --exact')"
+check "it reads the base the wrapper set" \
+  "$(contains "$err" "^dispatch-modules mode: check --exact: the change from $registry, the base, to $late_head changes $list, ")"
+run "$dir" env CI_COMPARISON_KIND=none "$dir/.github/scripts/with-legion-base.sh" DISPATCH_MODULES_BASE "$script"
+check "with the no-base fact it answers" "$(is "$status" 0)"
+check "and prints check" "$(is "$out" check)"
+check "and names the no-base fact as why" \
+  "$(contains "$err" "^dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one\$")"
+
+echo "case: a base the checkout does not hold, in a checkout one commit deep that the history step did not reach, is refused"
+dir=$(shallow_checkout "$late_ref")
+check "the checkout does not hold the base" "$(is "$(holds "$dir" "$registry")" false)"
+choose "$dir" "$registry"
+check "it exits 2" "$(is "$status" 2)"
+check "it prints no check" "$(is "$out" "")"
+check "it names the base, what is unknown, and the step that fetches the history" \
+  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::DISPATCH_MODULES_BASE ($registry) names no commit this checkout holds, so whether the change is a move, or changes $config or $list, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's and main's whole history\$")"
+check "it fetches nothing to settle it: the base is still not in the checkout" \
+  "$(is "$(holds "$dir" "$registry")" false)"
+check "and leaves the checkout one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
+
+echo "case: a base that names no commit is refused"
+dir=$(checkout "$late_ref")
+for base in "$(git_fixture -C "$origin" rev-parse "$registry^{tree}")" 0000000000000000000000000000000000000000 --help; do
+  choose "$dir" "$base"
+  check "'$base': it exits 2" "$(is "$status" 2)"
+  check "'$base': it prints no check" "$(is "$out" "")"
+  check "'$base': it names the base" \
+    "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::DISPATCH_MODULES_BASE ($base) names no commit this checkout holds, ")"
+done
+
+echo "case: a run with no base, the no-base fact CI_COMPARISON_KIND=none, runs check, on a change from main held to check --exact"
+dir=$(shallow_checkout "$late_ref")
+git -C "$dir" remote set-url origin "file://$work/gone.git"
+CI_COMPARISON_KIND=none choose "$dir"
+check "it answers with its origin gone" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one and no event\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 check "it reads no history: the checkout the history step did not reach is one commit deep" \
   "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 
-echo "case: with no base an event in the environment chooses nothing and fetches nothing"
-dir=$(shallow_checkout pr-list)
-git -C "$dir" remote set-url origin "file://$work/gone.git"
-CI_COMPARISON_KIND=none choose "$dir" pull_request
-check "it answers with its origin gone" "$(is "$status" 0)"
-check "it prints check, not check --exact" "$(is "$out" check)"
-check "the merge's first parent is still not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
-
 echo "case: CI_COMPARISON_KIND of another value exits 2 and prints no check"
-dir=$(shallow_checkout main)
 for kind in commit '' NONE; do
-  CI_COMPARISON_KIND=$kind choose "$dir" merge_group
+  CI_COMPARISON_KIND=$kind choose "$dir"
   check "CI_COMPARISON_KIND='$kind': it exits 2" "$(is "$status" 2)"
   check "CI_COMPARISON_KIND='$kind': it prints no check" "$(is "$out" '')"
   check "CI_COMPARISON_KIND='$kind': it names the value" \
-    "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$kind': a run with no base passes none")"
+    "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$kind' and DISPATCH_MODULES_BASE is '': a run with no base carries CI_COMPARISON_KIND=none")"
 done
 
-echo "case: a run with neither an event nor the no-base fact still fails"
-choose "$dir" ''
-check "it does not answer" "$(is "$(is "$status" 0)" false)"
+echo "case: the no-base fact beside a base exits 2 and prints no check"
+CI_COMPARISON_KIND=none choose "$dir" "$registry"
+check "it exits 2" "$(is "$status" 2)"
 check "it prints no check" "$(is "$out" '')"
+check "it names both" \
+  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is 'none' and DISPATCH_MODULES_BASE is '$registry': a run with no base carries CI_COMPARISON_KIND=none and no base, and a run with a base carries no CI_COMPARISON_KIND\$")"
 
-summary "the choice of check or check --exact for each event and change"
+echo "case: a run with neither a base nor the no-base fact exits 2 and prints no check"
+choose "$dir"
+check "it exits 2" "$(is "$status" 2)"
+check "it prints no check" "$(is "$out" '')"
+check "it names the variables that supply a base or say there is none" \
+  "$(contains "$err" '^::error file=.github/scripts/dispatch-modules-mode.sh::DISPATCH_MODULES_BASE is not set,.*set LEGION_BASE_SHA for the Bazel target, DISPATCH_MODULES_BASE for this script, or CI_COMPARISON_KIND=none')"
+run "$dir" env DISPATCH_MODULES_BASE= "$script"
+check "an empty DISPATCH_MODULES_BASE exits 2 too" "$(is "$status" 2)"
+check "and prints no check" "$(is "$out" '')"
+
+summary "the choice of check or check --exact for each change from the run's base"

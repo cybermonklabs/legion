@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "claudebridge",
@@ -20,6 +21,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
@@ -32,6 +34,7 @@ go_test(
     name = "claudebridge_test",
     srcs = [
         "background_result_test.go",
+        "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "claudeout_test.go",
@@ -46,18 +49,26 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":listed_go_srcs",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # Its clock row asks the declared go and module proxy where the package's dependencies were
+    # compiled (go list -deps -export, testtypes.CompiledDependencies) in the tree of the files
+    # declared here (source_tree, testcheckout): the sources of this package and of every package
+    # of this repository it imports (listed_go_srcs), and the workspace and module files (the go
+    # tool's //:go_work).
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
@@ -69,4 +80,12 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
+)
+
+# The sources of this package and of every package of this repository it imports, which
+# claudebridge_test's go list -deps -export reads (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":claudebridge"],
 )

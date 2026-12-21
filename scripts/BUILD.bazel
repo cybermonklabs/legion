@@ -2,20 +2,32 @@ load("//bazel:controls.bzl", "control_inventory_test", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
-# Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`). It builds the
-# daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots it on
-# the job's Postgres (LEGION_E2E_PG_DSN) with tmux, in the checkout: no-sandbox. Its data is
-# legion's sources (go_srcs) and the files its lines read.
+# Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`), run by
+# checkout.sh from the root of the tree of the files declared here made a git repository of one
+# commit (source_tree_git). It builds the daemon's legion there with the declared Go SDK and module
+# proxy (the go tool), checks its vcs stamp against that commit, and boots it with the runner's tmux
+# on the Postgres server the target starts (the postgres service), which LEGION_E2E_PG_DSN names, so
+# it starts no container and reaches no server but its own. jj: scripts/e2e/lib/built-from.sh asks
+# it whether the tree is a jj checkout before it reads git's. x86_64: the job that installs tmux is
+# test-x86_64's.
+# resources:memory: its processes held 1,433 MB at once (run 50601219288's test-x86_64 (4), its
+# leg's `ci-leg: machine` line at 08:29:01Z), with a tenth more (INFRA-6469).
 # keep
-harness_test(
+with_tools_test(
     name = "stage1_skeleton_test",
     timeout = "long",
-    src = "e2e/stage1-skeleton.sh",
-    checkout = True,
+    args = [
+        "--",
+        "bash",
+        "scripts/e2e/stage1-skeleton.sh",
+    ],
     data = [
         "daemon-contract.sh",
+        "e2e/stage1-skeleton.sh",
         ":stage1_go_srcs",
+        "//:bazel_pins",
         "//:bun_install_inputs",
         "//:go_work",
         "//packages/contracts:daemon_api_fixtures",
@@ -23,11 +35,17 @@ harness_test(
         "//scripts/e2e/lib:all_files",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_E2E_PG_DSN"],
+    env = {"LEGION_E2E_PG_DSN": "postgres://postgres:ci@127.0.0.1:$${@@//bazel/postgres:server}/postgres?sslmode=disable"},
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:1600",
         "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jj",
+        "source_tree_git",
     ],
 )
 
@@ -87,22 +105,24 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds
-# its two Go programs out of scripts/red-at-base with the host go and runs go test and bun test over
-# a scratch repository, with GOPROXY=off and GOWORK=off, under the job's build cache (GOCACHE),
-# which the sandbox mounts read-only, so no-sandbox; the Go and the Bun it runs are the ones the job
-# installs from the daemon's go.mod and .bun-version (both in its data).
-harness_test(
+# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`), in a copy of its
+# declared files (bazel/sh/harness.sh). The tool builds its two Go programs out of
+# scripts/red-at-base and runs go test and bun test over a scratch repository, with GOPROXY=off and
+# GOWORK=off, with the declared Go SDK, whose caches are the test's own under TEST_TMPDIR (the go
+# tool), and the declared Bun (the bun tool). It reads no file it does not declare and no network,
+# so it runs in the sandbox and Bazel can reuse its result.
+tool_harness_test(
     name = "red_at_base_test",
     timeout = "long",
     src = "red-at-base.test.sh",
     data = [
         "red-at-base.sh",
-        "//:.bun-version",
-        "//packages/daemon:go.mod",
         "//scripts/red-at-base:srcs",
     ],
-    tags = ["no-sandbox"],
+    tools = [
+        "bun",
+        "go",
+    ],
 )
 
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
@@ -164,6 +184,7 @@ bun_test(
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
+        "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
         "//:reads_scripts_guides",
@@ -175,9 +196,44 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
-# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
-# whose two kubernetes patterns may match none.
+# Job test-arm64: the frozen indexes and the live proofs' links (`bun test --timeout=60000
+# scripts/frozen-indexes.test.ts` from the root). It reads the two indexes, their frozen copies and
+# the live proofs' documents; //:reads_scripts_guides holds docs/testing.md, and
+# //scripts/e2e/lib:all_files the helper sources that the documents link to, which :e2e_files
+# leaves out as another package's.
+bun_test(
+    name = "bun_test_frozen_indexes",
+    srcs = ["frozen-indexes.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/frozen-indexes.test.ts",
+    ],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//:reads_scripts_guides",
+        "//scripts/e2e/lib:all_files",
+    ] + glob(["testdata/frozen-indexes/*.txt"]),
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the frozen Kubernetes index and ways-back guide (`bun test
+# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the two files and
+# holds their lines.
+bun_test(
+    name = "bun_test_kubernetes_guide_index_frozen",
+    srcs = ["kubernetes-guide-index-frozen.test.ts"],
+    bun_args = ["scripts/kubernetes-guide-index-frozen.test.ts"],
+    data = ["//:reads_scripts_guides"],
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the typecheck of the guides' layout checker, the live proofs' link check and
+# their tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data
+# are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -188,7 +244,11 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+    data = ["tsconfig.guide-layout.json"] + glob([
+        "frozen-indexes.test.ts",
+        "markdown-tree.ts",
+        "semantic-line-breaks*.ts",
+    ]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",
@@ -238,6 +298,12 @@ exports_files(
     ],
 )
 
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
 # The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
 # LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
 exports_files(
@@ -267,7 +333,6 @@ exports_files(
 
 # The control patches of the live proofs and the drivers that apply them, for the control test of
 # each beside the package the patch mutates (scripts/e2e/docs/control-patches.md).
-# controller-exchange.sh, a driver too, has its own export below.
 exports_files(
     glob([
         "e2e/controls/**/*.patch",
@@ -278,28 +343,11 @@ exports_files(
         "e2e/issue-create-receiver.sh",
     ],
     visibility = [
-        "//packages/daemon/internal/config:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
-    ],
-)
-
-# controller-exchange.sh is both a control patch's driver (the export above) and a file of CI's
-# reach (check-ci-images.sh's export further down). Bazel takes one visibility for an exported
-# file, so this one export names the readers of both.
-# keep
-exports_files(
-    ["e2e/controller-exchange.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/config:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 
@@ -308,6 +356,8 @@ exports_files(
 # bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose
 # typecheck targets the program census holds to one for each program
 # (//packages/dispatch:check_programs).
+# resources:memory: its processes held 2,390 MB at once (run 50601219288's test-arm64 (4), its
+# leg's `ci-leg: machine` line at 08:32:08Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_issue_create_clients_settings_drops",
     # The command's own words, as //packages/dispatch:typecheck_app runs it: Bazel splits each word
@@ -325,11 +375,14 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-settings-drops.patch",
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
 # and type-checked as the driver type-checks it: contracts, cipher-client and the dashboard's app
 # program (scripts/e2e/docs/control-patches.md).
+# resources:memory: its processes held 2,430 MB at once (run 50592398535's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 06:51:23Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_issue_create_clients_signin_scopes",
     checks = """
@@ -355,12 +408,15 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
 # the dashboard's app program type-checked, the program of the web build a person makes from the
 # patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
 # control-patches.md).
+# resources:memory: case1's processes held 2,364 MB at once (run 50601219288's test-arm64 (12),
+# its leg's `ci-leg: machine` line at 08:30:13Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_live_conversation_send_order_case1",
     command = [
@@ -376,8 +432,11 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case1-press-place.patch",
+    tags = ["resources:memory:2700"],
 )
 
+# resources:memory: case3's processes held 2,290 MB at once (run 50601219288's test-arm64 (11),
+# its leg's `ci-leg: machine` line at 08:32:54Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_live_conversation_send_order_case3",
     command = [
@@ -393,6 +452,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case3-stored-time.patch",
+    tags = ["resources:memory:2600"],
 )
 
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
@@ -406,11 +466,7 @@ control_inventory_test(
         ":control_issue_create_clients_signin_scopes_patch",
         ":control_live_conversation_send_order_case1_patch",
         ":control_live_conversation_send_order_case3_patch",
-        "//packages/daemon/internal/config:control_controller_exchange_no_account_accepted",
-        "//packages/daemon/internal/daemon:control_controller_exchange_daemon_broker",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
-        "//packages/daemon/internal/runtime/sandbox:control_controller_exchange_all_pods",
-        "//packages/daemon/internal/runtime/sandbox:control_controller_exchange_controller_shared",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
@@ -440,7 +496,6 @@ control_inventory_test(
 
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
 # that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# controller-exchange.sh, of that reach too, has its own export above.
 # keep
 exports_files(
     [

@@ -39,9 +39,10 @@
 # two must agree on the row, the digest and the address, and this script holds no second copy of
 # any of that: it reads the rows with `ci_tools_rows`, each row's second source with
 # `ci_tools_source_name` and their fields with `ci_tools_field`, fetches the asset with
-# `ci_tools_curl`, holds the bytes to the row with `ci_tools_verify`, names the package with
-# `ci_tools_registry`, addresses that package with `ci_tools_registry_url` and the row's blob in
-# it with `ci_tools_blob_url`, and mints its token with `ci_tools_ghcr_token`.
+# `ci_tools_curl`, takes a member out of it with `ci_tools_extract`, holds the bytes to the row
+# with `ci_tools_verify`, names the package with `ci_tools_registry`, addresses that package with
+# `ci_tools_registry_url` and the row's blob in it with `ci_tools_blob_url`, and mints its token
+# with `ci_tools_ghcr_token`.
 # What is this script's own is what no install does: the state of the copy — `held`, `filled` or
 # `cold` — the blob and manifest pushes, the read-back, and the refusal of a blob the package
 # held and no longer holds.
@@ -63,8 +64,9 @@
 #      That is the one case that stays green, because the asset is down, the blob is absent, and
 #      nothing can be done.
 #      Each install keeps the single source it has today until a later run fills the copy.
-#      Where the row names a `mirror_member`, that member is taken out of the archive, and those
-#      are the bytes.
+#      Where the row names a `mirror_member`, that member is taken out of the archive, a `.zip`
+#      or a `.whl` by python3's zipfile and anything else by `tar -xzO`, as every install reads
+#      it, and those are the bytes.
 #   3. It holds those bytes to the row's `digest` with `ci_tools_verify`, the check every
 #      install of the copy runs on what it fetched.
 #      A mismatch is refused there, naming the row and both digests, and here, naming the URL
@@ -361,8 +363,9 @@ fill() {
   bytes="$asset"
   if [ -n "$member" ]; then
     bytes="$work/$name.member"
-    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
-      error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
+    local report
+    if ! report=$(ci_tools_extract "$asset" "$member" "$bytes" "$from"); then
+      error "$name: $from answered, and $report. That member is the part of the archive this row pins, so nothing is pushed."
       exit 1
     fi
   fi

@@ -11,12 +11,11 @@
 #                          before KEEP's whose key is the readers' key or starts with it and a `-`.
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
 #                          other one goes. <family> names the entries in the messages alone.
-#   hash <family>          envoy-infra-superseded, prepush-strace-superseded and codeql.yaml's
-#                          gomod-superseded: KEEP is a key holding one 64-hex inputs hash (module
-#                          files, or the strace recipe), and no other part of the key may be 64 hex
-#                          digits. Deletes every other entry of REF of the family whose key is KEEP
-#                          but for that hash, whatever its age: the same runner, Go or platform,
-#                          other inputs, the hashless key included.
+#   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a key
+#                          holding one 64-hex inputs hash (module files), and no other part of the
+#                          key may be 64 hex digits. Deletes every other entry of REF of the family
+#                          whose key is KEEP but for that hash, whatever its age: the same runner
+#                          or Go, other inputs, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
 #                          the runner's OS and architecture, the script's 64-hex hash and the
 #                          40-hex commit it built. With main's head read as a commit, deletes
@@ -195,8 +194,12 @@ case "$mode" in
       order=unread
       if [ "$fetched" = no ]; then
         fetched=failed
+        # No automatic maintenance: a fetch can start it in the background, writing into the
+        # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+        # make the removal fail, which then replaces the run's exit code.
         if git init --quiet --bare "$history" &&
           git -C "$history" config remote.origin.url "$remote" &&
+          git -C "$history" config maintenance.auto false &&
           fetch refs/heads/main:refs/heads/main && held "$keep_commit"; then
           fetched=yes
         fi

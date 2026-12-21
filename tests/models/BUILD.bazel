@@ -1,49 +1,74 @@
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# The files the models command reads beside this package's own to find the root, validate and
-# select the models: the root's markers (tools/go.mod, in //:go_work, and the tool manifest), each
-# model's code and model directory, its fault patches, the airlock axioms script, and the tool
-# installer and helper the scratch trees copy. The formal-model targets that run the models command
-# from a tree of their declared files hold it.
+# The files the models command reads: the manifest and this package's own files, each model's code
+# and model directory, its fault patches, the airlock axioms script, the tool installer, the
+# workspace and module files, and the source files of the packages each model's Go tests compile
+# and every package of this repository they import (each model package's go_srcs), which the go
+# of a source_tree run builds from. The stall-notice-envoy model's code paths are held by their
+# packages' all_files. .github/ci-tools.yaml and tools/go.mod (in //:go_work) are the two files by
+# which the command finds the root of the tree (manifest.Root), and ci-tools.sh reads the Apalache
+# version from the first (runner/search.go). The models command itself is in each target's data.
 filegroup(
-    name = "manifest_reads",
+    name = "model_reads",
+    testonly = True,
     srcs = [
         ":tree",
         "//:.github/ci-tools.yaml",
+        "//:bazel_pins",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
         "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/cipher/proxyrules:formal_model_go_srcs",
         "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/mergestate:formal_model_go_srcs",
+        "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tools/models/cmd/models",
     ],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
 
-# Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
-# the command by its runfiles path, which checkout.sh expands.
-step_test(
+# Job test-arm64: the model manifest's validation, run from the root of the declared tree: `models
+# validate`. checkout.sh expands ${TEST_SRCDIR}, which names the command's runfile. It reads no
+# network, so it runs in the sandbox.
+with_tools_test(
     name = "formal_models_validate",
-    command = [
+    args = [
+        "--",
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
-    data = [":manifest_reads"],
-    tags = ["no-sandbox"],
+    data = [
+        ":model_reads",
+        "//tools/models/cmd/models",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
 # run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
-step_test(
+# ci` gives exactly these ids, so a model added to the manifest without its target fails here. It
+# reads no network, so it runs in the sandbox.
+with_tools_test(
     name = "formal_models_listed",
-    command = [
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "listed",
@@ -52,12 +77,21 @@ step_test(
         "airlock",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+        "stall-notice-envoy/go-tests",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
+        "stall-notice-envoy/quint",
     ],
     data = [
-        "matrix-leg.sh",
-        ":manifest_reads",
+        ":model_reads",
+        "//tools/models/cmd/models",
     ],
-    tags = ["no-sandbox"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -71,11 +105,28 @@ exports_files(
     ],
 )
 
+# The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
+# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
+# README and the manifest, which the README check compares.
+# keep
+filegroup(
+    name = "stall_notice_envoy",
+    srcs = [
+        "manifest.json",
+        "stall-notice-envoy/README.md",
+        "stall-notice-envoy/namespace_replay.qnt",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
 # The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )

@@ -111,9 +111,9 @@ ps_setup() {
 }
 
 # ps_install ARM TREE builds ARM's recorder with TREE's own install.sh into the evidence and holds
-# its two lines of standard output to the binary it built. Then it holds the reuse the hosted
-# action relies on: a second run reuses the build unchanged, --check accepts it, and --check
-# refuses a copy whose binary gained one byte.
+# its two lines of standard output to the binary it built. Then it holds the reuse a local install
+# relies on: a second run reuses the build unchanged, --check accepts it, and --check refuses a copy
+# whose binary gained one byte.
 ps_install() {
   local arm=$1 tree=$2 dest=$evidence/recorders/$1 hash
   printf 'bash %q %q\n' "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
@@ -152,9 +152,9 @@ ps_install() {
 }
 
 # ps_rebuild builds the corrected recipe again into another directory and holds it to the first
-# build's SHA-256. The binary's hash is in the cache key of every test of ci.yaml's test-x86_64
-# legs (LEGION_RUNNER_TOOLS), so a build that depends on its directory would give each leg that builds
-# it keys no other run shares.
+# build's SHA-256. The binary is an input of every test that names the prepush_strace tool
+# (bazel/tools/defs.bzl), so a build that depends on its directory would give each runner that
+# builds it keys no other run shares.
 ps_rebuild() {
   local dest=$ps_work/rebuild/prepush-strace hash
   bash "$root/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||

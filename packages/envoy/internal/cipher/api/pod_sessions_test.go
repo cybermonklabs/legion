@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -485,4 +486,39 @@ func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 			t.Fatalf("oauth_pod_sessions holds %v, want the two registrations the registrar wrote", rows)
 		}
 	})
+}
+
+// TestARegistrationRecordsItsPodTokensIssuerURL: an applied registration records, beside the
+// pod's account, the URL of the issuer whose token proved it, as a launcher credential and an
+// enrollment record theirs, whichever audience the token carries. A registration whose issuer the
+// broker's issuers cannot name is still registered, since the pod's own trade needs it, and its
+// write clears both rather than keep the evidence of the pod it replaces.
+func TestARegistrationRecordsItsPodTokensIssuerURL(t *testing.T) {
+	t.Parallel()
+	var enrollments *enroll.Service
+	ts := newTestServerWith(t, func(d *api.Deps) { enrollments = d.Enroll })
+	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
+	evidence := func(session string) []string {
+		return ts.column(t, `select coalesce(verified_account, 'NULL') || ' ' || coalesce(verified_issuer, 'NULL')
+			from pod_session_registrars where session_name = $1`, session)
+	}
+	want := []string{ciphertest.ExchangeRolesAccount + " " + ts.podIssuer.URL()}
+	for _, c := range []struct{ audience, session, token string }{
+		{"the broker's own", "implementer-g1", ts.rolesPodToken(t, "pod-uid-broker-audience")},
+		{"the registration's", "reviewer-g1", ts.audienceToken(t, ciphertest.ExchangeRolesAccount, "pod-uid-registration-audience", registrationAudience, time.Hour)},
+	} {
+		if status, body := ts.registerPodSession(t, registrar, c.token, c.session); status != http.StatusOK {
+			t.Fatalf("registering a pod token of %s audience = %d %s, want 200", c.audience, status, body)
+		}
+		if got := evidence(c.session); !slices.Equal(got, want) {
+			t.Errorf("the registration of a pod token of %s audience recorded %v, want %v", c.audience, got, want)
+		}
+	}
+	enrollments.Issuers = nil
+	if status, body := ts.registerPodSession(t, registrar, ts.rolesPodToken(t, "pod-uid-broker-audience"), "implementer-g1"); status != http.StatusOK {
+		t.Fatalf("a registration whose issuer the broker cannot name = %d %s, want 200", status, body)
+	}
+	if got := evidence("implementer-g1"); !slices.Equal(got, []string{"NULL NULL"}) {
+		t.Errorf("a registration whose issuer the broker cannot name left %v, want both cleared", got)
+	}
 }

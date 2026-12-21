@@ -112,7 +112,7 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 		meta := filepath.Join(got.dir, "<run>")
 		args := strings.Join(got.args, " ")
 		args = strings.ReplaceAll(args, filepath.Base(strings.TrimSuffix(got.args[len(got.args)-1], ".tla")), "<run>")
-		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -Djava.io.tmpdir=" + meta + " -Dutil.ExecutionStatisticsCollector.domain=[ -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
+		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -XX:+UseParallelGC -Djava.io.tmpdir=" + meta + " -Dutil.ExecutionStatisticsCollector.domain=[ -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
 			t.Errorf("%s: TLC command\n%s\nwant\n%s", op, args, wantArgs)
 		}
 	}

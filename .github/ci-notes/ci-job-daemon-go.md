@@ -2,31 +2,23 @@
 
 The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
-class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 The last two sections are the record of the legs the job ran, which the pinned copies of
 go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
 internal/daemon's tests, which are its targets still.
 
-## Why the push recorder is built before Bazel setup
+## Where the push recorder comes from
 
-Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
-The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
-The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
-It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
-The explicit path and the census must identify the same recorder.
-The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
-
-The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
-A miss builds before the tests, so a pull request works before main has filled a new key.
-The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
-Each image rollout therefore builds from source until main's fill saves that platform's key.
+internal/leakguard's recording push tests, `leakguard_prepush_step_test` in the x86_64 class, record with the pinned strace recorder, which no leg installs.
+The target names the `prepush_strace` tool (`bazel/tools/defs.bzl`), and with-tools.sh sets `LEGION_PREPUSH_STRACE` to its runfile.
+`//bazel/tools:prepush_strace` builds it as a Bazel action: [the installer](../actions/install-strace/install.sh) with `--archive`, over the verified original strace 6.8 archive that MODULE.bazel's `@prepush_strace_source` fetches by [source.json](../actions/install-strace/source.json)'s SHA-256, with only the upstream `next_event` C correction.
+The remote cache serves the binary to every leg whose recipe and archive match, and the binary is an input of the test, so the test's result is reused only with the recorder it ran.
+No step comes before `setup-bazel` for it, no Actions cache entry holds it, and `LEGION_RUNNER_TOOLS` does not key it.
 There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
-See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
+See [the cache notes](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
 
-The action runs once per `test-x86_64` leg and adds no job.
-Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
-Standard `ubuntu-24.04` runners on this public repository bill $0/day.
+A cold build took 48 s on an `ubuntu-24.04` runner when a workflow step ran the same installer (run 49158445475, job 151222215157).
 
 ## Why tmux setup checks the runner first
 
@@ -116,9 +108,7 @@ Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon
 1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
 the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
 four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
-run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests:
-`daemon_group1_test` carries `daemon_test`'s `slow` tag and `daemon_group2_test` does not, so a
-test moved between them would change which runs, pull request or merge group, run it. The
+run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
@@ -143,8 +133,8 @@ Two rules hold the groups:
   `test_groups.bzl` name is held to a real test of the package by
   `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
   leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), rule 4 holds every
-  `-test.skip` name to another target's `-test.run` in the same package, and rule 5 fails a name
-  that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
+  `-test.skip` name to another target's `-test.run` or a CI model test in the same package, and
+  rule 5 fails a name that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
   Each group's regex stays below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.
