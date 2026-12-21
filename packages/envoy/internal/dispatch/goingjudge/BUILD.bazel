@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "goingjudge_test",
+    size = "small",
+    srcs = ["planner_test.go"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingtools",
+    ],
+)
