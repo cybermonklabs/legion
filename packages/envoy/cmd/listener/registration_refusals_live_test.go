@@ -1105,6 +1105,15 @@ func TestARelayStartThatKeepsItsConsumerIsNoRestart(t *testing.T) {
 	s := startRelayedSession(t, "consumer-kept", "ses_consumer_kept", listenertest.Done)
 	s.requireRelayed(t, "by the relay's first start")
 	requireRestarts(t, "after the relay's first start", readConsumerSeries(t, s.listener.port), nil)
+	// requireRelayed returns once the stand-in has queued the frame; its done has still to reach the
+	// listener, and the listener's ack, sent with no reply, to reach the consumer. A stop before the
+	// consumer holds that ack leaves the message awaiting one, and the next listener's start then
+	// rightly restarts the consumer to redeliver it (KeepListed, RestartAtFloor), which this row does
+	// not test.
+	testwait.Until(t, "the relayed message's acknowledgement before the listener stops", func() (string, bool) {
+		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
+		return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
+	})
 	s.listener.Terminate(t)
 	s.listener.WaitExit(t, "SIGTERM")
 	next := startListenerProcess(t, s.binary, s.uri, s.machineID)
