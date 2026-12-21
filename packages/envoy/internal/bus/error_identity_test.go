@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -148,7 +147,7 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 		}, false, false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			client, hold := heldClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+			client, hold := heldClient(t, acknowledgementsUntilTheGiveUp(t))
 			held := hold.Hold(row.subject)
 			type answer struct {
 				ack StoredAck

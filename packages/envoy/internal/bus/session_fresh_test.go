@@ -10,13 +10,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -183,7 +181,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 // floor the delete recorded.
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
-	owner, consumers, store := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers, store := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_fresh_names"
 	agent := contracts.LegacyAgentSubject(session)
@@ -490,7 +488,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	})
 	t.Run("the fresh mode", func(t *testing.T) {
-		owner, consumers, _ := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		owner, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
 		spy := spyOnConsumerCalls(t, spyConn)

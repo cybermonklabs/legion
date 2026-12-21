@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,7 +23,7 @@ const loweredStartLine = "session consumer created at its resume record's floor,
 // deletes it and leaves the fourth's sequence pending when its create faults.
 func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	t.Parallel()
-	owner, consumers, logs := sessionConsumersLogging(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_pending_above_record"
 	agent := contracts.LegacyAgentSubject(session)
@@ -92,7 +90,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 // already held included.
 func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	t.Parallel()
-	owner, consumers, logs := sessionConsumersLogging(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_record_rule_lines"
 	agent := contracts.LegacyAgentSubject(session)

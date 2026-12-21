@@ -8,11 +8,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // storedListedJS is the JetStream context under a countedPublisher that answers only the first
@@ -76,7 +73,7 @@ func (p *storedListedJS) StreamNameBySubject(subject string, opts ...nats.JSOpt)
 // again and store the exact envelope once.
 func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := offSubjectClient(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := rowWait(t)
 	realJS := counted.JetStreamContext
 	before, err := realJS.StreamInfo(Stream, nats.Context(ctx))

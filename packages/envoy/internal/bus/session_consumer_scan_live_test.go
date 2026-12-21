@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +50,7 @@ const otherSessionsTraffic = 24
 func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("stored while the session was released", func(t *testing.T) {
-		owner, consumers := liveSessionConsumers(t, testnats.HubImage, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		owner, consumers := liveSessionConsumers(t, testnats.HubImage, acknowledgementsUntilTheGiveUp(t))
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers)
 		requireHandedOver(t, pull, own)
 	})
@@ -119,7 +118,7 @@ func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *test
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, answered(t, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

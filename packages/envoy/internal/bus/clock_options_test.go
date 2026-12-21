@@ -796,6 +796,18 @@ func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOpt
 	return answered(t, append([]ConnectOption{WithBucketReadTimeout(time.Until(end))}, options...)...)
 }
 
+// acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
+// (WithPublishAcknowledgementClock) a fake that nothing moves before the test's give-up
+// (movedAtTheGiveUp), for a client whose stored publishes the row needs acknowledged: each stored
+// publish's bound (publishBound) and each wait for a stream acknowledgement in a publish window run
+// on that clock, and their spans on the wall clock, publishBound's five seconds among them, are
+// margins a loaded runner can pass, which would end a publish acknowledged after them as one
+// nobody answered. A publish left unanswered ends at the give-up, where the row fails naming the
+// move. Under -timeout 0 nothing moves the fake.
+func acknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
+	return WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))
+}
+
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
 // moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
 // then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming

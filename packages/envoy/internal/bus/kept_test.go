@@ -9,7 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -183,7 +182,7 @@ func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 // second write is collapsed into the first and the stream still holds one message on the subject.
 func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client := keptClient(t, bus.AcknowledgementsUntilTheGiveUp(t))
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	const role = "kept-writer"
@@ -227,7 +226,7 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 // returned lands.
 func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client := keptClient(t, bus.AcknowledgementsUntilTheGiveUp(t))
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := bus.KeptRoleCursorSubject("cursor-racer")

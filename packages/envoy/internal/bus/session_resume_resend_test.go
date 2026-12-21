@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +58,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	}
 	t.Cleanup(owner.Close)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, acknowledgementsUntilTheGiveUp(t), withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
@@ -208,7 +206,7 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, acknowledgementsUntilTheGiveUp(t), withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
@@ -347,7 +345,7 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the hold: %v", err)
 	}

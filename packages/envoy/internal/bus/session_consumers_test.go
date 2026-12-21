@@ -1776,7 +1776,7 @@ func TestNakWithDelayRedelivers(t *testing.T) {
 // (requireMarkerNext).
 func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_acked_everything"
 	agent := contracts.LegacyAgentSubject(session)
@@ -3349,7 +3349,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 // at all; neither records a floor, so both answer 0.
 func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	t.Parallel()
-	_, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	_, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_deleted"
 	if err := madeAgainOnceBack(ctx, func() error {
@@ -3503,7 +3503,7 @@ func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, se
 func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		_, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		if floor, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
 			t.Fatalf("DeleteAnswered of a missing consumer = %d, %t, %v; want 0, true, nil", floor, answered, err)
@@ -3518,7 +3518,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fixed mode: answered delete from listed info", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		_, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		const sessionID = "ses_answered_delete"
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -3545,7 +3545,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fresh mode: current reply then no-call cleanups", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		_, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx := testwait.Context(t)
 		const sessionID = "ses_fresh_answered_delete"
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -3578,7 +3578,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("concurrent replies belong to their own operation", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+		_, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		const sessionID = "ses_concurrent_reply"
@@ -3646,7 +3646,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 // everything the dropped start held.
 func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_delete_pending"
 	agent := contracts.LegacyAgentSubject(session)
@@ -3772,7 +3772,7 @@ func TestTheServerRemovesAConsumerIdlePastTheInactiveThreshold(t *testing.T) {
 // session was away would never reach it.
 func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_resume"
 	agent := contracts.LegacyAgentSubject(session)
@@ -3915,7 +3915,7 @@ func TestTheResumeLaneIsTheListenersOwn(t *testing.T) {
 // either way.
 func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_delete_listed"
 	agent := contracts.LegacyAgentSubject(session)
@@ -3983,7 +3983,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 // error, writes nothing and answers 0.
 func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_delete_missing"
 	agent := contracts.LegacyAgentSubject(session)

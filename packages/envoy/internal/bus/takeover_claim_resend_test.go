@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,13 +25,13 @@ import (
 func TestATakeoverRecordResendThatMeetsAnotherClaimOnItsSubjectIsNoWrite(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	other, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	other, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.AcknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(other.Close)
 	proxy := testnats.StartProxy(t, uri)
-	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	claimant, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1), bus.AcknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatal(err)
 	}

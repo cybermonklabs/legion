@@ -101,7 +101,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 // rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

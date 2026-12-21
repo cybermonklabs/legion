@@ -26,17 +26,26 @@ import (
 // proxy that ignores the name reaches the server.
 const unresolvable = "nats.example.test:4222"
 
-// waitForConnects waits for the proxy to have received a request past the seen it had, every one
-// of them want, and returns how many it has received.
+// waitForConnects waits for the proxy to have received a request past the seen it had
+// (waitForRequestPast), every one of them want, and returns how many it has received.
 func waitForConnects(t *testing.T, proxy *testsocks5.Server, seen int, want testsocks5.Request) int {
 	t.Helper()
-	waitFor(t, fmt.Sprintf("a request at the proxy past the %d it had", seen), func() bool { return len(proxy.Requests()) > seen })
+	waitForRequestPast(t, proxy, seen, fmt.Sprintf("a request at the proxy past the %d it had", seen))
 	return requireConnects(t, proxy, want)
 }
 
-// requireConnects requires every request the proxy has received to be want, and one at least, and
-// returns how many it has received: a connection's handshake that a loaded machine cuts at
-// connectTimeout is tried again, one request more, so no row counts an exact number.
+// waitForRequestPast waits for the proxy to have received a request past the seen it had, what
+// naming that request, and returns how many it has received. A connection's handshake that a
+// loaded machine cuts at connectTimeout is tried again, one request more, so a connect through the
+// proxy is read as one request of it at least, never as an exact number.
+func waitForRequestPast(t *testing.T, proxy *testsocks5.Server, seen int, what string) int {
+	t.Helper()
+	waitFor(t, what, func() bool { return len(proxy.Requests()) > seen })
+	return len(proxy.Requests())
+}
+
+// requireConnects requires every request the proxy has received to be want, and one at least, not
+// an exact number (waitForRequestPast), and returns how many it has received.
 func requireConnects(t *testing.T, proxy *testsocks5.Server, want testsocks5.Request) int {
 	t.Helper()
 	got := proxy.Requests()

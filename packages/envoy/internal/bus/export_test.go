@@ -106,6 +106,14 @@ func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
 
+// AcknowledgementsUntilTheGiveUp is acknowledgementsUntilTheGiveUp, for a test outside the
+// package: the client's acknowledgement clock (WithPublishAcknowledgementClock) a fake that nothing
+// moves before the test's give-up (MovedAtTheGiveUp), for a client whose stored publishes the row
+// needs acknowledged.
+func AcknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
+	return acknowledgementsUntilTheGiveUp(t)
+}
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that

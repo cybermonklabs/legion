@@ -118,12 +118,12 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 // wait.
 func TestAClientWhoseClockIsHeldStillRetriesAFailedFirstDial(t *testing.T) {
 	t.Parallel()
-	relayed, _, closeNext := closingDial(t)
-	closeNext()
+	listener := closingDial(t)
+	listener.closeNext(1)
 	start := time.Now()
 	dialClock := clocktest.New(start)
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
 	})
 	end := start.Add(connectRetryWait)
 	dialClock.AwaitArmedAt(t, "the wait after the failed first dial, on the dial clock (WithDialClock) and not on the client's held clock (WithClock)", end)
@@ -153,12 +153,13 @@ func TestAClientWhoseClockIsHeldStillRetriesAFailedFirstDial(t *testing.T) {
 // gives up at testwait naming that wait.
 func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	relayed, dials, closeNext := closingDial(t)
-	closeNext()
+	listener := closingDial(t)
+	listener.closeNext(1)
+	dials := listener.dials
 	start := time.Now()
 	dialClock := clocktest.New(start)
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))...)
 	})
 	testwait.Receive(t, "the constructor's first dial", dials)
 	end := start.Add(connectRetryWait)
@@ -177,15 +178,19 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	}
 }
 
-// closingDial is the URL of a listener of the row's own, with dials, on which it records each dial
-// it takes, and closeNext, which has the listener close the next dial it takes: it closes that one
-// and relays every other to an account of the row's own on the shared server (relayTo). The row
-// picks the dial by when it calls closeNext: a call before the constructor starts closes the
-// constructor's first dial, and a call once the constructor has returned closes the first dial
-// made after that, a replacement's. Each dial is recorded before the listener closes or relays it,
-// so before the connect sees that dial fail, and dials holds one dial more than a connect may make,
-// so an extra one is recorded rather than held at the accept.
-func closingDial(t *testing.T) (string, chan struct{}, func()) {
+// closingDial is a listener of the row's own that relays each dial it takes to an account of the
+// row's own on the shared server (relayTo), except each dial the row has it close (closeNext),
+// which it closes at once, so that try fails as soon as it is made. The row picks those dials by
+// when it calls closeNext: a call before a start begins closes the start's first dials, and a call
+// once the constructor has returned closes the first dials made after that, a replacement's. The
+// listener counts each dial it takes (taken) and records it on dials, both before it closes or
+// relays that dial, so before the connect sees it fail or connect. dials holds one dial more than a
+// connect without a deadline makes, so such a connect's extra dial is recorded and a row can read
+// that it came. A dial taken while dials is full is closed or relayed all the same, unrecorded: a
+// start given a deadline tries until it, as many times as a loaded machine's cuts of its
+// handshakes at connectTimeout make it, and a row that reads none of those dials must not stop the
+// listener taking the next.
+func closingDial(t *testing.T) *closingListener {
 	t.Helper()
 	server, err := url.Parse(testnats.URL(t))
 	if err != nil {
@@ -196,25 +201,74 @@ func closingDial(t *testing.T) (string, chan struct{}, func()) {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	dials := make(chan struct{}, connectTries+1)
-	var closing atomic.Bool
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	l := &closingListener{url: relayed.String(), dials: make(chan struct{}, connectTries+1)}
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			dials <- struct{}{}
-			if closing.CompareAndSwap(true, false) {
+			l.taken.Add(1)
+			select {
+			case l.dials <- struct{}{}:
+			default:
+			}
+			// Only this loop takes from closing, so a count it reads above zero is still above zero
+			// when it takes one.
+			if l.closing.Load() > 0 {
+				l.closing.Add(-1)
 				_ = conn.Close()
 				continue
 			}
 			go relayTo(conn, server.Host)
 		}
 	}()
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	return relayed.String(), dials, func() { closing.Store(true) }
+	return l
+}
+
+// closingListener is closingDial's listener: url names it, with the user of the row's account.
+type closingListener struct {
+	url     string
+	dials   chan struct{}
+	taken   atomic.Int64
+	closing atomic.Int64
+}
+
+// closeNext has the listener close the next n dials it takes.
+func (l *closingListener) closeNext(n int64) {
+	l.closing.Add(n)
+}
+
+// closingDial takes every dial made of it, however many go unrecorded on dials: a start given a
+// deadline tries until it, and a loaded machine that cuts its relayed handshakes at connectTimeout
+// has it make more tries than dials holds while its row reads none of them. The row has the
+// listener close twice as many dials as dials holds, reads none of them, and requires a Dial given
+// the test's give-up as its deadline (testwait.GiveUpAt) to connect at a dial past those, moving
+// the Dial's waits between tries, on a fake, as each is armed (callOnDialClock). A listener that
+// held a dial at its accept once dials was full would take no later dial, and the Dial would end
+// at its deadline unconnected. Under -timeout 0 there is no give-up to set the deadline at.
+func TestClosingDialTakesEveryDialPastWhatDialsHolds(t *testing.T) {
+	t.Parallel()
+	deadline, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		t.Skip("run under a -timeout: under -timeout 0 there is no give-up to set the Dial's deadline at")
+	}
+	listener := closingDial(t)
+	closed := int64(2 * cap(listener.dials))
+	listener.closeNext(closed)
+	waits := clocktest.New(time.Now())
+	_, err := callOnDialClock(t, waits, "the Dial through closingDial", func() (struct{}, error) {
+		conn, err := Dial(t.Name(), []string{listener.url}, lookupOf(nil), WithDialClock(waits), WithStartDeadline(deadline))
+		if err == nil {
+			conn.Close()
+		}
+		return struct{}{}, err
+	})
+	if got := listener.taken.Load(); err != nil || got <= closed {
+		t.Fatalf("the Dial ended after %d dials with %v: want it connected at a dial past the %d the listener closes", got, err, closed)
+	}
 }
 
 // relayTo carries conn to the server at host and back until either side closes, then closes both.
@@ -232,11 +286,12 @@ func relayTo(conn net.Conn, host string) {
 	_, _ = io.Copy(conn, upstream)
 }
 
-// dialStep is one reading of movedUntilReturned: whether the call has returned, or the waits
-// pending on its dial clock while it runs.
+// dialStep is one reading of movedUntil, the loop movedUntilReturned and callOnDialClock wait
+// through: whether what it waits for has come, or the waits pending on its dial clock while it has
+// not.
 type dialStep struct {
-	returned bool
-	armed    []time.Time
+	done  bool
+	armed []time.Time
 }
 
 // callOnDialClock makes call, whose connect waits between its tries on dialClock (WithDialClock),
@@ -258,18 +313,28 @@ func callOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 // past a wait of its own first.
 func movedUntilReturned[T any](t *testing.T, dialClock *clocktest.Fake, what string, called *running[T]) (T, error) {
 	t.Helper()
+	movedUntil(t, dialClock, what+" to return or arm its next wait on the dial clock", called.ended, dialClock.Set)
+	return called.await(t, what+" to return")
+}
+
+// movedUntil waits until done holds, what naming that wait, and until then hands move the earliest
+// wait armed on dialClock each time one is armed, for move to move dialClock there.
+// movedUntilReturned's move is dialClock.Set alone; a row that reads its dials around each move
+// passes a move that does.
+func movedUntil(t *testing.T, dialClock *clocktest.Fake, what string, done func() bool, move func(at time.Time)) {
+	t.Helper()
 	for {
-		step := testwait.Until(t, what+" to return or arm its next wait on the dial clock", func() (dialStep, bool) {
-			if called.ended() {
-				return dialStep{returned: true}, true
+		step := testwait.Until(t, what, func() (dialStep, bool) {
+			if done() {
+				return dialStep{done: true}, true
 			}
 			armed := dialClock.Armed()
 			return dialStep{armed: armed}, len(armed) > 0
 		})
-		if step.returned {
-			return called.await(t, what+" to return")
+		if step.done {
+			return
 		}
-		dialClock.Set(step.armed[0])
+		move(step.armed[0])
 	}
 }
 
@@ -290,10 +355,11 @@ func movedUntilReturned[T any](t *testing.T, dialClock *clocktest.Fake, what str
 // that wait.
 func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	relayed, dials, closeNext := closingDial(t)
+	listener := closingDial(t)
+	dials := listener.dials
 	dialClock := clocktest.New(time.Now())
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
 	})
 	if err != nil {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)
@@ -305,7 +371,7 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 		<-dials
 	}
 	start := dialClock.Now()
-	closeNext()
+	listener.closeNext(1)
 	first := client.Connection()
 	first.Close()
 	testwait.Receive(t, "the replacement's first dial, which the listener closes", dials)
@@ -314,19 +380,12 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	requireNothingYet(t, dials, "the replacement's second dial")
 	dialClock.Set(end)
 	testwait.Receive(t, "the replacement's second dial, once the dial clock reached the end of the wait after its first", dials)
-	for {
-		step := testwait.Until(t, "the client to hold the connection a replacement dial connected, or the replacement to arm its next wait on the dial clock", func() (dialStep, bool) {
-			if conn := client.Connection(); conn != first && conn != nil && conn.IsConnected() {
-				return dialStep{returned: true}, true
-			}
-			armed := dialClock.Armed()
-			return dialStep{armed: armed}, len(armed) > 0
-		})
-		if step.returned {
-			return
-		}
+	movedUntil(t, dialClock, "the client to hold the connection a replacement dial connected, or the replacement to arm its next wait on the dial clock", func() bool {
+		conn := client.Connection()
+		return conn != first && conn != nil && conn.IsConnected()
+	}, func(at time.Time) {
 		requireNothingYet(t, dials, "a replacement dial while its wait on the dial clock is pending")
-		dialClock.Set(step.armed[0])
+		dialClock.Set(at)
 		testwait.Receive(t, "the replacement's next dial, once the dial clock reached the end of its wait", dials)
-	}
+	})
 }

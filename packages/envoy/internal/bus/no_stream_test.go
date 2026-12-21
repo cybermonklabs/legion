@@ -24,7 +24,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -587,7 +586,7 @@ var offSubjectEnvelope = contracts.Envelope{
 // that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := offSubjectClient(t, acknowledgementsUntilTheGiveUp(t))
 	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
 	counted.read = func(sent int) {
@@ -609,7 +608,7 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 // inside the first send that draws that answer, so it sends to the publish's own subject again.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := offSubjectClient(t, acknowledgementsUntilTheGiveUp(t))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)
@@ -630,7 +629,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 // answer finds no stream, so it is not sent again, and no send of it reached a stream.
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := countedClient(t, acknowledgementsUntilTheGiveUp(t))
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
@@ -654,7 +653,7 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 // a loop that sends again fails at once rather than at the row's bound.
 func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := countedClient(t, acknowledgementsUntilTheGiveUp(t))
 	js := client.JS()
 	before, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
@@ -895,7 +894,7 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 		WithReplicas(1),
 		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
-		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		acknowledgementsUntilTheGiveUp(t),
 	)...)
 	if err != nil {
 		t.Fatalf("connect granted client owning stream: %v", err)

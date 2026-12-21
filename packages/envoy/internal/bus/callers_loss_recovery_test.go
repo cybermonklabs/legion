@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -615,7 +614,7 @@ func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *t
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		t.Cleanup(hold.Restore)
-		client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+		client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond), acknowledgementsUntilTheGiveUp(t))...)
 		if err != nil {
 			t.Fatalf("connect through the hold: %v", err)
 		}

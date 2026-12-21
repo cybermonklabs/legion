@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -80,7 +78,7 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 	t.Helper()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
-			owner, consumers, logs := sessionConsumersLogging(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+			owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}
 			// Another session's messages, so the stream's first sequence is below every message
@@ -335,7 +333,7 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			t.Parallel()
 			srv, uri := testnats.Start(t)
 			logs := &capturedLogs{}
-			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)), acknowledgementsUntilTheGiveUp(t))
 			ctx := testwait.Context(t)
 			// before is how many messages the stream holds when the consumer is created (N).
 			const before = 20

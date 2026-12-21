@@ -91,16 +91,10 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 
 // jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
 // the subjects allow names, beside the JetStream API and the inboxes the client needs to create
-// its stream and to be answered on it. The client is built through bustest.Answered: while the
-// test's give-up is still ahead, its request wait (bus.WithRequestWait) and start hang guard are
-// the time left to that give-up.
-func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
-	t.Helper()
-	return jetStreamGrantedClientWith(t, nil, allow...)
-}
-
-// jetStreamGrantedClientWith is jetStreamGrantedClient whose client connects with options too.
-func jetStreamGrantedClientWith(t *testing.T, options []bus.ConnectOption, allow ...string) *bus.Client {
+// its stream and to be answered on it, on options. The client is built through bustest.Answered:
+// while the test's give-up is still ahead, its request wait (bus.WithRequestWait) and start hang
+// guard are the time left to that give-up.
+func jetStreamGrantedClient(t *testing.T, options []bus.ConnectOption, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
@@ -130,7 +124,7 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	}
 
 	deniedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
-	err := jetStreamGrantedClientWith(t, []bus.ConnectOption{bus.WithClock(deniedClock), bus.WithPublishAcknowledgementClock(deniedClock)}).Publish(envelope)
+	err := jetStreamGrantedClient(t, []bus.ConnectOption{bus.WithClock(deniedClock), bus.WithPublishAcknowledgementClock(deniedClock)}).Publish(envelope)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied JetStream publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -142,7 +136,7 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	}
 
 	grantedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
-	granted := jetStreamGrantedClientWith(t, []bus.ConnectOption{bus.WithClock(grantedClock), bus.WithPublishAcknowledgementClock(grantedClock)}, "notifications.dispatch.>")
+	granted := jetStreamGrantedClient(t, []bus.ConnectOption{bus.WithClock(grantedClock), bus.WithPublishAcknowledgementClock(grantedClock)}, "notifications.dispatch.>")
 	if err := granted.Publish(envelope); err != nil {
 		t.Fatalf("granted JetStream publish returned %v", err)
 	}

@@ -22,10 +22,11 @@ import (
 // this build left it, and connects a client that owns no stream to it, whose own refresh of the
 // deployed subjects is an hour away: every read of them the row sees after the connect's is one
 // the row makes itself or a judgement or publish of the row makes. The client holds a read of them
-// made at its connect: the connect reads them once more itself, waiting for the answer up to the
-// test's give-up (untilGiveUp), since the start's own read ends at firstStreamSubjectsRead (2 s)
-// on the wall clock and keeps nothing a loaded server answers later. It returns the client and a
-// raw JetStream context the row plays another build's process with.
+// made once its connect has returned: freshSubjectsClientVia reads them once more on the client's
+// connection, waiting for the answer up to the test's give-up (untilGiveUp), since the start's own
+// read ends at firstStreamSubjectsRead (2 s) on the wall clock and keeps nothing a loaded server
+// answers later. It returns the client and a raw JetStream context the row plays another build's
+// process with.
 func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -366,7 +367,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, uri := freshSubjectsClient(t, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, js, uri := freshSubjectsClient(t, answered(t, acknowledgementsUntilTheGiveUp(t))...)
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	kept := client.deployedSubjects.Load()

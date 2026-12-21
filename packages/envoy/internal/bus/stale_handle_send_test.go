@@ -5,11 +5,9 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -52,7 +50,7 @@ func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var stage atomic.Pointer[func(resend bool)]
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), withBeforeStoredSend(func(resend bool) {
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, acknowledgementsUntilTheGiveUp(t), withBeforeStoredSend(func(resend bool) {
 				if run := stage.Load(); run != nil {
 					(*run)(resend)
 				}

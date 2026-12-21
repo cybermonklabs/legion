@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/url"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -90,45 +87,11 @@ func failingDials(t *testing.T, hold bool) string {
 	return "nats://" + listener.Addr().(*net.TCPAddr).String()
 }
 
-// closingFirst is the URL of a listener of the row's own and the count of the dials it has taken:
-// it closes the first n dials at once, so each of those tries fails as soon as it is made, and
-// relays every later one to an account of the row's own on the shared server (relayTo). Each dial
-// is counted as it is accepted, so before the start sees it fail or connect.
-func closingFirst(t *testing.T, n int64) (string, *atomic.Int64) {
-	t.Helper()
-	server, err := url.Parse(testnats.URL(t))
-	if err != nil {
-		t.Fatalf("read the test server's URL: %v", err)
-	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	var dials atomic.Int64
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			if dials.Add(1) <= n {
-				_ = conn.Close()
-				continue
-			}
-			go relayTo(conn, server.Host)
-		}
-	}()
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	return relayed.String(), &dials
-}
-
 // A start given a deadline keeps trying past connectTries while its deadline is ahead: a test's
 // start whose server answers late is answered by the test's give-up rather than failed by a count
 // of tries the give-up is still far from. The deadline here is the test's give-up
 // (testwait.GiveUpAt). The listener closes the first connectTries+1 dials at once and relays every
-// later one to the shared server (closingFirst), and the row moves the start's waits between
+// later one to the shared server (closingDial), and the row moves the start's waits between
 // tries, on a fake, as each is armed, until the start returns (callOnDialClock): the start that
 // keeps trying connects at its first dial past those, a fact the row waits for up to the give-up.
 // A try whose handshake a loaded machine cuts at connectTimeout is one more try, and the row asks
@@ -144,12 +107,13 @@ func TestAStartWithADeadlineTriesPastTenUntilItConnects(t *testing.T) {
 			if !bounded {
 				t.Skip("run under a -timeout: under -timeout 0 there is no give-up to set the start's deadline at")
 			}
-			url, dials := closingFirst(t, connectTries+1)
+			listener := closingDial(t)
+			listener.closeNext(connectTries + 1)
 			waits := clocktest.New(time.Now())
 			_, err := callOnDialClock(t, waits, "the "+row.name+" start", func() (struct{}, error) {
-				return struct{}{}, row.start(t, url, waits, deadline)
+				return struct{}{}, row.start(t, listener.url, waits, deadline)
 			})
-			if got := dials.Load(); err != nil || got <= connectTries {
+			if got := listener.taken.Load(); err != nil || got <= connectTries {
 				t.Fatalf("the %s start ended after %d tries with %v: want it to try past connectTries (%d) until it connected", row.name, got, err, connectTries)
 			}
 		})

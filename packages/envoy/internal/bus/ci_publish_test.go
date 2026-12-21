@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -47,7 +46,7 @@ func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedP
 // the first send draws that answer and the publisher then sends to the publish's own subject.
 func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, counted := ciCountedClient(t, acknowledgementsUntilTheGiveUp(t))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)
