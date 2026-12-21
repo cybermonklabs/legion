@@ -88,6 +88,8 @@ head and base at least a minute apart. A push to the head or base, a new subscri
 listener's merge-state store becoming ready each owe a read. No periodic read covers a lost
 GitHub delivery.
 
+See [Merge-state reads](/legion/dispatch/server/merge-state-reads/) for the store, retry schedule and limits.
+
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
 `legion-verdict` is the Legion daemon's own output, not a CI result. A `legion-verdict` run of
