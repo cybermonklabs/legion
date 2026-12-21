@@ -1278,14 +1278,16 @@ The line `supervise: wake ran` of a wake that queue let out names its current `r
 names none.
 An issue's numeric priority gives no wake a preference.
 
-A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
-The machine saves its queue, join sequence, original join time and original join turn.
+A controller's or operator's suspension or stop keeps a waiting launch's queue position with the
+claim: its queue, the original join's boot ID, sequence and time, and its turn counter.
 A resume, retry or fresh session returns the next launch before later joins of its queue.
 A kept first-queue place survives clearing a charged death. A current first-queue reason,
 including sign-off, promotes a kept second-queue place. A let-out that wins the race with the
 suspension or stop spends the place.
 
-The place ends at the claim's next let-out or ready agent.
+The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+survives a daemon restart, after which it returns ahead of places that later boots joined in its
+queue.
 The operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
 sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1295,9 +1297,10 @@ A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry in
 The entry is its join, a later message or sign-off mark, or the return of a kept place. The bound
 holds while it stays in that queue until its let-out. `k` counts first-queue let-outs ahead of it
 in that interval, including returned kept places. An older kept place can delay a newer one.
-The log's `joinedAt` and `turnsWaited` count from the original join.
+The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
+daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place. The launches it finds unfinished, a
+A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
 oldest first, so among those a claim that waited before the restart goes ahead of work owed after
@@ -1335,7 +1338,7 @@ The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, n
 For a returned kept place, these four fields describe the wait at its return, not its original join.
 
 A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-`joinedAt` and `turnsWaited` still describe the original join.
+`joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
 A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
@@ -1771,6 +1774,8 @@ A claim's agent works in the copy of the last phase task whose prompt it took, a
 Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+If a turn starts before the daemon receives the phase prompt's acknowledgement, the daemon may not yet know its working copy.
+When the acknowledgement identifies the copy, the daemon checks waiting tasks again. The turn still holds adoption of that copy, but not adoption of other copies.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1836,6 +1841,14 @@ A search that finds no line for a time before the first line does not show that 
   `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
+
+- `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
+  `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
+  jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.
+  On a pod runtime the clone is the issue's own; on the tmux runtime every issue of a repository works one clone, so the claim named by `adopting` can be another issue's.
+  `adopting` can also name the waiting claim itself: a let-go or a rebuild cleared its earlier send while that send's adoption still ran, and its next send waits for that adoption to end.
+  The end of that adoption sends the task, or the next sweep does.
+  The wait costs the task nothing.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
@@ -2142,15 +2155,30 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
 - **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
   result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
-  and `event=` (`refused claim write`, `daemon restart` or `restart question`), means the daemon
-  built the claim from the store after a refused write or at its start and found that task
-  confirmed with no result of its prompt recorded, or confirmed it at a restart on the agent's word
-  that it is in a turn. That turn may have been another input's, so the task is not retired at the
-  turn's end: it waits for its own result. The result comes live after `agent_end` for a turn
-  still running at the restart and for any turn after a refused write, whose connection stays; for
-  a turn that ended while the daemon was down, the shim replays it after its hello. With the result
-  the task is retired once and nothing more is logged. Nothing to do; the next line says when no
-  result came.
+  and `event=` (`refused claim write`, `daemon restart`, `restart question` or `unanswered
+  prompt`), means the daemon built the claim from the store after a refused write or at its start
+  and found that task confirmed with no result of its prompt recorded, or confirmed it at a
+  restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
+  written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
+  its turn. With `unanswered prompt` the line comes when a turn whose start named no prompt is
+  taken for the task's, or, at a send's outcome, when a turn that started while that send was
+  still out had already taken the task: the send whose prompt went unanswered, or a later send of
+  the task that failed before its own prompt was written, which says nothing of the prompt that
+  did go out. So a line naming a send that was never sent, "the prompt was never sent" or "the
+  prompt is not sent", can stand beside this one: they are two sends of the one task.
+  That turn may have been another input's, so the task is not
+  retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
+  for a turn still running at the restart, for any turn after a refused write, whose connection
+  stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
+  the shim replays it after its hello. With the result the task is retired once and nothing more is
+  logged. Nothing to do; the next line says when no result came. If the agent refuses the
+  unanswered prompt late instead, the daemon logs one of two lines. `supervise: the agent refused a
+  prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes
+  back unread` at Warn comes when a turn had been taken for that prompt in doubt and no newer send
+  of the task is out: the task is taken back at once, and that turn's end sends it again. `supervise:
+  the agent refused a prompt after its send's wait ran out; no turn is taken for it` at Info comes
+  in every other case: nothing is taken back, and no later turn is taken for that prompt (a newer
+  unanswered send of the task keeps its own mark). Nothing to do for either.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
   goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
   `event=` (as above), means no result of that task came within
@@ -2202,6 +2230,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   When no start or end arrives, the next sweep asks the agent.
   **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
   **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
+- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
+  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
+  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
+  If a suspension was waiting for the turn to end, it takes effect first.
+  If the worker is still streaming or does not answer, the claim stays working and the next sweep
+  asks again while the task is still eligible.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
@@ -2461,6 +2495,18 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
+  task stands in, but not of the task's own current run at the step the task stands at: the run
+  it reports is of another step of the task in the same phase (a late report of a step the task
+  has left, or of a step ahead of it that it ran before a return), its role has no step on the
+  task's line, or the task waits for its agent at its step, so no run of it is current there,
+  whatever another task runs at that role. No task moves, no completion fact is recorded, no pass
+  is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
+  step the task stands at, and tells the worker to end the turn without completing, in the same
+  words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/not-current-step.json` holds the two equal); the daemon
+  sends any next task itself. The owed answer tells the claim of a plan's task it owes nothing, so
+  no reminder asks for the completion again.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

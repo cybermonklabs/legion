@@ -30,6 +30,7 @@ const report: MergeBotStagingsV2 = {
             project: "",
             resolved_priority: null,
             board_rank: "",
+            ranked: null,
           },
         },
       ],
