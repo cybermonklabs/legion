@@ -470,7 +470,10 @@ a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY
 else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
-answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
+answers its URL and the agent bearer token it minted for the run. Its wait for the server to answer
+ends at the guard in force: the row's under `bun test`, which a hook with a timeout of its own
+declares with `useRowGuard`, and `LEGION_PROOF_DEADLINE_MS` outside it, where a start with neither
+refuses before it makes its database. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's

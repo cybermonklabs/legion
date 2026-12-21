@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   audienceEnvironment,
+  CANDIDATE_START_BOUND_MS,
+  candidateDeadline,
   claimChecks,
   forgeActionsToken,
   PROBE_OUTCOMES,
@@ -242,6 +244,33 @@ describe("Actions result proof contract", () => {
       expect(audienceEnvironment(given)).toEqual({ DISPATCH_RESULTS_OIDC_AUDIENCE: given });
       expect(proofAudience(given, SERVER_URL)).toBe(given);
     }
+  });
+
+  test("with LEGION_PROOF_DEADLINE_MS set, the candidate's start takes that deadline alone", () => {
+    const env: Record<string, string | undefined> = { LEGION_PROOF_DEADLINE_MS: "1800000000000" };
+    const lines: string[] = [];
+    expect(candidateDeadline(env, (line) => lines.push(line))).toEqual({});
+    expect(env).toEqual({ LEGION_PROOF_DEADLINE_MS: "1800000000000" });
+    expect(lines).toEqual([]);
+  });
+
+  test("without it, the candidate's start keeps 120 s from its spawn and says so once", async () => {
+    const env: Record<string, string | undefined> = {};
+    const lines: string[] = [];
+    const start = candidateDeadline(env, (line) => lines.push(line));
+    // The stack reads a deadline before it builds the candidate, so one is named at once.
+    expect(Number(env.LEGION_PROOF_DEADLINE_MS)).toBeGreaterThan(Date.now());
+    expect(lines).toEqual([]);
+    const before = Date.now();
+    await start.portChosen?.("dispatch", 43210);
+    const after = Date.now();
+    const deadline = Number(env.LEGION_PROOF_DEADLINE_MS);
+    expect(CANDIDATE_START_BOUND_MS).toBe(120_000);
+    expect(deadline).toBeGreaterThanOrEqual(before + CANDIDATE_START_BOUND_MS);
+    expect(deadline).toBeLessThanOrEqual(after + CANDIDATE_START_BOUND_MS);
+    expect(lines).toEqual([
+      `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits 120000 ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's deadline in epoch milliseconds`,
+    ]);
   });
 
   test("a pending operation rejects with stopped once its signal aborts", async () => {

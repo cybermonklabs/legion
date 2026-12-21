@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
+// Outside `bun test` the stack's waits end at LEGION_PROOF_DEADLINE_MS, and refuse to start
+// without it. This run's deadline is Bazel's (bazel/sh/deadline.sh exports its end as
+// LEGION_DEADLINE_END, in epoch seconds), so the waits take that one.
+const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
+if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
+  process.env.LEGION_PROOF_DEADLINE_MS = String(Number(LEGION_DEADLINE_END) * 1000);
+}
 const work = mkdtempSync(join(tmpdir(), "count-filters-"));
 try {
   const stack = await startDispatchStack({

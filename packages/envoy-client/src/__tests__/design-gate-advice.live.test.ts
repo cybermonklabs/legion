@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -103,6 +104,8 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       for (const key of [PROJECT, FIRST_TREE, SECOND_TREE]) {
         await asPerson("POST", "/api/v1/projects", { key, name: `${key} project` });

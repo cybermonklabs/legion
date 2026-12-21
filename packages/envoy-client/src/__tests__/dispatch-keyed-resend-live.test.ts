@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -142,6 +143,8 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       stack = await startDispatchStack({
         work: stackDirectory,
         // A port nothing serves: the issuer is never discovered, so every projected

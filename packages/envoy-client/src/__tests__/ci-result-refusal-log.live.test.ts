@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   type CIResultsStack,
@@ -54,6 +55,8 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
   const cliState = join(work, "cli-state");
 
   beforeAll(async () => {
+    // The deadline of the stack's waits to come up: this hook's own timeout, below.
+    useRowGuard(600_000);
     mkdirSync(cliState, { recursive: true });
     stack = await startCIResultsStack({ work: stackDirectory });
   }, 600_000);

@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
@@ -52,10 +53,11 @@ import {
 // Run as a script, `bun packages/envoy-client/test/ci-results-stack.ts` starts the stack, seeds
 // project ACME, whose default repository is local-org/local-repo, and one commit of that
 // repository with the probe spec, prints the variables of one job of a push run and the commands
-// of the try line, and runs until Ctrl-C. With `--forge-only` it starts the stand-in's Actions
-// token endpoint alone and prints the three variables a job reads it by: each token it mints is
-// signed by a key no real issuer holds, so a broker that verifies GitHub's tokens refuses it on
-// its signature.
+// of the try line, and runs until Ctrl-C. Its start's waits end at LEGION_PROOF_DEADLINE_MS, the
+// moment in epoch milliseconds by which each part must serve, and it refuses to start without it.
+// With `--forge-only` it starts the stand-in's Actions token endpoint alone and prints the three
+// variables a job reads it by: each token it mints is signed by a key no real issuer holds, so a
+// broker that verifies GitHub's tokens refuses it on its signature.
 
 const { PATH: SHELL_PATH = "" } = process.env;
 
@@ -323,10 +325,12 @@ export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack");
 }
 
-// The broker migrates a database of its own as it boots, after a cold build of four commands.
-const BROKER_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
-// dev-proxy-stands binds its sockets and writes its report before anything else.
-const FRONT_READY: ReadyBudget = { timeoutMs: 30_000, tailLines: 20 };
+// Each part's wait to come up ends at the guard in force, the row's under `bun test` and
+// LEGION_PROOF_DEADLINE_MS outside it, not at a duration of the stack's own: the brokers migrate a
+// database of their own as they boot, and each part's time to serve is its host's speed.
+function readyBudget(): ReadyBudget {
+  return { timeoutMs: Math.floor(timeLeft()), tailLines: 20 };
+}
 
 /** Every JSON record of a log's text, in order; a line that is no JSON object is left out. */
 function records(text: string): Record<string, unknown>[] {
@@ -440,13 +444,17 @@ interface Front {
 /**
  * Starts the stack in `options.work`, which the caller reserved with
  * {@link useCIResultsStackDirectory} and which is empty, and resolves once each part serves and
- * project ACME's default repository is local-org/local-repo. It throws, naming why, when a part
- * does not come up; whatever started by then is stopped.
+ * project ACME's default repository is local-org/local-repo. Each wait for a part to come up ends
+ * at the guard in force, the row's under `bun test` and LEGION_PROOF_DEADLINE_MS outside it
+ * (`timeLeft` of `@legion/test-fixtures/wait`). It throws, naming why, when a part does not come
+ * up by then, or when the run has no DSN or no such deadline; whatever started by then is stopped.
  */
 export async function startCIResultsStack(options: CIResultsStackOptions): Promise<CIResultsStack> {
   const { work } = options;
-  // Read first: a run with no DSN fails before anything starts that would need a stop.
+  // Read first: a run with no DSN, or with no deadline for its waits, fails before anything starts
+  // that would need a stop.
   const postgres = testDatabaseServer();
+  timeLeft();
   const github = startFakeGitHubActions({ installations: { [REPOSITORY]: INSTALLATION } });
   const database = `ci_results_broker_${crypto.randomUUID().replaceAll("-", "")}`;
   const admin = new SQL(postgres);
@@ -501,7 +509,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       issuerLog
     );
     let issuerUrl = "";
-    await awaitReady("dev-oidc-issuer", issuer, issuerLog, BROKER_READY, async () => {
+    await awaitReady("dev-oidc-issuer", issuer, issuerLog, readyBudget(), async () => {
       issuerUrl = /issuer listening url=(\S+)/.exec(readFileSync(issuerLog, "utf8"))?.[1] ?? "";
       return issuerUrl !== "";
     });
@@ -519,7 +527,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       standsJson
     );
     try {
-      await awaitReady("dev-proxy-stands", standsChild, standsLog, FRONT_READY, async () =>
+      await awaitReady("dev-proxy-stands", standsChild, standsLog, readyBudget(), async () =>
         readFileSync(standsLog, "utf8").includes("stands listening records=")
       );
     } finally {
@@ -541,7 +549,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         report
       );
       fronts.push(child);
-      await awaitReady(`the ${name} front`, child, log, FRONT_READY, async () =>
+      await awaitReady(`the ${name} front`, child, log, readyBudget(), async () =>
         readFileSync(log, "utf8").includes("front listening addr=")
       );
       const { address } = FrontReportSchema.parse(JSON.parse(readFileSync(report, "utf8")));
@@ -648,7 +656,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const thumbprints: string[] = [];
     for (const [i, broker] of brokers.entries()) {
       const log = brokerLogs[i] ?? "";
-      await awaitReady(`secrets broker ${i + 1}`, broker, log, BROKER_READY, async (signal) => {
+      await awaitReady(`secrets broker ${i + 1}`, broker, log, readyBudget(), async (signal) => {
         const api = loggedLine(log, "broker listening");
         const proxy = loggedLine(log, "airlock proxy listening");
         const key = loggedLine(log, DPOP_KEY_LINE);
@@ -673,7 +681,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     // The fronts learn their backends: each rereads its file when it changes.
     writeFileSync(apiFront.backends, `${apiAddresses.join("\n")}\n`);
     writeFileSync(proxyFront.backends, `${proxyAddresses.join("\n")}\n`);
-    await awaitReady("the API front", apiFront.child, apiFront.log, BROKER_READY, async () => {
+    await awaitReady("the API front", apiFront.child, apiFront.log, readyBudget(), async () => {
       const response = await fetch(`${brokerUrl}/healthz`, { signal: AbortSignal.timeout(2_000) });
       return response.ok;
     });

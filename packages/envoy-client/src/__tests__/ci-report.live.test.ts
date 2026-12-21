@@ -251,6 +251,8 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       mkdirSync(cliState, { recursive: true });
       const bin = await checkoutBinaries({
         bin: join(work, "bin"),

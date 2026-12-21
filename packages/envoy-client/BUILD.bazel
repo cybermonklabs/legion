@@ -262,6 +262,9 @@ bun_test(
         # add` and `remove` change only the named links, and three of them on one issue, queued
         # behind the dependency lock of its project, each keep their change.
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
+        # The Dispatch stack's wait for a server that never answers, which ends at the row's guard
+        # and names the server with the tail of its log.
+        ("dispatch_stack_ready", "test/dispatch-stack-ready.test.ts"),
     ]
 ]
 

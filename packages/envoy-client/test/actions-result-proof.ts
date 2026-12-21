@@ -7,7 +7,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
-import { releaseAll, untilStopped } from "./envoy-stack";
+import { type PortChosen, releaseAll, untilStopped } from "./envoy-stack";
 import {
   type FakeGitHubActions,
   GITHUB_ACTIONS_ISSUER,
@@ -114,6 +114,8 @@ Environment:
   DISPATCH_TEST_DATABASE_URL names an existing isolated test PostgreSQL server.
   TMPDIR names scratch outside both checkouts. Go and Bun must be on PATH.
   Genuine jobs need GITHUB_TOKEN, ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN.
+  LEGION_PROOF_DEADLINE_MS, the step's deadline in epoch milliseconds, ends the candidate's start;
+  unset, the start has 120 s from the server's spawn, and the driver says so on stderr.
 
 One POST, no outcome retries or skips. The driver stops its candidate and metadata adapter,
 drops its fresh database, and removes its scratch on success or failure. It starts no broker.
@@ -255,6 +257,38 @@ export function audienceEnvironment(audience: string | undefined): Record<string
  */
 export function proofAudience(audience: string | undefined, serverUrl: string): string {
   return audience === undefined ? serverUrl : (audienceOrigin(audience) ?? audience);
+}
+
+/** The candidate's start's bound, from its server's spawn, when the step names no deadline. */
+export const CANDIDATE_START_BOUND_MS = 120_000;
+
+/**
+ * What the candidate's start needs so that its wait for the server ends at the step's deadline,
+ * LEGION_PROOF_DEADLINE_MS in `env`: nothing when it is set. A sandbox workflow that sets none
+ * still runs: the start keeps CANDIDATE_START_BOUND_MS from the server's spawn. The stack reads a
+ * deadline before it builds the candidate, so this names one in `env` at once, and its
+ * `portChosen`, which the stack calls just before the spawn, moves it there and writes one line
+ * to `report` that names the bound and the variable.
+ */
+export function candidateDeadline(
+  env: Record<string, string | undefined> = process.env,
+  report: (line: string) => void = (line) => process.stderr.write(`${line}\n`)
+): { readonly portChosen?: PortChosen } {
+  if (env.LEGION_PROOF_DEADLINE_MS) return {};
+  const fromNow = (): number => {
+    const deadline = Date.now() + CANDIDATE_START_BOUND_MS;
+    env.LEGION_PROOF_DEADLINE_MS = String(deadline);
+    return deadline;
+  };
+  fromNow();
+  return {
+    portChosen: async () => {
+      const deadline = fromNow();
+      report(
+        `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits ${CANDIDATE_START_BOUND_MS} ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's deadline in epoch milliseconds`
+      );
+    },
+  };
 }
 
 /** Only equality/presence booleans leave the token decoder. The candidate still verifies it. */
@@ -739,6 +773,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     releases.push(() => adapter.stop());
     stack = await startDispatchStack({
       work: dispatchWork,
+      ...candidateDeadline(),
       checkout: options.candidateCheckout,
       signal: stopped.signal,
       buildEnv: {
