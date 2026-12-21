@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,22 +136,31 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 // visibleStoredAttestation is the PUT's ReplayFor: the attestation a keyed repeat's key kept, its
 // writer as the repeat's caller may see it (visibleActor). The key kept the answer its first
 // caller was written, and a repeat can come from another credential of the same login, which may
-// not see the project whose daemon that writer is.
+// not see the project whose daemon that writer is. Only the writer member's value changes: every
+// other byte is the kept answer's, its write_recipients among them, as refreshWriteRecipients
+// keeps them.
 func (s *server) visibleStoredAttestation(r *http.Request, stored []byte) ([]byte, error) {
-	var record model.AttestationRecord
-	if err := json.Unmarshal(stored, &record); err != nil {
-		return nil, fmt.Errorf("read the kept attestation answer: %w", err)
+	start, end, found := topLevelMember(stored, "writer")
+	if !found {
+		return nil, errors.New("the kept attestation answer holds no writer")
+	}
+	var writer model.Actor
+	if err := json.Unmarshal(stored[start:end], &writer); err != nil {
+		return nil, fmt.Errorf("read the kept attestation's writer: %w", err)
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		return nil, err
 	}
-	visible := visibleActor(viewer, record.Writer)
-	if visible == record.Writer {
+	visible := visibleActor(viewer, writer)
+	if visible == writer {
 		return stored, nil
 	}
-	record.Writer = visible
-	return encodeListAnswer(record)
+	encoded, err := json.Marshal(visible)
+	if err != nil {
+		return nil, fmt.Errorf("encode the attestation's writer: %w", err)
+	}
+	return slices.Concat(stored[:start], encoded, stored[end:]), nil
 }
 
 // listIssueAttestations answers GET /issues/{key}/attestations: every attestation of the issue, of
