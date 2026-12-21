@@ -243,9 +243,7 @@ A step of such a role runs in the phase `step`: its agent does what the block's 
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
 A key holds lowercase letters, digits and hyphens, starts with a letter and holds at most 32 bytes.
-The owner gives a tester or reviewer that reads the work a key no implementation step holds.
-An agent passes no work it wrote.
-The owner keeps that rule, which Legion does not check.
+Legion refuses an attester that shares an implementation key with work it attests. The owner must still assign work so that an agent does not pass work it wrote.
 Legion stores each key's identity and reserves the name it held across plan versions.
 An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
@@ -257,6 +255,11 @@ project loader for `default_steps`. The grammar and stored plans retain their jo
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
+
+A later plan version cannot make a step attest a task that is already done unless that step already attested it.
+Legion applies these two refusals only to tasks whose steps the version may change.
+An owner can correct a waiting task's shared key in the same version. Steps that the version cannot change are carried as registered.
+A refusal keeps the plan in force and starts no steps.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -303,6 +306,7 @@ which are `planner implementer tester reviewer acceptance:owner` unless the proj
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
 task with `stop_task` and gives a plan whose one task replaces it.
 When a project sets its own default steps, the last step must be `acceptance:owner`.
+If an attester in `default_steps` shares an implementation step's key, `legion config check` fails and the daemon does not start.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.

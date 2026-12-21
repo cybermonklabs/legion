@@ -134,6 +134,8 @@ const (
 	joinKey
 	needsItself
 	unattested
+	attesterKey
+	attesterOfDone
 	causes // how many kinds there are
 )
 
@@ -173,6 +175,8 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
+	attesterKey:            "steps whose key is used by an implementation step they attest",
+	attesterOfDone:         "new steps that attest tasks that are done",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -731,6 +735,7 @@ func cycles(tasks []Task) (found [][]string) {
 // components numbers the strongly connected components of the graph in which task i needs each
 // task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
 // costs no call stack: component[i] is task i's component, of count in all.
+// An edge between components goes from a higher component number to a lower one.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
 	// order is the order each task was first reached in, and low the earliest order reached from

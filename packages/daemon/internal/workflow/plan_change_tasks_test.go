@@ -269,7 +269,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"})
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:ft"})
 	gChanged := keyed(t, "g", "", []string{"implementer:g", "reviewer:gr"}, "a")
 	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f", "g")
 
@@ -449,7 +449,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
+		planTask{id: "c", steps: []string{"implementer:c", "tester:ct"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a", "b"}, state: state, place: place},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
 	if state.RunningOrHeld() {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -460,7 +460,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
+		keyed(t, "c", "", []string{"implementer:c", "tester:ct"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
 	if state == record.TaskWaiting {
 		mustTake(t, "new base of the waiting task", result)

@@ -360,6 +360,7 @@ go_test(
         "phase_entries_test.go",
         "plan_agent_numbering_test.go",
         "plan_agent_refusal_test.go",
+        "plan_attestation_refusals_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
         "plan_owner_change_test.go",
