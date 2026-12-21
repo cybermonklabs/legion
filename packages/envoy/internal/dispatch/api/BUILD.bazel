@@ -1010,6 +1010,7 @@ go_test(
     name = "api_test",
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "acceptance_reassigned_test.go",
         "access_log_bench_test.go",
         "access_log_test.go",
         "acting_agent_test.go",
