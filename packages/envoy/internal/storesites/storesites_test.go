@@ -706,3 +706,27 @@ func TestTheReleaseCopyIsReadLeniently(t *testing.T) {
 		t.Errorf("the start set of that copy is %q, want [KV_x]", got)
 	}
 }
+
+// Needed names the stores R's copy lists as needed by one process under a run's settings: a need
+// under a setting value counts only for a run that sets that value, and another process's need
+// never counts.
+func TestTheReleaseNamesTheStoresAProcessNeedsUnderARunsSettings(t *testing.T) {
+	t.Parallel()
+	release, err := storesites.ParseRelease([]byte(`{
+  "processes": [{"name": "dispatch", "settings": {}}, {"name": "reach-back", "settings": {}}],
+  "stores": [
+    {"name": "KV_b", "needed_by": [{"process": "dispatch", "settings": {"DISPATCH_APP_CLIENT_ID": "<set>"}}]},
+    {"name": "KV_a", "needed_by": [{"process": "dispatch", "settings": {}}]},
+    {"name": "KV_c", "needed_by": [{"process": "reach-back", "settings": {}}]}
+  ]
+}`))
+	if err != nil {
+		t.Fatalf("ParseRelease: %v", err)
+	}
+	if got := release.Needed(storesites.Dispatch, storesites.Settings{}); !slices.Equal(got, []string{"KV_a"}) {
+		t.Errorf("Needed without the App key is %q, want [KV_a]", got)
+	}
+	if got := release.Needed(storesites.Dispatch, storesites.Settings{"DISPATCH_APP_CLIENT_ID": "x"}); !slices.Equal(got, []string{"KV_a", "KV_b"}) {
+		t.Errorf("Needed with the App key is %q, want [KV_a KV_b]", got)
+	}
+}
