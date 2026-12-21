@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -183,5 +184,60 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 		return row.Place == 5 && row.Role == workflow.Architect && row.Completed != 0
 	}) {
 		t.Errorf("after the cleared completion the issue loads the rows %+v, want no completed row of the acceptance", after.Rows)
+	}
+}
+
+// The core's entry into an acceptance (enter) and the save (rowIn) read one row per task, place and
+// role; the loader's skip of the architect's phases rows keeps it so at the owner's acceptance. Here
+// the task default stands at its acceptance, place 5, and the record holds both the place's sign-off
+// and an architect's phases row that holds a completion: the load gives the one row of the sign-off.
+func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Accepting, nil)
+	signedAt := epoch.Add(-time.Hour)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, plan.DefaultTask)
+		if err != nil {
+			return err
+		}
+		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt); err != nil {
+			return err
+		}
+		phases, err := records.Phases(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		architect := record.PhaseRow{Issue: issueKey, Role: claim.RoleArchitect}
+		for _, row := range phases {
+			if row.Role == claim.RoleArchitect && row.StepTask == "" && row.StepPlace == 0 {
+				architect = row
+			}
+		}
+		architect.Summary, architect.CompletedAt = "an architect's completion", epoch.Add(-2*time.Hour)
+		return records.PutPhase(ctx, tx, architect)
+	})
+	completed := 0
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		phases, err := record.NewStore().Phases(ctx, tx, issueKey)
+		for _, row := range phases {
+			if row.Role == claim.RoleArchitect && !row.CompletedAt.IsZero() {
+				completed++
+			}
+		}
+		return err
+	})
+	if completed == 0 {
+		t.Fatalf("the record holds no architect's phases row with a completion: this case proves nothing")
+	}
+	var keyed []workflow.Row
+	for _, row := range r.load(workflow.Event{}).Rows {
+		if row.Task == plan.DefaultTask && row.Place == 5 && row.Role == workflow.Architect {
+			keyed = append(keyed, row)
+		}
+	}
+	t.Logf("the load gives %d rows of the acceptance, place 5", len(keyed))
+	if len(keyed) != 1 || keyed[0].Completed != ms(signedAt) {
+		t.Fatalf("the load gives the rows %+v of the acceptance, place 5; want the one row of the sign-off, completed at %d", keyed, ms(signedAt))
 	}
 }
