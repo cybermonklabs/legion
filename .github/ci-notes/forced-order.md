@@ -2,9 +2,10 @@
 
 ## The forced-order execution and time budget
 
-Five targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` and `forced_order_intake_test` the daemon module's.
+A test leg of `.github/workflows/ci.yaml` runs the forced-order targets wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
+`forced_order_linked_test` runs prebuilt race binaries for `internal/testnats/hooktest`, `internal/bus`, `internal/forcedorder`, `consumernames`, `cmd/listener`, `internal/dispatch/legion` and `internal/topology` against the NATS version the workspace links.
+`forced_order_linked_runner_test` checks the linked runner's package verdicts.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
@@ -19,11 +20,10 @@ The linked target is the runner for the three tests in `internal/dispatch/legion
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
 They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
 The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
-`forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
-It fails a package whose forced-order tests all skip.
-
-The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
-`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
+Bazel patches the workspace's pinned NATS module in a build action with the declared Go SDK and module proxy.
+A second action builds the race binaries with `odatrace` from that module and the declared Go sources.
+The linked runner executes the binaries concurrently and requires a passing forced-order case in each package's own event stream.
+It does not run Go to list or compile tests.
 The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.
 An absent database must not turn this proof into skipped tests.
@@ -35,7 +35,7 @@ Each test opens a database cloned from the package's migrated template (`testpg.
 The target starts its own Postgres server, which gives it `LEGION_TEST_PG_DSN`.
 It is a run of its own, so `internal/testnats` keeps the daemon run's 10-minute package deadline to itself.
 
-Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
+Each server suite has a 10-minute Go timeout in each package.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
@@ -54,9 +54,9 @@ With `internal/forcedorder` in `forced_order_linked_test`, CI's train run 504797
 On an empty Go cache, in a four-CPU build Job, the four targets of that time took 461, 458, 179 and 33 s (linked, a v2.15.3 target since removed, v2.10.29 and the harness).
 The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
-Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
-A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
-The five forced-order targets, these three and the daemon's `forced_order_daemon_test` and `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
+Bazel keeps a 900-second timeout for each test action.
+For the linked target the build actions are outside that timeout; for the other server suites host Go compilation and listing still share the deadline with package execution.
+The targets can run at the same time; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 
 ## The clusters' stores, and the room they need

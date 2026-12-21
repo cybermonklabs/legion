@@ -3,6 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 
+# keep
+filegroup(
+    name = "forced_order_hooks",
+    srcs = glob(["testdata/hooked/**"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_library(
     name = "testnats",
     srcs = [

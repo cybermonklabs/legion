@@ -1126,7 +1126,10 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
-The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
+For `forced_order_linked_test`, Bazel prepares the NATS version the workspace links and builds the race binaries before starting the test.
+The test runs the binaries for `internal/testnats/hooktest`, `internal/bus`, `internal/forcedorder`, `consumernames`, `cmd/listener`, `internal/dispatch/legion` and `internal/topology` concurrently.
+It requires a completed `TestForcedOrder` pass in each package's own Go event stream; a missing binary, no matching cases, all cases skipped, or a test failure fails the target.
+`forced-order-linked-runner.test.sh` exercises those refusals and checks that a passing package cannot hide another package's failure.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
@@ -1141,12 +1144,14 @@ The v2.10.29 target runs hooktest and `./consumernames/` alone: the session cons
 `forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 `forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need `LEGION_TEST_PG_DSN`, which the target's own Postgres service gives them.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+The server suites keep a 10-minute timeout per Go package and a 900-second deadline for the test action.
+The targets that build at test time count compilation and listing toward that deadline; the linked target's build actions are outside it.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
+The linked runner uses the Go SDK's `test2json` and keeps one event file per package in Bazel's undeclared test outputs, or in `$RUNNER_TEMP/go-test-events` when run outside Bazel.
 
 ## store-live-check.sh
 

@@ -7,6 +7,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
+load(":forced_order.bzl", "forced_order_binaries")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -649,25 +650,12 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
-# The forced-order runs of the daemon's and envoy's forced-order packages:
-# forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
-# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
-# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
-# refuses it and the run fails until the hooks are ported.
-# The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
-# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
-# package's own start, so for every package that starts within the first 300 s it ends inside the
-# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
-# reading of when each starts is in .github/ci-notes/forced-order.md.
+# The checkout-based targets patch the server and run the host Go command inside the test.
+# The linked target takes binaries built with the workspace's patched NATS version instead.
+# Both refuse a package with no forced-order case completed.
+# Keeping the build outside the linked target's 900-second deadline leaves its Go timeouts
+# available to report a hung test.
+# .github/ci-notes/forced-order.md describes the package sets and runtime dependencies.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -738,39 +726,63 @@ harness_test(
     ],
 )
 
+_LINKED_FORCED_ORDER_PACKAGES = [
+    "./internal/testnats/hooktest/",
+    "./internal/bus/",
+    "./internal/forcedorder/",
+    "./consumernames/",
+    "./cmd/listener/",
+    "./internal/dispatch/legion/",
+    "./internal/topology/",
+]
+
+_LINKED_FORCED_ORDER_FILES = [
+    "//packages/envoy/cmd/listener:all_files",
+    "//packages/envoy/consumernames:all_files",
+    "//packages/envoy/internal/bus:all_files",
+    "//packages/envoy/internal/dispatch/legion:all_files",
+    "//packages/envoy/internal/forcedorder:all_files",
+    "//packages/envoy/internal/testnats/hooktest:all_files",
+    "//packages/envoy/internal/topology:all_files",
+]
+
+# keep
+forced_order_binaries(
+    name = "forced_order_linked_bins",
+    testonly = True,
+    srcs = [":forced_order_linked_go_srcs"] + _LINKED_FORCED_ORDER_FILES,
+    hooks = ["//packages/envoy/internal/testnats:forced_order_hooks"],
+    packages = _LINKED_FORCED_ORDER_PACKAGES,
+)
+
+# keep
+harness_test(
+    name = "forced_order_linked_runner_test",
+    src = "forced-order-linked-runner.test.sh",
+    args = ["$(rootpath //bazel/go:test2json)"],
+    data = [
+        "forced-order-linked.sh",
+        "//bazel/go:test2json",
+    ],
+)
+
 # resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its
 # leg's `ci-leg: machine` line at 08:31:35Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "forced_order_linked_test",
     timeout = "long",
-    src = "forced-order.sh",
+    src = "forced-order-linked.sh",
     args = [
+        "$(rootpath //bazel/go:test2json)",
+        "$(rootpath :forced_order_linked_bins)",
         "-C",
         "packages/envoy",
-        "./internal/testnats/hooktest/",
-        "./internal/bus/",
-        "./internal/forcedorder/",
-        "./consumernames/",
-        "./cmd/listener/",
-        "./internal/dispatch/legion/",
-        "./internal/topology/",
-    ],
-    checkout = True,
+    ] + _LINKED_FORCED_ORDER_PACKAGES,
     data = [
-        ":files",
-        ":forced_order_go_srcs",
-        ":forced_order_linked_go_srcs",
-        "//:go_work",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/consumernames:all_files",
-        "//packages/envoy/internal/bus:all_files",
-        "//packages/envoy/internal/dispatch/legion:all_files",
-        "//packages/envoy/internal/forcedorder:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
-        "//packages/envoy/internal/topology:all_files",
-    ],
+        ":forced_order_linked_bins",
+        "//bazel/go:test2json",
+    ] + _LINKED_FORCED_ORDER_FILES,
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
@@ -830,14 +842,18 @@ go_srcs(
     ],
 )
 
-# The linked-server run also compiles the Legion and topology forced-order tests.
+# The linked race build does not depend on the daemon test binary.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/forcedorder:forcedorder_test",
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
 )

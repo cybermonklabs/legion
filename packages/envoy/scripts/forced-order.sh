@@ -38,6 +38,8 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -prepare <dir>  writes the patched server module to a Bazel build output.
+#   -hooked <dir> -compile <dir>  builds race binaries from that module in the Go workspace.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -64,11 +66,16 @@ die() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-drop <hold point>]... -prepare <absolute dir>" >&2
+  echo "       forced-order.sh [-C <module dir>] -hooked <absolute dir> -compile <absolute dir> <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+compile=""
+prepare=""
+prepared=""
 drops=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -95,6 +102,16 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -compile|-prepare|-hooked)
+      [ $# -ge 2 ] || usage
+      [[ $2 == /* ]] || die "$1 requires an absolute directory"
+      case "$1" in
+        -compile) compile=$2 ;;
+        -prepare) prepare=$2 ;;
+        -hooked) prepared=$2 ;;
+      esac
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -103,8 +120,16 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
-command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
+if [ -n "$prepare" ]; then
+  [ $# -eq 0 ] && [ -z "$compile$prepared" ] || usage
+else
+  [ $# -ge 1 ] || usage
+fi
+if [ -n "$compile$prepared" ]; then
+  [ -n "$compile" ] && [ -n "$prepared" ] && [ -z "${drops[*]:-}" ] || usage
+else
+  command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
+fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
@@ -167,6 +192,19 @@ linked="${listed%% *}"
 [ "$listed" = "$linked" ] ||
   die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
 [ -n "$server" ] || server="${linked#v}"
+
+if [ -n "$prepared" ]; then
+  [ -n "$in_workspace" ] || die "-hooked requires a Go workspace"
+  grep -qF "VERSION = \"$server\"" "$prepared/server/const.go" ||
+    die "$prepared does not declare nats-server VERSION $server"
+  # A relative replacement keeps sandbox paths out of the binaries' Go build information.
+  ln -s "$prepared" "$work/nats-server"
+  go work edit -replace="$nats_server=./nats-server" "$work/go.work"
+  mkdir -p "$compile"
+  "${go_cmd[@]}" test "${flags[@]}" -trimpath -c -o "$compile/" "$@"
+  exit
+fi
+
 patch_dir="$hooked/v$server"
 [ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
   die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
@@ -199,8 +237,10 @@ if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
 [ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
-copy="$work/nats-server"
-cp -R "$source_dir" "$copy"
+copy=${prepare:-$work/nats-server}
+mkdir -p "$copy"
+[ -z "$(find "$copy" -mindepth 1 -maxdepth 1 -print -quit)" ] || die "refusing to overwrite $copy"
+cp -R "$source_dir/." "$copy"
 chmod -R u+w "$copy"
 grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
   die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
@@ -229,6 +269,7 @@ for point in ${drops[@]+"${drops[@]}"}; do
   [ "$removed" -gt 0 ] || die "-drop $point: no hook line of the patched server names \"$point\""
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
+[ -z "$prepare" ] || exit 0
 
 if [ -n "$in_workspace" ]; then
   go work edit -replace="$nats_server=$copy" "$work/go.work"
