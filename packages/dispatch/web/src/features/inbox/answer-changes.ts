@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 
 /**
  * The asks whose recorded answer a form is changing - its Change answer open, whatever its words
@@ -43,12 +43,31 @@ export function changedAskOf(row: InboxListRow): string | undefined {
 }
 
 /**
+ * The row among `rows` that `ask`'s change is made on, other than `from`: where a read lists that
+ * ask under another row id, the row it moved to, which stands at the place of `from`. Done lists
+ * an answered ask under its thread's id while the reader has that thread dismissed, and their own
+ * change of the answer dismisses it again. None for no ask.
+ */
+export function askMovedTo(
+  rows: Iterable<InboxListRow>,
+  ask: string | undefined,
+  from: string
+): string | undefined {
+  if (ask === undefined) return undefined;
+  for (const row of rows) {
+    if (rowId(row) !== from && changedAskOf(row) === ask) return rowId(row);
+  }
+  return undefined;
+}
+
+/**
  * The press of the reader's own act that last ended a change of each ask's answer: their
  * Cancel, their Save that landed, a refusal of that Save that closes the change, or a kept
  * Retry of it that landed or was refused so. Each act's own press - Cancel's, or the press the
  * write began under, never whatever press is armed when Dispatch answers - and it counts only
- * while that press is live. The Inbox reads it through its one answer to whether the reader took
- * an item (`readerTook` in `Inbox.tsx`).
+ * while that press is live. The Inbox reads it only against its column's keep of the item
+ * (`changeEndAfterKeep` in `keep-start.ts`): for whether the reader took an item (`readerTook` in
+ * `Inbox.tsx`) and for the landing on the ask's Change answer (`useInboxHandOff`).
  */
 const endedBy = new Map<string, WritePress>();
 

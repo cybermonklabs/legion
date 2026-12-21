@@ -1,21 +1,17 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import {
-  focusLost,
-  pressOfWrite,
-  scrollToNearest,
-  type WritePress,
-} from "../../components/focus-place";
+import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
 import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
-import { changedAskOf } from "./answer-changes";
+import { askMovedTo, changedAskOf } from "./answer-changes";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { type KeepBegun, useKeepStart } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import type { InboxSection } from "./sections";
@@ -88,24 +84,6 @@ function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): str
       if (foundActed) return id;
       after = id;
     }
-  }
-  return undefined;
-}
-
-/**
- * The row among `rows` that `ask`'s change is made on, other than `from`: where a read lists that
- * ask under another row id, the row it moved to, which stands at the place of `from`. Done lists
- * an answered ask under its thread's id while the reader has that thread dismissed, and their own
- * change of the answer dismisses it again. None for no ask.
- */
-export function askMovedTo(
-  rows: Iterable<InboxListRow>,
-  ask: string | undefined,
-  from: string
-): string | undefined {
-  if (ask === undefined) return undefined;
-  for (const row of rows) {
-    if (rowId(row) !== from && changedAskOf(row) === ask) return rowId(row);
   }
   return undefined;
 }
@@ -231,10 +209,8 @@ export interface PaneSelection {
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
-  /** Where the column began keeping the row with this id past the list, the last time it did:
-   *  the press live at the commit the keep began, and the ask a change on the row changes
-   *  (`changedAskOf`). Undefined for a row the column has not kept since it last began keeping
-   *  another. Whether it keeps the row still is `retained`'s to say. */
+  /** Where the column began keeping the row with this id past the list (`useKeepStart`), while
+   *  it keeps the row and in the commit that ends that keep; undefined otherwise. */
   keepBegun: (id: string) => KeepBegun | undefined;
   /** Whether the column keeps the row it shows past the list for the reader's writing - their
    *  unsent answer, or a reply under way in a thread's box (`paneRow`) - rather than for a send of
@@ -274,12 +250,6 @@ export interface PaneSelection {
    *  press takes away have gone and the target is drawn, with the list's own stop holding the
    *  focus until then. So one landing runs per press (`Inbox.tsx`'s `returnFocus`). */
   takeHandOff: () => LandingTarget | undefined;
-}
-
-/** The start of the column's keep of a row past the list (`PaneSelection.keepBegun`). */
-export interface KeepBegun {
-  readonly askId: string | undefined;
-  readonly press: WritePress;
 }
 
 /**
@@ -341,11 +311,11 @@ export function usePaneSelection({
   const paneSubject = useRef<
     { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
-  /** The row the column last began keeping past the list, written in the commit the keep began
-   *  (`keepBegun`): the press live then is no act on a row the reader saw kept, so a reader's act
-   *  that ends the keep counts as theirs only under a later press (`readerTook` in `Inbox.tsx`).
-   *  It outlives the keep, since the commit that lets the row go is when it is read. */
-  const keepStart = useRef<(KeepBegun & { id: string; active: boolean }) | null>(null);
+  // Declared before the settling effect below, which can let the kept row go and reads the start
+  // of its keep for it (`readerTook` in `Inbox.tsx`).
+  const keepBegun = useKeepStart(() =>
+    paneSubject.current?.kept === true ? paneSubject.current.row : undefined
+  );
   // The rows the selected one stood between when the list last held it, either of them
   // undefined where it stood at that end: where it stood, rather than the one row the
   // selection would move to, because that one row cannot say where it stood. For the last row
@@ -368,10 +338,10 @@ export function usePaneSelection({
   const neighbourOfSelected = (): string | undefined =>
     stoodBetween.current.below ?? stoodBetween.current.above;
   /** The row the list draws now for the selected row's ask under another id (`askMovedTo`). A
-   *  row the column last kept past the list leaves when that keep ends, by the rules for any row
-   *  that leaves: what the list drew for its ask meanwhile did not move it. */
+   *  row the column keeps past the list, or whose keep this commit ended, leaves by the rules for
+   *  any row that leaves: what the list drew for its ask meanwhile did not move it. */
   const movedSelected = (): string | undefined =>
-    selectedId === undefined || keepStart.current?.id === selectedId
+    selectedId === undefined || keepBegun(selectedId) !== undefined
       ? undefined
       : askMovedTo(
           presented.current.map(({ row }) => row),
@@ -954,25 +924,6 @@ export function usePaneSelection({
     leaveView();
   };
 
-  // The start of a keep, read after the commit that drew it and before the settling below, which
-  // can let the row go and read `readerTook` for it.
-  useLayoutEffect(() => {
-    const subject = paneSubject.current;
-    const start = keepStart.current;
-    if (subject?.kept !== true) {
-      if (start?.active === true) keepStart.current = { ...start, active: false };
-      return;
-    }
-    const id = rowId(subject.row);
-    if (start?.active === true && start.id === id) return;
-    keepStart.current = {
-      id,
-      askId: changedAskOf(subject.row),
-      press: pressOfWrite(),
-      active: true,
-    };
-  });
-
   // What the selection is, settled after each commit against the rows this list holds, by the
   // rule of the width the Inbox is at: one or the other, chosen once. Not before every row the
   // list will draw has arrived (`rowsReady`): the address, a reload's or a link's, is read once.
@@ -1078,7 +1029,7 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
-    keepBegun: (id) => (keepStart.current?.id === id ? keepStart.current : undefined),
+    keepBegun,
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),

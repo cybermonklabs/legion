@@ -138,6 +138,12 @@ function changesAnswer({ input }: AnswerPress): boolean {
   return input.expected_answer_at !== undefined;
 }
 
+/** The press a kept Retry's landing or refusal hands on: the press the reader made the Retry
+ *  under, while they have not moved away from it since (`FormRefusalPress.byReader`). */
+function readerHandOff(at: FormRefusalPress): WritePress {
+  return at.byReader ? (at.handOff ?? null) : null;
+}
+
 /** The versions a press of an answer to `ask` judges: each document the request names, at the
  *  version the request names (`requestVersions`). */
 export function formRefusalVersionsOf(ask: Ask): string | undefined {
@@ -497,23 +503,31 @@ export function useAskAnswerForm({
   };
   // A refusal of an answer, whichever press it answers: the card's own (`onError`), or a kept
   // Retry's refusal this card is chosen to receive (`onKeptError`, `KeptRetryHold`).
-  // Dispatch refuses either for the same reasons, and
-  // the card answers the same way. `targetAsk` is the ask the answer was to, `at` the press a
-  // refusal of the form gives its focus back to, `isCurrent` whether the form is drawn for that
-  // ask now, and `fromKept` whether no press of this form made it, so the card keeps the refusal
-  // to say (`keptRefusal`): it is no error of the form's own write. It answers whether the
-  // refusal is kept for the request, which outlives the card (`setFormRefusal`), so an Inbox
-  // holds nothing of a kept answer's refusal of the form a second time (`onKeptError`). `press`
-  // is the press the refused write began under, the reader's own act that a refusal closing the
-  // form ends the change by.
-  const handleAnswerRefusal = (
-    error: Error,
-    targetAsk: Ask,
-    at: FormRefusalPress,
-    isCurrent: boolean,
-    fromKept: boolean,
-    press: WritePress
-  ): boolean => {
+  // Dispatch refuses either for the same reasons, and the card answers the same way. It answers
+  // whether the refusal is kept for the request, which outlives the card (`setFormRefusal`), so an
+  // Inbox holds nothing of a kept answer's refusal of the form a second time (`onKeptError`).
+  const handleAnswerRefusal = ({
+    error,
+    targetAsk,
+    at,
+    isCurrent,
+    fromKept,
+    press,
+  }: {
+    readonly error: Error;
+    /** The ask the answer was to. */
+    readonly targetAsk: Ask;
+    /** The press a refusal of the form gives its focus back to. */
+    readonly at: FormRefusalPress;
+    /** Whether the form is drawn for `targetAsk` now. */
+    readonly isCurrent: boolean;
+    /** Whether no press of this form made the answer, so the card keeps the refusal to say
+     *  (`keptRefusal`): it is no error of the form's own write. */
+    readonly fromKept: boolean;
+    /** The press the refused write began under: the reader's own act that a refusal closing the
+     *  form ends the change by. */
+    readonly press: WritePress;
+  }): boolean => {
     // The two refusals below, which the same answer meets again however often it is sent, keep
     // no form refusal, so each ends the watch of the press (`settlePress`), which nothing reads
     // after it. A failure a retry may pass keeps the watch, since the retry sends this press
@@ -590,14 +604,14 @@ export function useAskAnswerForm({
     // press survives a remount; the refusal starts no new focus watch.
     onKeptError: (error, write) => {
       const at = keptPressOf(write.id);
-      return handleAnswerRefusal(
+      return handleAnswerRefusal({
         error,
-        ask,
+        targetAsk: ask,
         at,
-        true,
-        true,
-        at.byReader ? (at.handOff ?? null) : null
-      );
+        isCurrent: true,
+        fromKept: true,
+        press: readerHandOff(at),
+      });
     },
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = keptPressOf(write.id);
@@ -606,7 +620,7 @@ export function useAskAnswerForm({
       setKeptRefusal(null);
       setFormRefusal(requestRefusalKey(ask.id), undefined);
       replacing.current = undefined;
-      endChange(at.byReader ? (at.handOff ?? null) : null);
+      endChange(readerHandOff(at));
       setChanging(false);
       setJustAnswered(updatedAsk);
       // The words the kept answer carried - Dispatch's record of them, else the request it was
@@ -642,7 +656,14 @@ export function useAskAnswerForm({
     },
     onError: (error, press, _before, focus) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
-      handleAnswerRefusal(error, press.ask, press.at, drawnFor(press), false, focus);
+      handleAnswerRefusal({
+        error,
+        targetAsk: press.ask,
+        at: press.at,
+        isCurrent: drawnFor(press),
+        fromKept: false,
+        press: focus,
+      });
     },
     onSettled: () => {
       submitGuard.release();

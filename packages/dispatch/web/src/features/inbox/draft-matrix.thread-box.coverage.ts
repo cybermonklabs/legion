@@ -737,7 +737,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers(
-    "usePaneSelection | - | form | (selectedId === undefined || keepStart.current?.id === selectedId) ? …",
+    "usePaneSelection | - | form | (selectedId === undefined || keepBegun(selectedId) !== undefined) ? …",
     { reason: REASONS[13] }
   ),
   ...answers("usePaneSelection | - | form | if (selectedId === undefined)", {

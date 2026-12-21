@@ -136,12 +136,7 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
-import {
-  answerChangeUnderWay,
-  changedAskOf,
-  changeEndPress,
-  useAnswerChanges,
-} from "./answer-changes";
+import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
@@ -190,6 +185,7 @@ import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
+import { changeEndAfterKeep } from "./keep-start";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
@@ -223,7 +219,7 @@ import {
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { askMovedTo, type PlacedRow, usePaneSelection } from "./pane-selection";
+import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -2138,10 +2134,10 @@ function InboxBody({
    *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
    *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
-   *  write's removal of that row is no act of the reader's. The writes' part of `readerTook`
-   *  below, which is what the hand-offs accept for a removal. Each landing's mark ends only after
-   *  those hand-offs have read each commit (below them), so the commit that lets a landed write's
-   *  row go still reads that landing. */
+   *  write's removal of that row is no act of the reader's. They are the writes' part of
+   *  `readerTook` below, which is what the hand-offs accept for a removal. Each landing's mark
+   *  ends only after those hand-offs have read each commit (below them), so the commit that lets a
+   *  landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -2155,22 +2151,22 @@ function InboxBody({
     priorityTakes(id) ||
     reviewedHere.current.has(id);
   /** Whether the reader's act took the row with this id: a write of theirs took it
-   *  (`takenByReader`), or their own act ended the change the column kept the row for past the
-   *  list (`changeEndPress`), under a press made after the column began keeping it
-   *  (`keepBegun`), and the column keeps it no longer. A press of theirs that was live before the
-   *  keep began - a Save another tab's read overtook - takes nothing when its write ends the
-   *  change: the row left by that other write. The one cause every hand-off of the Inbox accepts
-   *  for a removal, and what the reading view reads to hand the view on (`usePaneSelection`). The
-   *  selection is read only after it is drawn: the hand-offs and the settling run after the
-   *  commit. */
+   *  (`takenByReader`), or the column kept it past the list for a change of its ask's answer,
+   *  keeps it no longer, and their own act ended that change under a press made after the keep
+   *  began (`changeEndAfterKeep`, the rule the landing on Change answer reads too). The start of
+   *  the keep answers only in the commit that ends it (`keepBegun`), the commit that lets the row
+   *  go. A press of theirs that was live before the keep began - a Save another tab's read
+   *  overtook - takes nothing when its write ends the change: the row left by that other write.
+   *  The one cause every hand-off of the Inbox accepts for a removal, and what the reading view
+   *  reads to hand the view on (`usePaneSelection`). The selection is read only after it is drawn:
+   *  the hand-offs and the settling run after the commit. */
   const readerTook = (id: string): boolean => {
     if (takenByReader(id)) return true;
     const begun = paneSelection.keepBegun(id);
     if (begun?.askId === undefined) return false;
     const shown = paneSelection.retained();
     if (shown !== undefined && rowId(shown) === id) return false;
-    const press = changeEndPress(begun.askId);
-    return press !== null && press !== begun.press;
+    return changeEndAfterKeep(begun, begun.askId) !== null;
   };
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
    *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */

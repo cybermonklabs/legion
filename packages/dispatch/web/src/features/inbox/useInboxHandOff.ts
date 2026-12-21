@@ -30,11 +30,12 @@ import {
 } from "../../components/focus-place";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { closestMatching } from "../shell/roving";
-import { changedAskOf, changeEndPress } from "./answer-changes";
+import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
+import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
 import type { PhoneMore } from "./PhoneReadingView";
-import { askMovedTo, type PaneSelection } from "./pane-selection";
+import type { PaneSelection } from "./pane-selection";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
@@ -43,8 +44,9 @@ type ItemPlace = {
   element: Element;
   container: HTMLElement;
   ask: boolean;
-  /** The ask a change on the item changes (`changedAskOf`), as the list held the item when the
-   *  focus came to it: a read that lists that ask under another row id moved the item there. */
+  /** The ask a change on the item changes (`changedAskOf`), as the list held the item, or the
+   *  column kept it past the list, when the focus came to it: a read that lists that ask under
+   *  another row id moved the item there. */
   changes: string | undefined;
 } & ({ kind: "row"; index: number } | { kind: "pane"; id: string });
 
@@ -245,13 +247,9 @@ export function useInboxHandOff({
       const shown = paneSelection.retained();
       const askId =
         shown !== undefined && rowId(shown) === place.id ? changedAskOf(shown) : undefined;
-      const press = askId === undefined ? null : changeEndPress(askId);
-      const kept = !byId.has(place.id);
-      if (
-        askId !== undefined &&
-        press !== null &&
-        !(kept && press === paneSelection.keepBegun(place.id)?.press)
-      ) {
+      const press =
+        askId === undefined ? null : changeEndAfterKeep(paneSelection.keepBegun(place.id), askId);
+      if (askId !== undefined && press !== null) {
         const id = CSS.escape(askId);
         const target =
           place.container.querySelector<HTMLElement>(
@@ -279,8 +277,8 @@ export function useInboxHandOff({
     // before the keep - leaves the focus on the body, whatever press of theirs is live.
     if (itemId === undefined || !readerTook(itemId)) {
       const press = pressOfWrite();
-      // An item the column last kept past the list leaves when that keep ends, as above: what the
-      // list drew for its ask meanwhile did not move it.
+      // An item the column keeps past the list, or whose keep this commit ended, leaves as above:
+      // what the list drew for its ask meanwhile did not move it.
       const moved =
         itemId === undefined || paneSelection.keepBegun(itemId) !== undefined
           ? undefined
@@ -294,17 +292,15 @@ export function useInboxHandOff({
             : (rows().find((row) => row.dataset.inboxRow === moved) ?? null);
         if (target !== null && landAt(place, target, press)) return true;
       }
-      if (place.kind === "pane" && place.container === paneRef.current && press !== null) {
-        const shown = paneSelection.retained();
-        const begun = paneSelection.keepBegun(place.id);
-        if (
-          shown !== undefined &&
-          rowId(shown) === place.id &&
-          begun !== undefined &&
-          press !== begun.press
-        ) {
-          return false;
-        }
+      const shown = paneSelection.retained();
+      if (
+        place.kind === "pane" &&
+        place.container === paneRef.current &&
+        shown !== undefined &&
+        rowId(shown) === place.id &&
+        pressAfterKeep(paneSelection.keepBegun(place.id), press)
+      ) {
+        return false;
       }
       passiveLoss.current = press;
       return true;
@@ -395,14 +391,16 @@ export function useInboxHandOff({
     const element = event.target;
     if (paneSelection.id !== undefined && paneRef.current?.contains(element)) {
       const id = paneSelection.id;
-      const listed = byId.get(id);
+      // The list no longer holds a row the column keeps past it.
+      const kept = paneSelection.retained();
+      const item = byId.get(id) ?? (kept !== undefined && rowId(kept) === id ? kept : undefined);
       itemPlace.current = {
         kind: "pane",
         element,
         id,
         container: paneRef.current,
-        ask: listed?.kind === "ask",
-        changes: listed === undefined ? undefined : changedAskOf(listed),
+        ask: item?.kind === "ask",
+        changes: item === undefined ? undefined : changedAskOf(item),
       };
     } else {
       const row = closestMatching(element, ROW_SELECTOR);
