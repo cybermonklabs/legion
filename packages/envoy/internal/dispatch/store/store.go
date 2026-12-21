@@ -91,6 +91,10 @@ type Store struct {
 		indexes []OwableIndex
 		err     error
 	}
+	// superseded is the store's list of migrations its runner records without running and its guard
+	// never judges. Nil, as Open leaves it and as in a Store literal, is SupersededMigrations(); a
+	// store test sets a list of its own, an empty one included.
+	superseded []SupersededMigration
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
@@ -609,9 +613,12 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // again. The search build, the retirement and the job itself keep the store's Locking, which gives
 // way to nobody. Where the prepare leaves a version through version pending, the run holds
 // MigrationRunLockKey from before any migration applies until after its last, or its failure
-// (takeRunKey, freeRunKey), and its marked builds share the step's budget where the store has one
-// (indexBuildStep); a run with nothing pending, as every start of a migrated database, opens no
-// connection for the key.
+// (takeRunKey, freeRunKey). On that key's connection the guard reads every pending migration
+// first and refuses the run, applying nothing, where one would build or rebuild an index of a table
+// above the store's bound in the release path (guardRun); a version of the superseded list is
+// recorded without running (recordSupersededMigration). The run's marked builds share the step's
+// budget where the store has one (indexBuildStep). A run with nothing pending, as every start of a
+// migrated database, opens no connection for the key.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) (err error) {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
@@ -646,7 +653,10 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 			return err
 		}
 	}
-	// The guard reads the run's pending migrations here, on runKey, before any of them applies.
+	if err := s.guardRun(ctx, runKey, run, migrations, recorded, version); err != nil {
+		return err
+	}
+	superseded := s.supersededByVersion()
 	ctx = withIndexBuildStep(ctx, &indexBuildStep{runKey: runKey, budget: s.budget})
 	for _, migration := range migrations {
 		if migration.Version > version {
@@ -660,6 +670,12 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 		// under the key before it applies anything, so a version another runner recorded in between
 		// is still found there.
 		if recorded[migration.Version] {
+			continue
+		}
+		if entry, ok := superseded[migration.Version]; ok {
+			if err := s.recordSupersededMigration(ctx, run, migrations, migration, entry); err != nil {
+				return fmt.Errorf("record superseded migration %d: %w", migration.Version, err)
+			}
 			continue
 		}
 		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {

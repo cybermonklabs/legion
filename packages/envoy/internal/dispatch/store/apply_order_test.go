@@ -216,7 +216,7 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
-	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
+	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying, nil); difference != "" {
 		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
 	}
 	result.difference = strings.Join(differences, "\n")
@@ -406,13 +406,15 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 // the fresh order: their schemas (schemaDump, schemaDiff), then the rows of every table
 // (rowDigests), each run-varying column of varying read as whether it is null and
 // schema_migrations on its version and recorded identity (comparedRows). Each side's list of
-// tables is held to the catalog's (requireEveryTable). It answers "" when the two agree, else the
-// schemas' diff or the first table whose rows differ with that table's first differing row on
-// each side (firstRowDifference).
-func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
+// tables is held to the catalog's (requireEveryTable). It leaves out of both what leftOut names,
+// as a superseded entry names what may differ (leaveOutOfDump, leftOutOfRows); the apply-order
+// comparisons leave out nothing. It answers "" when the two agree, else the schemas' diff or the
+// first table whose rows differ with that table's first differing row on each side
+// (firstRowDifference, rowsWithout).
+func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns, leftOut []SupersededObject) string {
 	t.Helper()
-	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
-	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
+	deployedSchema := leaveOutOfDump(schemaDump(t, deployed.Pool.Config().ConnString()), leftOut)
+	freshSchema := leaveOutOfDump(schemaDump(t, fresh.Pool.Config().ConnString()), leftOut)
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
@@ -426,10 +428,164 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 		t.Fatalf("digest the rows of the fresh order: %v", err)
 	}
 	requireEveryTable(t, ctx, fresh.Pool, freshTables)
+	tables, columns := leftOutOfRows(t, ctx, deployed, leftOut)
 	for _, table := range deployedTables {
-		if deployedRows[table] != freshRows[table] {
+		switch {
+		case tables[table]:
+		case len(columns[table]) > 0:
+			if difference := rowsWithout(ctx, deployed.Pool, fresh.Pool, table, varying[table], columns[table]); difference != "" {
+				return difference
+			}
+		case deployedRows[table] != freshRows[table]:
 			return fmt.Sprintf("the rows of %s differ: %d in the deployed order and %d in the fresh order; %s",
 				table, deployedRows[table].rows, freshRows[table].rows, firstRowDifference(ctx, deployed.Pool, fresh.Pool, table, varying))
+		}
+	}
+	return ""
+}
+
+// leaveOutOfDump is dump, pg_dump's --schema-only text, with what leftOut names taken out, as its
+// sections name each object (a "--" line, then "-- Name: <name>; Type: <type>; Schema: <schema>;
+// …", up to the next header, an object's or the dump's closing "-- PostgreSQL database dump
+// complete"): a SupersededTable's section (Type TABLE), a SupersededColumn's line of its table's
+// section, a SupersededIndex's section (Type INDEX) and a SupersededConstraint's (Name "<table>
+// <constraint>", Type CONSTRAINT or FK CONSTRAINT).
+func leaveOutOfDump(dump string, leftOut []SupersededObject) string {
+	if len(leftOut) == 0 {
+		return dump
+	}
+	lines := strings.SplitAfter(dump, "\n")
+	starts := []int{0}
+	for i := 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "-- ") && lines[i-1] == "--\n" {
+			starts = append(starts, i-1)
+		}
+	}
+	starts = append(starts, len(lines))
+	var out strings.Builder
+	for s := 0; s+1 < len(starts); s++ {
+		section := lines[starts[s]:starts[s+1]]
+		name, kind, schema := dumpSectionHeader(section)
+		dropped := false
+		var columns []string
+		for _, object := range leftOut {
+			switch o := object.(type) {
+			case SupersededTable:
+				dropped = dropped || kind == "TABLE" && schema == o.Schema && name == o.Name
+			case SupersededIndex:
+				dropped = dropped || kind == "INDEX" && schema == o.Schema && name == o.Name
+			case SupersededConstraint:
+				dropped = dropped || (kind == "CONSTRAINT" || kind == "FK CONSTRAINT") && schema == o.Schema && name == o.Table+" "+o.Name
+			case SupersededColumn:
+				if kind == "TABLE" && schema == o.Schema && name == o.Table {
+					columns = append(columns, o.Name)
+				}
+			}
+		}
+		if dropped {
+			continue
+		}
+		for _, line := range section {
+			if !slices.ContainsFunc(columns, func(column string) bool {
+				return strings.HasPrefix(line, "    "+column+" ") || strings.HasPrefix(line, "    "+pgx.Identifier{column}.Sanitize()+" ")
+			}) {
+				out.WriteString(line)
+			}
+		}
+	}
+	return out.String()
+}
+
+// dumpSectionHeader is the name, type and schema a section of a pg_dump text names in its "-- Name:"
+// line, all empty for the text before the first section.
+func dumpSectionHeader(section []string) (name, kind, schema string) {
+	for _, line := range section {
+		header, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "-- Name: ")
+		if !ok {
+			continue
+		}
+		for i, field := range strings.Split(header, "; ") {
+			switch {
+			case i == 0:
+				name = field
+			case strings.HasPrefix(field, "Type: "):
+				kind = strings.TrimPrefix(field, "Type: ")
+			case strings.HasPrefix(field, "Schema: "):
+				schema = strings.TrimPrefix(field, "Schema: ")
+			}
+		}
+		return name, kind, schema
+	}
+	return "", "", ""
+}
+
+// leftOutOfRows is what leftOut takes out of the rows of store's tables, each table named as
+// rowDigests names it: the tables a SupersededTable names, and by table the columns each
+// SupersededColumn names. An object of a table the database does not hold takes nothing out.
+func leftOutOfRows(t *testing.T, ctx context.Context, store *Store, leftOut []SupersededObject) (map[string]bool, map[string][]string) {
+	t.Helper()
+	tables, columns := map[string]bool{}, map[string][]string{}
+	named := func(schema, table string) (string, bool) {
+		var name *string
+		if err := store.Pool.QueryRow(ctx, "select to_regclass($1)::text", pgx.Identifier{schema, table}.Sanitize()).Scan(&name); err != nil {
+			t.Fatalf("find the table %s.%s a superseded entry names: %v", schema, table, err)
+		}
+		if name == nil {
+			return "", false
+		}
+		return *name, true
+	}
+	for _, object := range leftOut {
+		switch o := object.(type) {
+		case SupersededTable:
+			if name, ok := named(o.Schema, o.Name); ok {
+				tables[name] = true
+			}
+		case SupersededColumn:
+			if name, ok := named(o.Schema, o.Table); ok {
+				columns[name] = append(columns[name], o.Name)
+			}
+		}
+	}
+	return tables, columns
+}
+
+// rowsWithout compares table's rows in deployed and fresh, each read as comparedRows reads it,
+// with columns left out: "" where they agree, else the first row of each side, in the order of
+// their text, that differs.
+func rowsWithout(ctx context.Context, deployed, fresh pgmigrate.Querier, table string, varying map[string]bool, columns []string) string {
+	read := func(q pgmigrate.Querier) ([]string, error) {
+		rows, err := comparedRows(ctx, q, table, varying)
+		if err != nil {
+			return nil, err
+		}
+		texts, err := q.Query(ctx, `select t from (select (to_jsonb(r) - $1::text[])::text as t from (`+rows+`) r) s order by t collate "C"`, columns)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(texts, pgx.RowTo[string])
+	}
+	deployedRows, err := read(deployed)
+	if err != nil {
+		return fmt.Sprintf("%s: could not read its rows in the deployed order: %v", table, err)
+	}
+	freshRows, err := read(fresh)
+	if err != nil {
+		return fmt.Sprintf("%s: could not read its rows in the fresh order: %v", table, err)
+	}
+	if slices.Equal(deployedRows, freshRows) {
+		return ""
+	}
+	row := func(rows []string, at int) string {
+		if at < len(rows) {
+			return rows[at]
+		}
+		return "no row"
+	}
+	for at := range max(len(deployedRows), len(freshRows)) {
+		if deployedRow, freshRow := row(deployedRows, at), row(freshRows, at); deployedRow != freshRow {
+			return fmt.Sprintf("the rows of %s without %s differ: row %d of its rows in the order of their text is %s in the deployed order and %s in the fresh order",
+				table, strings.Join(columns, ", "), at+1, deployedRow, freshRow)
 		}
 	}
 	return ""
@@ -457,7 +613,7 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 		migrateSubset(t, ctx, deployed, head, func(v int) bool { return below(v) || v == merged || v == added })
 		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added })
 		migrateSubset(t, ctx, fresh, head, func(v int) bool { return below(v) || v == added || v == merged })
-		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying))
+		difference := applyOrderDifference(t, ctx, deployed, fresh, varyingIn(t, ctx, deployed, varying), nil)
 		for _, store := range []*Store{deployed, fresh} {
 			name := store.Pool.Config().ConnConfig.Database
 			store.Pool.Close()
@@ -2102,7 +2258,7 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")
 	}
 
-	if difference := applyOrderDifference(t, ctx, first, second, nil); difference != "" {
+	if difference := applyOrderDifference(t, ctx, first, second, nil, nil); difference != "" {
 		t.Errorf("one order applied twice differs: %s", difference)
 	}
 }
