@@ -46,6 +46,47 @@ root=$(fixture clean)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+echo "case: a public Go source namespace in a Lean file is not a private host"
+root=$(fixture public-go-namespace)
+mkdir -p "$root/packages/daemon"
+printf 'module github.com/orchid/legion/daemon\n' > "$root/packages/daemon/go.mod"
+lean_namespace="github_com.orchid.legion.daemon.$internal.core.workflow"
+printf 'namespace %s\npublic import Legion.Code.%s\n#check _root_.Perennial.%s\n#check pkg_id.%s\n' \
+  "$lean_namespace" "$lean_namespace" "$lean_namespace" "$lean_namespace" > "$root/docs/Proof.lean"
+run_check "$root"
+check "accepts the Lean namespace derived from the module path" "$(is "$status" 0)"
+
+printf 'namespace %s -- from listener.%s.%s\n' "$lean_namespace" "$internal" "$private_host_suffix" > "$root/docs/Proof.lean"
+run_check "$root"
+check "refuses an independent private host on the same line" "$(is "$status" 1)"
+check "marks the source line as a private host" "$(contains "$out" 'docs/Proof.lean:1: names a private internal host')"
+printf 'namespace %s -- daemon.%s.core.workflow\n' "$lean_namespace" "$internal" > "$root/docs/Proof.lean"
+run_check "$root"
+check "also refuses the identical host-shaped fragment when it stands alone" "$(is "$status" 1)"
+
+printf 'namespace %s -- %s\n' "$lean_namespace" "$planted" > "$root/docs/Proof.lean"
+run_check "$root"
+check "keeps every list term active in the Lean file" "$(is "$status" 1)"
+check "reports the list term, not the namespace" "$(contains "$out" 'docs/Proof.lean:1: names a term')"
+
+printf 'namespace %s\n' "$lean_namespace" > "$root/docs/notes.md"
+printf -- '-- clean\n' > "$root/docs/Proof.lean"
+run_check "$root"
+check "does not extend the exception to another file type" "$(is "$status" 1)"
+
+echo "case: a candidate module path cannot set the scanner's allowed namespace"
+trusted=$(fixture trusted-go-namespace)
+candidate=$(fixture candidate-go-namespace)
+mkdir -p "$trusted/packages/daemon" "$candidate/packages/daemon"
+printf 'module github.com/iris/legion/daemon\n' > "$trusted/packages/daemon/go.mod"
+printf 'module github.com/orchid/legion/daemon\n' > "$candidate/packages/daemon/go.mod"
+printf 'namespace %s\n' "$lean_namespace" > "$candidate/docs/Proof.lean"
+PRIVATE_NAME_SCAN_ROOT=$candidate run_check "$trusted"
+check "refuses a namespace from the candidate's module path" "$(is "$status" 1)"
+printf 'namespace %s\n' "${lean_namespace/orchid/iris}" > "$candidate/docs/Proof.lean"
+PRIVATE_NAME_SCAN_ROOT=$candidate run_check "$trusted"
+check "uses the trusted checkout's module path" "$(is "$status" 0)"
+
 echo "case: every spelling of the deployment repository and its project key is refused"
 mentions=(
   "the $repo repository"

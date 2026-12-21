@@ -35,9 +35,10 @@
 #      lines, or a changed byte in them, is refused. The property passes nowhere else. A
 #      namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
-#      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
-#      a namespace share, so a host written that way passes with it. So does Lean's own option
-#      `internal.cmdlineSnapshots` under its `Lean` namespace, and no near name.
+#      has, one label in front included (`Std.Internal.` passes). Lean's own
+#      `internal.cmdlineSnapshots` option passes too. In `.lean` files the Goose namespace for
+#      the daemon's public Go core also passes at its own occurrence, with `packages/daemon/go.mod`
+#      from the trusted scanner checkout defining the public module path.
 #      A run with PRIVATE_NAME_BARE_HOSTS=yes, which check-pr-text.sh asks for over a pull
 #      request's own text, also refuses a host that ends in `.internal`, as Dispatch's results
 #      line refuses it, since that text is pasted where no reader stands between. Each label of
@@ -189,6 +190,8 @@ set +x
 # trailing newline, a directory name's own included.
 # PRIVATE_NAME_SCAN_ROOT, when set, is the repository scanned instead of this script's own (the
 # header says who sets it). It is checked before the term list is read, so its error names no path.
+trusted_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P && printf x)
+trusted_root=${trusted_root%$'\n'x}
 if [ -n "${PRIVATE_NAME_SCAN_ROOT:-}" ]; then
   if [ ! -d "$PRIVATE_NAME_SCAN_ROOT" ]; then
     echo "check-private-names: PRIVATE_NAME_SCAN_ROOT is no directory, so there is nothing to scan there" >&2
@@ -196,7 +199,7 @@ if [ -n "${PRIVATE_NAME_SCAN_ROOT:-}" ]; then
   fi
   repo_root=$(CDPATH='' cd -- "$PRIVATE_NAME_SCAN_ROOT" && pwd -P && printf x)
 else
-  repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P && printf x)
+  repo_root=$trusted_root$'\n'x
 fi
 repo_root=${repo_root%$'\n'x}
 caller=$(pwd -P && printf x)
@@ -240,6 +243,49 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
+
+# Only the trusted checkout, never PRIVATE_NAME_SCAN_ROOT, supplies the Go module path.
+# A checkout or packaged script without that manifest gets no Goose exception.
+lean_go_prefix=''
+if [ -r "$trusted_root/packages/daemon/go.mod" ]; then
+  read -r directive module_path _ < "$trusted_root/packages/daemon/go.mod" || true
+  if [[ $directive == module && $module_path =~ ^github[.]com/[a-z0-9-]+/legion/daemon$ ]]; then
+    lean_go_prefix=${module_path%/*}
+    lean_go_prefix=${lean_go_prefix//[.-]/_}
+    lean_go_prefix=${lean_go_prefix//\//.}.
+    lean_go_host="^${module_path##*/}[.]internal[.]core([.][[:alnum:]]+)*[.]?$"
+  fi
+fi
+lean_host_file=''
+lean_host_text=''
+
+# Check the exact bytes before this match, not merely whether the same line holds an allowed
+# namespace. A second occurrence of the same host-shaped text on the line is still a finding.
+allowed_lean_go_host() {
+  local LC_ALL=C file=$1 offset=$2 match=$3 start previous suffix qualifier boundary lean_root=_root_.
+  [[ $file == *.lean && $match =~ $lean_go_host ]] || return 1
+  suffix=${match#*.internal.}
+  [[ ${suffix,,}. != *".internal."* ]] || return 1
+  start=$((offset - ${#lean_go_prefix}))
+  ((start >= 0)) || return 1
+  if [[ $file != "$lean_host_file" ]]; then
+    lean_host_text=$(< "$file") || return 1
+    lean_host_file=$file
+  fi
+  [[ ${lean_host_text:start:${#lean_go_prefix}} == "$lean_go_prefix" ]] || return 1
+  for qualifier in '' Perennial. Legion.Code. Legion.GeneratedProof. pkg_id.; do
+    boundary=$((start - ${#qualifier}))
+    ((boundary >= 0)) || continue
+    [[ ${lean_host_text:boundary:${#qualifier}} == "$qualifier" ]] || continue
+    if ((boundary >= ${#lean_root})) && [[ ${lean_host_text:boundary-${#lean_root}:${#lean_root}} == "$lean_root" ]]; then
+      boundary=$((boundary - ${#lean_root}))
+    fi
+    ((boundary == 0)) && return 0
+    previous=${lean_host_text:boundary-1:1}
+    [[ $previous == [[:punct:][:space:]] && $previous != [._-] ]] && return 0
+  done
+  return 1
+}
 
 # The audited upstream matches: public text that a committed rule mistakes for a private name,
 # each held to the bytes it was audited in, so a changed copy, another path or another rule gains
@@ -675,18 +721,29 @@ permitted() {
 # permitted lets pass for that rule, is dropped first; a term has no such exception. Each match
 # is its own record, so a dropped one leaves every other match on its line standing.
 search() {
-  local label=$1 rule=$2 file rest
+  local label=$1 rule=$2 file rest line match offset
+  local -a match_options=()
   shift 2
+  if [[ $rule == private_host_rule && -n $lean_go_prefix ]]; then
+    match_options=(-b)
+  fi
   : > "$matches"
   # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
   run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
-    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
+    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "${match_options[@]}" "$@" -- < "$files"
   while IFS= read -r -d '' file && IFS= read -r rest; do
-    if [ "$rule" != term ]; then
-      if allowed "$file" "${rest#*:}"; then continue; fi
-      if permitted "$rule" "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
+    line=${rest%%:*}
+    match=${rest#*:}
+    if ((${#match_options[@]})); then
+      offset=${match%%:*}
+      match=${match#*:}
+      if allowed_lean_go_host "$file" "$offset" "$match"; then continue; fi
     fi
-    printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"
+    if [ "$rule" != term ]; then
+      if allowed "$file" "$match"; then continue; fi
+      if permitted "$rule" "$file" "$line" "$match"; then continue; fi
+    fi
+    printf '%s\t%s\t%s\0' "$line" "$label" "$file"
   done < "$matches" >> "$hits"
 }
 
