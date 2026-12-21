@@ -147,7 +147,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   1,723 s, 28 min 43 s        37, 497 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
-  visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
+  visual                   267 s                6 min      6       883 s, 14 min 43 s        17, 137 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
@@ -168,7 +168,7 @@ The two-process witness job's browser step runs the two-process witness file's r
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
 The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
-So the alone and visual ceilings of 22 and 17 minutes are 47 s and 28 s above their sums, and the shard job's 56 minutes leave 528 s for its two unread steps.
+So the alone and visual ceilings of 22 and 17 minutes are 47 s and 137 s above their sums, and the shard job's 56 minutes leave 528 s for its two unread steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The shard script runs its own file store, writes reports and diagnostics into Bazel test
 outputs, and uses the image's browsers through `PLAYWRIGHT_BROWSERS_PATH`. The nightly restores
@@ -177,8 +177,7 @@ The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](
 
 The slowest measured alone leg, chromium-alone in job 151060783510, took 492 s, 333 s of it its browser step.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
-The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
-The visual target runs Playwright in the pinned image on the test Docker its job's set-up starts ([visual Docker](#visual-docker)).
+The visual target runs Playwright in the pinned image on the test Docker its job's set-up starts ([visual Docker](#visual-docker)), and [its section](#the-visual-review-its-docker-run-and-its-budgets) derives its row above.
 
 
 ## Bazel units
@@ -1832,6 +1831,26 @@ total 333 - 37 - 9 - 17 = 270 s. The browser step, those steps and the container
 240 + 270 + 120 = 630 s, and with the API types' generation (2 s) and the three steps before the
 browser step (32, 32 and 296 s) 992 s, or 16 min 32 s, 28 s under the job's ceiling of 17 minutes
 ([the section on the Bazel steps](#bazel-budgets)).
+
+The job then changed shape, when `//packages/dispatch:e2e_visual` moved into the sandbox
+([visual Docker](#visual-docker)): its steps are the checkout, "Set up Bazel" with the test
+Docker, the target's build, the browser step, the outputs' path and the upload. The browser step
+now also loads the image into the test Docker, copies the target's declared files and builds
+contracts in that copy. Its readings, in seconds, of whole test attempts of the target:
+
+  where                                                          attempt
+  ci.yaml test-x86_64 leg 13, job 156565882015 of run 50737417709   138.9  (ubuntu-24.04, the test Docker)
+  a dev box shared by about 70 agents, host Docker               247.6, 202.4
+  the same box, inside one docker-in-docker container            266.8, 219.4, 196.4, 194.8
+
+The longest, 266.8 s, read on the slower machine, is the bound's basis: 266.8 x 1.15 = 307 s ->
+6 min, which also holds the one attempt on that box that ran past the 300 s of the target's old
+`moderate` timeout. The steps without a budget are counted at these maxima: the checkout 8 s and
+the upload 2 s (the table above), the outputs' path 5 s (an estimate: one `bazel info`), "Set up
+Bazel" 32 s with the test Docker's start at its own bound, 60 s (test-docker.sh's wait_for), the
+data build 296 s ([the Bazel steps](#bazel-budgets)), and the image's fetch inside it at the 120 s
+this job gave its pull of the same image. So the sum is 360 + 8 + 2 + 5 + 32 + 60 + 296 + 120 =
+883 s, 14 min 43 s, 137 s under the job's ceiling of 17 minutes.
 
 ## Visual Docker
 

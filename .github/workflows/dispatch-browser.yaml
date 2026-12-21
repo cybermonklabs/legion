@@ -472,7 +472,7 @@ jobs:
         run: bazel build --config=ci //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
-        timeout-minutes: 4
+        timeout-minutes: 6 # 266.8 s, the target's longest measured run, x 1.15 = 307 s.
         run: >-
           bazel test --config=ci --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_visual
