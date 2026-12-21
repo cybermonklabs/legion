@@ -7,11 +7,19 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { operatorDispatch } from "./operator-dispatch";
+
+// The programs themselves, never a mise shim, which fails under the rows' own HOME: this Bun for
+// every run, and bash and jq for the shell helper's.
+const bun = process.execPath;
+const bash = hostTool("bash");
+const jq = hostTool("jq");
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -111,9 +119,9 @@ const startsBudget = (starts: number): number => starts * BUN_START_MS;
 // reads it from there.
 describe("bun lib/operator-dispatch.ts <bearer file>", () => {
   const cli = (args: readonly string[], env: Record<string, string>) =>
-    Bun.spawnSync([process.execPath, join(import.meta.dir, "operator-dispatch.ts"), ...args], {
+    Bun.spawnSync([bun, join(import.meta.dir, "operator-dispatch.ts"), ...args], {
       cwd,
-      env: { PATH: process.env.PATH ?? "", ...env },
+      env: { PATH: process.env.PATH ?? "", ...env, ...bunCacheOff },
     });
 
   test(
@@ -188,16 +196,21 @@ describe("operator_dispatch", () => {
 . "$1"
 operator_dispatch
 printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$operator_dispatch_token" "$operator_dispatch_notice"`;
+  // The helper runs `bun` and `jq` by name, so their own directories go first on its PATH.
+  const helperPath = [dirname(jq ?? "jq"), dirname(bun), process.env.PATH ?? ""].join(delimiter);
   const run = (
     directory: string,
     extra: Record<string, string> = {}
   ): Bun.SyncSubprocess<"pipe", "pipe"> =>
-    Bun.spawnSync(["bash", "-c", script, "_", join(import.meta.dir, "operator-dispatch.sh")], {
-      cwd: directory,
-      env: { HOME: home, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`, ...extra },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    Bun.spawnSync(
+      [bash ?? "bash", "-c", script, "_", join(import.meta.dir, "operator-dispatch.sh")],
+      {
+        cwd: directory,
+        env: { HOME: home, PATH: helperPath, ...extra, ...bunCacheOff },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
   // The three runs and the old checkout they read are made in a hook, not in this body: the
   // directories they run in are made by the file's own `beforeAll`, which Bun runs first.
   let on: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
@@ -206,6 +219,16 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
   const oldCheckout = join(dir, "old-checkout");
   const old = join(oldCheckout, ".opencode", "envoy.json");
   beforeAll(() => {
+    requireHostTools("bash", "jq");
+    for (const [name, program] of [
+      ["bun", bun],
+      ["jq", jq],
+    ] as const) {
+      const found = Bun.which(name, { PATH: helperPath });
+      if (found !== program) {
+        throw new Error(`the helper's PATH finds ${name} at ${found}, not at ${program}`);
+      }
+    }
     on = run(cwd);
     refused = run(cwd, { DISPATCH_URL: "https://other.internal.example" });
     // A checkout holding only the OpenCode-era file, which names another server and bearer.
@@ -242,7 +265,7 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
   test("a checkout's .opencode/envoy.json is named on stderr with its rename, and the user file's server is used", () => {
     expect(inOldCheckout?.exitCode).toBe(0);
     expect(inOldCheckout?.stderr.toString()).toBe(
-      `dispatch: ${old} is not read: mkdir -p ${join(oldCheckout, ".envoy")} && mv ${old} ${join(oldCheckout, ".envoy", "envoy.json")}\n`
+      `dispatch: warning: ${old} is not read: mkdir -p ${join(oldCheckout, ".envoy")} && mv ${old} ${join(oldCheckout, ".envoy", "envoy.json")}\n`
     );
     expect(inOldCheckout?.stdout.toString()).toBe(
       `${join(home, ".config", "legion", "envoy.json")}|https://dispatch.internal.example|neutral-1|\n`
