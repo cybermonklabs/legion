@@ -266,8 +266,8 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 }
 
 // The sweep takes off its list a document that holds no row after its first - one a prune left a
-// single row, one whose rows went with its artifact - and keeps a document whose rows after its
-// first are too young to be due, which it leaves as stored.
+// single row, one holding no row at all - and keeps a document whose rows after its first are too
+// young to be due, which it leaves as stored.
 func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -279,7 +279,7 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 		t.Fatalf("prune to version 1: %v", err)
 	}
 	emptied := storeAgedRows(t, database, 2, time.Hour)
-	// What an artifact's deletion leaves: its rows go, and nothing deletes its entry.
+	// The rows alone are deleted by hand: the removal route, Delete and RebuildTx delete the entry too.
 	if _, err := database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1`, emptied); err != nil {
 		t.Fatalf("delete the document's rows: %v", err)
 	}

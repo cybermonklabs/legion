@@ -11,11 +11,13 @@
 -- of that project.
 --
 -- The predicate is `priority = 0 and status <> 'done'`, so the index holds the open issues whose
--- own priority is 0: a few hundred rows at INFRA's size. Today those reads take the issues whose
+-- own priority is 0: 161 rows at INFRA's size (below). Today those reads take the issues whose
 -- resolved priority is 0, and this index holds the open seeds of their descent, with
 -- issues_done_p0 (20261127112234) holding the done ones; the comment above openP0Descent in
 -- delivery/unowned.go says how each read uses them. An issue enters this index and leaves it as
--- its priority or its status changes, which costs a write to this index on those updates alone.
+-- its priority or its status changes. Any other update of an open P0 issue that Postgres cannot
+-- make HOT also adds an entry here: one that changes another indexed column, such as its title
+-- (through `search`), its rank or its assignee, or one whose page has no room for the new row.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one
