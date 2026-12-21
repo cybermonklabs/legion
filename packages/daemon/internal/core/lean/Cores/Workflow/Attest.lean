@@ -1033,4 +1033,12 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+#guard_msgs in #print axioms gateSnapshot
+#guard_msgs in #print axioms gateSnapshotOf
+#guard_msgs in #print axioms headOf
+#guard_msgs in #print axioms readInputs
+#guard_msgs in #print axioms putInput
+#guard_msgs in #print axioms workInputs
+#guard_msgs in #print axioms neededAttestationHeads
+#guard_msgs in #print axioms String.compare
 end Workflow
