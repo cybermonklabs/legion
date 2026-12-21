@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,9 +118,10 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 	}
 
 	before := rowsOf(record.OutboxKindPlanRecord)
-	if len(before) != 2 || len(rowsOf(record.OutboxKindAttestationRecord)) != 2 {
+	beforeAttestations := rowsOf(record.OutboxKindAttestationRecord)
+	if len(before) != 2 || len(beforeAttestations) != 2 {
 		t.Fatalf("the outbox holds plan rows of %d issues and attestation rows of %d, want 2 and 2: nothing to compare",
-			len(before), len(rowsOf(record.OutboxKindAttestationRecord)))
+			len(before), len(beforeAttestations))
 	}
 	for issue, payload := range before {
 		if _, err := decodedBeforeTheAttesters(payload); err == nil {
@@ -127,8 +129,45 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 		}
 	}
 
+	// psql sends each completed statement on one connection and closes it on error. Sending the
+	// whole file in one simple-protocol request would give it an implicit transaction.
+	sql := procedureSQL(t, attestationRecordWayBackSQL, "LEGION")
+	runWayBack := func() error {
+		conn, release, err := store.PG().Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { closeHijacked(ctx, conn); release() }()
+		for statement := range strings.SplitAfterSeq(sql, ";\n") {
+			if strings.TrimSpace(statement) == "" {
+				continue
+			}
+			if _, err := conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	const constraint = "reject_stripped_attesters"
+	if _, err := store.Pool().Exec(ctx, `alter table outbox add constraint reject_stripped_attesters check
+		(kind <> 'plan_record' or issue <> 'LEGION-1' or jsonb_path_exists(payload, '$.tasks[*].attesters'))`); err != nil {
+		t.Fatalf("make the plan update fail: %v", err)
+	}
+	if err := runWayBack(); !refusedBy(err, "23514", constraint) {
+		t.Fatalf("way back with an update failure returned %v, want a violation of %s", err, constraint)
+	}
+	if got := rowsOf(record.OutboxKindAttestationRecord); !reflect.DeepEqual(got, beforeAttestations) {
+		t.Fatalf("the failed plan update left %d attestation rows, want the same %d as before the way back", len(got), len(beforeAttestations))
+	}
+	if got := rowsOf(record.OutboxKindPlanRecord); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the failed plan update changed the plan rows: got %d, want the same %d as before the way back", len(got), len(before))
+	}
+	if _, err := store.Pool().Exec(ctx, `alter table outbox drop constraint reject_stripped_attesters`); err != nil {
+		t.Fatalf("let the plan update run again: %v", err)
+	}
+
 	for run := 1; run <= 2; run++ {
-		if _, err := store.Pool().Exec(ctx, procedureSQL(t, attestationRecordWayBackSQL, "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		if err := runWayBack(); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)
 		}
 		attestations := rowsOf(record.OutboxKindAttestationRecord)
