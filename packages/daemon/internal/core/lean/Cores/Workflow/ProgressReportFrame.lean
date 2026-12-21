@@ -208,7 +208,7 @@ theorem returnTo_lt_active {s : State} {r : Report} (h : Taken s r) (hC : Curren
     r.returnTo < (Case.task s r).«at» := by
   have hat : 1 ≤ (Case.task s r).«at» := by
     by_cases hlt : (Case.task s r).«at» < 1
-    · simp [stepAt, hlt] at hok
+    · simp only [stepAt, hlt, decide_true, Bool.true_or, ↓reduceIte, Bool.false_eq_true] at hok
     · exact Int64.not_lt.mp hlt
   have hplaced : Case.placed s r = true := by
     by_cases he : Case.placed s r = true
@@ -219,16 +219,34 @@ theorem returnTo_lt_active {s : State} {r : Report} (h : Taken s r) (hC : Curren
   exact returnTo_lt h hp
 
 private def placeZero : State :=
-  { (default : State) with issue := "LEG-7", generation := 3,
-    tasks := [{ (default : Task) with id := "a", state := TaskRunning,
+  { (default : State) with
+    issue := "LEG-7"
+    generation := 3
+    tasks := [{ (default : Task) with
+      id := "a"
+      state := TaskRunning
       line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
-               { (default : LineStep) with phase := Testing, role := Tester, claim := "tester" }] }],
-    runs := [{ (default : Run) with task := "a", place := 2, role := Tester, claim := "tester",
-      entry := 1, given := true, phase := Admitted }] }
+               { (default : LineStep) with phase := Testing, role := Tester, claim := "tester" }] }]
+    runs := [{ (default : Run) with
+      task := "a"
+      place := 2
+      role := Tester
+      claim := "tester"
+      entry := 1
+      given := true
+      phase := Admitted }] }
 
 private def placeZeroReport (target : Int64) : Report :=
-  { (default : Report) with key := "fail", task := "a", role := Tester, claim := "tester",
-    generation := 3, serving := 3, entry := 1, verdict := VerdictFail, returnTo := target }
+  { (default : Report) with
+    key := "fail"
+    task := "a"
+    role := Tester
+    claim := "tester"
+    generation := 3
+    serving := 3
+    entry := 1
+    verdict := VerdictFail
+    returnTo := target }
 
 /-- Rule 9a exempts place zero, so a current report at that place can name a positive target
 before its run's place, or be refused for naming the run's place itself.
