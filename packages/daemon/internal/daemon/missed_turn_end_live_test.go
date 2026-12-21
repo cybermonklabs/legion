@@ -131,10 +131,8 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("task-held-behind-the-turn", "the tester is %s, want it working in the turn that began at %s with the task neither delivered nor confirmed",
 				missedEndClaimText(held), clockAt(turnStart))
 		}
-		select {
-		case <-model.task.reached:
-			r.fails("task-not-sent", "a turn carrying testing's task reached the model at %s, while the tester's own turn is held", clockAt(model.task.at))
-		default:
+		if data, err := os.ReadFile(held.SessionFile); err == nil && strings.Contains(string(data), missedEndTaskText) {
+			r.fails("transcript-before", "the tester's transcript %s holds %q before its own turn ends", held.SessionFile, missedEndTaskText)
 		}
 		// The implementer's turn ends before the tester's does, so no hold of the working copy the
 		// two share decides when the task goes.
@@ -147,8 +145,8 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("implementer-turn-over", "the implementer is still %s", missedEndClaimText(implementerHeld))
 		}
 		queued = *held.Pending
-		r.note("testing opened; at %s the tester holds testing's task %s, queued %s, neither delivered nor confirmed, while it is %s; no turn of the task reached the model; the implementer is %s",
-			clockAt(time.Now()), queued.ID, clockAt(queued.QueuedAt), held.State, implementerHeld.State)
+		r.note("testing opened; at %s the tester holds testing's task %s, queued %s, neither delivered nor confirmed, while it is %s; its transcript holds no %q; the implementer is %s",
+			clockAt(time.Now()), queued.ID, clockAt(queued.QueuedAt), held.State, missedEndTaskText, implementerHeld.State)
 	})
 	if t.Failed() {
 		return
@@ -164,8 +162,12 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		case <-time.After(2 * time.Minute):
 			r.fails("end-dropped", "the relay saw no agent_end of %s within 2m0s of the turn's answer at %s", tester, clockAt(answered))
 		}
-		r.note("the model answered the tester's own turn at %s; the relay dropped its agent_end, from %s, at %s, the dropped end",
-			clockAt(answered), drop.conn, clockAt(drop.at))
+		runs := len(r.logs(func(rec loggedRecord) bool {
+			return rec.Message == "supervise: a turn started" && rec.Attrs["claim"] == string(tester) && rec.Attrs["inOpenTurn"] == true &&
+				!rec.at.Before(answered) && !rec.at.After(drop.at)
+		}))
+		r.note("the model answered the tester's own turn at %s; the daemon logged %d start(s) of a run inside the open turn before the relay dropped the turn's agent_end, from %s, at %s, the dropped end",
+			clockAt(answered), runs, drop.conn, clockAt(drop.at))
 	})
 	if t.Failed() {
 		return
@@ -220,6 +222,10 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		r.note("the relay carried no agent_end of the tester between the dropped end and the task's turn")
 		model.task.release()
+		if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool { return len(r.relay.endsCarried(tester)) > 0 }) {
+			r.fails("ends-recorded", "the task's turn was let go, and the relay recorded no agent_end of the tester within 2m0s: the record no-end-read reads saw nothing")
+		}
+		r.note("the relay recorded the tester's next agent_end at %s, so the record no-end-read reads sees a carried end", missedEndFrom(r.relay.endsCarried(tester)[0], drop.at))
 		r.note("`legion claims list --json` says the tester is %s", missedEndListed(r, tester))
 	})
 }
