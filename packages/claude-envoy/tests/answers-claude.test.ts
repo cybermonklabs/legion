@@ -4,8 +4,10 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   temporaryDirectories,
@@ -71,7 +73,19 @@ const binary = (): string => {
 
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
-const makeRoot = temporaryDirectories("claude-reference")
+// Each case's mod socket goes under its CLAUDE_CONFIG_DIR, `<root>/claude` (a case names no
+// XDG_RUNTIME_DIR), whose path resolveModSocketPath bounds (MOD_SOCKET_PATH_MAX_BYTES): the root
+// goes under /tmp when the socket would not fit under TMPDIR (socketRoot).
+const ROOT_PREFIX = "claude-reference"
+const makeRoot = temporaryDirectories(ROOT_PREFIX, {
+  root: socketRoot(
+    "answers-claude.test.ts's mod sockets",
+    (root) =>
+      resolveModSocketPath("scratch", {
+        CLAUDE_CONFIG_DIR: join(root, `${ROOT_PREFIX}-XXXXXX`, "claude"),
+      }).refusal,
+  ),
+})
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
@@ -589,6 +603,7 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "compaction: after `/compact` in stream-json, the next Messages request carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 4)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the compaction.", 30)
     setup.standin.list = [first]

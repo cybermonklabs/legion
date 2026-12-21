@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -513,6 +514,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseLapsedBrokerToken(w, auth.logger, r)
 				return
 			}
+			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
+				auth.logger.Warn("listener: delegated token refused a route",
+					slog.String("session", caller.Session),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path))
+				writeJSON(w, http.StatusForbidden, delegationOnlyRefusal())
+				return
+			}
 			ctx := withBrokerCaller(r.Context(), caller)
 			if len(auth.edgeProjects) > 0 {
 				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
@@ -579,6 +588,13 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 	})
+}
+
+func delegationOnlyRefusal() listenerwire.APIError {
+	return listenerwire.APIError{
+		Code:  contracts.DispatchDelegationOnlyToken,
+		Error: "this delegated token permits only POST /v1/messages/send with a nonempty source_session equal to its subject session, a nonempty target_session and no role",
+	}
 }
 
 // readForwardedCaller is r as a listener behind a forwarding proxy reads it before anything else
@@ -731,14 +747,21 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 // under a Google rule or the Workspace Directory's next active answer under Identity-Aware Proxy.
 // The answer carries no rule and the listener knows none, so it is 401 MEMBERSHIP_HELD in words
 // true under both, naming the person; the token is still live, so a client keeps it and the same
-// token is served once the broker answers otherwise. It logs the rejection line every refused
-// presentation writes, under the class membership_held.
+// token is served once the broker answers otherwise. A token that names no person and is held
+// all the same is an agent box's, traded under its person's session name, which the broker holds
+// to that person's hold without naming them (oauth.ClaimHeldFor); its refusal names the session's
+// person by that role, not by a name the answer does not carry. It logs the rejection line every
+// refused presentation writes, under the class membership_held.
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
+	held := caller.Person + "'s credentials"
+	if caller.Person == "" {
+		held = "the credentials of the person this session's name belongs to"
+	}
 	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
-		"Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)})
+		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
 // refuseLapsedBrokerToken answers a broker token that passed every check of this listener whose

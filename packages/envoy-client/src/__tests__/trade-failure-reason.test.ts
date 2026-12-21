@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -174,7 +174,19 @@ describe("tradeFailureReason", () => {
     const canary = `canary${randomBytes(9).toString("hex")}`;
     const home = join(makeDirectory(), canary);
     const signins = join(home, "signins");
-    await writeSignIn(signins, await signedIn(`${canary}@example.com`));
+    // The sign-in names an enrollment the stand-in broker answers live, so a sign-in this machine
+    // cannot renew is refused rather than passed over for the machine's own identity
+    // (`signin-pass-over.ts` in `@legion/cipher-client`).
+    const broker = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => Response.json({ enrollment_id: "enr-live" }),
+    });
+    onTestFinished(() => broker.stop(true));
+    await writeSignIn(
+      signins,
+      await signedIn(`${canary}@example.com`, { enrollment_id: "enr-live" })
+    );
     const settings = join(home, ".config", "agent-secrets", "config");
     mkdirSync(join(home, ".config", "agent-secrets"), { recursive: true });
     // A readable secret file, for the row whose issuer is the refusal.
@@ -183,7 +195,7 @@ describe("tradeFailureReason", () => {
       writeFileSync(settings, file, { mode: 0o600 });
       return await brokerTokenClient({
         HOME: home,
-        AGENT_SECRETS_URL: "http://127.0.0.1:1",
+        AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "token"),
         AGENT_SECRETS_SIGNIN_DIR: signins,
