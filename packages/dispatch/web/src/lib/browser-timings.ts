@@ -201,13 +201,17 @@ function releaseInboxPaints(press: NamedPress): void {
   draws.releaseInboxPaints(holding.held);
 }
 
-/** Makes room for one more result watcher: past `PRESS_LIMIT` live ones the oldest stops, and its
- *  press gives no mark, since its result could still draw in time with nothing watching it. */
+/** Makes room for one more result watcher: past `PRESS_LIMIT` live ones the oldest's press is
+ *  dropped, and gives no mark, since its result could still draw in time with nothing watching it;
+ *  an Inbox open whose watch took its frame estimate ends there (`dropNamedPress`). */
 function makeRoomForNamedDraw(): void {
   const oldest = namedDraws.size === PRESS_LIMIT ? namedDraws.values().next().value : undefined;
-  if (oldest === undefined) return;
-  oldest.cancel();
-  dropNamedPress(oldest.press);
+  if (oldest !== undefined) dropNamedPress(oldest.press);
+}
+
+function watched(press: NamedPress): boolean {
+  for (const draw of namedDraws) if (draw.press === press) return true;
+  return false;
 }
 
 /** The cancels of the named presses' armed bounds (`armBound`). */
@@ -492,7 +496,11 @@ export function armInboxOpenBound(
     const held = draws.holdInboxPaints(document.getElementById("main-content") ?? document);
     inboxPaintHolds.set(press, {
       held,
-      timeout: setTimeout(() => releaseInboxPaints(press), untilBound(press.started)),
+      // A watch still waiting for its native paint past the bound reads the reader's acts until
+      // it stops, and its stop ends the recording (`drawInboxOpenResult`).
+      timeout: setTimeout(() => {
+        if (!watched(press)) releaseInboxPaints(press);
+      }, untilBound(press.started)),
     });
   }
   press.markOverBound = () => {
@@ -548,9 +556,14 @@ function markWriteOverBound(press: NamedWritePress): void {
 /** A press that gives no mark, no measured one and no over-bound one: a write that ended with no
  *  answer a timed attempt of it took (`endNamedWrite`) or whose answer cannot be timed, a press
  *  whose result cannot be told apart or is no longer watched, and an Inbox open whose read the
- *  page gave up on after its last retry (`useInboxOpenTiming`). A failed attempt drops nothing:
- *  the page may try the read or the write again, and each attempt is timed (`timeRequest`). */
+ *  page gave up on after its last retry (`useInboxOpenTiming`). An Inbox open's watches stop here
+ *  first, so one that took its frame estimate with its result drawn ends the open at that estimate
+ *  (`waitForInboxOpen`). A failed attempt drops nothing: the page may try the read or the write
+ *  again, and each attempt is timed (`timeRequest`). */
 export function dropNamedPress(press: NamedPress): void {
+  if (press.name === TIMING_MARK.inboxOpen) {
+    for (const draw of namedDraws) if (draw.press === press) draw.cancel();
+  }
   endRun(press);
   press.result?.cancel();
   press.cancelBound?.();
@@ -681,7 +694,9 @@ export function drawInboxOpenResult(
     root,
     selector,
     (draw, estimateAt, record) => {
-      if (current()) {
+      // A watch that took its estimate ends the open there however it stops, though the open is
+      // no longer current (`waitForInboxOpen`): only a mark already sent holds it back.
+      if (estimated ? !press.marked : current()) {
         press.marked = true;
         press.cancelBound?.();
         releaseInboxPaints(press);
@@ -718,6 +733,7 @@ export function drawInboxOpenResult(
       started: press.started,
       stopped: () => {
         namedDraws.delete(watcher);
+        if (untilBound(press.started) === 0 && !watched(press)) releaseInboxPaints(press);
       },
       watchScroll: true,
     }
@@ -725,9 +741,10 @@ export function drawInboxOpenResult(
   const watcher = { cancel, leaveView: cancel, press };
   namedDraws.add(watcher);
   // An estimate turns the press's bound off while its watch waits, and leaves the press with no
-  // bound's cancel. The page can stop a watch before it decides and arm none in its place: the
-  // result's data turns undefined, or its inputs change past the bound. The open's last watch so
-  // stopped arms the bound again, for the time left.
+  // bound's cancel. A watch stopped with its result drawn ends the open at its estimate. The page
+  // can stop one whose result draws again and arm none in its place: the result's data turns
+  // undefined, or its inputs change past the bound. The open's last watch so stopped arms the bound
+  // again, for the time left.
   return () => {
     const { markOverBound } = press;
     if (
@@ -736,11 +753,11 @@ export function drawInboxOpenResult(
       markOverBound === undefined ||
       press.marked ||
       !isCurrent() ||
-      !stillHere(press.visit)
+      !stillHere(press.visit) ||
+      watched(press)
     ) {
       return;
     }
-    for (const draw of namedDraws) if (draw.press === press) return;
     armBound(press, markOverBound);
   };
 }

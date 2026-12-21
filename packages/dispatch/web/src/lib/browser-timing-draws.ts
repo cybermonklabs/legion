@@ -62,7 +62,7 @@ export interface FrameSamples {
  *  `settled` once a batch of entries has passed, `onMutation` with each batch of mutation records
  *  before it queues a sample, and `sample` in a frame a change queued. A change of an attribute
  *  outside `attributeFilter` queues nothing, and a scroll queues a sample only with `watchScroll`. */
-export interface FrameWatch {
+interface FrameWatch {
   readonly root: Node;
   readonly drawn: (entry: ElementPaint) => void;
   readonly sample: () => void;

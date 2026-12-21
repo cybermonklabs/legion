@@ -629,8 +629,11 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
  *  cannot check: each box of the result that holds words of its own carries its owner's tag,
  *  no result fades in from opacity 0, and the Inbox loads no web font. Break one and the watch
  *  awaits no entry for those words, or Chromium makes none in time (it records nothing painted
- *  at opacity 0 or before its font), so the open ends early or at a frame estimate. The cancel it
- *  returns stops a watch still running, and says whether it did. */
+ *  at opacity 0 or before its font), so the open ends early or at a frame estimate. A watch that
+ *  took its frame estimate and stops with its result drawn, because the open is no longer current
+ *  (`isCurrent`) or by the cancel it returns, ends the open at that estimate: `done` then gets it
+ *  though the open is no longer current. The cancel stops a watch still running, and says whether
+ *  it did. */
 export function waitForInboxOpen(
   draws: BrowserDraws,
   isCurrent: () => boolean,
@@ -767,6 +770,22 @@ export function waitForInboxOpen(
     output(end.draw, end.record);
     return true;
   };
+  /** Ends the open at the watch's estimate where it took one and its last pass found the result
+   *  drawn, with the record of why no native paint ended it where that record can be made: the
+   *  result was then complete but for its native paint, so however the watch stops, the open ends
+   *  there. Says whether it did. */
+  const endAtEstimate = (): boolean => {
+    const draw = frameBound;
+    if (draw === undefined || open.drawing || !draws.isWatching(receive)) return false;
+    const { attempt, rethrow } = failuresCollected("An Inbox open's missed-paint record failed");
+    let missed: InboxOpenWatchRecord | undefined;
+    attempt(() => {
+      missed = missedPaint(open);
+    });
+    output(draw, missed);
+    rethrow();
+    return true;
+  };
   const drawn = (entry: ElementPaint) => {
     const check = rejection(open, entry);
     if (check !== undefined) open.journal.checks.set(entry, check);
@@ -789,6 +808,7 @@ export function waitForInboxOpen(
   const bound = twoFrameBound(since);
   const sample = () => {
     if (!isCurrent()) {
+      if (endAtEstimate()) return;
       // A frame can come before the bound's timer: past the bound, the open ends over it.
       if (finish() && untilBound(started) === 0) inboxOpen.overBound();
       return;
@@ -798,6 +818,13 @@ export function waitForInboxOpen(
     const target = firstVisibleTarget(root, selector);
     const draw = bound(target, performance.now(), watch.queue);
     if (draw === undefined) return;
+    // The pass's own layout can carry the clock to the bound after its frame was read in time. An
+    // estimate there is no time the reader can use, so the open ends over its bound.
+    if (draw.at - started >= PRESS_LIMIT_MS) {
+      finish();
+      inboxOpen.overBound();
+      return;
+    }
     if (inboxOpen.support !== "supported") {
       // An estimate where support is unknown is a missing observation, which carries its lower
       // bound; one where Element Timing is unsupported is unknown time.
@@ -817,7 +844,7 @@ export function waitForInboxOpen(
         attempt(() => {
           decided = true;
           if (!isCurrent()) {
-            finish();
+            if (!endAtEstimate()) finish();
             return;
           }
           decided = false;
@@ -844,24 +871,17 @@ export function waitForInboxOpen(
             finish();
             inboxOpen.overBound();
           } else {
-            output(draw, missedPaint(open));
+            endAtEstimate();
           }
           decided = true;
         });
         // An open whose decision failed still ends: a completed result at its estimate, with its
         // missed paint where that record can still be made, one still drawing at the open's bound.
         if (!decided && isCurrent()) {
-          let missed: InboxOpenWatchRecord | undefined;
-          if (!open.drawing) {
-            attempt(() => {
-              missed = missedPaint(open);
-            });
-          }
           attempt(() => {
+            if (endAtEstimate()) return;
             const left = untilBound(started);
-            if (!open.drawing) {
-              output(draw, missed);
-            } else if (left > 0) {
+            if (left > 0) {
               waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
             } else if (finish()) {
               inboxOpen.overBound();
@@ -874,12 +894,13 @@ export function waitForInboxOpen(
     waitNative(FIRST_SCREEN_ELEMENT_WAIT_MS);
     inboxOpen.estimated();
   };
+  const receive = (entry: ElementPaint) => {
+    open.journal.received.push(entry);
+    drawn(entry);
+  };
   const watch = draws.watchFrames({
     attributeFilter: INBOX_OPEN_ATTRIBUTES,
-    drawn: (entry) => {
-      open.journal.received.push(entry);
-      drawn(entry);
-    },
+    drawn: receive,
     frames,
     onMutation: (records) => {
       noteLayoutChange(open);
@@ -916,5 +937,5 @@ export function waitForInboxOpen(
   // No completion runs synchronously from replay: the first sample judges completeness, once
   // the caller has the watch's cancel handle. All live checks apply.
   for (const entry of inboxOpen.held?.entries ?? []) drawn(entry);
-  return finish;
+  return () => endAtEstimate() || finish();
 }

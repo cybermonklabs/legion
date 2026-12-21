@@ -70,8 +70,9 @@ export function useInboxOpenTiming(
   useLayoutEffect(
     () =>
       // A failed attempt can still be followed by a retry (`queryRetry`, `api/query-client.ts`).
-      // Once the page gives the query up (`error` with no fetch out), the open sends no mark,
-      // even if that query still holds cached data.
+      // Once the page gives the query up (`error` with no fetch out), the open sends no mark but
+      // the frame estimate a watch of it already took (`dropNamedPress`), even if that query still
+      // holds cached data.
       client.getQueryCache().subscribe(({ query, type }) => {
         const open = slot.current?.timing;
         const { fetchStatus, status } = query.state;
