@@ -2453,7 +2453,10 @@ settings, the helper's command line or git's traces. A nested run with no GitHub
 variable, and one with a GitHub name of its own writes its own placeholder there. Three
 configuration entries still win over the run's proxy pair: `http.https://HOST/PATH/.proxy` for a
 URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`, and
-`remote.<name>.proxy` for that remote, whose empty value means no proxy. Under a GitHub grant, in
+`remote.<name>.proxy` for that remote, whose empty value means no proxy. The run's
+`proxyAuthMethod` `basic` still applies to the proxy each of those entries names, unless that
+entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
+`http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
 client writes a trust bundle (every trust file the command's own environment named, and the system

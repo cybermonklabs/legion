@@ -946,7 +946,9 @@ func (p gitPlan) pairs() int { return 2*len(p.hosts) + 2*len(p.githubHosts) }
 // anyauth, sends each CONNECT once without Proxy-Authorization to learn the proxy's schemes, so
 // every connection to a bound host would cost the airlock's proxy one refused tunnel before git
 // sends the run's credential. The airlock's proxy takes Basic, which git then sends on the first
-// CONNECT.
+// CONNECT. git matches each http.<url> variable on its own, so a proxy that a longer URL of a
+// configuration file or remote.<name>.proxy names gets this method too, unless that entry sets its
+// own; git has no setting that scopes a method to one proxy.
 const gitProxyAuthMethod = "basic"
 
 // foldedHosts is hosts, each in lower case (fold.ASCII), once, in sorted order.
