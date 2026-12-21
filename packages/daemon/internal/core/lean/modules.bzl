@@ -1312,6 +1312,13 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
     ],
+    "Cores.Workflow.HoldCutoverAxiomAudit": [
+        "Cores.Workflow.ChildWaitMove",
+        "Cores.Workflow.Faults.HoldCutover",
+        "Cores.Workflow.Faults.HoldLinger",
+        "Cores.Workflow.MigratedTerminal",
+        "Cores.Workflow.NoObsoleteHold",
+    ],
     "Cores.Workflow.JoinRules": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsBase",
@@ -2248,6 +2255,7 @@ MODELS = {
         "Cores.Workflow.ChildWaitMove",
         "Cores.Workflow.Faults.HoldCutover",
         "Cores.Workflow.Faults.HoldLinger",
+        "Cores.Workflow.HoldCutoverAxiomAudit",
         "Cores.Workflow.MigratedTerminal",
         "Cores.Workflow.NoObsoleteHold",
     ],
