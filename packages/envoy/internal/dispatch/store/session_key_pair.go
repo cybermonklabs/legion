@@ -19,8 +19,8 @@ import (
 // api takes for the legacy part of one removal record, with the hashtext of the record's event id
 // as text for the second key, so a request and the maintenance sweep never run the legacy part of
 // one record at once. It is a namespace of its own among the module's two-key locks
-// (OwnerLockNamespace's list), so it shares no key with an owner lock, a lease, the gates or a
-// room, whatever an event id hashes to.
+// (OwnerLockNamespace's list), so it shares no key with an owner lock, a lease, the native removal
+// step's gate or a room, whatever an event id hashes to.
 const FollowRemovalLockNamespace int32 = 0x46524D4C
 
 // ErrSessionKeyPairHeld is WithSessionKeyPair's answer where another session holds the key past
@@ -56,7 +56,7 @@ func (s *Store) WithSessionKeyPair(
 	defer unmark()
 	granted, err := s.pollSessionKeyPair(ctx, conn.Conn(), namespace, key, wait)
 	if err != nil {
-		s.closeAndDrop(ctx, conn)
+		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
 	if !granted {

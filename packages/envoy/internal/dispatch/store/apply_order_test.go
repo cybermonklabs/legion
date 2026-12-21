@@ -600,7 +600,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"core_outage_effects.operation": {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -806,8 +807,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			"record the seed writes exists, so each registration is at this build's protocol",
 		literal: "1",
 	},
-	"spec_check_results.commit_sha": {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
-	"spec_check_results.verdict":    {meets: "spec_check_results_verdict_check", literal: "'pass'"},
+	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
+	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
+	"spec_check_results.verdict":           {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",
@@ -817,6 +819,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
+	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
+		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
+	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
 	"unproven_session_removals": {
 		meets: "unproven_session_removals_kind_check, two of the kinds of credential, unique as the key",
 		rows:  []map[string]string{{"kind": "'transition'"}, {"kind": "'tmux'"}},

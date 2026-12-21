@@ -181,7 +181,6 @@ NO_DATABASE = [
     "TestEveryV1RowNamesItsV2Route",
     "TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument",
     "TestFirstTermSkipsOperators",
-    "TestGoingItemTextCoversSearchsOwnKinds",
     "TestHistoricalTreeFieldInventory",
     "TestIfNoneMatchMatchesAListAWeakTagAndAStar",
     "TestIncludedPageLimitTextWordsTheBoundsItIsHanded",
