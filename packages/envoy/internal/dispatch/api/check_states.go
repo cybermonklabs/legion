@@ -1277,6 +1277,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		// A head the checks its set lost made ready (readyByRemoval) is a change a follower acts
+		// on, so no event at it is quiet, whichever event carries its new set.
+		madeReady := setHeld && readyByRemoval(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1295,14 +1298,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			nothingYet := noResultYet(state) &&
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			// The yes of a check new at a head that holds a set, as a check a version adds is,
-			// tells nobody of a change either: a check added makes no head ready.
+			// tells nobody of a change either: a check added alone makes no head ready.
 			addedYes := setHeld && !held && state.state == model.PassStandsYes
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: backlog || nothingYet || addedYes,
+				Quiet: !madeReady && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1326,7 +1329,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// ready (readyByRemoval).
 		if setEventSeq == 0 {
 			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
-			notReady := setHeld && !sameSet && !readyByRemoval(head, setRow.checks, published)
+			notReady := setHeld && !sameSet && !madeReady
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
