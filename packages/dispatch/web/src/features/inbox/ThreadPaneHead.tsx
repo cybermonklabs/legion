@@ -10,26 +10,37 @@ import { ThreadHead } from "../threads/ThreadHead";
 import { threadOwner, threadReferenceRoute, threadType } from "./list-row";
 import type { QuestionDocument } from "./ReadingPaneHead";
 
-export function threadPagePath({ questionDocument, sectionBlockId, thread }: {
+export function threadPagePath({
+  questionDocument,
+  sectionBlockId,
+  thread,
+}: {
   questionDocument?: QuestionDocument | undefined;
   sectionBlockId?: string | undefined;
   thread: Pick<MyReplyRow, "ref">;
 }): string {
-  const page = questionDocument === undefined
-    ? thread.ref
-    : buildReferencePath(documentRoute({
-        issue_key: questionDocument.issueKey,
-        kind: "doc",
-        primary: questionDocument.document.primary,
-        project: issueProject(questionDocument.issueKey),
-        session_id: null,
-        slug: questionDocument.document.slug,
-      }));
+  const page =
+    questionDocument === undefined
+      ? thread.ref
+      : buildReferencePath(
+          documentRoute({
+            issue_key: questionDocument.issueKey,
+            kind: "doc",
+            primary: questionDocument.document.primary,
+            project: issueProject(questionDocument.issueKey),
+            session_id: null,
+            slug: questionDocument.document.slug,
+          })
+        );
   const block = sectionBlockId ?? questionDocument?.blockId;
   return block === undefined || block === null ? page : `${page}${blockFragment(block)}`;
 }
 
-export function ThreadPaneHead({ questionDocument, sectionBlockId, thread }: {
+export function ThreadPaneHead({
+  questionDocument,
+  sectionBlockId,
+  thread,
+}: {
   questionDocument?: QuestionDocument | undefined;
   sectionBlockId?: string | undefined;
   thread: MyReplyRow;

@@ -1527,6 +1527,9 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     expect(address()).toBe("/?item=ask-b");
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
     expect(view.contains(document.activeElement)).toBe(true);
+    // The Snooze stands in the card's head on the phone, not in a closed menu.
+    expect(document.activeElement?.closest("[hidden]")).toBeNull();
+    expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
 
     // `x` marks the row the view shows, and the bar says so; the view itself draws no checkbox.
     screen.getByTestId("inbox-pane-scroller").focus();
@@ -1703,8 +1706,11 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
     await user.keyboard("y");
     const next = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
-    // The head's copy control was pressed: it says how the copy went.
-    expect(await within(next).findByText(/^(Copied|Copy failed - select the text)$/)).toBeTruthy();
+    // The head's copy control was pressed from its closed More: it says how the copy went where
+    // the reader can see it, outside the closed menu.
+    const status = await within(next).findByText(/^(Copied|Copy failed - select the text)$/);
+    expect(status.closest("[hidden]")).toBeNull();
+    expect(status.closest("[data-ask-copy-status]")).not.toBeNull();
   } finally {
     unmount();
     getAsk.mockRestore();

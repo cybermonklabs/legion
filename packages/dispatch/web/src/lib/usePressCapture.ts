@@ -19,7 +19,10 @@ export function usePressCapture(enabled = true) {
     onClickCapture(event: MouseEvent<HTMLFormElement | HTMLFieldSetElement>) {
       if (event.defaultPrevented || !(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>(SUBMIT_BUTTON);
-      const form = event.currentTarget instanceof HTMLFormElement ? event.currentTarget : event.currentTarget.form;
+      const form =
+        event.currentTarget instanceof HTMLFormElement
+          ? event.currentTarget
+          : event.currentTarget.form;
       if (button?.form !== form) return;
       // Enter can produce a click on the submit button. Keep the initiating key's timestamp.
       if (event.detail === 0 && (event.shiftKey || press.current?.type === "keydown")) return;
@@ -34,7 +37,10 @@ export function usePressCapture(enabled = true) {
       )
         return;
       const target = event.target;
-      const form = event.currentTarget instanceof HTMLFormElement ? event.currentTarget : event.currentTarget.form;
+      const form =
+        event.currentTarget instanceof HTMLFormElement
+          ? event.currentTarget
+          : event.currentTarget.form;
       if (
         (target instanceof HTMLTextAreaElement ||
           target instanceof HTMLInputElement ||

@@ -115,7 +115,10 @@ function issueDocumentOf(ask: InboxRow): IssueDocument | undefined {
  *  The section is the heading the pane found; before the document has drawn, the question's own
  *  block, and for an anchored question the block its quote sits in. An approval request has
  *  neither, so it opens its document at the top. */
-export function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string | undefined {
+export function openPagePath(
+  ask: InboxRow,
+  sectionBlockId: string | undefined
+): string | undefined {
   const issueKey = askIssueKey(ask);
   const blockId = sectionBlockId ?? ask.block_id ?? ask.anchor?.block_id;
   if (issueKey !== null) {
@@ -151,4 +154,3 @@ export interface HeadReviews {
 /** The `HeadReviews` of the Inbox that draws the reading column; undefined where no Inbox draws
  *  the head, and nothing there listens. */
 export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
-

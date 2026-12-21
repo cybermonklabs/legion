@@ -26,16 +26,17 @@ export function ApprovalPaneControls({
   const documents = useRequestDocuments(approval, artifact !== undefined);
   const gate = rowApprovalGate({ ask, kind: "ask" });
   const lead = approval === undefined ? undefined : artifact;
-  const review = lead === undefined ? undefined : (
-    <ApprovalChip
-      approve={false}
-      artifact={lead}
-      onReviewFailed={() => reviews?.failed(ask.id)}
-      onReviewSent={() => reviews?.sent(ask.id)}
-      onReviewed={() => onAnswered(ask.id)}
-      variant="header"
-    />
-  );
+  const review =
+    lead === undefined ? undefined : (
+      <ApprovalChip
+        approve={false}
+        artifact={lead}
+        onReviewFailed={() => reviews?.failed(ask.id)}
+        onReviewSent={() => reviews?.sent(ask.id)}
+        onReviewed={() => onAnswered(ask.id)}
+        variant="header"
+      />
+    );
   const reviewDocument =
     lead?.approval !== undefined &&
     lead.approval.state !== "draft" &&

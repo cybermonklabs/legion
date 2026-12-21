@@ -1,4 +1,11 @@
-import { type ReactNode, type RefCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { StripTitle, stripTitleWidth } from "../../components/strip-text";
@@ -11,7 +18,7 @@ import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId, threadOwner } from "./list-row";
 import { PhoneShape } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
@@ -19,7 +26,6 @@ interface ReadingViewSteps {
   readonly next: ((event: Event) => void) | undefined;
   readonly previous: ((event: Event) => void) | undefined;
 }
-
 
 /** The issue keeps its whole key on the strip; only its title gives way. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
@@ -122,6 +128,7 @@ export function PhoneReadingView({
   viewRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = rowId(row);
+  const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
   useLayoutEffect(() => {
@@ -216,6 +223,7 @@ export function PhoneReadingView({
             <PhoneShape shape="back" />
           </button>
           <ReadingViewTitle row={row} />
+          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}
         </div>
       )}
@@ -226,7 +234,9 @@ export function PhoneReadingView({
         className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
         ref={body}
       >
-        <ReadingViewSlotsContext value={true}>{children}</ReadingViewSlotsContext>
+        <ReadingViewSlotsContext value={true}>
+          <StripMarkHost value={mark}>{children}</StripMarkHost>
+        </ReadingViewSlotsContext>
       </div>
     </div>
   );

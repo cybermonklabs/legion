@@ -109,7 +109,13 @@ export interface AskThreadFrame {
   readonly label: string;
 }
 
-function ThreadPaneCard({ children, thread }: { children: ReactNode; thread: MyReplyRow }): ReactNode {
+function ThreadPaneCard({
+  children,
+  thread,
+}: {
+  children: ReactNode;
+  thread: MyReplyRow;
+}): ReactNode {
   return (
     <article className={ASK_CARD_FRAME}>
       <ThreadPaneHead thread={thread} />
@@ -130,7 +136,9 @@ function ThreadBodyPane({
       {pane.carded === true ? (
         <ThreadBodyContent {...pane} />
       ) : (
-        <ThreadPaneCard thread={pane.thread}><ThreadBodyContent {...pane} /></ThreadPaneCard>
+        <ThreadPaneCard thread={pane.thread}>
+          <ThreadBodyContent {...pane} />
+        </ThreadPaneCard>
       )}
       {frame?.after}
     </PaneFrame>
@@ -212,7 +220,9 @@ function ThreadDocumentBody({
               {document}
             </div>
           </article>
-        ) : around(document, at)
+        ) : (
+          around(document, at)
+        )
       }
       head={() => null}
       hostedBlockId={hostedBlockId}
@@ -241,11 +251,14 @@ export function AskThreadPane({
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
     issue: { ...thread.issue, elementTiming: "inbox-content" },
-    priority: thread.issue === undefined ? undefined : {
-      priority: thread.priority ?? null,
-      priority_from: thread.priority_from ?? null,
-      resolved_priority: thread.resolved_priority ?? null,
-    },
+    priority:
+      thread.issue === undefined
+        ? undefined
+        : {
+            priority: thread.priority ?? null,
+            priority_from: thread.priority_from ?? null,
+            resolved_priority: thread.resolved_priority ?? null,
+          },
     actions: {
       assigns: ask?.state === "open",
       dismissThread: thread,
@@ -275,9 +288,14 @@ export function AskThreadPane({
               actions: {
                 ...head.actions,
                 openPage: threadPagePath({
-                  questionDocument: at.showsDocument && ask.issue_key !== null
-                    ? { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key }
-                    : undefined,
+                  questionDocument:
+                    at.showsDocument && ask.issue_key !== null
+                      ? {
+                          blockId: ask.block_id,
+                          document: ask.block_artifact,
+                          issueKey: ask.issue_key,
+                        }
+                      : undefined,
                   sectionBlockId: at.sectionBlockId,
                   thread,
                 }),
@@ -308,7 +326,16 @@ export function AskThreadPane({
       />
     );
   }
-  return <ThreadBodyPane askHead={head} body="ask" carded={read.isSuccess && ask !== undefined} frame={frame} quote={false} thread={thread} />;
+  return (
+    <ThreadBodyPane
+      askHead={head}
+      body="ask"
+      carded={read.isSuccess && ask !== undefined}
+      frame={frame}
+      quote={false}
+      thread={thread}
+    />
+  );
 }
 
 /** The reading column for a Reply or an Agent row: one body per shape the thread comes in. */

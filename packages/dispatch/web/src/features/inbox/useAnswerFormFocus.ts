@@ -37,7 +37,8 @@ export function handOffFocus(form: HTMLElement, byReader = false): void {
   if (
     lost === null ||
     (!form.contains(lost) && !(lost instanceof HTMLInputElement && lost.form === form))
-  ) return;
+  )
+    return;
   const place = byReader ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
   if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {

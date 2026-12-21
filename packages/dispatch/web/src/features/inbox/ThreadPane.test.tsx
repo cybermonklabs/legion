@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -13,10 +14,10 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
-import { RowDismissContext } from "./DismissControl";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { RowDismissContext } from "./DismissControl";
 import { installInboxApiMocks } from "./inbox-fixture";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -234,7 +235,10 @@ for (const reader of subjectReaders) {
 }
 
 test("an issue comment keeps its subject and quote under an issue-first card head", async () => {
-  getIssue.mockResolvedValue({ closed_at: "2026-10-12T00:00:00Z", status: "closed" } as IssueDetails);
+  getIssue.mockResolvedValue({
+    closed_at: "2026-10-12T00:00:00Z",
+    status: "closed",
+  } as IssueDetails);
   const thread: MyReplyThreadRow = {
     ...threadNamingNoBlock(true),
     issue: { key: "CORE-1", title: "Retry budget" },
@@ -254,7 +258,7 @@ test("an issue comment keeps its subject and quote under an issue-first card hea
     expect(priority).not.toHaveAttribute("aria-disabled", "true");
     expect(pane.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
     expect(pane.querySelector("[data-inbox-thread-quote]")).toHaveTextContent("three attempts");
-    fireEvent.click(within(head).getByRole("button", { name: "More" }));
+    await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
     expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/comments/comment-1"
@@ -264,7 +268,7 @@ test("an issue comment keeps its subject and quote under an issue-first card hea
   }
 });
 
-test("an issue message uses its own page and message kind in the card head", () => {
+test("an issue message uses its own page and message kind in the card head", async () => {
   const thread: MyReplyThreadRow = {
     ...threadNamingNoBlock(false),
     anchor: undefined,
@@ -277,7 +281,7 @@ test("an issue message uses its own page and message kind in the card head", () 
     const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the thread has no card head");
     expect(within(head).getByText("Message")).toBeInTheDocument();
-    fireEvent.click(within(head).getByRole("button", { name: "More" }));
+    await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
     expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/messages/message-1"
@@ -298,24 +302,30 @@ test("the thread head dismisses the exact row and version the reader saw", async
   try {
     const button = await screen.findByRole("button", { name: /Dismiss: The retry budget/ });
     expect(button.closest("[data-ask-card-head]")).not.toBeNull();
-    fireEvent.click(button);
+    await userEvent.setup().click(button);
     expect(dismiss).toHaveBeenCalledWith({ id: "reply:comment-1", seen: { version: 1 } });
   } finally {
     view.unmount();
   }
 });
 
-test("an agent thread keeps its session name and live page in the card head", () => {
+test("an agent thread keeps its session name and live page in the card head", async () => {
   const { view } = renderThread(<ThreadPane thread={plannerAgentRow()} />);
   try {
     const pane = screen.getByTestId("inbox-pane");
     const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the agent thread has no card head");
-    expect(within(head).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/agents/planner/live");
+    expect(within(head).getByRole("link", { name: "Planner" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
     expect(within(head).getByText("Agent message")).toBeInTheDocument();
     expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
-    fireEvent.click(within(head).getByRole("button", { name: "More" }));
-    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute("href", "/agents/planner/live");
+    await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
   } finally {
     view.unmount();
   }
@@ -331,12 +341,13 @@ test("a project-document comment names its document without inventing an issue",
   };
   const { view } = renderThread(<ThreadPane thread={thread} />);
   try {
-    const head = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-ask-card-head]");
+    const head = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the comment has no card head");
-    expect(within(head).getByRole("link", { name: /CORE Release guide · Project document/ })).toHaveAttribute(
-      "href",
-      "/projects/CORE/documents/guide"
-    );
+    expect(
+      within(head).getByRole("link", { name: /CORE Release guide · Project document/ })
+    ).toHaveAttribute("href", "/projects/CORE/documents/guide");
     expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
   } finally {
     view.unmount();
@@ -350,7 +361,9 @@ test("the phone reading view leaves the owner in its strip but keeps the thread 
     </ReadingViewSlotsContext.Provider>
   );
   try {
-    const head = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-ask-card-head]");
+    const head = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the comment has no card head");
     expect(within(head).queryByRole("link", { name: /CORE-1/ })).toBeNull();
     expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).toBeInTheDocument();
@@ -381,9 +394,10 @@ test("a failed ask-thread read keeps its subject and head actions", async () => 
     if (card === null) throw new Error("the failed thread has no card");
     expect(card.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
     expect(within(card).getByRole("button", { name: /Dismiss:/ })).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("button", { name: "More" }));
+    await userEvent.setup().click(within(card).getByRole("button", { name: "More" }));
     expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
-      "href", "/issues/CORE-1/asks/ask-1"
+      "href",
+      "/issues/CORE-1/asks/ask-1"
     );
   } finally {
     view.unmount();

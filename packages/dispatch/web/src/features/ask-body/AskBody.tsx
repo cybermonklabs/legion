@@ -1,6 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ComponentProps, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
@@ -36,8 +45,8 @@ import {
   pageInkFill,
   pageInkText,
   pageLineBorder,
-  pageQuietText,
   pageMutedText,
+  pageQuietText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButton,
@@ -158,7 +167,13 @@ function AnswerBox({
 
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
-function BylineWriteStatus({ status, failureLabel = "Write failed" }: { status: AskBodyStatusLine; failureLabel?: string }): ReactNode {
+function BylineWriteStatus({
+  status,
+  failureLabel = "Write failed",
+}: {
+  status: AskBodyStatusLine;
+  failureLabel?: string;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const description = useId();
   if (status.state === "pending" || status.state === "rewriting") {
@@ -190,7 +205,11 @@ function BylineWriteStatus({ status, failureLabel = "Write failed" }: { status: 
         </button>
         <span
           aria-live="polite"
-          className={open ? `absolute top-full right-0 z-50 block w-64 rounded-lg border p-3 whitespace-normal shadow-lg ${card}` : "sr-only"}
+          className={
+            open
+              ? `absolute top-full right-0 z-50 block w-64 rounded-lg border p-3 whitespace-normal shadow-lg ${card}`
+              : "sr-only"
+          }
           id={description}
         >
           {reason}
@@ -243,19 +262,27 @@ function AskByline({
   const tooltips = useTooltips();
   const text = useAgentText(author);
   const asker = author === ask.author ? ask : { ...ask, author };
-  const title = author.kind === "session" ? `${text.author(author)} · ${author.id}` : text.author(author);
+  const title =
+    author.kind === "session" ? `${text.author(author)} · ${author.id}` : text.author(author);
   const labelled = (name: ReactNode) => (
     <AskAsker
       ask={asker}
-      label={<span data-ask-asker-name="" title={tooltips ? title : undefined}>{name}</span>}
+      label={
+        <span data-ask-asker-name="" title={tooltips ? title : undefined}>
+          {name}
+        </span>
+      }
       onOpenChange={onOpenChange}
       open={open}
       thread={thread}
     />
   );
-  const named = agentNames === "live"
-    ? <AgentName actor={author} inline kind="control" control={labelled} />
-    : labelled(<AskAgent actor={author} agentNames={agentNames} inline marks={marks} />);
+  const named =
+    agentNames === "live" ? (
+      <AgentName actor={author} inline kind="control" control={labelled} />
+    ) : (
+      labelled(<AskAgent actor={author} agentNames={agentNames} inline marks={marks} />)
+    );
   return (
     <div
       className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
@@ -264,19 +291,36 @@ function AskByline({
     >
       {author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center">
-          <span aria-hidden="true" className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${author.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`} data-ask-avatar="">
-            {author.kind === "session" && text.label(author).startsWith("session:") ? "✦" : text.initials(author)}
+          <span
+            aria-hidden="true"
+            className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${author.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
+            data-ask-avatar=""
+          >
+            {author.kind === "session" && text.label(author).startsWith("session:")
+              ? "✦"
+              : text.initials(author)}
           </span>
         </span>
       )}
       <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
         {author.id === "" ? null : (
-          <span className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal]" data-byline-name="">
+          <span
+            className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal]"
+            data-byline-name=""
+          >
             {named}
           </span>
         )}
-        <span className="inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap" data-byline-asked="" {...marks?.pageChrome}>
-          {author.id === "" ? null : <span aria-hidden="true" className="mr-2">·</span>}
+        <span
+          className="inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap"
+          data-byline-asked=""
+          {...marks?.pageChrome}
+        >
+          {author.id === "" ? null : (
+            <span aria-hidden="true" className="mr-2">
+              ·
+            </span>
+          )}
           {ASK_LINE_WORDS.asked}
         </span>
         <span className="flex min-h-(--byline-box) shrink-0 items-center" data-byline-time-badge="">
@@ -291,7 +335,11 @@ function AskByline({
               ) : rewrite?.rewrite?.state === "failed" ? (
                 <BylineWriteStatus
                   failureLabel="Rewrite failed"
-                  status={{ state: "failed", message: rewrite.rewrite.reason, onRetry: rewrite.onRetry }}
+                  status={{
+                    state: "failed",
+                    message: rewrite.rewrite.reason,
+                    onRetry: rewrite.onRetry,
+                  }}
                 />
               ) : rewrite === undefined ? null : (
                 <RewriteBadge {...rewrite} />
@@ -416,12 +464,13 @@ export interface AskBodyStatusLine {
 /** Finds a form's first control, including options associated from outside it. */
 function firstControlOf(form: HTMLFormElement): HTMLElement | undefined {
   const inside = firstFocusableIn(form, () => true);
-  const named = form.id === ""
-    ? undefined
-    : firstFocusableIn(
-        form.closest<HTMLElement>("[data-ask-answering]") ?? form.ownerDocument.body,
-        (control) => control.getAttribute("form") === form.id
-      );
+  const named =
+    form.id === ""
+      ? undefined
+      : firstFocusableIn(
+          form.closest<HTMLElement>("[data-ask-answering]") ?? form.ownerDocument.body,
+          (control) => control.getAttribute("form") === form.id
+        );
   if (inside === undefined || named === undefined) return inside ?? named;
   return (named.compareDocumentPosition(inside) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     ? named
@@ -810,7 +859,9 @@ export function AskBody({
     >
       {(answerText) => (
         <AskAnswerArea
-          actions={framed && isApproval && !approvalAwaits && !menu.asksBack ? () => null : answerActions}
+          actions={
+            framed && isApproval && !approvalAwaits && !menu.asksBack ? () => null : answerActions
+          }
           draft={answerText}
           field={(props) => (
             <MentionField
@@ -841,7 +892,13 @@ export function AskBody({
             />
           )}
           // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
-          keySends={choiceShown || (framed && isApproval && !approvalAwaits && !menu.asksBack) ? undefined : menu.asksBack ? "askBack" : "answer"}
+          keySends={
+            choiceShown || (framed && isApproval && !approvalAwaits && !menu.asksBack)
+              ? undefined
+              : menu.asksBack
+                ? "askBack"
+                : "answer"
+          }
           onDraftChange={(text) => {
             words.set(text);
             setQuestionChoice(false);
@@ -905,26 +962,45 @@ export function AskBody({
       thread={threadQuery.data}
     />
   ) : null;
-  const byline = bylineIn === undefined ? sourceLine : bylineIn === null ? null : createPortal(sourceLine, bylineIn);
+  const byline =
+    bylineIn === undefined
+      ? sourceLine
+      : bylineIn === null
+        ? null
+        : createPortal(sourceLine, bylineIn);
   const snoozeLine = framed ? (
-    <div className={`h-5 text-xs md:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`} data-ask-snooze-room="">
+    <div
+      className={`h-5 text-xs md:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+      data-ask-snooze-room=""
+    >
       {snoozedUntil == null ? null : (
         <span data-ask-snoozed="" role="status">
-          {isIndefinite(snoozedUntil) ? "Snoozed until you clear it" : <>Snoozed: back <Timestamp at={snoozedUntil} /></>}
+          {isIndefinite(snoozedUntil) ? (
+            "Snoozed until you clear it"
+          ) : (
+            <>
+              Snoozed: back <Timestamp at={snoozedUntil} />
+            </>
+          )}
         </span>
       )}
     </div>
   ) : null;
   if (documentReading !== undefined) {
     return (
-      <div className="@container/ask-body" data-ask-answering="" data-ask-body="" ref={setRoot} tabIndex={root !== null && keyRoot === root ? -1 : undefined}>
+      <div
+        className="@container/ask-body"
+        data-ask-answering=""
+        data-ask-body=""
+        ref={setRoot}
+        tabIndex={root !== null && keyRoot === root ? -1 : undefined}
+      >
         {snoozeLine}
         {byline}
         {documentReading.content}
       </div>
     );
   }
-
 
   if (completed !== null) {
     return (
@@ -1024,56 +1100,67 @@ export function AskBody({
       </span>
     </>
   );
-  const optionList = (displayedAsk.options ?? []).length === 0 ? null : (
-    <fieldset
-      aria-disabled={refusedWhileOut}
-      className="min-w-0 space-y-2"
-      onClickCapture={framed && !isApproval ? (event) => {
-        if (inInbox) ARM_ON_PRESS.onClickCapture(event);
-        answerPress.onClickCapture(event);
-      } : undefined}
-      onKeyDownCapture={framed && !isApproval ? (event) => {
-        if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
-        answerPress.onKeyDownCapture(event);
-      } : undefined}
-    >
-      <legend className="sr-only" {...marks?.pageChrome}>{ASK_FORM_WORDS.options}</legend>
-      {(displayedAsk.options ?? []).map((option) => (
-        <AskChoiceRow
-          checked={selected.includes(option.label)}
-          form={framed && !isApproval ? answerFormId : undefined}
-          hotkey
-          key={option.label}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            if (refusing) return;
-            focusReasonOnShow.current = requiresReason(option.label);
-            selectRealOption(option.label);
-          }}
-          option={original === undefined ? option : originalOption(option, original)}
-          palette={palette}
-          renderText={renderText}
-          source={source}
-        />
-      ))}
-      {isApproval ? null : (
-        <AskChoiceRow
-          checked={otherSelected}
-          form={framed ? answerFormId : undefined}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            if (!refusing) toggleOther();
-          }}
-          option={{ label: ASK_FORM_WORDS.other }}
-          palette={palette}
-          renderText={renderText}
-          source={source}
-        />
-      )}
-    </fieldset>
-  );
+  const optionList =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusedWhileOut}
+        className="min-w-0 space-y-2"
+        onClickCapture={
+          framed && !isApproval
+            ? (event) => {
+                if (inInbox) ARM_ON_PRESS.onClickCapture(event);
+                answerPress.onClickCapture(event);
+              }
+            : undefined
+        }
+        onKeyDownCapture={
+          framed && !isApproval
+            ? (event) => {
+                if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
+                answerPress.onKeyDownCapture(event);
+              }
+            : undefined
+        }
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={framed && !isApproval ? answerFormId : undefined}
+            hotkey
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (refusing) return;
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={framed ? answerFormId : undefined}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (!refusing) toggleOther();
+            }}
+            option={{ label: ASK_FORM_WORDS.other }}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   // The options, and under them the answer box. `data-ask-answer-form` is also how the reading
   // column's answer keeper finds the form it holds still (`answer-place.ts`).
   const answerForm = (
@@ -1166,30 +1253,49 @@ export function AskBody({
   // The question's first paragraph, the decision, in the card's question type, and every
   // paragraph after it a step down (`askQuestionProse`), so the decision reads first.
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
-  const question = inBlock && original === undefined ? null : (
-    <div
-      className={`min-w-0 basis-full ${questionClass}`}
-      data-ask-card-words={inBlock ? undefined : ""}
-      data-ask-header={framed && !inBlock ? "" : undefined}
-      data-ask-question=""
-      data-testid={questionTestId}
-    >
-      {renderText({
-        markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
-        source,
-        surface: "ask-card-question",
-        tree: original === undefined && blockQuestion === undefined && !inBlock
-          ? displayedAsk.question_tree
-          : undefined,
-      })}
-    </div>
-  );
+  const question =
+    inBlock && original === undefined ? null : (
+      <div
+        className={`min-w-0 basis-full ${questionClass}`}
+        data-ask-card-words={inBlock ? undefined : ""}
+        data-ask-header={framed && !inBlock ? "" : undefined}
+        data-ask-question=""
+        data-testid={questionTestId}
+      >
+        {renderText({
+          markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+          source,
+          surface: "ask-card-question",
+          tree:
+            original === undefined && blockQuestion === undefined && !inBlock
+              ? displayedAsk.question_tree
+              : undefined,
+        })}
+      </div>
+    );
   const about = (
     <>
-      <AskAnchorHeader ask={displayedAsk} inBlock={inBlock} marks={marks} palette={palette} quoteSpacing="roomy" tone="surface" />
-      <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={displayedAsk} marks={marks} palette={palette} />
-      {inBlock || displayedAsk.block_id == null || displayedAsk.block_artifact === undefined ? null : (
-        <p className={`mt-2 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`} {...marks?.pageChrome}>
+      <AskAnchorHeader
+        ask={displayedAsk}
+        inBlock={inBlock}
+        marks={marks}
+        palette={palette}
+        quoteSpacing="roomy"
+        tone="surface"
+      />
+      <OrphanedAnchorNotice
+        artifactSlug={artifactSlug}
+        ask={displayedAsk}
+        marks={marks}
+        palette={palette}
+      />
+      {inBlock ||
+      displayedAsk.block_id == null ||
+      displayedAsk.block_artifact === undefined ? null : (
+        <p
+          className={`mt-2 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+          {...marks?.pageChrome}
+        >
           <AskBlockLink ask={displayedAsk} />
         </p>
       )}
@@ -1202,7 +1308,9 @@ export function AskBody({
           {snoozeLine}
           {byline}
           {question}
-          <div className="mt-3 empty:hidden" data-ask-about="">{about}</div>
+          <div className="mt-3 empty:hidden" data-ask-about="">
+            {about}
+          </div>
         </>
       ) : (
         <AskHeader
@@ -1231,7 +1339,11 @@ export function AskBody({
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
       ) : null}
-      {approvalState === undefined ? null : <div className="mt-2" data-quote-skip="">{approvalState}</div>}
+      {approvalState === undefined ? null : (
+        <div className="mt-2" data-quote-skip="">
+          {approvalState}
+        </div>
+      )}
       {/* A request to approve again names the approval it follows, under the question (the
           spec's own placement), with the diff from that version behind Show diff; a first
           request carries no earlier approval, and EarlierApproval renders nothing for it. */}
@@ -1243,7 +1355,9 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {framed && !isApproval && optionList !== null ? <div className="mt-3">{optionList}</div> : null}
+      {framed && !isApproval && optionList !== null ? (
+        <div className="mt-3">{optionList}</div>
+      ) : null}
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       {/* Whose turn it is where it is not the reader's own, and who last handed the question on
           (`AskTurnLine`). The wrapper draws no box; `data-ask-turn-region` is how the reading

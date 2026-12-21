@@ -246,7 +246,16 @@ interface AskHeaderFacts {
 }
 
 function askHeaderFacts(
-  { ask, block, carded = false, framed = false, inBlock = false, marks, owner, showCopy = true }: AskHeaderProps,
+  {
+    ask,
+    block,
+    carded = false,
+    framed = false,
+    inBlock = false,
+    marks,
+    owner,
+    showCopy = true,
+  }: AskHeaderProps,
   asker: AskHeaderAsker | undefined
 ): AskHeaderFacts {
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
@@ -895,7 +904,9 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}>
+        <span
+          className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+        >
           {framed || facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}

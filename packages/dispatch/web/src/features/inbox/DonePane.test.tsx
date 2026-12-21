@@ -1,15 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { answeredAsk as answeredQuestion, thread as askRead } from "./ask-card-fixture";
-import { type DoneView, DoneViewContext } from "./DoneControls";
-import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
-import { AnsweredCard, AnsweredPane } from "./DonePane";
 import { RowDismissContext } from "./DismissControl";
+import { type DoneView, DoneViewContext } from "./DoneControls";
+import { AnsweredCard, AnsweredPane } from "./DonePane";
+import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
 import { installInboxApiMocks } from "./inbox-fixture";
 
 beforeAll(async () => {
@@ -36,9 +37,14 @@ test("a failed ask read keeps the answered record and its page in the card", asy
     const card = failure.closest("article");
     if (card === null) throw new Error("the failed read has no card");
     expect(within(card).getByRole("link", { name: "CORE-1 Release train" })).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("button", { name: "More" }));
-    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    expect(screen.getByRole("region", { name: "Your answers and replies" })).toHaveTextContent("Your answers and replies · 1");
+    await userEvent.setup().click(within(card).getByRole("button", { name: "More" }));
+    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-1"
+    );
+    expect(screen.getByRole("region", { name: "Your answers and replies" })).toHaveTextContent(
+      "Your answers and replies · 1"
+    );
   } finally {
     view.unmount();
     read.mockRestore();
@@ -52,7 +58,10 @@ test("an answered ask keeps its issue-first card and the reader's answer record"
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
   client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1", title: "Release train", status: "done", priority: 0,
+    key: "CORE-1",
+    title: "Release train",
+    status: "done",
+    priority: 0,
   });
   const view = render(
     <MemoryRouter>
@@ -67,7 +76,10 @@ test("an answered ask keeps its issue-first card and the reader's answer record"
     if (head === null) throw new Error("the answered ask has no card head");
     expect(head.closest("article")).not.toBeNull();
     expect(within(head).getByRole("link", { name: "CORE-1 Release train" })).toBeInTheDocument();
-    expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
     const record = screen.getByRole("region", { name: "Your answers and replies" });
     expect(await within(record).findByText("Go now.")).toBeInTheDocument();
   } finally {
@@ -82,7 +94,10 @@ test("a dismissed answered thread moves back to Inbox without losing its answer 
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
   client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1", title: "Release train", status: "done", priority: 0,
+    key: "CORE-1",
+    title: "Release train",
+    status: "done",
+    priority: 0,
   });
   const dismiss = spyOn({ move: (_row: unknown) => {} }, "move");
   const thread = dismissedAskThread("ask-1", "2026-10-12T02:00:00Z");
@@ -98,7 +113,7 @@ test("a dismissed answered thread moves back to Inbox without losing its answer 
   try {
     const move = await screen.findByRole("button", { name: /Move to Inbox:/ });
     expect(move.closest("[data-ask-card-head]")).not.toBeNull();
-    fireEvent.click(move);
+    await userEvent.setup().click(move);
     expect(dismiss).toHaveBeenCalledWith({ id: "reply:ask-1", seen: { version: 3 } });
     const record = screen.getByRole("region", { name: "Your answers and replies" });
     expect(await within(record).findByText("Go now.")).toBeInTheDocument();
@@ -117,9 +132,15 @@ function drawDrawerCard({ read, view }: { read: boolean; view?: DoneView }) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   if (read) client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
   client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1", title: "Release train", status: "done", priority: 0,
+    key: "CORE-1",
+    title: "Release train",
+    status: "done",
+    priority: 0,
   });
-  const answered = answeredAsk([answerEntry()], dismissedAskThread("ask-1", "2026-10-12T02:00:00Z"));
+  const answered = answeredAsk(
+    [answerEntry()],
+    dismissedAskThread("ask-1", "2026-10-12T02:00:00Z")
+  );
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -154,7 +175,9 @@ function expectOneMoveBesideOpenAndMarkRead(): void {
 test("the drawer's card of a dismissed answered thread draws one Move to Inbox, beside Open and Mark read", async () => {
   const view = drawDrawerCard({ read: true });
   try {
-    expect(await screen.findByText("Go now.", { selector: "[data-inbox-thread] *" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Go now.", { selector: "[data-inbox-thread] *" })
+    ).toBeInTheDocument();
     expect(document.querySelector("[data-ask-card-head]")).not.toBeNull();
     expectOneMoveBesideOpenAndMarkRead();
   } finally {
@@ -176,7 +199,9 @@ test("the drawer's card keeps one Move to Inbox while a change is on and while i
   };
   const on = drawDrawerCard({ read: true, view: changing });
   try {
-    await waitFor(() => expect(document.querySelector('[data-answer-card="ask-1"]')).not.toBeNull());
+    await waitFor(() =>
+      expect(document.querySelector('[data-answer-card="ask-1"]')).not.toBeNull()
+    );
     expect(document.querySelector("[data-ask-card-head]")).not.toBeNull();
     expectOneMoveBesideOpenAndMarkRead();
   } finally {

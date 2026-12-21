@@ -453,7 +453,9 @@ const EARLIER_APPROVAL = {
 
 /** Opens the current card's More without toggling it closed on a repeated read. */
 function openHeadMore(): void {
-  const button = screen.getByTestId("inbox-pane").querySelector<HTMLButtonElement>("[data-ask-more]");
+  const button = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLButtonElement>("[data-ask-more]");
   if (button === null) throw new Error("the card has no More control");
   if (button.getAttribute("aria-expanded") !== "true") fireEvent.click(button);
 }
@@ -497,9 +499,7 @@ test("a decision document is hosted by one issue-first ask card with its page in
       "href",
       "/issues/CORE-1/spec#b-rollout"
     );
-    await userEvent.setup().click(
-      within(card).getByRole("button", { name: "Skip to the answer" })
-    );
+    await userEvent.setup().click(within(card).getByRole("button", { name: "Skip to the answer" }));
     expect(more).toHaveAttribute("aria-expanded", "false");
     expect(card.querySelectorAll("[data-ask-card]")).toHaveLength(0);
   } finally {
@@ -510,8 +510,7 @@ test("a decision document is hosted by one issue-first ask card with its page in
 test("an approval uses the shared card head without moving the exchange below its document", async () => {
   const { view } = renderPane({
     ask: approvalAsk(),
-    seed: (client) =>
-      seedDocument(client, phoneSpec("awaiting"), { 4: "# Spec\n\nThe spec.\n" }),
+    seed: (client) => seedDocument(client, phoneSpec("awaiting"), { 4: "# Spec\n\nThe spec.\n" }),
   });
   try {
     const card = await screen.findByRole("article", { name: "Urgency: Medium" });
@@ -922,8 +921,12 @@ function expectApprovalControls(
   controls: HTMLElement,
   { approve, earlier }: { approve: boolean; earlier: boolean }
 ) {
-  expect(within(controls).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
-  expect(within(controls).queryAllByText(/^Approved at version 3 on/)).toHaveLength(earlier ? 1 : 0);
+  expect(within(controls).queryAllByRole("button", { name: "Approve" })).toHaveLength(
+    approve ? 1 : 0
+  );
+  expect(within(controls).queryAllByText(/^Approved at version 3 on/)).toHaveLength(
+    earlier ? 1 : 0
+  );
 }
 
 function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
@@ -2398,17 +2401,16 @@ test("a project document's head names the project and the document, and opens it
   });
 
   try {
-    expect(await screen.findByRole("link", { name: "CORE Design notes · Project document" })).toBeDefined();
+    expect(
+      await screen.findByRole("link", { name: "CORE Design notes · Project document" })
+    ).toBeDefined();
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
     expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await waitFor(() =>
-      expect(openPage()).toHaveAttribute(
-        "href",
-        "/projects/CORE/documents/design-notes#b-rollout"
-      )
+      expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-rollout")
     );
   } finally {
     view.unmount();
@@ -3164,10 +3166,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
     // The head names the owner and opens the thread's own page.
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByText("CORE-1")).toBeTruthy();
-    expect(openPage()).toHaveAttribute(
-      "href",
-      "/issues/CORE-1?comment=comment-1"
-    );
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() => expect(listComments).toHaveBeenCalled());
   } finally {
     view.unmount();
@@ -3240,10 +3239,7 @@ test("an Agent row shows the session's name and reads that session's messages", 
     expect(within(pane).getByText("Planner")).toBeTruthy();
     // An Agent row has no reference, so the head draws no copy control at all.
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
-    expect(openPage()).toHaveAttribute(
-      "href",
-      "/agents/planner/live"
-    );
+    expect(openPage()).toHaveAttribute("href", "/agents/planner/live");
     await waitFor(() =>
       expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
     );

@@ -16,9 +16,9 @@ import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskBody, type AskBodyProps } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
-import { AskBody, type AskBodyProps } from "./AskBody";
 import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
@@ -154,7 +154,9 @@ test("the framed byline keeps a session's name and its copy handles", async () =
     const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
     if (byline === null) throw new Error("no byline");
     const asker = within(byline).getByRole("button", { name: /Release architect/ });
-    expect(asker.querySelector("[data-ask-asker-name]")?.getAttribute("title")).toContain(author.id);
+    expect(asker.querySelector("[data-ask-asker-name]")?.getAttribute("title")).toContain(
+      author.id
+    );
     await user.click(asker);
     const page = within(document.body);
     expect(await page.findByRole("button", { name: `Copy session ID ${author.id}` })).toBeTruthy();
@@ -170,7 +172,10 @@ test("a hosted block places one byline in its header, waits for the target, and 
   const target = document.createElement("div");
   document.body.append(target);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { view, rerender } = renderCard(<FramedBody ask={ask} bylineIn={null} frame="block" />, client);
+  const { view, rerender } = renderCard(
+    <FramedBody ask={ask} bylineIn={null} frame="block" />,
+    client
+  );
   try {
     expect(view.container.querySelector("[data-ask-byline]")).toBeNull();
     rerender(<FramedBody ask={ask} bylineIn={target} frame="block" />);
@@ -198,7 +203,11 @@ test("the framed byline keeps its status place while a write fails and Retry use
       <FramedBody ask={ask} frame="card" statusLine={{ state: "pending", message: "Saving" }} />
     );
     expect(view.container.querySelector("[data-byline-badge-room]")).toBe(room);
-    expect(within(room as HTMLElement).getByRole("status").getAttribute("aria-label")).toBe("Saving");
+    expect(
+      within(room as HTMLElement)
+        .getByRole("status")
+        .getAttribute("aria-label")
+    ).toBe("Saving");
     rerender(
       <FramedBody
         ask={ask}

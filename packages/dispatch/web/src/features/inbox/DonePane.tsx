@@ -16,7 +16,12 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, dangerText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  dangerText,
+  linkText,
+  textPrimaryOnCanvas,
+} from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
@@ -64,7 +69,9 @@ function PendingAnsweredCard({
         kind={rowType({ answered, kind: "answered" })}
         openPage={newest.ref}
         owner={newest.owner}
-        priority={answered.thread === undefined ? undefined : rowPriority({ answered, kind: "answered" })}
+        priority={
+          answered.thread === undefined ? undefined : rowPriority({ answered, kind: "answered" })
+        }
         reference={answeredReferenceRoute(answered)}
       />
       <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
@@ -79,11 +86,14 @@ function answeredHead(answered: AnsweredAsk, dismissInHead: boolean): AskCardHea
   const thread = answered.thread;
   return {
     issue: { ...answered.entries[0].owner.issue, elementTiming: "inbox-content" },
-    priority: thread === undefined || answered.entries[0].owner.issue === undefined ? undefined : {
-      priority: thread.priority ?? null,
-      priority_from: thread.priority_from ?? null,
-      resolved_priority: thread.resolved_priority ?? null,
-    },
+    priority:
+      thread === undefined || answered.entries[0].owner.issue === undefined
+        ? undefined
+        : {
+            priority: thread.priority ?? null,
+            priority_from: thread.priority_from ?? null,
+            resolved_priority: thread.resolved_priority ?? null,
+          },
     actions: {
       dismissThread: dismissInHead ? thread : undefined,
       oneQuestion: true,
@@ -121,7 +131,9 @@ function DoneAskCard({
   if (thread.isError) {
     return (
       <PendingAnsweredCard answered={answered} dismissInHead={dismissInHead}>
-        <p className={`text-sm ${dangerText}`}>{WORDS.askFailed} {thread.error.message}</p>
+        <p className={`text-sm ${dangerText}`}>
+          {WORDS.askFailed} {thread.error.message}
+        </p>
       </PendingAnsweredCard>
     );
   }

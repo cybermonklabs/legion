@@ -20,7 +20,12 @@ import { dsCardFrame } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import { type AskPalette, type AskTextRenderer, markdownText, type TextMarks } from "../ask-body/ask-text";
+import {
+  type AskPalette,
+  type AskTextRenderer,
+  markdownText,
+  type TextMarks,
+} from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
@@ -378,18 +383,21 @@ export function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  const content = documentReading !== undefined ? body : (
-    <>
-      {questionReads}
-      {body}
-      {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
-      ) : null}
-      {completed !== null ? threadNode : null}
-      {referencedByNode}
-    </>
-  );
+  const content =
+    documentReading !== undefined ? (
+      body
+    ) : (
+      <>
+        {questionReads}
+        {body}
+        {readNotice}
+        {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+          <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+        ) : null}
+        {completed !== null ? threadNode : null}
+        {referencedByNode}
+      </>
+    );
 
   return (
     <>
@@ -407,14 +415,26 @@ export function AskCard({
             {headIn == null
               ? null
               : createPortal(
-                  <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />,
+                  <AskFrameHead
+                    ask={{ ...ask, ...currentAsk }}
+                    head={head}
+                    owner={askOwner}
+                    reference={reference}
+                    snoozeState={snoozeState}
+                  />,
                   headIn
                 )}
             {content}
           </>
         ) : (
           <>
-            <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />
+            <AskFrameHead
+              ask={{ ...ask, ...currentAsk }}
+              head={head}
+              owner={askOwner}
+              reference={reference}
+              snoozeState={snoozeState}
+            />
             <div
               className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
                 dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"

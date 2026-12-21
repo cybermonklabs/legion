@@ -87,8 +87,8 @@ import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
-import { replyDraft } from "./reply-drafts";
 import { ApprovalLines } from "./ReadingPaneHead";
+import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -707,7 +707,11 @@ function AskThreadBody({
           this one's refusal. Its answer, question back, reply, decline and hand-on are the
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
-        approvalState={head === undefined ? undefined : <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
+        approvalState={
+          head === undefined ? undefined : (
+            <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+          )
+        }
         ask={read.data.ask}
         head={head}
         initialThread={read.data}
@@ -949,7 +953,9 @@ export function ThreadBody({
   };
   return (
     <div
-      className={row.kind === "ask" && askHead !== undefined ? "" : `border-t pt-2 ${borderDefault}`}
+      className={
+        row.kind === "ask" && askHead !== undefined ? "" : `border-t pt-2 ${borderDefault}`
+      }
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
     >

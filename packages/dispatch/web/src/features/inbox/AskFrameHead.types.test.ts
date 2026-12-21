@@ -18,12 +18,16 @@ type Places =
   | "hostTrail"
   | "replied";
 
-export type HeaderRejectsFreeBadge = AssertFalse<"badge" extends keyof AskHeaderProps ? true : false>;
+export type HeaderRejectsFreeBadge = AssertFalse<
+  "badge" extends keyof AskHeaderProps ? true : false
+>;
 export type HeadHasNamedPlaces = AssertTrue<Places extends keyof AskCardHead ? true : false>;
 export type HeadRejectsFreeLead = AssertFalse<"lead" extends keyof AskCardHead ? true : false>;
 export type HeadRejectsFreeTrail = AssertFalse<"trail" extends keyof AskCardHead ? true : false>;
 export type HeadRejectsFreeActs = AssertFalse<"acts" extends keyof AskCardHead ? true : false>;
 type PlaceValue = NonNullable<AskCardHead[Places]>;
-export type PlacesRejectReactNode = AssertFalse<NonNullable<ReactNode> extends PlaceValue ? true : false>;
+export type PlacesRejectReactNode = AssertFalse<
+  NonNullable<ReactNode> extends PlaceValue ? true : false
+>;
 export type PlacesRejectElement = AssertFalse<ReactElement extends PlaceValue ? true : false>;
 export type PlacesRejectRenderer = AssertFalse<(() => ReactNode) extends PlaceValue ? true : false>;

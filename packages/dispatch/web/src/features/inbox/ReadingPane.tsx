@@ -33,12 +33,12 @@ import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
+import { ApprovalPaneControls } from "./ApprovalPaneControls";
 import {
   RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { ApprovalPaneControls } from "./ApprovalPaneControls";
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
@@ -467,7 +467,12 @@ function ApprovalBody({
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
       {failed ? (
-        <QuestionCard approvalArtifact={artifact} ask={ask} onAnswered={onAnswered} viewer={viewer} />
+        <QuestionCard
+          approvalArtifact={artifact}
+          ask={ask}
+          onAnswered={onAnswered}
+          viewer={viewer}
+        />
       ) : (
         <AskCard
           ask={ask}

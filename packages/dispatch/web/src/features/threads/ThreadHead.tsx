@@ -109,7 +109,12 @@ export function ThreadHead({
         >
           {issue === undefined || shownPriority === undefined ? null : (
             <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
-              <PriorityControl compact issueKey={issue.key} priority={shownPriority} variant="design" />
+              <PriorityControl
+                compact
+                issueKey={issue.key}
+                priority={shownPriority}
+                variant="design"
+              />
             </span>
           )}
           {status === undefined ? null : (
@@ -125,7 +130,9 @@ export function ThreadHead({
               openPage={openPage}
               reference={reference}
               sessionAuthor={
-                session === undefined ? undefined : { id: session.id, title: session.name || undefined }
+                session === undefined
+                  ? undefined
+                  : { id: session.id, title: session.name || undefined }
               }
             />
           </span>
