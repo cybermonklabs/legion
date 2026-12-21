@@ -88,8 +88,8 @@ const (
 	// so the issues that read this word are in accepting, retro or merging with no live binding.
 	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
 	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
-	// for its children reads children_before_retro, and any
-	// other hold falls to unclassified (HeldReasonOf states why at the clause). Of the issues
+	// for its children reads children_before_retro, and any other hold falls to unclassified
+	// (HeldReasonOf states why at the clause). Of the issues
 	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
 	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
 	// no live binding whose tree runs nothing.
