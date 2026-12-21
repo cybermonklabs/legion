@@ -38,4 +38,4 @@ body: |-
   answer rests on, with the request's `log_id`, which the request's access-log line also carries.
 time: 2026-12-21T04:16:40Z
 custom:
-    Issue: results-whole-history
+    Issue: pr11645
