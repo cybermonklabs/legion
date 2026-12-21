@@ -2907,21 +2907,18 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 	}
 }
 
-// askedByHolder is whether ev is a request the operator or the controller asked
-// (SuspendSource.Holds): a stop, a suspension, a resume or a retry of theirs, each answered to a
-// caller waiting on it.
+// askedByHolder reports whether an operator or controller asked for the stop or retry.
 func askedByHolder(ev Event) bool {
+	var by Asker
 	switch r := ev.(type) {
 	case RequestStop:
-		return r.By.Holds()
-	case RequestSuspend:
-		return r.By.Holds()
-	case RequestResume:
-		return r.By.Holds()
+		by = r.By
 	case RequestAskedRetry:
-		return r.By.Holds()
+		by = r.By
+	default:
+		return false
 	}
-	return false
+	return by == AskedByOperator || by == AskedByController
 }
 
 // handle is Handle, and calls read, when it is given, at the end of the decision with the lock
@@ -2958,7 +2955,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// Cancel the launch for an authorized stop before waiting for the machine lock.
 	// The controller's own sandbox may refuse a release, so leave that launch alone.
 	// The outbox finishes a start cut short by a stop rather than retrying it.
-	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
+	if request, stopping := ev.(RequestStop); stopping && request.Asked && askedByHolder(ev) {
 		if m.View().Claim.Role != claim.RoleController {
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
