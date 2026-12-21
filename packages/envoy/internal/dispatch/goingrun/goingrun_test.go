@@ -103,6 +103,9 @@ func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	if second.LeaseToken == first.LeaseToken || !second.LeaseEndsAt.After(first.LeaseEndsAt) || second.Used.QueuedMS != 17 {
 		t.Fatalf("takeover did not replace lease and preserve queue time: %+v", second)
 	}
+	if len(second.History) != 1 || second.History[0].Number != 1 || string(second.History[0].Body) != "{}" {
+		t.Fatalf("takeover history = %+v, want the saved model step", second.History)
+	}
 	if sequence, err := Step(t.Context(), pool, run.ID, second.LeaseToken, step); err != nil || sequence != 1 {
 		t.Fatalf("retry after takeover: sequence=%d, %v; want original step's sequence", sequence, err)
 	}

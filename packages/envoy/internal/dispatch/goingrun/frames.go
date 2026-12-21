@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -59,7 +60,7 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if frame.Name == "" || frame.Name == frameEnd || !json.Valid(frame.Data) {
+		if frame.Name == "" || frame.Name == frameEnd || strings.ContainsAny(frame.Name, "\r\n") || !json.Valid(frame.Data) {
 			return fmt.Errorf("invalid worker frame %q: it must have a non-terminal name and JSON data", frame.Name)
 		}
 	}

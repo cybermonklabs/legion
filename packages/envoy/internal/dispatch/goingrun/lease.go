@@ -17,6 +17,9 @@ const (
 	workingPerPerson = 3
 	claimBatch       = 32
 	instanceLock     = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
+	historyFullTurns = 8
+	historyByteLimit = 2 << 20
+	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 
 	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
@@ -31,6 +34,14 @@ type Claimed struct {
 	Shape       int
 	LeaseToken  string
 	LeaseEndsAt time.Time
+	History     []SavedStep
+}
+
+type SavedStep struct {
+	Number int
+	Kind   string
+	Note   string
+	Body   json.RawMessage
 }
 
 // Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
@@ -121,12 +132,59 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
 		}
+		history, tooLarge, err := savedHistory(ctx, tx, c.id)
+		if err != nil {
+			return nil, err
+		}
+		if tooLarge {
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: historyTooLarge})
+		}
+		claimed.History = history
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
 		return &claimed, nil
 	}
 	return nil, nil
+}
+
+// Older steps retain their notes, not the bodies or complete tool responses.
+func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
+	rows, err := tx.Query(ctx, `
+		with tail as (
+			select step from going_run_steps where run_id = $1::uuid and kind = 'model'
+			order by step desc offset $2 limit 1
+		), history as (
+			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body
+			from going_run_steps where run_id = $1::uuid
+		), sized as (
+			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0)), 0) > $3 as too_large
+			from history
+		)
+		select s.too_large, h.step, h.kind, h.note, h.body
+		from sized s left join history h on not s.too_large order by h.step
+	`, id, historyFullTurns-1, historyByteLimit)
+	if err != nil {
+		return nil, false, fmt.Errorf("read saved history: %w", err)
+	}
+	defer rows.Close()
+	var history []SavedStep
+	for rows.Next() {
+		var tooLarge bool
+		var number *int
+		var kind, note *string
+		var body []byte
+		if err := rows.Scan(&tooLarge, &number, &kind, &note, &body); err != nil {
+			return nil, false, err
+		}
+		if tooLarge {
+			return nil, true, nil
+		}
+		if number != nil {
+			history = append(history, SavedStep{Number: *number, Kind: *kind, Note: *note, Body: body})
+		}
+	}
+	return history, false, rows.Err()
 }
 
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.
