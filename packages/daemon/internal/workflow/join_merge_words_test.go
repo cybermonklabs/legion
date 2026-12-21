@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +16,15 @@ import (
 )
 
 // A merge into a join branch puts the change on no base of the issue, whose join branch it is or
-// not, so its notice tells the architect not to end the issue for it, and carries neither the
-// words that end a child (endChildWords) nor those that end a root (endRootWords). The join
-// branches are the issue's own (legion/ACME-1.join), its task's (legion/ACME-1.b.join) and another
-// issue's (legion/ACME-0.join). A carried root's task in merging after such a merge says the same
-// (writeCarriedPhase). The controls are a merge onto another issue's branch that is no join branch
-// (legion/ACME-0 for a child, legion/ACME-9 for a root), whose notice and task still carry the
-// words that end the issue.
+// not, so its ending is noEndJoin (mergeEndingOf), and its notice tells the architect not to end
+// the issue for it (joinMergeWords) and carries neither the words that end a child (endChildWords)
+// nor those that end a root (endRootWords). The join branches are the issue's own
+// (legion/ACME-1.join), its task's (legion/ACME-1.b.join) and another issue's
+// (legion/ACME-0.join). A carried root's task in merging after such a merge ends by the same
+// choice (writeCarriedPhase), so the root cases check mergeEndingOf's answer for each base. The
+// controls are a merge onto another issue's branch that is no join branch (legion/ACME-0 for a
+// child, legion/ACME-9 for a root), whose ending is endChild or endRoot and whose notice carries
+// the words that end the issue.
 //
 // The fault it catches is a join merge that tells the architect to end the issue with done, as if
 // another issue carried its change, while the change is on no base.
@@ -40,6 +43,9 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if got, want := mergeEndingOf(tc.base, false), map[bool]mergeEnding{true: noEndJoin, false: endChild}[tc.join]; got != want {
+				t.Errorf("mergeEndingOf(%s, a child) = %d, want %d", tc.base, got, want)
+			}
 			pool, engine := childInMergingOn(t, tc.base)
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
@@ -63,26 +69,23 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		base string
-		join bool
+		want mergeEnding
 	}{
-		{"root_own_join_branch", "legion/ACME-0.join", true},
-		{"root_control_another_issues_branch", "legion/ACME-9", false},
+		{"root_own_join_branch", "legion/ACME-0.join", noEndJoin},
+		{"root_control_another_issues_branch", "legion/ACME-9", endRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if got := mergeEndingOf(tc.base, true); got != tc.want {
+				t.Errorf("mergeEndingOf(%s, a root) = %d, want %d: the carried root's task in merging ends by that choice", tc.base, got, tc.want)
+			}
 			pr := record.PullRequest{Issue: root.Key, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: tc.base, State: record.PullRequestMerged,
 				MergedIntoIssueBase: true}
-			var carried strings.Builder
-			writeCarriedPhase(&carried, ArchitectStart{Root: root, Carried: true, PhaseFinished: true, StackedMerge: &pr})
-			for what, text := range map[string]string{
-				"the merge notice":        otherIssueBaseReason(root, &pr, stackedCheckPath{waitFor: pr.Branch}, false),
-				"the carried root's task": carried.String(),
-			} {
-				ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, joinMergeWords)
-				if ends == tc.join || noEnd != tc.join {
-					t.Errorf("%s after #42 merged into %s = %q: carries endRootWords %t, joinMergeWords %t; want %t, %t",
-						what, tc.base, text, ends, noEnd, !tc.join, tc.join)
-				}
+			text := otherIssueBaseReason(root, &pr, stackedCheckPath{waitFor: pr.Branch}, false)
+			ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, joinMergeWords)
+			if join := tc.want == noEndJoin; ends == join || noEnd != join {
+				t.Errorf("the merge notice after #42 merged into %s = %q: carries endRootWords %t, joinMergeWords %t; want %t, %t",
+					tc.base, text, ends, noEnd, !join, join)
 			}
 		})
 	}
@@ -195,21 +198,23 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 }
 
 // The merge of the task that merges into the issue's default branch carries a production check
-// that waits for the branch of a task that task needs, as it carries one that waits for its own
-// branch (openStackedChecks, stackedBasesCarriedBy): the task that merges starts from the branches
-// of its needs, so its merge holds their changes. ACME-0 runs a plan of four tasks: z, the task
-// that merges, on legion/ACME-0, needs b, and b, on legion/ACME-0.b, needs a and c, so its pull
-// request #44 is based on its join branch legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1,
-// a child of ACME-0, merges #43 into legion/ACME-0.b and closes, so its check waits for that
-// branch. #44 merges into legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b, since
-// the join was made of #44's own head (stackedMergePath). Then z's own #45 merges legion/ACME-0
-// into main at its merge, which opens ACME-1's check on #45. The controls: a wait on another
-// issue's branch (legion/ACME-7) is not carried by #45's merge, and a wait whose time is later
-// than #45's merge (#44 merged a minute after #45, its event first) is not carried either.
+// that waits for the branch of another task of the issue where GitHub shows that merge holding the
+// change (openStackedChecks, readStackedCarry, stackedCarryRead; LEGION 2026-12-21 00:27Z). ACME-0
+// runs a plan of four tasks: z, the task that merges, on legion/ACME-0, needs b, and b, on
+// legion/ACME-0.b, needs a and c, so its pull request #44 is based on its join branch
+// legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1, a child of ACME-0, merges #43 into
+// legion/ACME-0.b and closes, so its check waits for that branch. #44 merges into
+// legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b, since the join was made of #44's
+// own head (stackedMergePath). z then joins b, after #43's merge, so z's branch holds merge-43,
+// and z's own #45 merges legion/ACME-0 into main at merge-45. #45's merge asks GitHub whether
+// merge-45 holds merge-43, the merge on legion/ACME-0.b at or before the wait's time
+// (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45. The controls: a wait on
+// another issue's branch (legion/ACME-7) and a wait whose time is later than #45's merge (#44
+// merged a minute after #45, its event first) are not carried: no read is asked for either, no
+// check opens and the wait stands.
 //
-// The fault it catches is a merge of the task that merges that carries only the waits on its own
-// branch, under which a child stacked on a needed task's branch waits for good, though main holds
-// its change.
+// The fault it catches is a merge of the task that merges that carries a needed task's wait
+// unread, or none.
 func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -250,16 +255,21 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 			}
 			assertWaitOf(t, pool, child, tc.base, waitAfter)
 			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"merge-45": {"merge-43"}}, "")
 			check := productionCheck(t, pool, child)
 			if !tc.opens {
-				if check != nil {
-					t.Errorf("production check of %s after #45 merged into main = %+v, want none: its wait on %s after %s is not carried by that merge", child, check, tc.base, waitAfter)
+				if len(reads) != 0 || check != nil {
+					t.Errorf("after #45 merged into main, %s's reads = %+v and production check = %+v, want neither: its wait on %s after %s is not carried by that merge",
+						child, reads, check, tc.base, waitAfter)
 				}
 				assertWaitOf(t, pool, child, tc.base, waitAfter)
 				return
 			}
+			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "merge-45"}}; !slices.Equal(reads, want) {
+				t.Errorf("the stacked carry reads after #45 merged into main = %+v, want %+v: the compare of #43's merge on %s with #45's", reads, want, task)
+			}
 			if check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-45" {
-				t.Errorf("production check of %s after z's #45 merged into main = %+v, want open on #45's merge-45: z needs b, whose branch %s the check waited for", child, check, task)
+				t.Errorf("production check of %s after z's #45 merged into main = %+v, want open on #45's merge-45: GitHub shows merge-45 holding merge-43", child, check)
 			}
 		})
 	}
@@ -298,12 +308,19 @@ func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(strin
 	return pool, apply
 }
 
-// mergeChildAndClose merges ACME-1's own #43 into base at childAt and closes ACME-1, whose
-// production check then waits for base.
+// mergeChildAndClose merges ACME-1's own #43 into base at childAt, at merge-43, and closes ACME-1,
+// whose production check then waits for base.
 func mergeChildAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base string, childAt time.Time) {
 	t.Helper()
+	mergeChildAtAndClose(t, pool, apply, base, "merge-43", childAt)
+}
+
+// mergeChildAtAndClose is mergeChildAndClose with the merge commit GitHub's event names, "" for
+// none.
+func mergeChildAtAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base, mergeSHA string, childAt time.Time) {
+	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
-	apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base, MergedAt: childAt})
+	apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: mergeSHA, Base: base, MergedAt: childAt})
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 	closed := storedIssue(t, pool, child)

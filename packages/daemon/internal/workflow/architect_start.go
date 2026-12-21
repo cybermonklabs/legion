@@ -449,12 +449,8 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 		start.Root.Key, start.Root.Phase, ArchitectCarriedPhaseLabel, gate)
 	switch {
 	case start.StackedMerge != nil:
-		ends := endRootWords
-		if claim.JoinedBranch(start.StackedMerge.Base) != start.StackedMerge.Base {
-			ends = joinMergeWords
-		}
 		fmt.Fprintf(task, " Pull request #%d merged into `%s`, so the daemon starts no worker for that phase. "+
-			"This merge closes nothing and moves no phase, so the root stays in merging. "+ends,
+			"This merge closes nothing and moves no phase, so the root stays in merging. "+mergeEndingOf(start.StackedMerge.Base, true).words(),
 			start.StackedMerge.Number, start.StackedMerge.Base)
 		return
 	case start.PhaseFinished:
