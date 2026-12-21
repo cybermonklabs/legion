@@ -5,6 +5,7 @@ import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.SettleWaits
+set_option maxErrors 100000
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -2839,8 +2840,7 @@ theorem Ok.enterMember_of_pending {st : Stepping} {t : Task} {p : Int64} {mb : B
       | exact ht
       | exact h
 
-/-- An acceptance member's entry puts its run and tells the owner at most the step the move ended: what was pending
-stays pending. -/
+/-- An acceptance member's entry puts its run and notifies the owner; the notice leaves pending starts unchanged. -/
 theorem Pending.enterMember_accepting {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff}
     {reason : String} {told : Notice} {fa : Bool} {fd : FailedInput} (h : Pending s e A t.id Core.EntrySuperseded st)
     (hA : (stepAt t p).1.phase = Accepting) :
@@ -2848,7 +2848,7 @@ theorem Pending.enterMember_accepting {st : Stepping} {t : Task} {p : Int64} {mb
   unfold Workflow.enterMember
   simp only [Id.run]
   split
-  · exact Pending.tellEnded (pending_update h)
+  · exact Pending.emit (Pending.tellEnded (pending_update h)) (quiet_of rfl)
   · next hc => exact absurd (by simp [hA]) hc
 
 /-- A member's entry from an `Ok` stepping. -/
@@ -2859,7 +2859,7 @@ theorem Ok.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : H
   · unfold Workflow.enterMember
     simp only [Id.run]
     split
-    · exact Ok.tellEnded (ok_update h h.lines)
+    · exact ok_emit' (Ok.tellEnded (ok_update h h.lines)) rfl
     · next hc => exact absurd (by simp [hA]) hc
   · exact Ok.enterMember_of_pending (Pending.of_ok h) ht hent hA
 
@@ -3651,7 +3651,7 @@ theorem ok_takenWith {t : Core.Time} {row : Row} {g : Option GroupTake} (hT : Ta
     obtain ⟨o, ho, hfo⟩ := mem_emitted hf
     obtain ⟨hol, hm⟩ := List.mem_filter.mp ho
     have hfc : f.close = (closeOf s.issue Core.Advanced o).close := by rw [hfo]
-    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr ⟨by rw [hfc]; rfl, he, ⟨by rw [hz]; exact hT, hl⟩,
+    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr ⟨by rw [hfc]; rfl, he, ⟨by rw [hz]; exact hT, fun hl' => Or.inl (hl hl')⟩,
       by rw [hz]; exact hm⟩⟩
   · intro f hf hk
     simp only [List.nil_append] at hf
@@ -3705,7 +3705,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (hz :
     (hl : C5Frames.LateMember s e.report → C5Frames.LateRead s e.report)
     (he : e.kind = EventReport) (h : C5Reach.ReachAt s t e.report st) :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st := by
-  have hT' : C5Frames.TakenRead s e.report := ⟨by rw [hz]; exact hT, hl⟩
+  have hT' : C5Frames.TakenRead s e.report := ⟨by rw [hz]; exact hT, fun h => Or.inl (hl h)⟩
   induction h with
   | pre hp => exact Pre.ok hT hz hl he hp
   | moveOn c n w hp =>
@@ -3774,7 +3774,7 @@ theorem takenOn_ok (hT : Taken s e.report) (hz : C5Frames.ReadState s e.report =
     ∃ st, (reportOn { s, effects := [], «at» := e.«at» } e.report).out =
         ((settleAttestations st).s, (settleAttestations st).effects) ∧
       Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (settleAttestations st) := by
-  have hT' : C5Frames.TakenRead s e.report := ⟨by rw [hz]; exact hT, hlr⟩
+  have hT' : C5Frames.TakenRead s e.report := ⟨by rw [hz]; exact hT, fun h => Or.inl (hlr h)⟩
   obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := e.«at») hT
   have hok := ReachAt.ok hT hz hlr he hR
   refine ⟨st, hout, Ok.settleAttestations hok (fun hd => ?_) (Or.inl ⟨he, hT'⟩)⟩
@@ -3816,24 +3816,6 @@ theorem reportOn_good (he : e.kind = EventReport) (hz : C5Frames.ReadState s e.r
   · obtain ⟨st, hout, hok⟩ := takenOn_ok h hz hlr he
     rw [hout]
     exact hok.good
-
-/-- A late member's report (`lateMember`): the checks of its generation as `reportOn` reads them, or its refusal
-`HANDOFF_NO_RUN`. -/
-theorem late_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : reportMember s e.report = (ti, m))
-    (hs : memberStanding (s.tasks.getD ti default) m = false) :
-    Good s e (lateMember { s, effects := [], «at» := e.«at» } e.report ti).2 := by
-  unfold lateMember
-  split
-  · next hc =>
-    refine reportOn_good he (C5Frames.readState_late hm hs) fun _ => ?_
-    simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, ne_eq] at hc
-    unfold C5Frames.LateRead
-    rcases hc with ((h1 | h2) | h3) | h4
-    · exact Or.inl h1
-    · exact Or.inr (Or.inl h2)
-    · exact Or.inr (Or.inr (Or.inl h3))
-    · exact Or.inr (Or.inr (Or.inr h4))
-  · exact good_refuse (ok_init _ he)
 
 /-! ### A standing member's report (`report`'s member branch)
 
@@ -3927,8 +3909,9 @@ theorem ReachG.ok_view {t : Core.Time} {G : Option GroupTake} {st : Stepping} {l
 /-- A standing member's report the member's view takes: its reading under the group's take is a stepping `Ok` from the
 input, whose take is the report's, which moves no task (a read writes only the join fields of the task it joins,
 `C5Reach.JoinFrame`), and which keeps the agent queue. -/
-theorem member_reach {ti : Nat} {m : Int64} (he : e.kind = EventReport)
-    (hm : reportMember s e.report = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true)
+private theorem member_reach_view {ti : Nat} {m : Int64} (he : e.kind = EventReport)
+    (hz : C5Frames.ReadState s e.report = (memberStart s e.«at» ti m).s)
+    (hTR : C5Frames.TakenRead s e.report)
     (hT : Taken (memberStart s e.«at» ti m).s e.report) :
     ∃ st, reportOn (memberStart s e.«at» ti m) e.report = reportOn.settleOwed st ∧
       Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st ∧
@@ -3940,13 +3923,19 @@ theorem member_reach {ti : Nat} {m : Int64} (he : e.kind = EventReport)
   have hl : C5Frames.LinesFrom s (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) :=
     C5Frames.lines_putTask (C5Frames.lines_refl s)
       (C5Frames.linked_of_fields (C5Frames.linked_getD (C5Frames.lines_refl s) ti) rfl rfl)
-  have hz : C5Frames.ReadState s e.report =
-      { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) } :=
-    C5Frames.readState_member (t := e.«at») hm h0 hs
-  have hTR : C5Frames.TakenRead s e.report := C5Frames.takenRead_of_member hm h0 hs hT
   have hw := C5Reach.ReachG.waiters hG hR
   have hj := C5Reach.ReachG.tasks hG hR
   exact ⟨st, hX, ReachG.ok_view hG hTR hz hl he hR, hR.take hG, hj, hw⟩
+
+theorem member_reach {ti : Nat} {m : Int64} (he : e.kind = EventReport)
+    (hm : reportMember s e.report = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true)
+    (hT : Taken (memberStart s e.«at» ti m).s e.report) :
+    ∃ st, reportOn (memberStart s e.«at» ti m) e.report = reportOn.settleOwed st ∧
+      Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st ∧
+      C5Reach.TakeOK e.report st.group ∧
+      C5Reach.JoinFrame (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) st.s.tasks ∧
+      st.s.agentWaiters = s.agentWaiters :=
+  member_reach_view he (C5Frames.readState_member hm h0 hs) (C5Frames.takenRead_of_member hm h0 hs hT) hT
 
 theorem Ok.forgetMember {st : Stepping} {task : String} {place : Int64} (h : Ok s e A st) :
     Ok s e A (forgetMember st task place) := by
@@ -4021,7 +4010,12 @@ theorem getLastD_map_place (f : Int64 → MemberReport) (hf : ∀ p, (f p).place
 theorem readMember_place (st : Stepping) (t : Task) (p : Int64) : (readMember st t p).place = p := by
   unfold readMember
   dsimp only
-  split <;> rfl
+  by_cases hReview : ((stepAt t p).1.phase != Reviewing) = true
+  · rw [ite_eq_left hReview]
+  · rw [ite_eq_right hReview]
+    by_cases hMain : (onMain (memberView t p) && (rowAt st.s.rows t.id p (stepAt t p).1.role).completed != 0) = true
+    · rw [ite_eq_left hMain]
+    · rw [ite_eq_right hMain]
 
 /-- The group's pass ends at the last member of its active group. -/
 theorem passGroup_last (st : Stepping) (t : Task) :
@@ -4897,16 +4891,38 @@ theorem Ok.returnGroupMove {Z : Stepping} {ti : Nat} {T : Task} {reports : List 
   have hR := Ok.returnWork (c := c) (reason := reason) (n := E.2.1) (w := E.2.2) hY hret
   exact ok_update hR hR.lines
 
+private theorem tellGroupFailuresOnMain_tasks (Z : Stepping) (t : Task) (reports : List MemberReport) :
+    (tellGroupFailuresOnMain Z t reports).s.tasks = Z.s.tasks := by
+  unfold tellGroupFailuresOnMain
+  refine foldl_cases (fun x : Stepping => x.s.tasks = Z.s.tasks) _ ?_ reports Z rfl
+  intro x m hx
+  unfold tellGroupFailureOnMain
+  dsimp only
+  repeat' split
+  all_goals simpa only [C5Reach.emit_tasks] using hx
+
+private theorem Ok.tellGroupFailuresOnMain {Z : Stepping} {t : Task} {reports : List MemberReport} (h : Ok s e A Z) :
+    Ok s e A (tellGroupFailuresOnMain Z t reports) := by
+  unfold Workflow.tellGroupFailuresOnMain
+  refine foldl_cases (Ok s e A) _ ?_ reports Z h
+  intro x m hx
+  split
+  · exact hx
+  · ok_unfold [Workflow.tellGroupFailureOnMain]
+    repeat' ok_step
+
 theorem Ok.returnGroup {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport} (h : Ok s e A Z)
     (hga : GroupAt s e Z ti T) : Ok s e A (returnGroup Z ti reports) := by
   unfold Workflow.returnGroup
   dsimp only
   split
-  · exact Ok.returnGroupAttested h hga
-  · refine Ok.returnGroupMove hga ?_ ?_ ?_
-    · exact Ok.endGroupRuns h
-    · exact endGroupRuns_tasks _ _ _ _ _
-    · exact groupReturnTarget_cases _ _ _
+  · exact Ok.tellGroupFailuresOnMain h
+  · split
+    · exact Ok.returnGroupAttested h hga
+    · refine Ok.returnGroupMove hga ?_ ?_ ?_
+      · exact Ok.endGroupRuns h
+      · exact endGroupRuns_tasks _ _ _ _ _
+      · exact groupReturnTarget_cases _ _ _
 
 /-! #### The settle -/
 
@@ -4952,7 +4968,7 @@ theorem Ok.settleGroup {Z : Stepping} {ti : Nat} {T : Task} (h : Ok s e A Z) (hg
       · rw [wholeGroupOf_congr hga.line hga.at_] at hm
         rw [hga.at_] at hlt
         exact Ok.enterGroupAgain h hga hm hlt
-    exact key _ he0 (unreadyEarlier_mem _ _ _)
+    exact key _ ((Bool.and_eq_true _ _).mp he0).1 (unreadyEarlier_mem _ _ _)
   split
   · exact Ok.returnGroup h hga
   split
@@ -5238,9 +5254,13 @@ theorem settle_returnGroup_frame {Z : Stepping} {ti : Nat} {T : Task} {reports :
   unfold Workflow.returnGroup
   dsimp only
   split
-  · obtain ⟨h1, h2⟩ := returnGroupAttested_frame (reports := reports) hga hW
-    exact ⟨fun hd => h2 (hN hd), T, h1, hnext⟩
-  · exact returnGroupMove_frame hga hW (endGroupRuns_tasks _ _ _ _ _) hwait hN hnext
+  · have hTasks := tellGroupFailuresOnMain_tasks Z (Z.s.tasks.getD ti default) reports
+    refine ⟨fun _ => congrArg (List.map (·.id)) hTasks, T, ?_, hnext⟩
+    rwa [hTasks]
+  · split
+    · obtain ⟨h1, h2⟩ := returnGroupAttested_frame (reports := reports) hga hW
+      exact ⟨fun hd => h2 (hN hd), T, h1, hnext⟩
+    · exact returnGroupMove_frame hga hW (endGroupRuns_tasks _ _ _ _ _) hwait hN hnext
 
 /-- The group's pass: the task moves on from its group's last member, waiting there for its attestation at most (the
 source: `T` at that member, which the event moves the group past). -/
@@ -5486,6 +5506,83 @@ theorem Ok.afterMember {st : Stepping} {ti : Nat} {m : Int64} (he : e.kind = Eve
     exact Ok.settleAttestations hZ0 (settleOK_of hZ0 (by rw [hZt]; exact hN) (by rw [hZt]; exact hW))
       (Or.inl ⟨he, hTR⟩)
 
+/-- Restoring a late review leaves the task's wait at the group's first place. The group cannot move it while it waits,
+but the report can still settle the attestations. -/
+private theorem afterMemberLate_ok {st : Stepping} {ti : Nat} {m : Int64} (he : e.kind = EventReport)
+    (hlt : ti < s.tasks.length) (hw : (s.tasks.getD ti default).wait ≠ "")
+    (hTR : C5Frames.TakenRead s e.report) (h : Ok s e A st) (htake : C5Reach.TakeOK e.report st.group)
+    (hpl : C5Reach.JoinFrame (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) st.s.tasks) :
+    Ok s e A (afterMemberReport (reportOn.settleOwed st) ti (s.tasks.getD ti default).«at») := by
+  obtain ⟨g, hg, -⟩ := htake
+  let X := reportOn.settleOwed st
+  let first := (s.tasks.getD ti default).«at»
+  let u := memberTaskAfter (st.s.tasks.getD ti default) { g with settle := true } first
+  let Z := afterTake X ti first
+  have hX : X.group = some { g with settle := true } := by simp [X, reportOn.settleOwed, hg]
+  have hZt : Z.s.tasks = putTask st.s.tasks ti u := by rw [Z, afterTake_tasks, hX]; rfl
+  have hv := hpl.getD ti
+  rw [C5Frames.getD_set_self hlt] at hv
+  have hv := C5Reach.eq_of_strip hv
+  obtain ⟨hId, hLine, hAt, hState, hWait, hPull, hBase, -⟩ :=
+    memberTaskAfter_fields (st.s.tasks.getD ti default) { g with settle := true } first
+  have huLink : C5Frames.Linked s u :=
+    C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) hId hLine hPull hBase
+  have hKeep : Ok s e A Z := by
+    have hO : Ok s e A X :=
+      ⟨h.issue, h.owner, h.applied, h.good, h.owed, h.lines, h.pull, h.waiters, h.generation, h.settings⟩
+    have hL : C5Frames.LinesFrom s Z.s.tasks := by
+      rw [hZt]
+      exact C5Frames.lines_putTask h.lines huLink
+    unfold Z afterTake
+    exact ok_update hO hL
+  let fields := fun t : Task => (t.id, t.«at», t.line, t.state, t.wait)
+  have hu : fields u = fields (s.tasks.getD ti default) := by
+    change
+      ((memberTaskAfter _ _ _).id, (memberTaskAfter _ _ _).«at», (memberTaskAfter _ _ _).line,
+       (memberTaskAfter _ _ _).state, (memberTaskAfter _ _ _).wait) = fields (s.tasks.getD ti default)
+    rw [hId, hAt, hLine, hState, hWait, hv]
+    rfl
+  have hPlaces : C5Reach.Places Z.s.tasks = C5Reach.Places s.tasks := by
+    rw [hZt]
+    change (st.s.tasks.set ti u).map fields = s.tasks.map fields
+    have hMap : st.s.tasks.map fields = (s.tasks.set ti (memberView (s.tasks.getD ti default) m)).map fields :=
+      hpl.places
+    rw [List.map_set, hMap, List.map_set, List.set_set, hu, ← List.map_set, C5Frames.set_getD_self]
+  have hW : WaitsE s e Z.s.tasks := by
+    intro ha hl T ht hr hwt
+    obtain ⟨T₀, hMem, hid, hat, hst, hwait⟩ := places_mem hPlaces ht
+    rw [← hid, ← hat]
+    exact waitsE_input hTR he hMem (hst.trans hr) (hwait.trans hwt) ha hl
+  have hIDs : C5Frames.DistinctTasks s → (Z.s.tasks.map (·.id)).Nodup := by
+    intro hd
+    have e := congrArg (List.map Prod.fst) hPlaces
+    simp only [C5Reach.Places, List.map_map, Function.comp_def] at e
+    rw [show Z.s.tasks.map (·.id) = s.tasks.map (·.id) from e]
+    exact hd
+  have hlt' : ti < st.s.tasks.length := by
+    rw [hpl.length]
+    simpa [putTask] using hlt
+  have keepWaiting : (Z.s.tasks.getD ti default).wait ≠ "" := by
+    rw [hZt, C5Frames.getD_set_self hlt']
+    change (memberTaskAfter _ _ _).wait ≠ ""
+    rw [hWait, hv]
+    exact hw
+  have hsettle : ∀ id place, settleGroup (forgetMember Z id place) ti = forgetMember Z id place := by
+    intro id place
+    unfold settleGroup
+    simp only [forgetMember_tasks, bne_iff_ne, ne_eq]
+    have hw' : ((Z.s.tasks.getD ti default).wait != "") = true := by simpa using keepWaiting
+    simp [hw', keepWaiting, Id.run_pure]
+  change Ok s e A (afterMemberReport X ti first)
+  rw [afterMemberReport_eq, hX]
+  simp only [Option.getD_some, ↓reduceIte]
+  split
+  · rw [hsettle]
+    have hk := Ok.forgetMember hKeep
+    exact Ok.settleAttestations hk (settleOK_of hk (by rwa [forgetMember_tasks]) (by rwa [forgetMember_tasks]))
+      (Or.inl ⟨he, hTR⟩)
+  · exact Ok.settleAttestations hKeep (settleOK_of hKeep hIDs hW) (Or.inl ⟨he, hTR⟩)
+
 /-- The stepping a member's report starts from is `Ok`: the input, its task read at the member's place. -/
 theorem ok_memberStart {ti : Nat} {m : Int64} (he : e.kind = EventReport) :
     Ok s e s.applied (memberStart s e.«at» ti m) :=
@@ -5510,8 +5607,10 @@ theorem fin_congr {X Y : Stepping} (x : State × List Effect) (ha : X.«at» = Y
   subst ha hg hc
   rfl
 
-theorem member_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : reportMember s e.report = (ti, m))
-    (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
+private theorem member_good_of {ti : Nat} {m : Int64} (he : e.kind = EventReport)
+    (hTaken : Taken (memberStart s e.«at» ti m).s e.report →
+      Good s e (afterMemberReport (reportOn (memberStart s e.«at» ti m) e.report) ti
+        (s.tasks.getD ti default).«at»).out.2) :
     Good s e (afterMemberReport (reportOn (memberStart s e.«at» ti m) e.report) ti
       (s.tasks.getD ti default).«at»).out.2 := by
   have hS := ok_memberStart (s := s) (ti := ti) (m := m) he
@@ -5538,9 +5637,83 @@ theorem member_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : rep
       ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · exact member_refusal _ hw rfl (good_refuseSpent hS)
     · exact member_refusal _ hw rfl (good_refuse hS)
-  · obtain ⟨st, hX, hok, htake, hpl, hwq⟩ := member_reach he hm h0 hs h
-    rw [hX]
-    exact (Ok.afterMember he hm h0 hs (C5Frames.takenRead_of_member hm h0 hs h) hok htake hpl hwq).good
+  · exact hTaken h
+
+theorem member_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : reportMember s e.report = (ti, m))
+    (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
+    Good s e (afterMemberReport (reportOn (memberStart s e.«at» ti m) e.report) ti
+      (s.tasks.getD ti default).«at»).out.2 := by
+  apply member_good_of he
+  intro h
+  obtain ⟨st, hX, hok, htake, hpl, hwq⟩ := member_reach he hm h0 hs h
+  rw [hX]
+  exact (Ok.afterMember he hm h0 hs (C5Frames.takenRead_of_member hm h0 hs h) hok htake hpl hwq).good
+
+private theorem lateRead_guard (S : State) (r : Report) :
+    (decide (r.returnTo < 0) || r.serving == 0 || r.serving != S.generation || r.generation != S.generation) = true ↔
+      C5Frames.LateRead S r := by
+  simp only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, or_assoc]
+
+private theorem lateMember_wait {S : State} {r : Report} {ti : Nat} {m : Int64}
+    (hm : reportMember S r = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (S.tasks.getD ti default) m = false) :
+    (S.tasks.getD ti default).wait ≠ "" := by
+  intro hw
+  have h := hm
+  unfold reportMember at h
+  rw [reportMember_found hm h0] at h
+  dsimp only at h
+  split at h
+  · exact h0 (congrArg Prod.snd h).symm
+  · rename_i hc
+    simp only [Bool.or_eq_true, not_or, bne_iff_ne, ne_eq, Decidable.not_not, Bool.not_eq_true'] at hc
+    have hplace := reportMember_place hm h0
+    unfold groupMember at hplace
+    simp only [hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hplace
+    have hMem : m ∈ groupOf (S.tasks.getD ti default) := by
+      cases hp : (groupOf (S.tasks.getD ti default)).find? (fun p => (stepAt (S.tasks.getD ti default) p).1.role == r.role) with
+      | none => exact (h0 (by simpa [hp] using hplace.symm)).elim
+      | some q =>
+        have hq : q = m := by simpa [hp] using hplace
+        rw [← hq]
+        exact List.mem_of_find?_eq_some hp
+    have ht : memberStanding (S.tasks.getD ti default) m = true := by
+      simp [memberStanding, hc.1, hw, hc.2, hMem]
+    rw [ht] at hs
+    contradiction
+
+private theorem lateMember_taken_ok {ti : Nat} {m : Int64} (he : e.kind = EventReport)
+    (hm : reportMember s e.report = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = false)
+    (hL : ¬ C5Frames.LateRead s e.report)
+    (hr : lateMemberReview s (s.tasks.getD ti default) m e.report = true)
+    (hT : Taken (memberStart s e.«at» ti m).s e.report) :
+    ∃ st, reportOn (memberStart s e.«at» ti m) e.report = reportOn.settleOwed st ∧
+      Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body })
+        (afterMemberReport (reportOn.settleOwed st) ti (s.tasks.getD ti default).«at») := by
+  have hz := C5Frames.readState_lateReview (t := e.«at») hm h0 hL hr
+  have hTR := C5Frames.takenRead_of_lateReview hm h0 hL hr hT
+  obtain ⟨st, hx, ho, htake, hpl, -⟩ := member_reach_view he hz hTR hT
+  have hf := reportMember_found hm h0
+  have hi := (C5Frames.taskIndex_found (show (taskIndex s.tasks (scopeTask s e.report)).2 = true by rw [hf])).1
+  rw [hf] at hi
+  exact ⟨st, hx, afterMemberLate_ok he hi (lateMember_wait hm h0 hs) hTR ho htake hpl⟩
+
+/-- A non-standing member reaches the early checks, supplies a late review, or is refused without a run. -/
+theorem late_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : reportMember s e.report = (ti, m))
+    (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = false) :
+    Good s e (lateMember { s, effects := [], «at» := e.«at» } e.report ti).2 := by
+  by_cases hL : C5Frames.LateRead s e.report
+  · rw [lateMember_reportOn hL]
+    exact reportOn_good he (C5Frames.readState_late hm hs hL) fun _ => hL
+  · have hg := Bool.eq_false_iff.mpr (fun h => hL ((lateRead_guard s e.report).mp h))
+    by_cases hr : lateMemberReview s (s.tasks.getD ti default) m e.report = true
+    · rw [lateMember_review hm h0 hg hr]
+      apply member_good_of he
+      intro hT
+      obtain ⟨st, hx, ho⟩ := lateMember_taken_ok he hm h0 hs hL hr hT
+      rw [hx]
+      exact ho.good
+    · rw [lateMember_refuse hg (by rw [reportMember_place hm h0]; exact Bool.eq_false_iff.mpr hr)]
+      exact good_refuse (ok_init _ he)
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases C5Frames.report_branches s e.«at» e.report with h | ⟨ti, m, hm, h0, hs, h⟩ | ⟨ti, m, hm, h0, hs, h⟩
@@ -5549,7 +5722,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
   · rw [h]
     exact member_good he hm h0 hs
   · rw [h]
-    exact late_good he hm hs
+    exact late_good he hm h0 hs
 
 /-- A pull request event moves the task it reaches to the place after its own. -/
 theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
@@ -5571,19 +5744,21 @@ def EndsHold (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
 theorem Ok.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Ok s e A st)
     (hen : EndsHold s e st ti) : Ok s e A (endHold st ti reason w) := by
   ok_unfold [Workflow.endHold]
-  repeat' ok_step2
-  all_goals first
-    | exact h.lines
-    | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
-    | (unfold MergeEntered
-       intro hd
-       obtain ⟨-, hE⟩ := hen hd
-       exact Or.inl hE)
-    | exact Or.inl (hen (by assumption)).2
-    | (unfold StandsIn
-       intro hd
-       obtain ⟨hti, -⟩ := hen hd
-       exact ⟨ti, stands_put' hti rfl⟩)
+  split
+  · exact Ok.enterMember (ok_emit' h rfl) (C5Frames.linked_getD h.lines ti) fun hd => Or.inl (hen hd).2
+  · repeat' ok_step2
+    all_goals first
+      | exact h.lines
+      | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
+      | (unfold MergeEntered
+         intro hd
+         obtain ⟨-, hE⟩ := hen hd
+         exact Or.inl hE)
+      | exact Or.inl (hen (by assumption)).2
+      | (unfold StandsIn
+         intro hd
+         obtain ⟨hti, -⟩ := hen hd
+         exact ⟨ti, stands_put' hti rfl⟩)
 
 /-- The copy's test of a pull request that ends a hold holds only of a merged or closed one. -/
 theorem settled_states {pr : PullRequest} {c : String}
@@ -5646,6 +5821,9 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     · rw [if_neg hl]
       exact good_nil
   rw [if_neg hg]
+  unfold Workflow.releaseImplementation
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run]
   repeat' split
   all_goals (try dsimp only)
   all_goals first
@@ -7067,29 +7245,28 @@ theorem taken_applied {s : State} {e : Event} (hT : C5Frames.TakenRead s e.repor
   rcases C5Frames.report_branches s e.«at» e.report with h | ⟨ti, m, hm, h0, hs, h⟩ | ⟨ti, m, hm, h0, hs, h⟩
   · have hz := C5Frames.readState_zero h.1
     have hT0 : Taken s e.report := by have := hT.1; rwa [hz] at this
-    obtain ⟨st, hout, hok⟩ := takenOn_ok hT0 hz hT.2 he
+    obtain ⟨st, hout, hok⟩ := takenOn_ok hT0 hz (fun hl => absurd hl.1 h.1) he
     rw [h.2, hout]
     exact hok.applied
   · rw [h]
     exact member_applied he hm h0 hs (by have := hT.1; rwa [C5Frames.readState_member hm h0 hs] at this)
-  · have hz := C5Frames.readState_late hm hs
-    have hT0 : Taken s e.report := by have := hT.1; rwa [hz] at this
-    have hl : C5Frames.LateRead s e.report := hT.2 ⟨by rw [hm]; exact h0, by rw [hm]; exact hs⟩
-    have hc : (decide (e.report.returnTo < 0) || e.report.serving == 0 || e.report.serving != s.generation ||
-        e.report.generation != s.generation) = true := by
-      unfold C5Frames.LateRead at hl
-      simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, ne_eq]
-      rcases hl with h1 | h2 | h3 | h4
-      · exact Or.inl (Or.inl (Or.inl h1))
-      · exact Or.inl (Or.inl (Or.inr h2))
-      · exact Or.inl (Or.inr h3)
-      · exact Or.inr h4
-    obtain ⟨st, hout, hok⟩ := takenOn_ok hT0 hz hT.2 he
-    rw [h]
-    unfold lateMember
-    simp only [hc, ↓reduceIte]
-    rw [hout]
-    exact hok.applied
+  · rw [h]
+    by_cases hL : C5Frames.LateRead s e.report
+    · have hz := C5Frames.readState_late hm hs hL
+      have hT0 : Taken s e.report := by have := hT.1; rwa [hz] at this
+      obtain ⟨st, hout, hok⟩ := takenOn_ok hT0 hz (fun _ => hL) he
+      rw [lateMember_reportOn hL, hout]
+      exact hok.applied
+    · have hl : C5Frames.LateMember s e.report := ⟨by rw [hm]; exact h0, by rw [hm]; exact hs⟩
+      have hr := (hT.2 hl).resolve_left hL
+      rw [hm] at hr
+      have hT0 : Taken (memberStart s e.«at» ti m).s e.report := by
+        have := hT.1
+        rwa [C5Frames.readState_lateReview hm h0 hL hr] at this
+      have hg := Bool.eq_false_iff.mpr (fun h => hL ((lateRead_guard s e.report).mp h))
+      obtain ⟨st, hx, ho⟩ := lateMember_taken_ok he hm h0 hs hL hr hT0
+      rw [lateMember_review hm h0 hg hr, hx]
+      exact ho.applied
 
 /--
 C5 (a): each non-resent `owe_task` or `owe_entry` effect is followed at once by one `Open` of kind `step` of the
@@ -7436,18 +7613,19 @@ take `g`) that it does not take is refused spent, or refused with its key unspen
 tasks, the runs and the generation, and the same report read again from that state, under the same take, is refused
 again, its tasks kept, and opens nothing. The cases are the serial proof's (`report_cases`), each read through its
 `reportOn_*_fin` lemma; rule 8c's owe of the current entry is owed at the first reading, so the second resends it. -/
-theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (hT : ¬ Taken s r) :
+private theorem reportOn_refused_again_frame {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
+    (hT : ¬ Taken s r) :
     (∃ code w, reportOn { s, effects := [], «at» := t, group := g } r =
       reportOn.fin { s, effects := [], «at» := t, group := g }
         (refuseSpent { s, effects := [], «at» := t, group := g } r code w)) ∨
     ∃ x y : State × List Effect,
       reportOn { s, effects := [], «at» := t, group := g } r = reportOn.fin { s, effects := [], «at» := t, group := g } x ∧
-      x.1.tasks = s.tasks ∧ x.1.runs = s.runs ∧ x.1.generation = s.generation ∧
+      SameBut s x.1 ∧
       reportOn { s := x.1, effects := [], «at» := t, group := g } r =
         reportOn.fin { s := x.1, effects := [], «at» := t, group := g } y ∧
       y.1.tasks = x.1.tasks ∧ ∀ f ∈ y.2, f.kind ≠ EffectOpen := by
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · exact Or.inr ⟨_, _, reportOn_invalidReturnTo_fin h, rfl, rfl, rfl, reportOn_invalidReturnTo_fin h, rfl,
+  · exact Or.inr ⟨_, _, reportOn_invalidReturnTo_fin h, rfl, reportOn_invalidReturnTo_fin h, rfl,
       noOpen_refuse⟩
   · obtain ⟨code, w, h1⟩ := servesNoRun_shape_on (s := s) (t := t) (g := g)
       (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -7460,7 +7638,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
         (taskIndex (refuse { s, effects := [], «at» := t, group := g } 409 code w).1.tasks r.task).1 default)) (r := r)
     have e2 := reportOn_noRun_fin (t := t) (g := g) h'
     rw [h2] at e2
-    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+    exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨w, e1⟩ := reportOn_stale_fin (t := t) (g := g) h
     exact Or.inl ⟨_, _, e1⟩
   · obtain ⟨code, w, e1⟩ := reportOn_noTask_fin (t := t) (g := g) h
@@ -7469,15 +7647,15 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
     obtain ⟨w', e2⟩ := reportOn_author_fin (t := t) (g := g)
       (s := (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w).1)
       (AnotherAuthor.same rfl h)
-    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+    exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨w, e1⟩ := reportOn_superseded_fin (t := t) (g := g) h
     have h' : RunSuperseded (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_RUN_SUPERSEDED" w).1 r := h
     obtain ⟨w', e2⟩ := reportOn_superseded_fin (t := t) (g := g) h'
-    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+    exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨code, w, e1⟩ := reportOn_ahead_fin (t := t) (g := g) h
     obtain ⟨code', w', e2⟩ := reportOn_ahead_fin (t := t) (g := g)
       (s := (refuse { s, effects := [], «at» := t, group := g } 409 code w).1) (StaleEntryAhead.same rfl h)
-    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+    exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨w, e1⟩ := reportOn_behind_fin (t := t) (g := g) h
     by_cases hf : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = true
     · simp only [hf, ↓reduceIte] at e1
@@ -7505,7 +7683,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
               "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho'
         rw [runsFreeAt_same hsame, hf, ho''] at e2
         simp only [↓reduceIte] at e2
-        exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse_resend⟩
+        exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse_resend⟩
       · simp only [ho, ↓reduceIte] at e1
         have h' : StaleEntryBehind (refuse (emit { s, effects := [], «at» := t, group := g }
             { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -7522,7 +7700,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
               409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho
         rw [runsFreeAt_same hsame, hf, ho''] at e2
         simp only [↓reduceIte] at e2
-        exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse_resend⟩
+        exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse_resend⟩
     · have hf' : runsFreeAt s (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
       simp only [hf', Bool.false_eq_true, ↓reduceIte] at e1
       have h' : StaleEntryBehind (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_STALE_ENTRY" w).1 r :=
@@ -7531,19 +7709,33 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
       have hsame : SameBut s (refuse { s, effects := [], «at» := t, group := g } 409 "HANDOFF_STALE_ENTRY" w).1 := rfl
       rw [runsFreeAt_same hsame, hf'] at e2
       simp only [Bool.false_eq_true, ↓reduceIte] at e2
-      exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+      exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · obtain ⟨w, e1⟩ := reportOn_stalePlace_fin (t := t) (g := g) h
     have h' : StalePlace (refuse { s, effects := [], «at» := t, group := g } 409
         "HANDOFF_NOT_CURRENT_STEP" w).1 r := h
     obtain ⟨w', e2⟩ := reportOn_stalePlace_fin (t := t) (g := g) h'
-    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+    exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · rcases reportOn_later_fin (t := t) (g := g) hJ hRL with ⟨code, w, e1⟩ | ⟨status, code, w, e1⟩
     · exact Or.inl ⟨_, _, e1⟩
     · rcases reportOn_later_fin (t := t) (g := g) (s := (refuse { s, effects := [], «at» := t, group := g } status
           code w).1) (Judged.same rfl hJ) (RefusedLater.same rfl hRL) with ⟨code', w', e2⟩ | ⟨status', code', w', e2⟩
-      · exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuseSpent (by simp)⟩
-      · exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+      · exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuseSpent (by simp)⟩
+      · exact Or.inr ⟨_, _, e1, rfl, e2, rfl, noOpen_refuse⟩
   · exact absurd h hT
+
+theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (hT : ¬ Taken s r) :
+    (∃ code w, reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (refuseSpent { s, effects := [], «at» := t, group := g } r code w)) ∨
+    ∃ x y : State × List Effect,
+      reportOn { s, effects := [], «at» := t, group := g } r = reportOn.fin { s, effects := [], «at» := t, group := g } x ∧
+      x.1.tasks = s.tasks ∧ x.1.runs = s.runs ∧ x.1.generation = s.generation ∧
+      reportOn { s := x.1, effects := [], «at» := t, group := g } r =
+        reportOn.fin { s := x.1, effects := [], «at» := t, group := g } y ∧
+      y.1.tasks = x.1.tasks ∧ ∀ f ∈ y.2, f.kind ≠ EffectOpen := by
+  rcases reportOn_refused_again_frame (t := t) (g := g) hT with h | ⟨x, y, hx, hS, hy, ht, hn⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨x, y, hx, by rw [hS], by rw [hS], by rw [hS], hy, ht, hn⟩
 
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. Each branch of
 `report` (`C5Frames.report_branches`) leaves the tasks and the runs as they were, so the report sent again takes the
@@ -7610,7 +7802,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
         · exact Or.inr (Or.inr (Or.inr h4))
       rw [lateMember_reportOn (st := { s, effects := [], «at» := e.«at» }) (r := e.report) hl] at hap ⊢
       have hT : ¬ Taken s e.report := fun hT => by
-        obtain ⟨st, hout, hok⟩ := takenOn_ok hT (C5Frames.readState_late hm hs) (fun _ => hl) he
+        obtain ⟨st, hout, hok⟩ := takenOn_ok hT (C5Frames.readState_late hm hs hl) (fun _ => hl) he
         rw [hout] at hap
         exact putApplied_ne hA (hok.applied.symm.trans hap)
       rcases reportOn_refused_again (s := s) (t := e.«at») (g := none) (r := e.report) hT with
@@ -7624,23 +7816,59 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
         rw [hx, out_fin, report_late ((reportMember_same hxt hxr).trans hm) h0 (by rw [hxt]; exact hs),
           lateMember_reportOn (st := { s := x.1, effects := [], «at» := e.«at» }) (r := e.report) hl', hy, out_fin]
         exact hyo
-    · have hc' : (decide (e.report.returnTo < 0) || e.report.serving == 0 || e.report.serving != s.generation ||
-          e.report.generation != s.generation) = false := Bool.eq_false_iff.mpr hc
-      have ht : (lateMember { s, effects := [], «at» := e.«at» } e.report ti).1.tasks = s.tasks := by
-        rw [lateMember_refuse (st := { s, effects := [], «at» := e.«at» }) hc'] <;> rfl
-      have hr : (lateMember { s, effects := [], «at» := e.«at» } e.report ti).1.runs = s.runs := by
-        rw [lateMember_refuse (st := { s, effects := [], «at» := e.«at» }) hc'] <;> rfl
-      have hg : (lateMember { s, effects := [], «at» := e.«at» } e.report ti).1.generation = s.generation := by
-        rw [lateMember_refuse (st := { s, effects := [], «at» := e.«at» }) hc'] <;> rfl
-      obtain ⟨s1, hs1⟩ : ∃ s1, (lateMember { s, effects := [], «at» := e.«at» } e.report ti).1 = s1 := ⟨_, rfl⟩
-      rw [hs1] at ht hr hg
-      rw [hs1]
-      have hc1 : (decide (e.report.returnTo < 0) || e.report.serving == 0 || e.report.serving != s1.generation ||
-          e.report.generation != s1.generation) = false := by
-        rw [hg]; exact hc'
-      rw [report_late ((reportMember_same ht hr).trans hm) h0 (by rw [ht]; exact hs),
-        lateMember_refuse (st := { s := s1, effects := [], «at» := e.«at» }) hc1]
-      exact noOpen_refuse
+    · have hc' := Bool.eq_false_iff.mpr hc
+      by_cases hReview : lateMemberReview s (s.tasks.getD ti default) m e.report = true
+      · have hL : ¬ C5Frames.LateRead s e.report := fun h => hc ((lateRead_guard s e.report).mpr h)
+        rw [lateMember_review hm h0 hc' hReview] at hap ⊢
+        have hT : ¬ Taken (memberStart s e.«at» ti m).s e.report := fun hT => by
+          obtain ⟨st, hx, ho⟩ := lateMember_taken_ok he hm h0 hs hL hReview hT
+          rw [hx, ho.applied] at hap
+          exact putApplied_ne hA hap
+        rcases reportOn_refused_again_frame (t := e.«at») (g := some { place := m }) hT with
+            ⟨code, w, hx⟩ | ⟨x, y, hx, hFrame, hy, hyt, hyo⟩
+        · have hx' : reportOn (memberStart s e.«at» ti m) e.report = reportOn.fin (memberStart s e.«at» ti m)
+              (refuseSpent (memberStart s e.«at» ti m) e.report code w) := hx
+          rw [hx', afterMember_refuseSpent] at hap
+          exact absurd hap (spent_ne hA)
+        · have hxt : x.1.tasks = (memberStart s e.«at» ti m).s.tasks := by rw [hFrame]
+          have hx' : reportOn (memberStart s e.«at» ti m) e.report = reportOn.fin (memberStart s e.«at» ti m) x := hx
+          rw [hx', afterMember_fin s e.«at» ti m x hxt]
+          let R := { x.1 with tasks := s.tasks }
+          change ∀ f ∈ (report R e.«at» e.report).2, f.kind ≠ EffectOpen
+          have hRuns : R.runs = s.runs := by unfold R; rw [hFrame]; rfl
+          have hm1 : reportMember R e.report = (ti, m) :=
+            (reportMember_same rfl hRuns).trans hm
+          have hc1 :
+              (decide (e.report.returnTo < 0) || e.report.serving == 0 || e.report.serving != R.generation ||
+                e.report.generation != R.generation) = false := by
+            unfold R
+            rw [hFrame]
+            exact hc'
+          have hReview1 : lateMemberReview R (R.tasks.getD ti default) m e.report = true := by
+            unfold R lateMemberReview lateReviewReport
+            rw [hFrame]
+            exact hReview
+          rw [report_late hm1 h0 hs, lateMember_review hm1 h0 hc1 hReview1]
+          have hms : memberStart R e.«at» ti m =
+              { s := x.1, effects := [], «at» := e.«at», group := some { place := m } } := by
+            change { s := { x.1 with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) },
+              effects := [], «at» := e.«at», group := some { place := m } } = _
+            rw [← hxt]
+          have hy' : reportOn (memberStart R e.«at» ti m) e.report =
+              reportOn.fin (memberStart R e.«at» ti m) y := by rw [hms]; exact hy
+          rw [hy', afterMember_fin R e.«at» ti m y (hyt.trans hxt)]
+          exact hyo
+      · have hr : lateMemberReview s (s.tasks.getD ti default)
+            (groupMember (s.tasks.getD ti default) e.report.role) e.report = false := by
+          rw [reportMember_place hm h0]
+          exact Bool.eq_false_iff.mpr hReview
+        let S := (refuse { s, effects := [], «at» := e.«at» } 409 "HANDOFF_NO_RUN"
+          (lateMemberRefusedWords s.issue (s.tasks.getD ti default).id e.report.role)).1
+        rw [lateMember_refuse hc' hr]
+        change ∀ f ∈ (report S e.«at» e.report).2, f.kind ≠ EffectOpen
+        have hm1 : reportMember S e.report = (ti, m) := (reportMember_same rfl rfl).trans hm
+        rw [report_late hm1 h0 hs, lateMember_refuse hc' hr]
+        exact noOpen_refuse
 
 /-! ## Coverage: each statement's cases occur -/
 
@@ -7843,6 +8071,9 @@ def sameFail : Report := { by_ "tester2" "u" 1 "" VerdictFail with returnTo := 2
 /-- The control: the same failure, naming the planner's step (place 1). -/
 def sameFail1 : Report := { sameFail with returnTo := 1 }
 
+def sameAt3 : State :=
+  { sameAt2 with tasks := [memberView (sameAt2.tasks.getD 0 default) 3] }
+
 /-- Task `a` held for its attestation at its group's first member: no member stands (`memberStanding`), so a member's
 report is a late member's (`C5Frames.LateMember`). -/
 def lateHeld : State :=
@@ -7850,8 +8081,8 @@ def lateHeld : State :=
     tasks := [{ (default : Task) with
                 id := "a", line := sameLine, «at» := 2, state := TaskRunning, wait := WaitAttestation }] }
 
-/-- `tester2`'s pass, of the member at place 3. -/
-def lateReport : Report := by_ "tester2" "u" 1 "" VerdictPass
+/-- The first member's report is placed in the raw state even though the group's wait makes it late. -/
+def lateReport : Report := by_ Tester "t" 1 "{}" VerdictPass
 
 /-- Planning, then a group of a tester's step and a checker's step (places 2 and 3, joined), both run by agent `x`. -/
 def turnLine : List LineStep :=
@@ -8183,11 +8414,11 @@ theorem member_taken_at_view_witness :
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
-/-- The control: naming the planner's step (place 1), the failure is taken at the input as at the view, and the step
-closes the same start as advanced. -/
+/-- Where the task already stands at `tester2`, rule 9a reads that run even before projecting the member's view.
+The failure names the planner's step, and the step closes episode 9 as advanced. -/
 theorem member_taken_at_view_control :
-    Taken sameAt2 sameFail1 ∧
-    (step sameAt2 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
+    Taken sameAt3 sameFail1 ∧
+    (step sameAt3 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
@@ -8203,7 +8434,7 @@ theorem late_member_taken_witness :
 /-- The control: the same report of the same group, its task waiting for nothing, is no late member's: its member
 stands, and `report` reads it at the member's place. -/
 theorem late_member_taken_control :
-    memberStanding (sameAt2.tasks.getD 0 default) 3 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
+    memberStanding (sameAt2.tasks.getD 0 default) 2 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
   decide +kernel
 
 /-- `lateReport` naming no task and serving no run: `scopeTask` finds task `a` by its claim's run. -/

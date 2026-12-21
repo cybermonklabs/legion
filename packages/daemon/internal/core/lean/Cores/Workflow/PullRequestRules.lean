@@ -1,4 +1,5 @@
 import Cores.Workflow.CaseRules
+set_option maxErrors 100000
 
 /-!
 # The rule of a pull request event
@@ -371,7 +372,8 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
       have hM' : (onMain T && stepsPassed T) = false := by
         cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
       simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
-      simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
+      unfold releaseImplementation
+      simp only [Id.run_bind, Id.run_pure, CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow
       cases hr : s.rows.find?

@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # OweLeavesPlace: a lost role's stale report taken, its owe left behind
@@ -305,7 +306,7 @@ answer is no lone refusal. -/
 theorem refutes_a : ¬ ValidReportAdvances before := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, h38, -⟩ := ValidReportAdvances.at h stale 200 staleReport
+    -, h38, -⟩ := ValidReportAdvances.at h stale 200 staleReport (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h38 (by decide +kernel)
   have hl : (before stale (NewReport 200 staleReport)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -384,7 +385,7 @@ current run at its place, and `countsAnyTask`'s answer is no lone refusal. -/
 theorem refutes_b : ¬ ValidReportAdvances countsAnyTask := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h twoTasks 200 bReport
+    -, -, h39⟩ := ValidReportAdvances.at h twoTasks 200 bReport (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (countsAnyTask twoTasks (NewReport 200 bReport)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)

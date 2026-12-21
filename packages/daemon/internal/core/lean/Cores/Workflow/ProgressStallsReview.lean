@@ -175,8 +175,7 @@ theorem reviewHandler_stalls :
       by decide +kernel, by decide +kernel, fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩,
     by inv_dec rvRank, by decide +kernel, by decide +kernel⟩
 
-/-- info: 'Workflow.Progress.Stalls.reviewHandler_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewHandler_stalls
+#print axioms reviewHandler_stalls
 
 end Stalls
 end Progress

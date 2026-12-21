@@ -599,6 +599,7 @@ const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
+	NoticeOwnerStepStart     = "owner-step-start"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
