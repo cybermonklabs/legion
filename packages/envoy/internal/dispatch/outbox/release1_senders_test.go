@@ -36,6 +36,8 @@ const (
 	laterEarly   = "s-early"
 	laterWindow  = "s-window"
 	laterAdopted = "s-adopted"
+	laterMirror  = "s-mirrored"
+	laterNamed   = "s-named"
 )
 
 // laterAuthor writes every post of the test.
@@ -78,7 +80,14 @@ var laterPlanSizes = []int{1000, 16000}
 //     to be published;
 //   - a reply in the carried thread (a message and a comment of one id, with its comment.created)
 //     whose intent is relayed, and a Retry of this build of the reply as a message, whose message
-//     attempt the later release mirrored to the comment side, both claims lapsed.
+//     attempt the later release mirrored to the comment side, both claims lapsed;
+//   - two full batches (batchSize each), older than any attempt an older build left and owed but
+//     for an intent that names each, which only the adoption's read leaves out: replies on T-1 to
+//     s-mirrored, each with a Retry of this build as a message, sent, which the later release
+//     mirrored to the comment side, pending there under a claim that lapsed 66 hours ago; and
+//     posts on T-1 the later release carried into comments, to s-named, whose message attempt is
+//     pending under a claim that lapsed 65 hours ago and whose comment side was sent under its
+//     comment intent.
 //
 // Beside them go a carried message to s-moved whose pending attempt, its claim lapsed, no comment
 // intent names, which this build adopts and sends; two direct messages of this build whose intents
@@ -88,11 +97,12 @@ var laterPlanSizes = []int{1000, 16000}
 // s-window whose intent committed 73 hours ago and was never tried; and a message to s-adopted that
 // an older build left pending 60 hours ago, whose listener answers maybe_stored.
 //
-// The outbox's first intent pass adopts the messages to s-moved and to s-adopted; sends each message
-// of this build behind an intent of the later release, and the one to s-moved, each by its one relay
-// in that pass; tries the messages to s-flaky and to s-adopted and backs them off, not failed; and
-// fails the messages to s-early, past the day it was first tried in, and to s-window, past its
-// window, with no send. After a pass the test woke, the message to s-late is not sent ahead of the
+// The outbox's first intent pass adopts the messages to s-moved and to s-adopted, past the batches
+// of later attempts older than them; sends each message of this build behind an intent of the later
+// release, and the one to s-moved, each by its one relay in that pass; tries the messages to s-flaky
+// and to s-adopted and backs them off, not failed; and fails the messages to s-early, past the day
+// it was first tried in, and to s-window, past its window, with no send. After a pass the test
+// woke, the message to s-late is not sent ahead of the
 // one before it. Once the earlier event is published and s-flaky's listener is up, both messages to
 // s-late are sent, in their lane's order, and the one to s-flaky is sent. Once the adopted message's
 // attempt is past its 72 hours, its intent is failed by a relay that read it past its bound and sent
@@ -144,6 +154,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	early := rig.directMessage(t, laterEarly, "s-early, a message first tried in its first day.")
 	window := rig.directMessage(t, laterWindow, "s-window, a message whose intent committed 73 hours ago.")
 	adopted := seedOldBuildMessage(t, db, rig)
+	mirrors := seedLaterRetryMirrors(t, db, batchSize)
+	named := seedLaterNamedMessageAttempts(t, db, batchSize)
 
 	behind := map[string]model.DeliveryIntent{
 		"the direct message behind the direct post in back-off":             requireCommittedIntents(t, db, message, 1)[0],
@@ -188,7 +200,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, held unpublished",
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
-	laterPosts := []string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}
+	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}, mirrors...)
+	laterPosts = append(laterPosts, named...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
 	mirroredBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
 
@@ -231,7 +244,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 	adoptedIntents := intentsOfPost(t, db, adopted)
 	if len(adoptedIntents) != 1 {
-		t.Fatalf("the older build's attempt has the intents %+v after the first pass, want one, adopted by it", adoptedIntents)
+		t.Fatalf("the older build's attempt has the intents %+v after the first pass, want one, adopted by it "+
+			"past the batches of the later release's attempts older than it", adoptedIntents)
 	}
 	adoptedIntent := adoptedIntents[0]
 	for _, tried := range []struct {
