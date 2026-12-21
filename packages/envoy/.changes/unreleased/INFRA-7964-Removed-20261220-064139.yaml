@@ -4,7 +4,7 @@ body: |-
   window's hold of a pull request, the bot keeps no journal of orders, and a holder's conflict
   comment names no order. A person who wants a held pull request merged moves its issue to
   position 0 of the board, which makes Dispatch decide the window's verdict again. Migration
-  `20261220064139` drops the orders' journal table, which only land mode wrote.
+  `20261221012946` drops the orders' journal table, which only land mode wrote.
 time: 2026-12-20T06:41:39Z
 custom:
   Issue: INFRA-7964

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -183,9 +183,8 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					return
 				}
 				_, err = db.FillMeaningVectorsBatch(ctx)
-				var pgErr *pgconn.PgError
-				if !errors.Is(err, ErrMeaningVectorsFillPaused) || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-					t.Fatalf("a batch over a key the re-embed holds returned %v, want the retry sentinel with 55P03 at once", err)
+				if !errors.Is(err, ErrMeaningVectorsFillPaused) || !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					t.Fatalf("a batch over a key the re-embed holds returned %v, want the retry sentinel with SQLSTATE %s at once", err, pgerrcode.LockNotAvailable)
 				}
 				if err := reembed.Commit(ctx); err != nil {
 					t.Fatal(err)
