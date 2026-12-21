@@ -465,12 +465,11 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: "Check the whole tree with Biome". Its data is every file Biome checks, with
-    # their nested configurations and ignore files (//:biome_tree), and //:bun_install_inputs, which
-    # decides node_modules: the CLI, and the dependency manifests and type declarations that the
-    # project scan of noImportCycles and noFloatingPromises reads. Biome lowercases extensions; the
-    # Bazel suffixes do not cover files with upper-case extensions. It stays in the checkout: a
-    # runfiles copy under .cache would hide nested Biome configurations.
+    # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
+    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
+    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
+    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
+    # packages/claude-envoy and packages/test-fixtures with the root configuration.
     # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
@@ -478,7 +477,12 @@ def tree_checks_targets():
         src = "check-biome-tree.sh",
         checkout = True,
         data = [
+            # Every file Biome checks, with their nested configurations and ignore files. Biome
+            # lowercases extensions; these suffixes do not cover a file whose extension has an
+            # upper-case letter.
             "//:biome_tree",
+            # What decides node_modules: the CLI, and the dependency manifests and type
+            # declarations that the project scan of noImportCycles and noFloatingPromises reads.
             "//:bun_install_inputs",
         ],
         tags = [
