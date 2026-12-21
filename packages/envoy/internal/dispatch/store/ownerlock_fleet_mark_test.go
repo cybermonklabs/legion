@@ -64,8 +64,9 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 					t.Fatalf("age the earlier build's publish: %v", err)
 				}
 			}
-			if err := s.migrate(ctx, migrationFiles); err != nil {
-				t.Fatalf("migrate from %d: %v", ownerLockLegacyGateVersion, err)
+			// Judge the mark at the migration that stamps it, before another migration can change it.
+			if err := s.MigrateThrough(ctx, ownerLockLegacyGateVersion); err != nil {
+				t.Fatalf("migrate through %d: %v", ownerLockLegacyGateVersion, err)
 			}
 			if marked := hasLegacyMark(t, s); marked != c.legacy {
 				t.Errorf("after the migration the earlier build's mark is stamped: %t, want %t", marked, c.legacy)
