@@ -78,10 +78,10 @@ test.each([
   expect(() => parseGraphEntry({ ...entry({}), [field]: value })).toThrow(GraphEntryError);
 });
 
-test("an id and a session of 100 characters are taken, as omp's session ids and the runner's are", () => {
+test("an id and a session of 100 characters are taken, as omp's session ids are, and a named session such as the removed runner's, whose entries stay in the day documents", () => {
   const widest = entry({ id: "i".repeat(100), session: "s".repeat(100) });
   expect(parseGraphEntry(widest)).toEqual(widest);
-  for (const session of ["01930000-0000-7000-8000-0000000000ff", "graph-shadow-runner"]) {
+  for (const session of ["01930000-0000-7000-8000-0000000000ff", "judge-1"]) {
     expect(parseGraphEntry(entry({ session })).session).toBe(session);
   }
 });

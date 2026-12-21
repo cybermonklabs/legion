@@ -17,8 +17,8 @@
 #                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
 #                 test, slow included, without the targets tagged merge-group-excluded; Bazel's test
 #                 cache answers the tests the change did not touch (root R6). Every job starts. A
-#                 merge group's or the bot's staging's re-run attempt starts them too, and ci-ok
-#                 fails it: such a run is tested once.
+#                 merge group's re-run attempt starts them too, as GitHub's retry; the bot's staging
+#                 re-run starts them, and ci-ok fails it: the bot reads attempt 1 alone.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
