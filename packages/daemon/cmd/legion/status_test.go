@@ -54,7 +54,7 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Setenv("LEGION_DAEMON_URL", "http://127.0.0.1:1")
 
-	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 0 || errb != "" {
 		t.Fatalf("legion issue status = %d, stderr %q; want 0", code, errb)
 	}
@@ -77,11 +77,11 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	var sent api.IssueStatusRequest
 	decodeStrict(t, status.body, &sent)
 	if status.path != "/legion/v1/issues/status" || status.authorization != "" ||
-		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "backlog", ExpectedSequence: 5}) {
+		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "icebox", ExpectedSequence: 5}) {
 		t.Fatalf("status request = %s auth %q body %+v; want the minted grant, no bearer", status.path, status.authorization, sent)
 	}
-	if got := d.dispatch.writes; !slices.Equal(got, []string{"LEGSMOKE-3=backlog"}) {
-		t.Fatalf("Dispatch was asked for %v, want LEGSMOKE-3=backlog", got)
+	if got := d.dispatch.writes; !slices.Equal(got, []string{"LEGSMOKE-3=icebox"}) {
+		t.Fatalf("Dispatch was asked for %v, want LEGSMOKE-3=icebox", got)
 	}
 	if got := d.dispatch.sequences; !slices.Equal(got, []int64{5}) {
 		t.Fatalf("Dispatch was asked to write at the sequences %v, want 5", got)
@@ -109,7 +109,7 @@ func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", "not-the-operator-token\n")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token\n" {
 		t.Fatalf("legion issue status = %d, stderr %q; want the 403 refusal", code, errb)
 	}
@@ -132,7 +132,7 @@ func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
 	d := newControllerDaemon(t)
 	d.dispatch.standsAt("LEGSMOKE-3", 8)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
 	want := "legion issue status: the daemon answered 409 Conflict (ISSUE_CHANGED): The status write of LEGSMOKE-3 at sequence 7 did not land: "
 	if code != 1 || out != "" || !strings.HasPrefix(errb, want) || strings.Count(errb, "\n") != 1 || !strings.HasSuffix(errb, "\n") {
 		t.Fatalf("legion issue status --sequence 7 = %d, stdout %q, stderr %q; want 1 and one line starting %q", code, out, errb, want)
@@ -173,7 +173,7 @@ func TestStatusRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	absent := filepath.Join(t.TempDir(), "absent")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port), "--sequence", "5")
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", absent, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || !strings.Contains(errb, "--operator-token-file names a file that could not be read: it does not exist") || strings.Contains(errb, absent) {
 		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
 	}
@@ -191,7 +191,7 @@ func TestStatusRefusesAGroupReadableOperatorTokenFile(t *testing.T) {
 	if err := os.Chmod(tokenFile, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if want := "--operator-token-file " + tokenFile + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || !strings.Contains(errb, want) {
 		t.Fatalf("legion issue status = %d, stderr %q; want 1 and %q", code, errb, want)
 	}
@@ -209,9 +209,11 @@ func TestStatusIssueUsage(t *testing.T) {
 		args []string
 		says string
 	}{
-		{[]string{"LEGSMOKE-3", "done", "--operator-token-file", tokenFile}, `the status is todo, backlog or icebox, not "done"`},
-		{[]string{"LEGSMOKE-3", "backlog", "extra", "--operator-token-file", tokenFile}, "name the issue and its status"},
-		{[]string{"LEGSMOKE-3", "backlog", "--operator-token-file"}, "flag needs an argument: --operator-token-file"},
+		{[]string{"LEGSMOKE-3", "done", "--operator-token-file", tokenFile}, `the status is todo or icebox, not "done"`},
+		{[]string{"LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--sequence", "5"},
+			"the daemon does not write backlog: Dispatch takes it from a person or the project's controller under their own credential, so move LEGSMOKE-3 in Dispatch yourself: dispatch issue-update --issue LEGSMOKE-3 --status backlog"},
+		{[]string{"LEGSMOKE-3", "icebox", "extra", "--operator-token-file", tokenFile}, "name the issue and its status"},
+		{[]string{"LEGSMOKE-3", "icebox", "--operator-token-file"}, "flag needs an argument: --operator-token-file"},
 	} {
 		code, _, errb := issueStatus(t, tc.args...)
 		if code != 2 || !strings.Contains(errb, "legion issue status: "+tc.says) {
@@ -231,7 +233,7 @@ func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 	t.Run("--sequence 7", func(t *testing.T) {
 		d := newControllerDaemon(t)
 		d.dispatch.standsAt("LEGSMOKE-3", 7)
-		code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+		code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
 		if code != 0 || errb != "" {
 			t.Fatalf("legion issue status --sequence 7 = %d, stderr %q; want 0", code, errb)
 		}
@@ -245,8 +247,8 @@ func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 		if err := decoder.Decode(&sent); err != nil {
 			t.Fatalf("the status request's body %s: %v", requests[1].body, err)
 		}
-		if sent["expectedSequence"] != json.Number("7") || sent["issue"] != "LEGSMOKE-3" || sent["status"] != "backlog" {
-			t.Fatalf("the status request's body = %s, want expectedSequence 7 for LEGSMOKE-3 backlog", requests[1].body)
+		if sent["expectedSequence"] != json.Number("7") || sent["issue"] != "LEGSMOKE-3" || sent["status"] != "icebox" {
+			t.Fatalf("the status request's body = %s, want expectedSequence 7 for LEGSMOKE-3 icebox", requests[1].body)
 		}
 	})
 	for _, tc := range []struct {
@@ -258,7 +260,7 @@ func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newControllerDaemon(t)
-			args := append([]string{"LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port)}, tc.args...)
+			args := append([]string{"LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port)}, tc.args...)
 			code, out, errb := issueStatus(t, args...)
 			if code != 2 || out != "" || !strings.HasPrefix(errb, "legion issue status: ") || !strings.Contains(errb, "--sequence") ||
 				strings.Contains(errb, "unknown flag") {

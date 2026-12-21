@@ -247,27 +247,28 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 }
 
 // The controller's set_status moves the record within its own request too: the controller parking
-// a running child stops it at once, and the echo changes nothing.
+// a running child in icebox stops it at once, and the echo changes nothing. (Backlog is no status
+// set_status writes: TestIssueStatusRefusesBacklogAndWritesNothing.)
 func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "icebox", ExpectedSequence: 4}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "backlog", seq: 4}) {
-		t.Fatalf("Dispatch writes = %#v, want the child's backlog", statuses.writes)
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "icebox", seq: 4}) {
+		t.Fatalf("Dispatch writes = %#v, want the child's icebox", statuses.writes)
 	}
 	parked := recordedChild(t, h, statusChild)
-	if parked == nil || parked.Phase != phase.Done || parked.Status != "backlog" || parked.LastDispatchSeq != 5 {
+	if parked == nil || parked.Phase != phase.Done || parked.Status != "icebox" || parked.LastDispatchSeq != 5 {
 		t.Fatalf("the child's record once set_status answered = %#v, want it parked at its write's sequence 5", parked)
 	}
 	if got := superviseRows(t, h, "end_session", claim.RolePlanner); got != 1 {
 		t.Fatalf("planner suspend rows = %d, want the move to stop the planner once", got)
 	}
 
-	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
+	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "icebox"))
 }
 
 // close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves

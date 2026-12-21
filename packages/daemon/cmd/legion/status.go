@@ -13,18 +13,20 @@ import (
 )
 
 // newIssueStatusCommand is `legion issue status <issue> <status> --sequence <n>`, the operator's:
-// Dispatch moves the issue to one of the three statuses a controller sets, through the daemon's
-// issue status route, which takes a controller grant. --sequence, required and at least 1, is the
-// last_seq of the operator's newest reading of the issue, sent as the request's expectedSequence:
-// the sequence the status was decided on. --operator-token-file, required, presents the operator's
-// bearer to the grants route's operator form for that grant; the bearer is read and sent as every
-// operator command reads and sends it (operatorCall). The daemon is found as `legion state` finds
-// it.
+// Dispatch moves the issue to one of the two statuses a controller sets through the daemon, todo
+// or icebox, through the daemon's issue status route, which takes a controller grant. Backlog is
+// no status the daemon writes: Dispatch takes it from a person or the project's controller under
+// their own credential, so the operator moves the issue to backlog in Dispatch. --sequence,
+// required and at least 1, is the last_seq of the operator's newest reading of the issue, sent as
+// the request's expectedSequence: the sequence the status was decided on. --operator-token-file,
+// required, presents the operator's bearer to the grants route's operator form for that grant; the
+// bearer is read and sent as every operator command reads and sends it (operatorCall). The daemon
+// is found as `legion state` finds it.
 func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "status <issue> todo|backlog|icebox --sequence <last_seq> --operator-token-file <file>",
-		Short: "set an issue's Dispatch status to todo, backlog or icebox, as a controller does",
-		Args:  exactWords(2, "the issue and its status, todo, backlog or icebox"),
+		Use:   "status <issue> todo|icebox --sequence <last_seq> --operator-token-file <file>",
+		Short: "set an issue's Dispatch status to todo or icebox, as a controller does",
+		Args:  exactWords(2, "the issue and its status, todo or icebox"),
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer, which mints the controller grant (required)", stdout, stderr)
 	sequence := cmd.Flags().Int64("sequence", 0,
@@ -39,8 +41,11 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, 
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
-	if status != "todo" && status != "backlog" && status != "icebox" {
-		return refuse(c.cmd, "the status is todo, backlog or icebox, not %q", status)
+	if status == "backlog" {
+		return refuse(c.cmd, "the daemon does not write backlog: Dispatch takes it from a person or the project's controller under their own credential, so move %s in Dispatch yourself: dispatch issue-update --issue %s --status backlog", issue, issue)
+	}
+	if status != "todo" && status != "icebox" {
+		return refuse(c.cmd, "the status is todo or icebox, not %q", status)
 	}
 	if sequence < 1 {
 		return refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", issue, issue)

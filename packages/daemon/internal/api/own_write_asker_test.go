@@ -74,7 +74,7 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		var grant GrantResponse
 		decodeInto(t, recorder, &grant)
 		// set_status names the sequence it read the child at, as statusHarness seeds it (4).
-		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}
+		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "icebox", ExpectedSequence: 4}
 		if status := h.request(http.MethodPost, "/legion/v1/issues/status", request, nil); status.Code != http.StatusOK {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)
 		}
@@ -85,7 +85,7 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		t.Parallel()
 		h, _, _, writes := harnessWith(t)
 		grant := controllerGrant(t, h)
-		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}
+		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "icebox", ExpectedSequence: 4}
 		if status := h.request(http.MethodPost, "/legion/v1/issues/status", request, nil); status.Code != http.StatusOK {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)
 		}
