@@ -264,9 +264,9 @@ def StartMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop
   f.moot.kind = "start" ∧ ∃ w, NamesStart s effs f.moot.episode f.moot.subject w ∧
     StartWithdrawn s e effs w f.moot.by_
 
-/-- The events at which a round obligation can end: a report or a pull request event (`endRound`, through
-`waitOnGitHub`), and a report or a `Settle`, whose attestation settle rejoins a task (`rejoinAttester`, INFRA-6532 spec
-R7 revised 2026-12-19). -/
+/-- The events at which a round obligation can end: a report or a pull request event (`endRound`, after the round
+settles), and a report or a `Settle`, whose attestation settle rejoins a task (`rejoinAttester`, INFRA-6532 spec R7
+revised 2026-12-19). -/
 def RoundEvent (e : Event) : Prop := e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventSettle
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the round obligation of an input task ends at a report or a pull request
@@ -2876,17 +2876,6 @@ theorem Ok.endRound {st : Stepping} {ti : Nat} (h : Ok s e A st) (hev : RoundEve
       (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl)) id
   · exact h
 
-/-- The round's wait on GitHub: the round obligation ends where the round no longer runs unanswered (`endRound`), then
-the read of GitHub's merge state where the round waits on GitHub (`read_merge_state`, which opens nothing). -/
-theorem Ok.waitOnGitHub {st : Stepping} {ti : Nat} (h : Ok s e A st) (hev : RoundEvent e) :
-    Ok s e A (waitOnGitHub st ti) := by
-  have h1 := Ok.endRound (ti := ti) h hev
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact ok_emit' h1 rfl
-  · exact h1
-
 set_option maxHeartbeats 2000000 in
 theorem Ok.enter {st : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String} {ended : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) (hent : MergeEntered s e t.id t.«at») (hpos : StandsIn s st t)
@@ -3580,7 +3569,7 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
   | rerunPassed place w hp => exact Ok.rerunPassed (Pre.ok hT he hp) (Or.inl ⟨he, hT⟩)
   | rerunReturn c reason n w hp =>
     exact Ok.returnWork (Ok.clearReruns (Pre.ok hT he hp)) (pre_returnsTo hT he hp).clearReruns (Or.inl ⟨he, hT⟩)
-  | waitOnGitHub _ ih => exact Ok.waitOnGitHub ih (Or.inl he)
+  | endRound _ ih => exact Ok.endRound ih (Or.inl he)
   | plain f hq _ ih => exact ok_emit ih hq
   | ite _ _ iha ihb =>
     split

@@ -796,7 +796,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (rerunPassed st ti place w)
   | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
   | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti)
-  | waitOnGitHub {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (waitOnGitHub st ti)
+  | endRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (endRound st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
@@ -881,7 +881,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
     | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
     | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
-    | some ``Workflow.waitOnGitHub => `(tactic| apply Reach.waitOnGitHub)
+    | some ``Workflow.endRound => `(tactic| apply Reach.endRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)

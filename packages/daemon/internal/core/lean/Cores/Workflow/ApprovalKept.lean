@@ -664,16 +664,6 @@ theorem Ak.clearRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearRoun
   ok_unfold [Workflow.clearRound]
   repeat' ak_step
 
-/-- The round's wait on GitHub: the end of the round obligation, then the read of GitHub's merge state
-(`read_merge_state`); neither writes the pull request. -/
-theorem Ak.waitOnGitHub {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (waitOnGitHub st ti) := by
-  have h1 := Ak.endRound (ti := ti) h
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact ak_emit h1
-  · exact h1
-
 theorem Ak.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
     {linked : Bool} {entry : Run} (h : Ak A st) : Ak A (decideEach st t rv d own li linked entry) := by
   ok_unfold [Workflow.decideEach]
@@ -759,7 +749,7 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | rerunPassed _ _ _ _ ih => exact Ak.rerunPassed ih
   | clearReruns _ _ ih => exact Ak.clearReruns ih
   | clearRound _ _ ih => exact Ak.clearRound ih
-  | waitOnGitHub _ _ ih => exact Ak.waitOnGitHub ih
+  | endRound _ _ ih => exact Ak.endRound ih
   | lateReview _ _ _ _ _ ih => exact Ak.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ak_ite iha ihb

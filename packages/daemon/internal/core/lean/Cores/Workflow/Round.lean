@@ -658,7 +658,8 @@ state; it replaces S3's R7 row "a review round waits on GitHub's merge state" an
 the reviewer's completion that moves no task (`MovesNothing`), each round effect the settle emits is the round's own
 obligation and names no work limit. Since INFRA-6532 spec R7, revised 2026-12-19, a round that waits on GitHub
 (`roundWaits`) asks no round effect at all (`openRound`): it holds no obligation, and its next move is GitHub's answer,
-which it asks (`waitOnGitHub`); the round that answers nothing keeps the start limit of its own obligation. -/
+which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask, `waitOnGitHub`); the round
+that answers nothing keeps the start limit of its own obligation. -/
 def RoundNamesNoLimit
     (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
   ∀ st ti row «at» c n w, MovesNothing st ti row «at» →
@@ -1678,12 +1679,6 @@ theorem NoRound.endRound {a x : Stepping} {ti : Nat} (h : NoRound a x) : NoRound
   frame_unfold [Workflow.endRound]
   repeat' frame_step
 
-/-- The round's wait on GitHub (`waitOnGitHub`) emits the end of the round obligation and the read of the merge state,
-no round effect. -/
-theorem NoRound.waitOnGitHub {a x : Stepping} {ti : Nat} (h : NoRound a x) : NoRound a (waitOnGitHub x ti) := by
-  frame_unfold [Workflow.waitOnGitHub]
-  repeat' frame_step
-
 /-- The round `roundOpens` opens at the reviewer's completion, on a stepping that added no round effect to `st`'s,
 names no work limit. -/
 theorem roundOpens_no_limit (st X : Stepping) (ti : Nat) (w : StepRecord) (hX : NoRound st X) (f : Effect)
@@ -2225,8 +2220,6 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms NoRound.clearRound
 /-- info: 'Workflow.Round.NoRound.endRound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoRound.endRound
-/-- info: 'Workflow.Round.NoRound.waitOnGitHub' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms NoRound.waitOnGitHub
 /-- info: 'Workflow.Round.roundOpens_no_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundOpens_no_limit
 /-- info: 'Workflow.Round.settleRound_round_names_no_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/

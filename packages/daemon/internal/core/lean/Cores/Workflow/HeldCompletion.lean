@@ -1009,24 +1009,15 @@ theorem kept_endRound {Y : Stepping} (h : Kept rows ti T Y) : Kept rows ti T (en
   · exact kept_putTask (kept_emit _ h) (fun u => { u with round := 0 }) (fun rr _ => ⟨rr, 0, rfl⟩) rfl rfl
   · exact h
 
-theorem kept_waitOnGitHub {Y : Stepping} (h : Kept rows ti T Y) : Kept rows ti T (waitOnGitHub Y ti) := by
-  unfold waitOnGitHub
-  dsimp only
-  split
-  · exact kept_emit _ (kept_endRound h)
-  · exact kept_endRound h
-
-/-- The round after the review, at a task in no round: its wait on GitHub alone, which clears at most the task's
-round (`endRound`) and asks at most a read, or at a read of GitHub's merge state the end of its obligation alone. -/
+/-- The round after the review, at a task in no round: the end of its obligation alone (`endRound`), which clears at
+most the task's round. -/
 theorem roundAfter_kept (X : Stepping) (by_ : String) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
     Kept rows ti T (roundAfter X ti by_) := by
   have hrs : roundStands (X.s.tasks.getD ti default) = false :=
     roundStands_off ((standing_of_kept hX).trans hI)
   unfold roundAfter
   simp only [hrs, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure]
-  split
-  · exact kept_endRound hX
-  · exact kept_waitOnGitHub hX
+  exact kept_endRound hX
 
 end ReviewAtImplementing
 

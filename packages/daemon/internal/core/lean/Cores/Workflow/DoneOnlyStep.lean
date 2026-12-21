@@ -249,9 +249,9 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.returnWork (KeepsDone.clearReruns hP.toKeeps)
       (by simp only [Workflow.clearReruns, putTask, List.length_set]; rw [length_of_shape hP.2.2.1]; exact hti)⟩
-  | waitOnGitHub _ ih =>
+  | endRound _ ih =>
     obtain ⟨a, ha, hk⟩ := ih
-    exact ⟨a, ha, KeepsDone.waitOnGitHub hk⟩
+    exact ⟨a, ha, KeepsDone.endRound hk⟩
   | plain f hq hr ih =>
     obtain ⟨a, ha, hk⟩ := ih
     exact ⟨a, ha, KeepsDone.emit hk⟩
@@ -690,16 +690,12 @@ end
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event settles from a stepping that made no task done since the step's input
-(`settleRound_reached`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`), writes no task. -/
+(`settleRound_reached`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
+state), and writes no task. -/
 theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String} (h : NoNew s y)
     (hti : ti < y.s.tasks.length) : DoneSince s (roundAfter y ti by_) := by
-  have hT : ∀ z : Stepping, Reached s z →
-      DoneSince s (if (by_ == CauseMergeState) = true then endRound z ti else waitOnGitHub z ti) := by
-    intro z ⟨a, ha, hk⟩
-    split
-    · exact ha.keeps (KeepsDone.endRound hk)
-    · exact ha.keeps (KeepsDone.waitOnGitHub hk)
+  have hT : ∀ z : Stepping, Reached s z → DoneSince s (endRound z ti) :=
+    fun _ ⟨_, ha, hk⟩ => ha.keeps (KeepsDone.endRound hk)
   unfold roundAfter
   dsimp only [Id.run]
   split

@@ -59,7 +59,8 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. Since S3 (LEGION, 2026-12-17
 23:31Z, point 2) a report of a stale step that runs again at the merge passes it (`rerunPassed`, where the report is a
 rerun's, `Case.rerun`) or clears the task's reruns and returns it (`rerunReturn`), and a reviewer's report is followed by
-the round's read of GitHub's merge state (`waitOnGitHub`). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's
+the end of the round's obligation (`endRound`; since CoreDeletions-2's 4acf7572 the core asks a read of GitHub's merge
+state only for a deferred technical read, a plain effect). Since INFRA-6532 spec R7 (revised 2026-12-19) the reviewer's
 completion clears its task's round before the round settles (`clearRound`). A choice keeps its condition in each branch
 (`ite`), so the pass of a rerun reads that the report is a rerun's (S3OnMain 2026-12-20: Go's `rerunPassed` forgets the
 task's running agent, fa84a527, which keeps the loader's contract only where the task stands at its merge). -/
@@ -76,7 +77,7 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       ReachAt s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Pre s t r st →
       ReachAt s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
-  | waitOnGitHub {st : Stepping} : ReachAt s t r st → ReachAt s t r (waitOnGitHub st (Case.index s r))
+  | endRound {st : Stepping} : ReachAt s t r st → ReachAt s t r (endRound st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : (p → ReachAt s t r a) → (¬ p → ReachAt s t r b) →
       ReachAt s t r (if p then a else b)
@@ -147,7 +148,7 @@ elab "reach_at_step" : tactic => do
       else `(tactic| apply ReachAt.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
     | some ``Workflow.rerunPassed, false => `(tactic| apply ReachAt.rerunPassed)
-    | some ``Workflow.waitOnGitHub, false => `(tactic| apply ReachAt.waitOnGitHub)
+    | some ``Workflow.endRound, false => `(tactic| apply ReachAt.endRound)
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
@@ -826,14 +827,6 @@ theorem waits_rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRe
   · exact hp
   · exact hp.set' (fun _ hs _ => absurd (show TaskVerifying = TaskRunning from hs) (by decide))
 
-/-- The round's wait on GitHub writes at most its task's round (`endRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
-theorem waitOnGitHub_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (waitOnGitHub st ti).s.tasks ti := by
-  unfold waitOnGitHub
-  dsimp only
-  split
-  · exact endRound_tasks st ti
-  · exact endRound_tasks st ti
-
 set_option backward.split false in
 theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
@@ -1092,9 +1085,9 @@ theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : Rea
       show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [clearReruns_length, SettleFrame.length_of_ids hk.ids]; exact hlt
-  | waitOnGitHub _ ih =>
-    exact ⟨waits_roundSet ih.1 (waitOnGitHub_tasks _ _),
-      fun hd => (ids_roundSet (waitOnGitHub_tasks _ _)).trans (ih.2 hd)⟩
+  | endRound _ ih =>
+    exact ⟨waits_roundSet ih.1 (endRound_tasks _ _),
+      fun hd => (ids_roundSet (endRound_tasks _ _)).trans (ih.2 hd)⟩
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb =>
     split

@@ -998,11 +998,6 @@ theorem KeepsStarts.endRound {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
   ok_unfold [Workflow.endRound]
   repeat' keeps_step
 
-theorem KeepsStarts.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' keeps_step
-
 theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (endHold x ti reason w) := by
   ok_unfold [Workflow.endHold]
@@ -1152,7 +1147,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
     exact KeepsStarts.settleRound (KeepsStarts.clearRound (pre_keepsStarts hp))
   | rerunPassed place w hp => exact KeepsStarts.rerunPassed (pre_keepsStarts hp)
   | rerunReturn c reason n w hp => exact KeepsStarts.returnWork (KeepsStarts.clearReruns (pre_keepsStarts hp))
-  | waitOnGitHub _ ih => exact KeepsStarts.waitOnGitHub ih
+  | endRound _ ih => exact KeepsStarts.endRound ih
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb =>
     split

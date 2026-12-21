@@ -604,15 +604,6 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
 
-/-- The round's read of GitHub's merge state (`read_merge_state`), its round obligation ended first (`endRound`),
-writes no open run. -/
-theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitOnGitHub st ti) := by
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact rf_emit (Rf.endRound h)
-  · exact Rf.endRound h
-
 theorem Rf.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Rf X G st) :
     Rf X G (withdrawAgentWaits st which by_) := by
   ok_unfold [Workflow.withdrawAgentWaits]
@@ -724,7 +715,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | clearRound _ _ ih => exact Rf.clearRound ih
   | rerunPassed _ _ _ _ ih => exact Rf.rerunPassed ih
   | clearReruns _ _ ih => exact Rf.clearReruns ih
-  | waitOnGitHub _ _ ih => exact Rf.waitOnGitHub ih
+  | endRound _ _ ih => exact Rf.endRound ih
   | lateReview _ _ _ _ _ ih => exact Rf.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
