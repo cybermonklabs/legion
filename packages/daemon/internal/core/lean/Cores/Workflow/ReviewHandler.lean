@@ -61,17 +61,10 @@ The engine's readings on that path:
   `returnAttested` `:216-329`, `waitAttestation` `:331-345`, `containsAttestationHeads` `:616`,
   `clarifyAttestationFailure` `:799`.
 
-Where a decided rule changes the review path's Go, the handler follows the rule, and says which: LEGION's decision of
-2026-12-17 22:45Z removing the seven obsolete holds deletes the linger guards (`review.go:1754-1756`, `:1803-1805`,
-`:1836-1838`, `attestation.go:166-168`, `engine_transition.go:89-91`), the transition's children's and retro's holds
-(`no-obsolete-hold-for-go.md`) and the children's hold of a returned input (`attestation.go:299-317`); LEGION's decision
-of 2026-12-18 15:01Z deletes the stop of a task with no step to return to (that note's §8, `engine_transition.go:111`).
-Main still has each of them until p-core-holds' Go (INFRA-6532 plan task t-g1-ho) deletes them: pending t-g1-ho
-(INV-F10), the merge order, not a gap. Until then the handler's write is main's where the tree does not linger, no
-returned input's start waits on open children, and a rejected task has a step to return to: the states `NoHolds` keeps.
-A decided rule whose Go note changes only the core (the on-main gate of 15:49Z, `main-gate-for-go.md`; #9982's cover
-and the on-main needs, `attest-coverage-for-go.md`; the revocable returns, `input-return-for-go.md`, `rule-2-for-go.md`)
-does not change the review path, which keeps the engine's own readings.
+The shell-write model covers the review path where the tree is not lingering, a new start does not
+wait for children, and a rejected task has a step to return to. The Go shell retains separate paths
+for those cases (`review.go`, `attestation.go`, `engine_transition.go`). The pure workflow core still
+models native child waits and lingering trees (`Tree.lean`, `Step.lean`).
 
 The spec's work on main (v131, Design, 'A review round'): a fail given after the task's own pull request merged to main
 returns nothing, and the step's agent is told once that the work is on main. The core reads it first in its
@@ -162,26 +155,21 @@ def enginePhaseAt (t : Task) : Phase :=
 `TaskStanding` over `PhaseAt`): a held task stands held (its hold from `enginePhaseAt`), a task waiting on its children
 awaiting them, a done task whose merge waits for its close verifying, any other at `enginePhaseAt`. -/
 def engineStanding (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  if t.state == TaskStopped then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else enginePhaseAt t
 
-/-- `TaskScope.standsAt` (`workflow/scope.go:66-68`, `record.StandsAtOf` `record/project.go:241-246`): a parent held
-for its children stands at its retro, a held task at the phase its hold is from (`enginePhaseAt` of its place), any
-other where it stands (`engineStanding`). -/
+/-- A stopped task stands at the phase where it stopped; other tasks use their engine standing. -/
 def engineStandsAt (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren then Retro
-  else if t.state == TaskHeld then enginePhaseAt t
+  if t.state == TaskStopped then enginePhaseAt t
   else engineStanding t
 
-/-- `TaskScope.reviewerRunsAt` outside a join (`scope.go:101-103`): the issue's running steps (`record.RunningOf`,
-`record/record_running.go:113-138`) hold the task's step at its place as the reviewer's at phase `p`. A running step is
-a step of a task running or held whose step waits for nothing (`pods.RunningColumn`, `pods/pods.go:389-391`:
-`t.state in ('running', 'held') and t.step_wait = ''`): no wait for its join, its agent or its attestation. -/
+/-- Outside a join, the reviewer's step must be running and have no task-wide wait. A stopped task has no running
+step. -/
 def engineReviewerRunsAt (t : Task) (p : Phase) : Bool :=
   let (step, ok) := stepAt t t.«at»
-  ok && step.role == Reviewer && step.phase == p && (t.state == TaskRunning || t.state == TaskHeld) &&
+  ok && step.role == Reviewer && step.phase == p && t.state == TaskRunning &&
     t.wait == ""
 
 /-- `TaskScope.reviewRoundStands` (`scope.go:144-147`), no join reachable. -/
@@ -432,9 +420,8 @@ def arrived (st : Stepping) : Stepping := { st with s.movedAt := st.«at» }
 /-- What `startMove` (`engine_transition.go:333-338`) writes of the core's on the task at `ti`, which has just moved to
 its place: the starting role's handoff cleared (`clearHandoff`, the copy's `enteredRow`), and with it a linked pull
 request's decision on an entry into reviewing (`review.go:1134-1136`); and the take of a merge already made into
-verifying (`takesMergeAtMove`). The start itself is handed off and writes nothing of the core's (FactNext §5 item 1).
-LEGION's decision of 2026-12-17 22:45Z, the seven obsolete holds, deletes the children's and the retro's holds of the
-move (`no-obsolete-hold-for-go.md`: `engine_transition.go:211-261`), so none holds it. -/
+verifying (`takesMergeAtMove`). This path hands off the start; the separate shell child-wait path is
+outside this model. -/
 def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let (step, ok) := stepAt t t.«at»
@@ -456,8 +443,7 @@ def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
 task at `ti`, `row` its reviewer's row: the pass's head recorded at its last implementation step or its last step
 (`:130-163`); at the step before its merge the engine's gate (`:164-172`, `engineMergeAttested`), shut leaving the task
 waiting for its attestation; else the task arrives at its next place, or passes its last (`doneState`), and the start
-of that place is handed off (`engineEnter`). No linger guard (`:89-91`, deleted by the holds' note); `none` where Go
-errs. -/
+of that place is handed off (`engineEnter`). `none` where the modeled transition fails. -/
 def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -501,8 +487,7 @@ start handed off; one with no implementation step errs. While a task verifies (`
 verifying), no input returns. Each failed input that passed waits for that verifying (`markHeld`); if any input was
 held, including one already waiting, the attester also waits for the verifying instead of its attestation
 (`waitVerifying`). The rejection reaches it only where the attester's own work is not on main
-(`engineRejectedAttestation`). The core's revocable returns change the core's `returnAttested`, not the review path's;
-the children's hold of a returned input is deleted by the holds' note. -/
+(`engineRejectedAttestation`). This models returns whose starts do not wait for children. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
@@ -532,11 +517,9 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   return st
 
 /-- `transition(TriggerReviewRejected)` (`engine_transition.go:56-129`, `:187-236`, `:268-338`) on the task at `ti`: an
-attester on an attesting plan returns its failed inputs (`:103-105`, `engineReturnAttested`); any other task returns to
-the implementation step before its review (`returnOf`, `workflow/line.go:767-783`), its pass counted. Where none comes
-before it, Go stops the task (`:109-111`, `stopUnreturned`); LEGION's decision of 2026-12-18 15:01Z (R7: the step runs
-again itself, as one return) deletes that stop on this path (`no-obsolete-hold-for-go.md` §8: `engine_transition.go:111`,
-`line.go:767-783`), so the step runs again at its own place (`returnPlace`, FactNext §5 item 4). No linger guard. -/
+attester on an attesting plan returns its failed inputs (`engineReturnAttested`); another task
+returns to its implementation step before the review and counts the return. The shell's stop
+when there is no return step is outside the modeled path. -/
 def engineReturnWork (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   if st.s.attests && !implements t && (attestedInputs st.s t t.«at»).length > 0 then
@@ -561,7 +544,7 @@ def seeReview (st : Stepping) (v : ReviewFact) : Stepping :=
 
 /-- `tellStuckMergeState` (`review.go:1830-1861`): told already, nothing; else the reviewer's role message, the told
 mark on the decision the round is stuck on (`markStuckTold`, `:1867-1877`), and the notice, whose summary `said` is the
-fact that wrote it. Its linger guard (`:1836-1838`) is deleted by the holds' note. -/
+fact that wrote it. -/
 def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (said : String) : Stepping := Id.run do
   let mut st := st
   let mut d := row.decision
@@ -626,11 +609,9 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
 /-- `settleReview` (`review.go:1737-1809`), no join reachable. Its moves follow Go's `transition` (FactNext §5):
 a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an attesting plan
 and, on any plan, for a task whose own pull request merged (`record.IssueMerged` of the round's own pull request), the
-rejected linked pull request with it (`r.other`), and returns the work (`engineReturnWork`,
-`:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
-deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
-(`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
-transaction rolls back. A task already waiting for a verifying returns before the round is evaluated. -/
+rejected linked pull request with it (`r.other`), and returns the work (`engineReturnWork`);
+an approval attests and moves on (`engineMoveOn`). `none` rolls back the fact. A task already
+waiting for verifying returns before the round is evaluated. -/
 def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (said : String) (answered : Bool) :
     Option Stepping := do
   let t := st.s.tasks.getD ti default
@@ -811,9 +792,8 @@ theorem handler_leaves_unstood :
 
 /-! ## The handler's cases beside the route, each against `review.go` -/
 
-/-- `m` held at its review: its round stands (`reviewRoundStands` reads the hold's phase, `scope.go:140-147`) but is not
-open (`reviewRoundOpen` reads the hold, `scope.go:135-138`). -/
-def heldReviewing : State := { reviewing with tasks := [inputA, { reviewer with state := TaskHeld }] }
+/-- `m` stopped at its review: its round still stands, but it is not open. -/
+def stoppedReviewing : State := { reviewing with tasks := [inputA, { reviewer with state := TaskStopped }] }
 
 /-- A linked pull request of the issue, open at `l1`. -/
 def linkedPull : PullRequest :=
@@ -877,8 +857,7 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
 
 /-- The table:
 
-1. the guard reads holds: a review of `m` held at its review writes the decision, and the round, not open, moves
-   nothing (`review.go:1172-1192`, `:1739`);
+1. a review of `m` stopped at reviewing writes the decision but does not move the task: its round is not open;
 2. a review of a linked pull request writes that pull request's decision and not the reviewer's row (`decideEach`,
    `review.go:1176-1193`), and the rejection it gives returns nothing where the row holds no decision
    (`rejectedAttestation`, `attestation.go:523-530`);
@@ -908,10 +887,10 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
    itself (`handler_leaves_unstood`), whose attester's own pull request is open: `a` returns and `m` waits for its
    attestation; on a plan that does not attest, `m` with its own pull request open runs its step again (item 4). -/
 theorem handler_cases :
-    (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
+    (rowAt (reviewHandler stoppedReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
-    ((reviewHandler heldReviewing 200 changesRequested).1.tasks.getD 1 default).state = TaskHeld ∧
-    (reviewHandler heldReviewing 200 changesRequested).1.evidence = [] ∧
+    ((reviewHandler stoppedReviewing 200 changesRequested).1.tasks.getD 1 default).state = TaskStopped ∧
+    (reviewHandler stoppedReviewing 200 changesRequested).1.evidence = [] ∧
     (rowAt (reviewHandler linkedReviewing 200 linkedReview).1.rows "m" 1 Reviewer).decision.state = "" ∧
     ((reviewHandler linkedReviewing 200 linkedReview).1.linked.getD 0 default).decision.state =
       DecisionChangesRequested ∧
