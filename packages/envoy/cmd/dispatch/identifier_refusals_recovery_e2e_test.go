@@ -1470,8 +1470,8 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			}
 			return recoveryRetentionProblems(r, 10)
 		}
-		if problems := judged(nil); len(problems) != 0 {
-			t.Fatalf("a retention of exactly what retainBoundQuery selects, the same on R and B, was refused: %v", problems)
+		if problems := judged(nil); problems == nil || len(problems) != 0 {
+			t.Fatalf("a retention of exactly what retainBoundQuery selects, the same on R and B, was refused, or its record would hold null for its problems: %#v", problems)
 		}
 		if selected := recoveryRowsBelow(before.Tables, 10); len(selected["text_trees"]) != 2 || len(selected["text_tree_rebuild"]) != 1 {
 			t.Fatalf("the rows below version 10 were not selected alone: %v", selected)
@@ -5953,7 +5953,8 @@ type recoveryRetention struct {
 // not answer 200, whose answers differ, named by the first path where they do, or whose answer from
 // R does not hold a text of a row it answers.
 func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
-	var problems []string
+	// Empty, not nil, so the record holds a list the harness reads rather than null.
+	problems := []string{}
 	if r.Bound != version {
 		problems = append(problems, fmt.Sprintf("retainBoundQuery keeps version %d before R starts, not %d: the legacy window has not aged", r.Bound, version))
 	}
