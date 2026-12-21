@@ -150,6 +150,17 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		}
 		return runs[len(runs)-1]
 	}
+	// A settlement's last transaction can end after the next settlement has started, which only
+	// opens a transaction after its read before the lock: a version write or a transaction's end
+	// belongs to the latest run that has made that read.
+	reading := func() *steadyRun {
+		for index := len(runs) - 1; index >= 0; index-- {
+			if runs[index].tries > 0 {
+				return runs[index]
+			}
+		}
+		return current()
+	}
 	service.beforeSettleStart = func(string) {
 		mu.Lock()
 		runs = append(runs, &steadyRun{start: time.Now()})
@@ -162,13 +173,13 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	}
 	service.afterSettleVersionWrite = func(string) error {
 		mu.Lock()
-		current().versioned = time.Now()
+		reading().versioned = time.Now()
 		mu.Unlock()
 		return nil
 	}
 	service.afterSettleTransaction = func(string) {
 		mu.Lock()
-		current().end = time.Now()
+		reading().end = time.Now()
 		mu.Unlock()
 	}
 	service.settle = DefaultSettle
@@ -279,9 +290,13 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			return inHolds, inSpellings
 		}
 		for index, run := range runs {
-			runHolds, runSpellings := within(run.start, run.end)
-			printRow("steady-edits", jobWrite{path: "room", took: run.end.Sub(run.start), holds: runHolds, spellings: runSpellings},
-				fmt.Sprintf("run=%d tries=%d versioned=%t repair=%t at_ms=%d first_choice=%d half_budget=%d", index, run.tries, !run.versioned.IsZero(), index == repair, run.start.Sub(began).Milliseconds(), first, half))
+			end := run.end
+			if end.IsZero() {
+				end = time.Now()
+			}
+			runHolds, runSpellings := within(run.start, end)
+			printRow("steady-edits", jobWrite{path: "room", took: end.Sub(run.start), holds: runHolds, spellings: runSpellings},
+				fmt.Sprintf("run=%d tries=%d versioned=%t repair=%t ended=%t at_ms=%d first_choice=%d half_budget=%d", index, run.tries, !run.versioned.IsZero(), index == repair, !run.end.IsZero(), run.start.Sub(began).Milliseconds(), first, half))
 		}
 		var apiSpellings []jobSpelling
 		for _, s := range spellings {
@@ -443,22 +458,22 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 		tries := editRequest(t, service, artifactID, insertOneBlock, nil)
 		took := time.Since(started)
 		holds, spellings := record.take()
+		counts := spellingEventCounts(t, registry)
+		under := linesHolding(logs.String(), underLockMessage)
+		w := jobWrite{path: "edit", took: took, holds: holds, spellings: spellings}
+		printRow(row, w, "under_lock_ms="+lossField(strings.TrimSpace(under), "duration_ms"), countsField(counts))
 		if forgotten() != 3 || tries != 3 {
 			t.Fatalf("the request made %d tries, %d of them forced, want 3, each forced", tries, forgotten())
 		}
 		if stored := latestVersionMarkdown(t, service, artifactID); !strings.Contains(stored, "Inserted.") {
 			t.Fatal("the request did not store its inserted block")
 		}
-		counts := spellingEventCounts(t, registry)
 		if counts[spellingEventRetry] != 3 || counts[spellingEventUnderLock] != 1 {
-			t.Fatalf("the series counts %v, want 3 retries and 1 spelling under the lock", counts)
+			t.Errorf("the series counts %v, want 3 retries and 1 spelling under the lock", counts)
 		}
-		under := linesHolding(logs.String(), underLockMessage)
 		if strings.Count(under, "\n") != 1 || !strings.Contains(under, " path=edit ") {
-			t.Fatalf("the under-lock lines are %q, want one naming the edit", under)
+			t.Errorf("the under-lock lines are %q, want one naming the edit", under)
 		}
-		w := jobWrite{path: "edit", took: took, holds: holds, spellings: spellings}
-		printRow(row, w, "under_lock_ms="+lossField(strings.TrimSpace(under), "duration_ms"), countsField(counts))
 		return w, counts, under
 	}
 	t.Run("a crafted document", func(t *testing.T) {
