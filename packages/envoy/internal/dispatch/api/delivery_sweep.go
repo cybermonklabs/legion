@@ -130,11 +130,14 @@ var (
 	// commentAttemptDocumentGone holds for an attempt whose comment's document is no longer a
 	// project's, which is how an owner check refuses a document comment's delivery for good
 	// (ownerStatus). A closed issue is not one of these: a comment on a closed issue is
-	// delivered like any other.
+	// delivered like any other. Nor is a post of a direct conversation, or a carried post to a
+	// role, which no document owns.
 	commentAttemptDocumentGone = `not exists (
 		select 1 from comments c
 		where c.id = d.comment_id and (
 			c.issue_key is not null
+			or c.direct_session_id is not null
+			or c.carried_role is not null
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`

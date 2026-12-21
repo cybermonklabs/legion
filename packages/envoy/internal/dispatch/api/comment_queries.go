@@ -324,10 +324,16 @@ func commentOwnerColumn(owner owner) (column, value string, err error) {
 }
 
 func commentHasOwner(comment model.Comment, owner owner) bool {
-	if owner.IssueKey != nil {
+	switch {
+	case owner.IssueKey != nil:
 		return comment.IssueKey != nil && *comment.IssueKey == *owner.IssueKey
+	case owner.ArtifactID != nil:
+		return comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	case owner.SessionID != nil:
+		return comment.IssueKey == nil && comment.ArtifactID == nil &&
+			comment.DirectSessionID != nil && *comment.DirectSessionID == *owner.SessionID
 	}
-	return owner.ArtifactID != nil && comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	return false
 }
 
 // commentRead is the body GET /api/v1/comments/{id} answers, and the read GET
@@ -347,6 +353,9 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -633,12 +642,18 @@ func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.C
 }
 
 // loadOwnedComment reads a comment and refuses one that is not on this owner, with the 400 every
-// reply_to walk answers. It locks no row: the caller holds the owner's lock (requireOpenOwner),
-// which every writer of a comment takes before it reads one, so the comment cannot change under
-// the caller until it commits.
+// reply_to walk answers. On an issue or a document it locks no row: the caller holds the owner's
+// lock (requireOpenOwner), which every writer of a comment takes before it reads one, so the
+// comment cannot change under the caller until it commits. A direct conversation has no owner
+// lock, so a post of it is read after its own row's lock (lockDirectPost).
 func (s *server) loadOwnedComment(
 	ctx context.Context, tx pgx.Tx, owner owner, id string,
 ) (model.Comment, error) {
+	if owner.SessionID != nil {
+		if err := lockDirectPost(ctx, tx, id); err != nil {
+			return model.Comment{}, err
+		}
+	}
 	comment, err := s.loadComment(ctx, tx, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
@@ -650,7 +665,7 @@ func (s *server) loadOwnedComment(
 }
 
 // commentColumns is the comments select list scanComment reads, in scan order.
-const commentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by`
+const commentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, direct_session_id, broadcast_id::text`
 
 // commentThreadColumns is commentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
@@ -658,7 +673,7 @@ const commentColumns = `id::text, issue_key, artifact_id::text, author, body, an
 // is a tsvector, which has no hash operator.
 const commentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
-		c.answers, c.deleted_at, c.deleted_by`
+		c.answers, c.deleted_at, c.deleted_by, c.direct_session_id, c.broadcast_id`
 
 func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
@@ -667,6 +682,7 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
+		&comment.DirectSessionID, &comment.BroadcastID,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {

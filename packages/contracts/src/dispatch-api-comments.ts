@@ -79,6 +79,14 @@ export const commentFields = {
   id: z.string(),
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullable().optional(),
+  /** The session whose direct conversation holds the comment, on each of its posts (its root, a
+   *  reply in it, a broadcast's copy, a side question); null on an issue's or a document's
+   *  comment, and absent from a Dispatch older than the field, which reads as null. A reader
+   *  answers a post that carries it at `POST /comments/{id}/direct-replies`. */
+  direct_session_id: z.string().nullish(),
+  /** The broadcast a copy was made from; null on every other comment, and absent from a Dispatch
+   *  older than the field. A frame is untrusted, so a reader uses it only to rule a take out. */
+  broadcast_id: z.string().nullish(),
   author: ActorSchema,
   body: z.string(),
   anchor: AnchorSchema.nullable(),
@@ -209,6 +217,8 @@ export const CommentEventPayloadSchema = z
     /** The project document the comment is on, null on an issue comment: with `anchor`'s
      *  `artifact_id` and the issue key, what tells a comment on a document from one on an issue. */
     artifact_id: commentFields.artifact_id,
+    direct_session_id: commentFields.direct_session_id,
+    broadcast_id: commentFields.broadcast_id,
     artifact_name: commentEventPayloadFields.artifact_name.optional(),
     project_key: commentEventPayloadFields.project_key,
     artifact_slug: commentEventPayloadFields.artifact_slug,
@@ -271,6 +281,9 @@ export const CommentDeliveryEventPayloadSchema = z
     duplicate: z.boolean().optional(),
     error: z.string().optional(),
     reply_id: z.string().nullable(),
+    /** The session of the direct conversation the comment is a post of; absent on a receipt of an
+     *  issue's or a document's comment, and on one a server older than the field wrote. */
+    direct_session_id: z.string().optional(),
   })
   .readonly();
 

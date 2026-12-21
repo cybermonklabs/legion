@@ -210,7 +210,7 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Projects, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
@@ -260,9 +260,15 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one reads leaves out (Viewer.Projects, itemProject). Its errors name the table
-// it reads, which kind chooses and does not spell (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
+// of them, nor is one viewer's projects leave out (Viewer.Projects, itemProject). Its errors name
+// the table it reads, which kind chooses and does not spell (ResolvePrefix).
+//
+// A comment of no issue and no document is read as a direct conversation is: a carried post to a
+// role that no session owns is a candidate for a person alone, and a direct post's first line is
+// left out for a session outside its conversation (it neither owns the post nor wrote in it),
+// whose route then refuses it by the session rule.
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+	reads, origins := viewer.Projects, viewer.Origins
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -285,8 +291,14 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, itemProject)
+	hidden := "false"
+	if kind == "comment" && !viewer.Human {
+		visible += ` and (item.issue_key is not null or item.artifact_id is not null or item.direct_session_id is not null)`
+		hidden = `(item.issue_key is null and item.artifact_id is null and not ` +
+			directPostParty("item", "false", args.param(viewer.Session)) + `)`
+	}
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
-		       `+ItemKind(kind).postMarkColumns("item")+`
+		       `+ItemKind(kind).postMarkColumns("item")+`, `+hidden+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -301,12 +313,16 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		var id, project, slug, body string
 		var issueKey *string
 		var marks postMarks
-		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		var outside bool
+		if err := rows.Scan(append(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...), &outside)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
 		if err != nil {
 			return nil, err
+		}
+		if outside {
+			candidate.FirstLine, candidate.FirstLineTree = "", nil
 		}
 		found = append(found, candidate)
 	}

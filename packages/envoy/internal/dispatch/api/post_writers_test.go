@@ -142,6 +142,24 @@ var postWriters = []postWriter{
 		rig.sent(t, reply)
 		rig.keep(frameDirectReply, reply)
 	}},
+	{http.MethodPost, "/api/v1/agents/{session_id}/comments", func(t *testing.T, rig *releaseOneRig) {
+		rig.sent(t, rig.directPost(t, "v1", "s-alpha", nil))
+	}},
+	{http.MethodPost, "/api/v2/agents/{session_id}/comments", func(t *testing.T, rig *releaseOneRig) {
+		root := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, rig.directPost(t, "v2", "s-alpha", &root))
+	}},
+	{http.MethodPost, "/api/v1/comments/{id}/direct-replies", func(t *testing.T, rig *releaseOneRig) {
+		post := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, post)
+		rig.answered(t, "s-alpha's direct reply", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies", sessionAnswer("s-alpha", "The direct post, answered")))
+	}},
+	{http.MethodPost, "/api/v2/comments/{id}/direct-replies", func(t *testing.T, rig *releaseOneRig) {
+		post := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, post)
+		rig.answered(t, "s-alpha's error report", bearerRequest(t, rig.handler, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies",
+			map[string]any{"actor": sessionActorOf("s-alpha"), "attempt": 1, "error": "the session could not take it"}))
+	}},
 	{http.MethodPatch, "/api/v1/messages/{id}", func(t *testing.T, rig *releaseOneRig) {
 		rig.answered(t, "the moved issue message's edit", rig.alice(t, http.MethodPatch, "/api/v1/messages/"+rig.movedPost(t, storetest.ShapeIssueMessage),
 			map[string]any{"body": inventoryBody("A moved issue message, edited")}))
@@ -439,6 +457,17 @@ func (rig *releaseOneRig) direct(t *testing.T, session, mode string) string {
 	return rig.answeredID(t, "a direct message to "+session, rig.alice(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
 		"body": inventoryBody("A direct message of the capture"), "delivery": mode,
 	}))
+}
+
+// directPost writes alice's direct post to session at version, in mode steer, a reply in its
+// conversation where replyTo is set, and answers its id.
+func (rig *releaseOneRig) directPost(t *testing.T, version, session string, replyTo *string) string {
+	t.Helper()
+	body := map[string]any{"body": inventoryBody("A direct post of the capture"), "delivery": "steer"}
+	if replyTo != nil {
+		body["reply_to"] = *replyTo
+	}
+	return rig.answeredID(t, "a direct post to "+session, rig.alice(t, http.MethodPost, "/api/"+version+"/agents/"+session+"/comments", body))
 }
 
 // untargetedMessage posts an untargeted message on the rig's issue, and answers its id.

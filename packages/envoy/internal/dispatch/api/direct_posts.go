@@ -1,0 +1,610 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// A direct post is a comment whose owner is one session: each post of a person's direct
+// conversation with that session, its root, each reply in it and the session's own answers. Its
+// routes are POST and GET /agents/{session_id}/comments and POST /comments/{id}/direct-replies;
+// every other route that takes a comment's id holds it to the rules of a direct conversation
+// (admitsDirectPostRead, refusedDirectPostWrite).
+
+// directPostInput is the body of POST /agents/{session_id}/comments: a person's post to one
+// session, or their next post in its direct conversation (reply_to), with its delivery mode, the
+// urgency and connected_only its attempt carries, and at most the session itself as a mention.
+type directPostInput struct {
+	Body         string  `json:"body" required:"true"`
+	Delivery     *string `json:"delivery"`
+	ReplyTo      *string `json:"reply_to"`
+	ReplyToBlock *string `json:"reply_to_block"`
+	Quote        *string `json:"quote"`
+	Occurrence   *int    `json:"occurrence"`
+	Mentions     []struct {
+		Target string `json:"target" required:"true"`
+	} `json:"mentions"`
+	Urgency *string `json:"urgency"`
+	// ConnectedOnly asks that the post reach a session running now or not at all, as a direct
+	// message's connected_only does (createAgentMessageInput).
+	ConnectedOnly bool `json:"connected_only"`
+}
+
+// directPost is what a direct post's write adds to a comment's (writeComment): the person who
+// writes it, its session, the request key of the person's own Send, its attempt's urgency and
+// connected_only, and whether the live view sent it.
+type directPost struct {
+	actor          model.Actor
+	session        string
+	sendRequestKey *string
+	urgency        *string
+	connectedOnly  bool
+	liveView       bool
+}
+
+// mentions is the delivery mode and the one mention of a direct post: its session. A mention of
+// any other session or of a role is refused, storing nothing, and a party the body names stays a
+// plain reference, so the post reaches its session alone.
+func (direct *directPost) mentions(input commentInput) (string, []string, error) {
+	target := "session:" + direct.session
+	for _, mention := range input.Mentions {
+		if mention.Target != target {
+			return "", nil, errorf(apicode.MentionInput,
+				"a direct post mentions its session alone (%s), and this one names %s: post on an issue to reach another party", target, mention.Target)
+		}
+	}
+	delivery := "steer"
+	if input.Delivery != nil {
+		delivery = *input.Delivery
+		if !validDelivery(delivery) {
+			return "", nil, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+		}
+	}
+	return delivery, []string{target}, nil
+}
+
+// author is the person who writes the post, nobody for a comment that is no direct post.
+func (direct *directPost) author() model.Actor {
+	if direct == nil {
+		return model.Actor{}
+	}
+	return direct.actor
+}
+
+// attempt is what attempt 1 of the post carries beside its mode; nothing for a comment that is no
+// direct post.
+func (direct *directPost) attempt() attemptDelivery {
+	if direct == nil {
+		return attemptDelivery{}
+	}
+	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly}
+}
+
+// noted records the post on the request's access log line, as a direct message's send does
+// (noteAgentSend): its id, whether the live view sent it, and attempt 1's envelope where the
+// listener took it.
+func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
+	accesslog.NoteDirectMessage(ctx, comment.ID, direct.liveView)
+	for _, attempt := range comment.Deliveries {
+		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
+			accesslog.NoteDirectSend(ctx, comment.ID, *attempt.EnvelopeID)
+			return
+		}
+	}
+	accesslog.NoteDirectSend(ctx, comment.ID, "")
+}
+
+// createDirectPost is POST /agents/{session_id}/comments at both versions: a person's direct post
+// to the session the path names, written as a comment that session owns (writeComment). The
+// person is recorded with the credential's act (actingPerson), so a post an agent's token writes
+// is a card, never the person's turn. A Send under a request key keeps the key beside the post
+// when the person acts as themselves (comment_send_request_keys).
+func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	session, err := requestSessionID(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	input := v2Body[directPostInput](r)
+	if input.Urgency != nil && !validMessageUrgency(*input.Urgency) {
+		writeError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+		return
+	}
+	direct := &directPost{actor: actor, session: session, urgency: input.Urgency, connectedOnly: input.ConnectedOnly, liveView: hasLiveViewMessageSource(r)}
+	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
+		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
+		direct.sendRequestKey = &claim.key
+	}
+	comment := commentInput{
+		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+		Mentions: input.Mentions, Delivery: input.Delivery,
+	}
+	s.writeComment(w, r, sessionOwner(session), comment, direct)
+}
+
+// awaitDirectPostAttempts waits up to a second for the relay's outcome of the attempt a direct
+// post's create opened (awaitRelayOutcome), and leaves it in comment as the relay settled it, or
+// pending, as a direct message's create answers its attempt.
+func (s *server) awaitDirectPostAttempts(ctx context.Context, comment *model.Comment, intents []string) {
+	if len(comment.Deliveries) != 1 {
+		return
+	}
+	opened := comment.Deliveries[0]
+	s.awaitRelayOutcome(ctx, deliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: intents}, intents,
+		func(ctx context.Context) (bool, error) {
+			settled, err := loadCommentDelivery(ctx, s.deps.Store.Pool, comment.ID, opened.Target, opened.Attempt)
+			if err != nil {
+				return false, err
+			}
+			comment.Deliveries = []model.CommentDelivery{settled}
+			return settled.State != model.DeliveryStatePending, nil
+		})
+}
+
+// directPostOwner is what owns the comment a path's {id} names, read without a lock: whether it
+// is a post of no issue and no document, the session of its direct conversation (nil on a carried
+// post to a role no session owns), and the head of its thread. found is false for an id that is
+// no uuid or that no comment holds, which the route answers for itself. A comment's issue and
+// document never move.
+func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, session *string, head string, found bool, err error) {
+	if _, parseErr := uuid.Parse(id); parseErr != nil {
+		return false, nil, "", false, nil
+	}
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+		select issue_key is null and artifact_id is null, direct_session_id, coalesce(reply_to, id)::text
+		from comments where id = $1`, id).Scan(&direct, &session, &head)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, "", false, nil
+	}
+	return direct, session, head, err == nil, err
+}
+
+// admitsDirectPostRead holds a read by id of a post of a direct conversation to the session rule
+// a direct message's read keeps (readableThreadAs): a credential with the person scope reads it,
+// and every other is read as the session it proves, or else the one its session parameter names:
+// none at all is 400 SESSION_REQUIRED, and a session outside the conversation - not its session,
+// not a session that wrote in it, and not one the listener confirms as its session's successor -
+// is 403 THREAD_FORBIDDEN. A carried post to a role that no session owns is read by the person
+// scope alone. A comment an issue or a document owns, and an id no comment holds, are the route's
+// to answer. It reports whether the read may go on, once it has written the refusal where not.
+func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return true
+	}
+	direct, owner, head, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if !found || !direct || caller.Credential.Holds(model.ScopePerson) {
+		return true
+	}
+	proven := ""
+	if caller.Credential != nil {
+		proven = caller.Credential.Session
+	}
+	session := requestSession(r)
+	if proven != "" && session != "" && session != proven {
+		writeError(w, r, apicode.ActorSessionMismatch,
+			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+		return false
+	}
+	if session == "" {
+		session = proven
+	}
+	if session == "" {
+		writeError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
+		return false
+	}
+	in, err := s.inDirectConversation(r, owner, head, session)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if !in {
+		writeError(w, r, apicode.ThreadForbidden,
+			"session "+session+" is not in this direct conversation and did not replace its session")
+		return false
+	}
+	return true
+}
+
+// inDirectConversation reports whether session is in the direct conversation of owner whose head
+// is head: it is owner, it wrote a post of the conversation, or the listener confirms it as
+// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply).
+// A conversation no session owns has none of them.
+func (s *server) inDirectConversation(r *http.Request, owner *string, head, session string) (bool, error) {
+	if owner == nil {
+		return false, nil
+	}
+	if *owner == session {
+		return true, nil
+	}
+	var wrote bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select exists (
+			select 1 from comments
+			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2
+		)`, head, session).Scan(&wrote); err != nil {
+		return false, err
+	}
+	if wrote {
+		return true, nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return false, err
+	}
+	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
+		return false, nil
+	}
+	actor.Kind, actor.ID = "session", session
+	route := "session:" + *owner
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, owner, actor, s.callerPrincipal(r))
+	if err != nil {
+		return false, err
+	}
+	return resolution.allows(route), nil
+}
+
+// refusedDirectPostWrite answers a write of a post of a direct conversation through a comment
+// route other than its own acts - an edit, a delete, a state, a follow - 409
+// NOT_AN_ISSUE_MESSAGE with no text of the post, as a direct message's edit and delete are
+// refused, and reports whether it did. An unauthenticated request is the route's to refuse.
+func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
+	if _, _, err := s.optionalActor(r); err != nil {
+		return false
+	}
+	direct, _, _, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if found && direct {
+		writeError(w, r, apicode.NotAnIssueMessage,
+			"a post of a direct conversation is answered, retried or taken, and nothing else changes it through a comment route")
+		return true
+	}
+	return false
+}
+
+// directReplyInput is the body of POST /comments/{id}/direct-replies: the answering session in
+// actor, the attempt it answers, an answer or an error, the attempt's target where the caller
+// names it, and the block of the post the answer quotes.
+type directReplyInput struct {
+	Actor        *model.Actor `json:"actor"`
+	Attempt      int          `json:"attempt" required:"true"`
+	Body         *string      `json:"body"`
+	Error        *string      `json:"error"`
+	Target       *string      `json:"target"`
+	ReplyToBlock *string      `json:"reply_to_block"`
+	Quote        *string      `json:"quote"`
+	Occurrence   *int         `json:"occurrence"`
+}
+
+// answerDirectReply is POST /comments/{id}/direct-replies at both versions: the session's answer
+// to an attempt of a post of a direct conversation, taken as the comment reply route takes an
+// answer to a mention (answerCommentDelivery), with no project check: the conversation holds
+// none. A comment an issue or a document owns is 400 COMMENT_NOT_DIRECT naming the comment reply
+// route of the request's version, and an id no comment holds 404 COMMENT_NOT_FOUND.
+func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
+		return
+	}
+	id := r.PathValue("id")
+	direct, owner, _, found, err := s.directPostOwner(r.Context(), id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !found {
+		writeError(w, r, apicode.CommentNotFound, fmt.Sprintf("no comment has the id %s", id))
+		return
+	}
+	if !direct {
+		route := "POST /api/v2/comments/{id}/replies"
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			route = "POST /api/v1/comments/{id}/reply"
+		}
+		writeError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
+		return
+	}
+	input := v2Body[directReplyInput](r)
+	reply := commentReplyInput{
+		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
+		ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+	}
+	if reply.Target == nil && owner != nil {
+		reply.Target = new("session:" + *owner)
+	}
+	s.answerCommentDelivery(w, r, reply)
+}
+
+// agentCommentsQuery is the query of GET /agents/{session_id}/comments: one page, and unread=true
+// for the conversations holding a reply the reader has not read.
+type agentCommentsQuery struct {
+	pageQuery
+	Unread bool `query:"unread"`
+}
+
+// agentComment is one post of an agent list's row, with the request key of the Send that stored
+// it, which only its author acting as themselves reads.
+type agentComment struct {
+	shapedComment
+	SendRequestKey *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
+}
+
+// agentCommentRow is one conversation of GET /agents/{session_id}/comments: its root post's own
+// fields at top level, its replies, oldest first, and whether it holds a reply its reader has
+// not read.
+type agentCommentRow struct {
+	agentComment
+	Replies []agentComment `json:"replies"`
+	Unread  bool           `json:"unread"`
+}
+
+// agentCommentRootsCTE names `roots`: every root post to one session ($3) that its reader may
+// read, each with the time its conversation last moved (last_moved) and whether it holds a reply
+// the reader has not read. The roots are the session's direct posts, broadcast copies among them,
+// each comment that mentions it, with or without an attempt, and each comment one of whose
+// attempts reached it. An issue's or a document's comment passes its own project's read rule for
+// the viewer bound at $4 (access.ItemOwnerClause), and a post of no issue and no document passes
+// the person scope ($5) or, for a credential without it, its own by-id session rule for the session
+// the credential proves ($6): that session owns it or wrote in it. The unread arm reads the
+// reader's own direct posts' replies against their marks, as unreadDirectRepliesCTE reads a
+// direct message's, keyed by the reader's canonical login ($1) and raw id ($2).
+const agentCommentRootsCTE = `
+	with direct_roots as (
+		select c.id as root_id, c.direct_session_id as session_id
+		from comments c
+		where c.reply_to is null and c.direct_session_id = $3::text
+		  and c.issue_key is null and c.artifact_id is null
+		  and c.author->>'kind' = 'user' and lower(c.author->>'id') = $1
+	),
+	direct_marks as (
+		select coalesce(marked.session_id, cleared.session_id) as session_id,
+		       greatest(marked.read_through, cleared.cleared_before) as at
+		from (select session_id, read_through from user_agent_read where login = $1 and session_id = $3::text) marked
+		full join (select session_id, cleared_before from user_agent_state where login = $2 and session_id = $3::text) cleared
+		  on cleared.session_id = marked.session_id
+	),
+	unread_roots as (
+		select distinct direct_roots.root_id
+		from direct_roots
+		join comments reply on reply.reply_to = direct_roots.root_id
+		left join direct_marks on direct_marks.session_id = direct_roots.session_id
+		where reply.author->>'kind' = 'session'
+		  and reply.created_at > coalesce(direct_marks.at, '-infinity'::timestamptz)
+		  and not exists (
+			select 1 from user_agent_reply_read read
+			where read.login = $1 and read.reply_id = reply.id
+		  )
+	),
+	candidates as (
+		select c.id from comments c where c.reply_to is null and c.direct_session_id = $3::text
+		union
+		select m.comment_id from comment_mentions m join comments c on c.id = m.comment_id
+		where c.reply_to is null and m.target = 'session:' || $3::text
+		union
+		select d.comment_id from comment_deliveries d join comments c on c.id = d.comment_id
+		where c.reply_to is null and d.session_id = $3::text
+	),
+	roots as (
+		select c.id,
+		       greatest(c.created_at, (select max(reply.created_at) from comments reply where reply.reply_to = c.id)) as last_moved,
+		       c.id in (select root_id from unread_roots) as unread
+		from candidates
+		join comments c on c.id = candidates.id
+		where case when c.issue_key is null and c.artifact_id is null then
+		           $5::boolean or c.direct_session_id = $6::text or exists (
+		               select 1 from comments reply
+		               where reply.reply_to = c.id and reply.author->>'kind' = 'session' and reply.author->>'id' = $6::text)
+		      else ` + "`ITEM_OWNER`" + ` end
+	)`
+
+// agentCommentRoots is agentCommentRootsCTE with its read rule of an issue's and a document's
+// comments.
+var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`ITEM_OWNER`", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), 1)
+
+// listAgentComments is GET /agents/{session_id}/comments at both versions: one page of the
+// session's conversations (agentCommentRoots), the one that moved last first, each as an agent
+// list's row (agentCommentRow). It is read under the session rule of a direct conversation: the
+// person scope reads any session's list; a credential without it is read as the session it
+// proves, never one a session parameter names, so a parameter naming another session is 403
+// ACTOR_SESSION_MISMATCH, a credential proving no session 400 SESSION_REQUIRED, and one proving
+// another session than the path's 403 THREAD_FORBIDDEN, before any row is read.
+func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	session, err := requestSessionID(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	person := caller.Credential.Holds(model.ScopePerson)
+	who, proven := caller.Recorded(), ""
+	if person {
+		acting, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		who = acting
+	} else {
+		if caller.Credential != nil {
+			proven = caller.Credential.Session
+		}
+		named := requestSession(r)
+		switch {
+		case proven == "":
+			writeError(w, r, apicode.SessionRequired, "a session's list is read by the person scope, or as that session by a credential that proves it")
+			return
+		case named != "" && named != proven:
+			writeError(w, r, apicode.ActorSessionMismatch,
+				"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+			return
+		case proven != session:
+			writeError(w, r, apicode.ThreadForbidden, "session "+proven+" reads its own list alone, not session "+session+"'s")
+			return
+		}
+	}
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	login := ""
+	if person {
+		login = who.ID
+	}
+	query := v2Query[agentCommentsQuery](r)
+	args := []any{model.CanonicalLogin(login), login, session, access.VisibilityArgument(viewer), person, proven, query.Unread}
+	var total int
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentCommentRoots+`
+		select count(*) from roots where not $7::boolean or unread`, args...).Scan(&total); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
+		return
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), agentCommentRoots+`
+		select `+commentColumns+`, unread
+		from comments join roots using (id)
+		where not $7::boolean or unread
+		order by last_moved desc, id desc
+		limit $8 offset $9`, append(args, query.Limit, query.Offset)...)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var roots []model.Comment
+	var unread []bool
+	for rows.Next() {
+		var held bool
+		root, err := scanComment(rows, &held)
+		if err != nil {
+			rows.Close()
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		roots, unread = append(roots, root), append(unread, held)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := s.agentCommentRows(r.Context(), who, roots, unread, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+}
+
+// agentCommentRows hydrates roots and their replies, oldest first, in one batch and shapes each
+// as an agent list's row for who, with the request key of each post of who's own Send
+// (comment_send_request_keys).
+func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []model.Comment, unread []bool, trees bool) ([]agentCommentRow, error) {
+	if len(roots) == 0 {
+		return []agentCommentRow{}, nil
+	}
+	ids := make([]string, len(roots))
+	for index, root := range roots {
+		ids[index] = root.ID
+	}
+	pool := s.deps.Store.Pool
+	rows, err := pool.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
+	if err != nil {
+		return nil, err
+	}
+	every, err := s.hydrateCommentSideTables(ctx, pool, who, append(append([]model.Comment{}, roots...), replies...))
+	if err != nil {
+		return nil, err
+	}
+	roots, replies = every[:len(roots)], every[len(roots):]
+	var owned []string
+	for _, post := range every {
+		if ownsSendRequestKey(who, post.Author) {
+			owned = append(owned, post.ID)
+		}
+	}
+	keys, err := s.commentSendRequestKeys(ctx, owned)
+	if err != nil {
+		return nil, err
+	}
+	keyed := func(post model.Comment) agentComment {
+		shaped := agentComment{shapedComment: shapedComment{Comment: post}}
+		if key := keys[post.ID]; key != nil && ownsSendRequestKey(who, post.Author) {
+			shaped.SendRequestKey = key
+		}
+		return shaped
+	}
+	byRoot := make(map[string][]agentComment, len(roots))
+	for _, reply := range replies {
+		byRoot[*reply.ReplyTo] = append(byRoot[*reply.ReplyTo], keyed(reply))
+	}
+	items := make([]agentCommentRow, len(roots))
+	reader := s.readDisplayTrees(ctx, trees)
+	for index, root := range roots {
+		item := &items[index]
+		item.agentComment, item.Unread = keyed(root), unread[index]
+		item.Replies = byRoot[root.ID]
+		if item.Replies == nil {
+			item.Replies = []agentComment{}
+		}
+		// Each post is shaped where it stands in the answer, which the reader fills once it
+		// resolves.
+		item.shapedComment.shape(reader)
+		for reply := range item.Replies {
+			item.Replies[reply].shapedComment.shape(reader)
+		}
+	}
+	reader.resolve()
+	return items, nil
+}
+
+// commentSendRequestKeys is the request key of each post of ids that has one, by the post's id
+// (comment_send_request_keys). It sends no query for no id.
+func (s *server) commentSendRequestKeys(ctx context.Context, ids []string) (map[string]*string, error) {
+	keys := map[string]*string{}
+	if len(ids) == 0 {
+		return keys, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select comment_id::text, send_request_key from comment_send_request_keys where comment_id = any($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		keys[id] = &key
+	}
+	return keys, rows.Err()
+}

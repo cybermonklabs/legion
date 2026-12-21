@@ -894,6 +894,11 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
+		// A comment of no issue and no document has no address, so no reference names it: a
+		// post of a direct conversation is gone to every list of targets.
+		if node.direct {
+			continue
+		}
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Project: node.Project,
@@ -1107,6 +1112,8 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	// direct marks a comment of no issue and no document, which no reference addresses.
+	direct bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1640,13 +1647,18 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
+//
+// A comment of no issue and no document, a post of a direct conversation or a carried post to a
+// role, is kept by its owner row's party rule (directPostParty), not by the parties its node
+// stores, which a base process writes with none.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	person, session := directPostReader(who)
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
-		       `+storedColumns+`
+		       `+storedColumns+`, c.issue_key is null and c.artifact_id is null
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
@@ -1655,7 +1667,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+` and `+directPostParty("c", "$3", "$4"),
+		ids, VisibilityArg(who), person, session)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1669,8 +1682,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var document documentParent
 		var version *int
 		var stored StoredNode
+		var direct bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &stored.State, &stored.Visibility, &direct)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1693,7 +1707,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
+		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name), direct: direct}
 	}
 	return rows.Err()
 }

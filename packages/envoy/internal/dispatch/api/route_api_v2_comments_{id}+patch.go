@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Reread: (*server).rereadComment,
 		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
+			undeclaredKeyRefusal, correctionOfDirectRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
 		),
 	}

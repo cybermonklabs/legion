@@ -678,7 +678,7 @@ func commentDeliveryReceipt(
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
 			Attempt: attempt.Attempt, Delivery: attempt.Delivery, SessionID: attempt.SessionID,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			ReplyID: attempt.ReplyID,
+			ReplyID: attempt.ReplyID, DirectSessionID: comment.DirectSessionID,
 		},
 	)
 }
@@ -856,15 +856,26 @@ func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 // retry, the delivery sweep, a keyed repeat), as the comment's create builds its first one from the
 // event it appended, and a frame of a document's comment has no issue: its event's project is all a
 // reader of the frame has to tell whose document it is.
+//
+// A comment of no issue and no document - a post of a direct conversation - has no owner whose
+// events a read could walk: its comment.created event is ownerless, like every event of a
+// session's lane. Each of its delivery intents names that event, as the create queues them in the
+// transaction that appended it and a Retry names it again (commitMentionRetryIntent), so the read
+// takes the event by the id its intents hold.
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
-	ownerColumn, ownerID := commentEventOwner(comment)
+	where := `e.id in (select i.event_id from delivery_intents i where i.post_kind = 'comment' and i.post_id = $1::uuid)`
+	var owner any = comment.ID
+	if comment.IssueKey != nil || comment.ArtifactID != nil {
+		ownerColumn, ownerID := commentEventOwner(comment)
+		where, owner = `e.`+ownerColumn+` = $1`, ownerID
+	}
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, eventSelect+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+		where `+where+` and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1
-	`, ownerID, comment.ID).Scan(
+	`, owner, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
 		&actor, &event.Notify, &event.CreatedAt, &payload,
 	); err != nil {
@@ -1162,10 +1173,20 @@ func (s *server) planCommentReply(
 		return plan, err
 	}
 	// The reply carries no anchor - a callback reply names none - and belongs to whatever the
-	// comment it answers belongs to, in that one's project.
+	// comment it answers belongs to, in that one's project, or, in a direct conversation, between
+	// the parties of its head (graphstore.CommentScope).
 	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return plan, err
+	}
+	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
+		head := comment
+		if comment.ReplyTo != nil {
+			if head, err = s.loadComment(ctx, tx, *comment.ReplyTo); err != nil {
+				return plan, err
+			}
+		}
+		replyProject, replyParties = graphstore.CommentScope("", "", *comment.DirectSessionID, "", head.Author)
 	}
 	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
 		return plan, err
@@ -1519,11 +1540,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			graphstore.QueueNodes(b, plan.stored.written)
 		}
 		b.Queue("", `
-			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
+			insert into comments (id, issue_key, artifact_id, direct_session_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			returning `+commentColumns+`
-		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
+		`, plan.id, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `CommentSchema` and the comment event payload carry `direct_session_id`, the session whose direct
+  conversation holds the post, and `broadcast_id`, the broadcast a copy was made from; the comment
+  delivery event payload carries `direct_session_id`. Each is absent from an older Dispatch.
+time: 2026-12-21T10:00:00Z
+custom:
+  Issue: INFRA-9373

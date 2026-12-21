@@ -7,10 +7,12 @@ import { compareTimestamps } from "../lib/timestamps";
 /**
  * The fields the server writes on every comment that a fixture has no value of its own for: the
  * empty mention and delivery arrays it serializes on each one, the two marks a comment carries
- * once its author corrected it (`deleted_at`, `deleted_by`), and the three a comment carries
+ * once its author corrected it (`deleted_at`, `deleted_by`), and the five a comment carries
  * only when it is something more than a comment on an issue - the comment a reply answers
- * (`answers`), the block of it (`reply_block`), and the project document a comment of a document
- * with no issue belongs to (`artifact_id`, which the comment's own anchor does not fill).
+ * (`answers`), the block of it (`reply_block`), the project document a comment of a document
+ * with no issue belongs to (`artifact_id`, which the comment's own anchor does not fill), and the
+ * session and the broadcast of a post of a direct conversation (`direct_session_id`,
+ * `broadcast_id`).
  *
  * Spread it over a fixture, not under it, when the fixture sets one of them itself.
  */
@@ -18,18 +20,22 @@ export function commentDeliveryFields(): Pick<
   Comment,
   | "answers"
   | "artifact_id"
+  | "broadcast_id"
   | "deleted_at"
   | "deleted_by"
   | "deliveries"
+  | "direct_session_id"
   | "mentions"
   | "reply_block"
 > {
   return {
     answers: null,
     artifact_id: null,
+    broadcast_id: null,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     mentions: [],
     reply_block: null,
   };

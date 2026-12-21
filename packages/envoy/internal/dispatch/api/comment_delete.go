@@ -37,6 +37,9 @@ import (
 // deleteComment answers DELETE /api/v1/comments/{id}: the delete deleteCommentAs makes, by the
 // caller correctionActor resolves from the body's actor.
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}

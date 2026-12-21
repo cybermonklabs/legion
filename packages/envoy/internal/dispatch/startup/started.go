@@ -227,7 +227,10 @@ func (a *Announcer) announce(ctx context.Context) (bool, error) {
 			}
 			if latest == nil || *latest != commit {
 				var seq int64
-				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2) returning seq`,
+				// This build reads no message table, which the release that drops those tables
+				// reads off the announcement of every build a rollback could reach.
+				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, reads_no_message_table)
+					values ($1, $2, true) returning seq`,
 					commit, a.deps.TupleKinds()).Scan(&seq); err != nil {
 					return false, fmt.Errorf("insert the announcement of %s: %w", commit, err)
 				}

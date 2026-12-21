@@ -2003,9 +2003,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			// leaves to the mention or publishes as its fallback (threadLeave). A member of the
 			// comment's thread keeps the copy whatever the issue's claim is; a session the
 			// thread's document credits alone is considerCredit's (loadCommentRecipients,
-			// threadRecipient).
+			// threadRecipient). A direct conversation reaches its own session alone, whatever
+			// follow rows its thread holds.
+			direct := payloadString(event.Payload, "direct_session_id")
 			for _, recipient := range recipients {
 				switch {
+				case direct != "" && recipient.sessionID != direct:
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
 					consider(recipient.sessionID)

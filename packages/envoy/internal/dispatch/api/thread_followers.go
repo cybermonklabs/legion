@@ -33,11 +33,17 @@ import (
 
 // PUT /api/v1/comments/{id}/followers/{session_id}
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.changeThreadFollower(w, r, true)
 }
 
 // DELETE /api/v1/comments/{id}/followers/{session_id}
 func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.changeThreadFollower(w, r, false)
 }
 
@@ -260,17 +266,26 @@ type commentThreadFollowers struct {
 // claimant, every other session the issue's spec credits (threadreach.HowSpec), less the sessions
 // whose leave of the thread stands (threadreach.LeavesQuery), each with its stored title
 // (readCommentThreadFollowers). A comment of a project the caller does not read answers as one
-// that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
-// one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
-// them.
+// that does not exist (readsProjectOf); a post of a direct conversation belongs to no project, and
+// the session rule alone decides its read (admitsDirectPostRead). A comment of an ask's thread is
+// refused 409 ASK_THREAD, and one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the
+// follow and the leave refuse them.
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	if !s.readsProjectOf(w, r, s.projectOfComment, missing) {
+	direct, _, _, _, err := s.directPostOwner(ctx, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !direct && !s.readsProjectOf(w, r, s.projectOfComment, missing) {
 		return
 	}
 	root, askID, err := threadRootOf(ctx, pool, id)

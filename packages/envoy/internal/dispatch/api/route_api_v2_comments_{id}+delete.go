@@ -40,7 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// not refused. A reject's update is checked for any kept text it reinserts when the
 		// delete settles its version (editLostRefusal).
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
+			undeclaredKeyRefusal, correctionOfDirectRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
 			editLostRefusal,
 		),
 	}

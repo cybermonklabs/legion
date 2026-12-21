@@ -4079,15 +4079,28 @@ type CommentDeliveryEventPayload struct {
 	Duplicate bool    `json:"duplicate,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	ReplyID   *string `json:"reply_id"`
+	// DirectSessionID is the session of the direct conversation the comment is a post of, which
+	// owns the event where no issue and no document does (events' agent lane); absent on a receipt
+	// of an issue's or a document's comment.
+	DirectSessionID *string `json:"direct_session_id,omitempty"`
 }
 
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
 	ArtifactID *string `json:"artifact_id"`
-	Author     Actor   `json:"author"`
-	Body       string  `json:"body"`
-	Anchor     *Anchor `json:"anchor"`
+	// DirectSessionID is the session whose direct conversation holds the comment: set on each of
+	// its posts (its root, a reply in it, a broadcast's copy, a side question), the session's own
+	// replies among them, and null on a comment of an issue or of a document. A comment has
+	// exactly one of IssueKey, ArtifactID and DirectSessionID, but a carried post to a role no
+	// attempt has brought to a session yet, which has none.
+	DirectSessionID *string `json:"direct_session_id"`
+	// BroadcastID is the broadcast a copy was made from, null on every other comment. A frame is
+	// untrusted, so a reader uses it only to rule a take out.
+	BroadcastID *string `json:"broadcast_id"`
+	Author      Actor   `json:"author"`
+	Body        string  `json:"body"`
+	Anchor      *Anchor `json:"anchor"`
 	AnchorPosition
 	ReplyTo *string `json:"reply_to"`
 	// Answers is the comment this reply answers, the one its request named, where ReplyTo is the

@@ -50,8 +50,12 @@ func mentionForTarget(target, delivery string) model.Mention {
 }
 
 // commentEventOwnerKey is the ordering owner key of comment's events: issue:<key> or
-// artifact:<id>, the spelling the event broker orders owners by (store.Owner.LockKey).
+// artifact:<id>, the spelling the event broker orders owners by (store.Owner.LockKey), or
+// agent:<session> for a post of a direct conversation, which no owner of the store names.
 func commentEventOwnerKey(comment model.Comment) string {
+	if comment.IssueKey == nil && comment.ArtifactID == nil && comment.DirectSessionID != nil {
+		return "agent:" + *comment.DirectSessionID
+	}
 	owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID)
 	if owner == nil {
 		return ""
@@ -69,20 +73,29 @@ func messageEventOwnerKey(message model.Message, target string) string {
 	return "agent:" + intentAddressee(target)
 }
 
+// attemptDelivery is what attempt 1 of a direct post carries beside its mode: the urgency the
+// person set and whether it may reach only a running session. Every other comment's attempt
+// carries neither.
+type attemptDelivery struct {
+	urgency       *string
+	connectedOnly bool
+}
+
 // queueMentionAttempt queues attempt 1 of one mention of commentID on the writer's ledger and
 // leaves the row it inserted in attempt: pending and claimed, with session_id and resolve_error
 // null, since the outbox's relay names the session when it sends and keeps the claim while the
 // intent is pending so an older build's sender does not send it again. The comment's create and
 // its edit write the same row; only the comment_mentions row beside it differs (added_at).
 func queueMentionAttempt(
-	ledger *docs.Ledger, commentID string, mention model.Mention, attempt *model.CommentDelivery,
+	ledger *docs.Ledger, commentID string, mention model.Mention, delivery attemptDelivery, attempt *model.CommentDelivery,
 ) error {
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
-			values ($1, $2, 1, $3, null, null, 'pending', now())
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
+			                                urgency, connected_only)
+			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5)
 			returning `+commentDeliveryColumns,
-			commentID, mention.Target, mention.Delivery,
+			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly),
 		).QueryRow(func(row pgx.Row) error {
 			read, err := scanCommentDelivery(row)
 			*attempt = read
@@ -97,21 +110,22 @@ func queueMentionAttempt(
 // keyed as every send of that mention is (model.CommentMentionIdempotencyKey). The comment's
 // create queues one per mention it was written with, its edit one per mention it added.
 func queueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, delivery attemptDelivery, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		for _, mention := range mentions {
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-				postKind:   model.IntentPostComment,
-				postID:     comment.ID,
-				target:     mention.Target,
-				attempt:    1,
-				eventOwner: ownerKey,
-				addressee:  intentAddressee(mention.Target),
-				reason:     model.IntentReasonMention,
-				delivery:   mention.Delivery,
-				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				postKind:      model.IntentPostComment,
+				postID:        comment.ID,
+				target:        mention.Target,
+				attempt:       1,
+				eventOwner:    ownerKey,
+				addressee:     intentAddressee(mention.Target),
+				reason:        model.IntentReasonMention,
+				delivery:      mention.Delivery,
+				connectedOnly: delivery.connectedOnly,
+				dedupeID:      model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
 			}, ids)
 		}
 		return nil

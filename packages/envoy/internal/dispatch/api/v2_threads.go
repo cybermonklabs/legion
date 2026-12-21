@@ -356,6 +356,9 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 // /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
 // in the snapshot the comment is read in (readCommentThreadWithBlocks).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -382,6 +385,9 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
 // (editCommentAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -397,6 +403,9 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -410,6 +419,9 @@ func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 // listCommentCorrectionsV2 answers GET /api/v2/comments/{id}/corrections: a page of the bodies GET
 // /api/v1/comments/{id}/history reads, read by whoever reads the comment.
 func (s *server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -552,6 +564,9 @@ func commentStateSetter(comment model.Comment) putSetter {
 // else 409 ALREADY_ACTIONED, as an accept or a reject of it is: a resolve would record somebody
 // else as the one who decided it.
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -713,7 +728,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), nil)
 }
 
 // getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under

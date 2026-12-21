@@ -978,12 +978,25 @@ ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 # post writers and readers, the release-1 capture and the tests each later task of release 1
 # adds, with the two projection tests. They run in api_release_one_test alone: api_test skips them.
 RELEASE_ONE = [
+    "TestADirectPostCreateAnswersTheOutcomeTheRelaySettled",
+    "TestADirectPostCreateNeedsThePersonScope",
+    "TestADirectPostDeliversOnlyToItsSession",
+    "TestADirectPostsEventsCarryNoProject",
+    "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
+    "TestAPostThroughAnAgentsTokenIsNeverATurn",
     "TestAProjectionRowCommitsOnlyWithItsNode",
+    "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
     "TestEveryPostReaderIsListed",
     "TestEveryPostWriterIsInTheReleaseOneCapture",
     "TestEveryReaderOfAMovedPostReadsItsComment",
+    "TestEveryReleaseOneCommentWriteStoresExactlyOneOwner",
     "TestNoProjectionRowIsWrittenWithoutTheStore",
     "TestReleaseOneWritesNoMessage",
+    "TestTheAgentListAnswersTodaysRowShape",
+    "TestTheAgentListFollowsTheSessionRule",
+    "TestTheAgentListShowsNoCommentTheCallerCannotRead",
+    "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
+    "TestTheReferenceReadsTreatADirectPostAsADirectMessage",
 ]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted

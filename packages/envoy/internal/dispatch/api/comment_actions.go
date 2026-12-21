@@ -161,29 +161,46 @@ func writerNamed(actor model.Actor) string {
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
 // open. A deleted project document is not refused here: resolving, reopening, editing, deleting
 // and delivering an existing comment write no document text, and accept/reject check the anchored
-// document's mark themselves.
+// document's mark themselves. A post of a direct conversation has no owner row, so its own row is
+// locked (lockDirectPost), and the conversation is always open.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
+	owner := commentOwner(unlockedComment)
+	if owner.SessionID != nil {
+		return true, lockDirectPost(ctx, tx, id)
+	}
+	_, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted)
 	return open, err
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "resolve")
 }
 
 func (s *server) acceptComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "accept")
 }
 
 func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reject")
 }
 
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	s.commentAction(w, r, "reopen")
 }
 
@@ -279,6 +296,9 @@ type editCommentInput struct {
 }
 
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
+	if s.refusedDirectPostWrite(w, r) {
+		return
+	}
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -433,7 +453,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &addedAttempts[index]); err != nil {
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptDelivery{}, &addedAttempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -492,7 +512,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+		if err := queueMentionIntents(ledger, comment, addedMentions, attemptDelivery{}, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -82,6 +82,12 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if kind == ItemAsk {
 		part = "b.type"
 	}
+	// No block of a comment of no issue and no document resolves for any reader: a direct
+	// conversation's text reaches a reference read only through its post's own node.
+	owned := ""
+	if kind == ItemComment {
+		owned = " and (t.issue_key is not null or t.artifact_id is not null)"
+	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
@@ -91,7 +97,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
-		where b.node_id = any($1) and ($2 or b.position is not null)
+		where b.node_id = any($1) and ($2 or b.position is not null)`+owned+`
 		and `+seen, ids, includeRemoved, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)

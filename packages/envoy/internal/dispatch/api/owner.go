@@ -14,11 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// owner identifies the issue, unlinked artifact, or project that owns collaboration.
+// owner identifies what owns collaboration: an issue, an unlinked artifact, a project, or, for a
+// post of a direct conversation, the session that conversation is with.
 type owner struct {
 	IssueKey   *string
 	ArtifactID *string
 	ProjectKey *string
+	// SessionID is the session whose direct conversation owns a comment, which holds no project
+	// and has no owner row: its posts' rows are locked one by one (lockDirectPost).
+	SessionID *string
 }
 
 func issueOwner(key string) owner {
@@ -33,8 +37,28 @@ func projectOwner(key string) owner {
 	return owner{ProjectKey: new(key)}
 }
 
+func sessionOwner(session string) owner {
+	return owner{SessionID: new(session)}
+}
+
 func ownerOf(issueKey, artifactID *string) owner {
 	return owner{IssueKey: issueKey, ArtifactID: artifactID}
+}
+
+// commentOwner is what owns comment: its issue, its document, or its direct conversation's
+// session, and none of them for a carried post to a role no session owns yet.
+func commentOwner(comment model.Comment) owner {
+	return owner{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, SessionID: comment.DirectSessionID}
+}
+
+// lockDirectPost locks the row of a post of a direct conversation, which no owner lock covers
+// (store.OwnerOf names none), for the rest of tx: every write of the post, the write that sets its
+// owner and the census pass take it, as a message's acts lock its messages row.
+func lockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
+		return fmt.Errorf("lock the direct post %s: %w", id, err)
+	}
+	return nil
 }
 
 func (o owner) event(eventType string, actor model.Actor, payload any) model.Event {
@@ -186,7 +210,7 @@ func (s *server) lockOwnerForWrite(
 }
 
 func ownerInvalid() error {
-	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	return errorf(apicode.OwnerInvalid, "owner requires exactly one issue, artifact or session")
 }
 
 // ownerRead makes the read an owner check decides on: the statement, the arguments it takes and
@@ -212,16 +236,26 @@ func pooledOwnerRead(q queryer) ownerRead {
 }
 
 // ownerStatus is the refusal table an owner gets, spelled once for both the check that decides
-// and the one that only spares work: an owner naming neither an issue nor a document, a document
-// that does not exist, or, when deleted is refusesDeleted, a project document its delete marked
-// (410 ARTIFACT_DELETED, artifactDeletedError). It answers an issue owner's status and whether
-// that issue is open - a project document is always open - and leaves refusing a closed issue to
-// each write that does. The check that decides reads under the owner's lock (lockedOwnerRead),
-// the one made before any transaction opens reads through the pool (pooledOwnerRead); the two
-// differ in read alone, so both refuse exactly the same.
+// and the one that only spares work: an owner naming none or more than one of an issue, a document
+// and a session, a document that does not exist, or, when deleted is refusesDeleted, a project
+// document its delete marked (410 ARTIFACT_DELETED, artifactDeletedError). It answers an issue
+// owner's status and whether that issue is open - a project document and a session's direct
+// conversation are always open, and the conversation holds no project and has no row to read -
+// and leaves refusing a closed issue to each write that does. The check that decides reads under
+// the owner's lock (lockedOwnerRead), the one made before any transaction opens reads through the
+// pool (pooledOwnerRead); the two differ in read alone, so both refuse exactly the same.
 func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted deletedDocument) (*string, bool, error) {
-	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
+	named := 0
+	for _, id := range []*string{owner.IssueKey, owner.ArtifactID, owner.SessionID} {
+		if id != nil {
+			named++
+		}
+	}
+	if named != 1 {
 		return nil, false, ownerInvalid()
+	}
+	if owner.SessionID != nil {
+		return nil, true, nil
 	}
 	if owner.IssueKey != nil {
 		status, open, err := issueStatus(ctx, *owner.IssueKey, read)

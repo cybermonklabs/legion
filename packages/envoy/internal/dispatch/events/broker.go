@@ -350,7 +350,8 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
 // eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
-// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// is a session-addressed message, a post of a direct conversation (the comment's
+// direct_session_id) or viewer state (agentEventSessionID), keyed "agent:<session>";
 // a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
 // late document index's publication, keyed "references:<artifact>"; or a GitHub event's end of
 // repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
@@ -442,12 +443,25 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.CommentEventPayload:
+		target = directSessionTarget(payload.DirectSessionID)
+	case model.CommentDeliveryEventPayload:
+		target = directSessionTarget(payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
 		return "", fmt.Errorf("ownerless event requires session target")
 	}
 	return route.ID, nil
+}
+
+// directSessionTarget is the route of the session whose direct conversation a comment is a post
+// of, "" for a comment of none, which names no lane.
+func directSessionTarget(session *string) string {
+	if session == nil || *session == "" {
+		return ""
+	}
+	return "session:" + *session
 }
 
 // eventOwnerLock is the owner lock of e's owner, false for an ownerless event (a session-addressed
@@ -508,12 +522,13 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 }
 
 // Quiet reports whether an event carries nothing for a reader that follows its owner topic: a
-// delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
-// session it names already had through the synchronous listener send, an ask edit that only moved
-// the version it names, a rewrite of an already closed ask's resolution, a document version nobody
-// named, a check state stored before the process that publishes it started (the backlog a release
-// that withheld check.state_changed left), a check's state of no result on a head that held no
-// state or after a state of no result there, an issue update that moved only the priority the
+// delivery receipt, a withdrawal, an anchor refresh, settings or per-viewer bookkeeping, a targeted
+// message or a post of a direct conversation the session it names already had as a delivery, an
+// ask edit that only moved the version it names, a rewrite of an already closed ask's resolution,
+// a document version nobody named, a check state stored before the process that publishes it
+// started (the backlog a release that withheld check.state_changed left), a check's state of no
+// result on a head that held no state or after a state of no result there, an issue update that
+// moved only the priority the
 // issue resolves to or the issue that priority comes from: a write to another issue above it
 // appends that one, which asks nobody anything and which one write appends on every issue under
 // it that takes its priority from it, or an issue update whose cause is another issue's board
@@ -525,11 +540,17 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // whether the event is worth showing at all. An issue subscriber needs agents' activity even
 // when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	switch e.Type {
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn":
 		return true
-	}
-	if e.Type == "message.created" || e.Type == "message.answered" {
+	case "message.created", "message.answered":
 		if targetedMessage(e.Payload) {
+			return true
+		}
+	case "comment.created", "comment.answered":
+		// A post of a direct conversation reaches its session as a delivery, as a targeted
+		// message does.
+		if directPost(e.Payload) {
 			return true
 		}
 	}
@@ -678,6 +699,21 @@ func targetedMessage(payload any) bool {
 		// nil ("target": null) on every other.
 		_, targeted := message["target"].(string)
 		return targeted
+	default:
+		return false
+	}
+}
+
+// directPost reports whether a comment event is of a post of a direct conversation, from either
+// payload shape, as targetedMessage reads a message's: one whose direct_session_id names a
+// session. An event written before the field read absent, which is no direct post.
+func directPost(payload any) bool {
+	switch comment := payload.(type) {
+	case model.CommentEventPayload:
+		return comment.DirectSessionID != nil
+	case map[string]any:
+		_, direct := comment["direct_session_id"].(string)
+		return direct
 	default:
 		return false
 	}

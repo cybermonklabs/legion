@@ -451,6 +451,26 @@ const dispatchFrameSchemaJSON = `{
             }
           ]
         },
+        "direct_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broadcast_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "artifact_name": {
           "type": "string"
         },

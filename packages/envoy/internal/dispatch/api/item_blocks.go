@@ -16,12 +16,30 @@ import (
 )
 
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
-// GET /api/v1/comments/{id} reads the comment (itemBlocks).
+// GET /api/v1/comments/{id} reads the comment (itemBlocks). The session rule admits a read of a post
+// of a direct conversation (admitsDirectPostRead), the shared agent token naming the conversation's
+// session among its readers, so the post's node is read as that session, whom the reference reads'
+// party rule admits as well.
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
+	if !s.admitsDirectPostRead(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writeItemBlocks(w, r, refs.ItemComment)
+	who, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	_, session, _, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if session != nil {
+		who = model.Actor{Kind: "session", ID: *session, Proven: true}
+	}
+	s.writeItemBlocks(w, r, refs.ItemComment, who)
 }
 
 // getMessageBlocks answers GET /api/v1/messages/{id}/blocks: the message's current blocks, under
@@ -31,14 +49,14 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.readableMessageThread(w, r); !ok {
 		return
 	}
-	s.writeItemBlocks(w, r, refs.ItemMessage)
-}
-
-func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	s.writeItemBlocks(w, r, refs.ItemMessage, who)
+}
+
+func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, who model.Actor) {
 	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

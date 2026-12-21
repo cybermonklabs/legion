@@ -741,25 +741,29 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.writeComment(w, r, owner, input, nil)
 }
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
 // answers it 201 with the write's advice: the work of POST
 // /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
-// createArtifactCommentV2).
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+// createArtifactCommentV2). Where direct is set it is the write of a post of a direct
+// conversation, by the person createDirectPost resolved, whose owner is direct's session.
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, direct *directPost) {
+	actor := direct.author()
+	if direct == nil {
+		var ok bool
+		if actor, ok = s.requireActor(w, r, input.Actor); !ok {
+			return
+		}
+	}
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
-	}
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
-		return
 	}
 	// The visibility the request asks for is decided by the credential that proved the caller, as
 	// the reasoning write decides it (writeReasoningNodes), and never by the session a bearer's
@@ -798,6 +802,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// none of them changes who the body names, which is all this read is for.
 	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
 	delivery, mentionTargets, err := validateCommentMentions(input, bodyParties)
+	if direct != nil {
+		delivery, mentionTargets, err = direct.mentions(input)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -908,9 +915,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
 	}
 	comment := model.Comment{
-		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: actor, Body: input.Body, Anchor: anchor,
-		ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn, Suggestion: suggestion,
-		Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
+		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, DirectSessionID: owner.SessionID, Author: actor,
+		Body: input.Body, Anchor: anchor, ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn,
+		Suggestion: suggestion, Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
 	}
 	if threadTarget.ReplyBlock != nil {
 		// The comment's insert is queued, so the read that gives a stored reply its block finds
@@ -928,6 +935,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if owner.SessionID != nil {
+		// A direct conversation is in no project: its posts are between the parties of its head,
+		// as a direct message's are (graphstore.CommentScope).
+		head := actor
+		if threadTarget.ReplyRoot != nil {
+			head = threadTarget.ReplyRoot.Author
+		}
+		reads.project, reads.parties = graphstore.CommentScope("", "", *owner.SessionID, "", head)
+	}
 	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -936,8 +952,13 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The recovery point in the comment's own transaction, queued right after its insert: a repeat
 	// under the key is answered with this comment, its owed mentions queued behind the answer
 	// (replayComment), however this request ends; a repeat that took the key over meanwhile
-	// refuses it, and the comment rolls back.
+	// refuses it, and the comment rolls back. A person's own Send of a direct post keeps its
+	// request key beside the post (comment_send_request_keys), so their read finds the key as
+	// soon as it finds the post.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		if direct != nil && direct.sendRequestKey != nil {
+			b.Queue("", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, rowID, *direct.sendRequestKey)
+		}
 		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1006,6 +1027,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
+	attemptOf := direct.attempt()
 	for index, mention := range resolvedMentions {
 		if err := queueExec(ledger, `
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -1015,7 +1037,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 		// Attempt 1 commits with its comment (queueMentionAttempt).
-		if err := queueMentionAttempt(ledger, comment.ID, mention, &attempts[index]); err != nil {
+		if err := queueMentionAttempt(ledger, comment.ID, mention, attemptOf, &attempts[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1061,7 +1083,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	events = append(events, event)
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
+		if err := queueMentionIntents(ledger, comment, resolvedMentions, attemptOf, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1093,8 +1115,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	// The answer carries each attempt as it committed, pending: the outbox's relay settles it
-	// after this response, and its comment.delivery receipt says how it ended.
+	// after this response, and its comment.delivery receipt says how it ended. A direct post's
+	// create waits for that settle a second at most, as a direct message's does.
 	comment.Deliveries = attempts
+	if direct != nil {
+		s.awaitDirectPostAttempts(r.Context(), &comment, intentIDs)
+		direct.noted(r.Context(), comment)
+		WriteJSON(w, http.StatusCreated, newShapedComment(comment, wantsDisplayTrees(r)))
+		return
+	}
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
@@ -1289,11 +1318,11 @@ func queueCommentRow(
 	nodeKind, nodeAddress := stored.rowNode()
 	quote, occurrence := replyQuote(comment.ReplyBlock)
 	if err := queueExec(ledger, `
-		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		insert into comments (id, issue_key, artifact_id, direct_session_id, author, body, anchor, reply_to, ask_id, turn, suggestion,
+		                      replies_to_block, replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+	`, comment.ID, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID,
+		comment.Turn, suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
 		return commentStoreWrite{}, err
 	}
 	return stored, nil

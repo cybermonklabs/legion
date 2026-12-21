@@ -2481,6 +2481,8 @@
       "id": "00000000-0000-4000-8000-000000000001",
       "issue_key": "GLD-1",
       "artifact_id": null,
+      "direct_session_id": null,
+      "broadcast_id": null,
       "author": {
         "kind": "user",
         "id": "alice",
@@ -2572,11 +2574,13 @@
       "reply_block": null,
       "resolved_at": null,
       "resolved_by": null,
+      "broadcast_id": null,
       "artifact_name": "",
       "thread_logins": [
         "alice"
       ],
-      "suppress_route": false
+      "suppress_route": false,
+      "direct_session_id": null
     }
   },
   {
@@ -2613,11 +2617,13 @@
       "reply_block": null,
       "resolved_at": null,
       "resolved_by": null,
+      "broadcast_id": null,
       "artifact_name": "",
       "thread_logins": [
         "alice"
       ],
-      "suppress_route": false
+      "suppress_route": false,
+      "direct_session_id": null
     }
   },
   {
@@ -2626,6 +2632,8 @@
       "id": "00000000-0000-4000-8000-000000000001",
       "issue_key": "GLD-1",
       "artifact_id": null,
+      "direct_session_id": null,
+      "broadcast_id": null,
       "author": {
         "kind": "user",
         "id": "alice",
