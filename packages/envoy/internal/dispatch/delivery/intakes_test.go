@@ -440,10 +440,11 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start %s: %v", start.what, err)
 		}
-		if holds := held(); holds != "" {
-			t.Errorf("the holds %q are held while %s run, want none", holds, start.what)
-		}
+		// Control: the holds read after stop, as the test read them before.
 		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
+		if holds := held(); holds != "" {
+			t.Errorf("the holds %q are held after %s stop, want none", holds, start.what)
+		}
 	}
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
 		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {

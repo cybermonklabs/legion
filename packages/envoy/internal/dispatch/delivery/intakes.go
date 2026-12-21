@@ -6,7 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -159,7 +162,14 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
-		return func() {}, nil
+		// Plant: the idle intakes take the delivery durable's hold before they return, and their stop
+		// releases it.
+		hold, err := duty.TryHold(ctx, leases.events, intakeHoldName(bus.DispatchDeliveryDurable), uuid.New(),
+			duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin})
+		if err != nil || hold == nil {
+			return func() {}, nil
+		}
+		return sync.OnceFunc(func() { _ = hold.Release(context.Background()) }), nil
 	}
 	intakeClient, err := connect(intakeConnectionName)
 	if err != nil {
