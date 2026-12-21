@@ -758,7 +758,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			// losingUpdateKV's escape from a loop that keeps losing past its bound.
 			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
-			r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+			r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(0))
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"
