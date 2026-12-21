@@ -84,9 +84,10 @@ func TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits(t *testing.T) {
 		assertDebt(event.asks, event.commit)
 	}
 	rig.reading(t)
-	testwait.Eventually(t, "the coalesced base ladder to record its first conflict answer", func() bool {
+	testwait.Eventually(t, "the coalesced base ladder to record its first conflict answer and end", func() bool {
 		_, pr := capturePhase(t, rig.pool)
-		return pr.BaseMoved == "" && pr.ConflictRead != nil && pr.ConflictRead.Head == "code"
+		running, waiting := ladders(rig.w)
+		return pr.BaseMoved == "" && pr.ConflictRead != nil && pr.ConflictRead.Head == "code" && running == 0 && waiting == 0
 	})
 	if got := rig.reads.Load(); got != 1 {
 		t.Fatalf("the newest debt ran %d GitHub reads; want one", got)
