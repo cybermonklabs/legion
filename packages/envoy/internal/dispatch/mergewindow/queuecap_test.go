@@ -382,7 +382,7 @@ func TestQueueCapAppliesAfterEveryOtherRule(t *testing.T) {
 func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *testing.T) {
 	t.Parallel()
 	notReady := func(n, place int) mergewindow.PullRequest {
-		return pull(n, issueAt("ACME", place), approvedEarlier)
+		return pull(n, issueAt("ACME", place), changesRequested)
 	}
 	full := evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3), notReady(60, 15), pull(61, issueAt("ACME", 35)))...)).Heads
 	requireWait(t, full, 61, 3, 3, 0)
@@ -732,7 +732,7 @@ func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) 
 // the bottom waits, the top's wait names the bottom, so the log shows why a ready top waits.
 func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *testing.T) {
 	t.Parallel()
-	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), approvedEarlier)
+	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), changesRequested)
 	top := pull(31, issueAt("ACME", 35), layerOf(7, "b30"))
 	other := pull(40, issueAt("ACME", 45))
 	prs := append(queuedPulls(1, 2), bottom, top, other)

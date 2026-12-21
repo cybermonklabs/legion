@@ -3,9 +3,11 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // catchUpCommit is the commit the step of these tests serves. No process is registered, so
@@ -113,7 +116,8 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	step := NewDecisionStep(database, catchUpCommit, nil)
+	probes := &tickProbes{}
+	step := NewDecisionStep(storetest.TracedStore(t, database, probes), catchUpCommit, nil)
 	const interval = 20 * time.Millisecond
 	if BlockIndexReconcileInterval != 30*time.Second {
 		t.Fatalf("the production interval is %v, want 30s", BlockIndexReconcileInterval)
@@ -135,11 +139,18 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	select {
-	case <-stopped:
-		t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
-	case <-time.After(50 * interval):
-	}
+	// Many such ticks: after its first, each tick of the empty database finds nothing to do.
+	const idleTicks = 50
+	first := probes.ticks.Load()
+	testwait.Until(t, fmt.Sprintf("Run to tick %d times after its first tick", idleTicks), func() (string, bool) {
+		select {
+		case <-stopped:
+			t.Fatal("Run returned once its ticks found nothing to do, want it to keep ticking")
+		default:
+		}
+		ticked := probes.ticks.Load() - first
+		return fmt.Sprintf("%d ticks after the first", ticked), ticked >= idleTicks
+	})
 	storeGatedProject(t, database, "GATE")
 	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if owed := step.Owed(); owed.GatedStepsLists == 1 && owed.Total == 1 {
@@ -151,6 +162,19 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		}
 	}
 }
+
+// tickProbes counts a step's ticks on a store it traces (storetest.TracedStore): each tick's probe
+// sends recountProbe once.
+type tickProbes struct{ ticks atomic.Int64 }
+
+func (p *tickProbes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == recountProbe {
+		p.ticks.Add(1)
+	}
+	return ctx
+}
+
+func (*tickProbes) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 	t.Parallel()
@@ -353,13 +377,8 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the issue go: %v", err)
 	}
-	select {
-	case err := <-ticked:
-		if err != nil {
-			t.Fatalf("the tick answered %v", err)
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatal("the tick answered nothing 60s after the issue was let go")
+	if err := testwait.Receive(t, "the tick to answer once the issue was let go", ticked); err != nil {
+		t.Fatalf("the tick answered %v", err)
 	}
 	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-boot urgency=") {
 		t.Fatalf("the pass restored no ask once the issue was let go:\n%s", spec)
@@ -374,8 +393,12 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 //
 // A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
 // owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot has not answered two seconds later, and waits behind the holder. Once the
-// lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
+// naming no node. A boot queues behind the holder and has not answered, and nothing it sent could
+// end its wait for the lock before its own context ends: no deadline earlier than that context's,
+// and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing to end
+// it early cannot give up and run phase 1 without the lock, which holding the lock for a span of
+// the clock would only watch for. Once the lock is let go, the boot answers nil, the ask names its
+// node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -409,27 +432,39 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
 	defer cancelOwed()
+	owedDeadline, _ := owedCtx.Deadline()
+	bounds := &waitBounds{}
+	traced := storetest.TracedStore(t, database, bounds)
+	requireNoSessionTimeouts(t, traced.Pool, "a session of the step's pool")
+	since := bounds.mark()
 	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(database, catchUpCommit, nil).Boot(owedCtx) }()
-	select {
-	case err := <-booted:
-		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
-	case <-time.After(2 * time.Second):
-	}
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
+	var waiting int
+	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
+		var err error
+		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
+			t.Fatalf("count the backends queued behind the step's lock: %v", err)
+		}
+		// Read after the count above, so it covers the lock statement of a boot that has queued.
+		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
+			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
+		}
+		select {
+		case err := <-booted:
+			t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
+		default:
+		}
+		return fmt.Sprintf("%d backends queued behind the step's lock", waiting), waiting > 0
+	})
+	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
-	select {
-	case err := <-booted:
-		if err != nil {
-			t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the boot answered nothing 30s after the step's lock was let go")
+	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
+		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
