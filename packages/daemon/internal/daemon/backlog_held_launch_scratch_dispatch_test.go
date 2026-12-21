@@ -106,9 +106,9 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 
 	start, payload := hold.started()
 	before := r.implementerRecord(root.Key)
-	if start.ID == 0 || payload.Entry <= 0 || before.entry != payload.Entry || !slices.Equal(before.starts, []int64{start.ID}) {
-		t.Fatalf("fixture: the held start is row %d of entry %d, and %s's implementer stands at entry %d with start rows %v; want the held row its one start, of the entry its phases row names",
-			start.ID, payload.Entry, root.Key, before.entry, before.starts)
+	if start.ID == 0 || payload.Entry <= 0 || before.runEntry != payload.Entry || !slices.Equal(before.starts, []int64{start.ID}) {
+		t.Fatalf("fixture: the held start is row %d of entry %d, and %s's implementer's run stands at entry %d with start rows %v; want the held row its one start, of the entry its run raised",
+			start.ID, payload.Entry, root.Key, before.runEntry, before.starts)
 	}
 	launched := launchesSince(r.rt, implementer, 0)
 	switch {
@@ -185,7 +185,8 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 				root.Key, now, held, given, payload.Entry)
 		}
 		now := r.implementerRecord(root.Key)
-		if now.entry != before.entry || !slices.Equal(now.runs, before.runs) || slices.ContainsFunc(now.starts, func(id int64) bool { return id != start.ID }) {
+		if now.phaseEntry != before.phaseEntry || now.runEntry != before.runEntry || !slices.Equal(now.runs, before.runs) ||
+			slices.ContainsFunc(now.starts, func(id int64) bool { return id != start.ID }) {
 			t.Fatalf("after the person's todo on %s its implementer's work moved: before %+v, now %+v; want the same entry and run, and no start row but the held one",
 				root.Key, before, now)
 		}
@@ -333,25 +334,30 @@ func (r *personHandoverRig) claimRows(token claim.Token) int {
 }
 
 // implementerWork is what the daemon records of an issue's implementer: the entry its phases row
-// names, each of its runs (step_starts: run key, count of starts, entry, run state and claim), and
-// the outbox's start rows of the role, by id.
+// names, which the outbox holds an architect's start to and which a step's start does not raise;
+// the entry its run raised (step_starts.entry), which the outbox holds a step's start to (its
+// startEntry, over record.Run.Entry); each of its runs (step_starts: run key, count of starts,
+// entry, run state and claim); and the outbox's start rows of the role, by id.
 type implementerWork struct {
-	entry  int64
-	runs   []string
-	starts []int64
+	phaseEntry int64
+	runEntry   int64
+	runs       []string
+	starts     []int64
 }
 
 func (w implementerWork) equal(other implementerWork) bool {
-	return w.entry == other.entry && slices.Equal(w.runs, other.runs) && slices.Equal(w.starts, other.starts)
+	return w.phaseEntry == other.phaseEntry && w.runEntry == other.runEntry && slices.Equal(w.runs, other.runs) &&
+		slices.Equal(w.starts, other.starts)
 }
 
 func (r *personHandoverRig) implementerRecord(key string) implementerWork {
 	t := r.t
 	t.Helper()
 	var work implementerWork
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(max(entry), 0) from phases where issue = $1 and role = $2`,
-		key, string(claim.RoleImplementer)).Scan(&work.entry); err != nil {
-		t.Fatalf("read the phases entry of %s's implementer: %v", key, err)
+	if err := r.pool.QueryRow(t.Context(), `select coalesce((select max(entry) from phases where issue = $1 and role = $2), 0),
+		coalesce((select max(entry) from step_starts where issue = $1 and role = $2), 0)`,
+		key, string(claim.RoleImplementer)).Scan(&work.phaseEntry, &work.runEntry); err != nil {
+		t.Fatalf("read the entries of %s's implementer: %v", key, err)
 	}
 	read := func(what, query string, args []any, scan func(pgx.Rows) error) {
 		rows, err := r.pool.Query(t.Context(), query, args...)
