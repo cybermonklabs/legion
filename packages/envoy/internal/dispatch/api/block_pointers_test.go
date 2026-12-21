@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +297,112 @@ func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("a project document pointing at a requirement of its own: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
+}
+
+func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
+	// Not parallel: it installs the following release's block schema while writing the plans.
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	createReferenceAPIProject(t, handler, "HIDE")
+	newIssue := func(project, title, parent string) model.Issue {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "spec": "# Scope", "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		return requireCreatedIssue(t, createIssueRequest(t, handler, body))
+	}
+	root := newIssue("CORE", "Composition root", "")
+	child := newIssue("CORE", "First child", root.Key)
+	sibling := newIssue("CORE", "Second child", root.Key)
+	other := newIssue("CORE", "Separate root", "")
+	hidden := newIssue("HIDE", "Later private child", root.Key)
+
+	planPath := func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts/plan-md" }
+	taskRef := func(issue model.Issue, block string) string {
+		return "dispatch://" + issue.Key + "/artifact/plan-md#b-" + block
+	}
+	for _, issue := range []model.Issue{root, child, sibling, other, hidden} {
+		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"name": "plan.md", "precondition": uploadBaseNamed(t, handler, path, "plan.md"),
+			"content": ":::plan_task{#build}\nBuild the part.\n:::\n\n:::requirement{#rule}\nThe part holds.\n:::\n",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
+		}
+	}
+
+	insertNeed := func(issue model.Issue, need string) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, handler, http.MethodPost, planPath(issue)+"/edits", map[string]any{
+			"summary": "Add a task",
+			"ops": []map[string]any{{"op": "insert", "after": "end",
+				"markdown": ":::plan_task{#after-build needs=\"" + need + "\"}\nUse the build.\n:::\n"}},
+		}, "bob")
+	}
+	readNeeds := func(issue model.Issue, version int, needs string) {
+		t.Helper()
+		read := dispatchRequest(t, handler, http.MethodGet, planPath(issue)+"/versions/"+strconv.Itoa(version)+"?blocks=true", nil, "bob")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read saved version: status=%d body=%s", read.Code, read.Body.String())
+		}
+		saved := decodeBody[versionBlocksAnswer](t, read)
+		if saved.Blocks == nil {
+			t.Fatal("saved version listed no blocks")
+		}
+		requireTaskAttribute(t, issue.Key, saved, "needs", pmdoc.BlockAttributeBlockList, map[string]string{
+			"build": "", "after-build": needs,
+		})
+	}
+	writeNeed := func(from model.Issue, needs string) int {
+		t.Helper()
+		response := insertNeed(from, needs)
+		if response.Code != http.StatusOK {
+			t.Fatalf("write %s needs %s: status=%d body=%s", from.Key, needs, response.Code, response.Body.String())
+		}
+		edit := decodeBody[struct{ Version *model.Version }](t, response)
+		if edit.Version == nil {
+			t.Fatal("structured write returned no version")
+		}
+		return edit.Version.Number
+	}
+
+	rootNeeds := taskRef(child, "build")
+	childNeeds := taskRef(root, "build") + " " + taskRef(sibling, "build")
+	expectRefusal(t, "the reader introduces no qualified need", insertNeed(root, rootNeeds),
+		http.StatusBadRequest, "INVALID_OP", "cannot introduce")
+
+	var writer pmdoc.BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, 22), &writer); err != nil {
+		t.Fatal(err)
+	}
+	restore, err := pmdoc.SetBlockSchemaForTest(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	rootVersion := writeNeed(root, rootNeeds)
+	childVersion := writeNeed(child, childNeeds)
+	expectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
+	expectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)
+	seedExec(t, database, "make one child project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
+	for _, block := range []string{"build", "rule", "absent"} {
+		ref := taskRef(hidden, block)
+		refused := insertNeed(sibling, ref)
+		expectRefusal(t, "a need into a private issue", refused, http.StatusBadRequest, "INVALID_OP", ref, "no document holds")
+	}
+	if read := dispatchRequest(t, handler, http.MethodGet, planPath(sibling)+"/versions/2", nil, "bob"); read.Code != http.StatusNotFound {
+		t.Fatalf("refused writes left a version: status=%d body=%s", read.Code, read.Body.String())
+	}
+
+	restore()
+	readNeeds(root, rootVersion, rootNeeds)
+	readNeeds(child, childVersion, childNeeds)
+	revised := editIssueDocumentAs(t, handler, root.Key, "plan-md", "bob", []map[string]any{
+		{"op": "insert", "after": "end", "markdown": "Notes."},
+	})
+	readNeeds(root, revised.Number, rootNeeds)
 }
 
 // An issue created in one request seeds its spec inside the transaction that creates the issue,

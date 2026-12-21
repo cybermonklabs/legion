@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -42,6 +43,19 @@ const (
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
+const taskNeedsWriter = `{"kind": "system", "id": "block-schema-plan-task-needs"}`
+
+func removeTaskNeedsSchema(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskNeedsWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update graph_nodes set attributes = attributes - 'issue_tree_creatable_since'
+		where kind = 'attribute' and id = 'plan_task/needs'`); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
@@ -50,6 +64,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	removeTaskNeedsSchema(t, ctx, tx)
 	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskPullRequestWriter); err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +174,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	removeTaskNeedsSchema(t, ctx, tx)
 	// The raise to 19 wrote no node of its own; the version-15 migrations below put back the
 	// attributes it set on the nodes the migrations before it made.
 	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1934,24 +1935,18 @@ type DocumentAddress struct {
 	Project, Session string
 }
 
-// BlockTargets is where a write to document artifactID, which sits at address, lands and the
-// block each of targets names, by node id (text.TargetID), as the block index would hold it once
-// that write, leaving the blocks written (rendered, in document order, each parent before its
-// children), is indexed, read through q: a block of that document as written's node for its id
-// (uniqueBlocks: the first holder of a repeated id, and no id the index cannot key), any other as
-// its document's current blocks (document_blocks) hold it, with one query for every such target.
-// A target no block has is absent. The issue's ancestors are read only once a target turns out to
-// sit in another document (IssueAncestors, walked from DocumentAddress.PendingParent when the
-// address names one), since a pointer inside the writing document - a plan task's `needs`, the
-// common case - is held to nothing above it (pmdoc.CheckBlockPointers), and this runs inside the
-// write's transaction.
+// BlockTargets reads the introduced pointers as the document index would hold them after the
+// write. An unreadable target of a qualified need is absent, like a missing block. The resolver
+// reads the writer's ancestors only for a target outside the writing document, and walks only
+// named issues to check membership in the same tree.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,
 	artifactID string,
 	address DocumentAddress,
 	written []model.ArtifactBlock,
-	targets []text.Ref,
+	pointers []pmdoc.BlockPointer,
+	actor model.Actor,
 ) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 	writing := pmdoc.BlockWriting{Document: address.RefKey, Issue: address.IssueKey}
 	nodes, _, _ := uniqueBlocks(written)
@@ -1959,13 +1954,17 @@ func BlockTargets(
 	for _, node := range nodes {
 		own[node.ID] = node.Type
 	}
-	found := make(map[string]pmdoc.BlockTarget, len(targets))
-	var elsewhere []string
-	for _, target := range targets {
+	found := make(map[string]pmdoc.BlockTarget, len(pointers))
+	var elsewhere, qualified []string
+	for _, pointer := range pointers {
+		target := pointer.Target
 		nodeID := text.TargetID(target)
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
+			if pointer.ChecksIssueTree(writing.Issue) {
+				qualified = append(qualified, nodeID)
+			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
 		}
@@ -1973,31 +1972,6 @@ func BlockTargets(
 	if len(elsewhere) == 0 {
 		return writing, found, nil
 	}
-	rows, err := q.Query(ctx, `
-		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, '')
-		from document_blocks d join artifacts a on a.id = d.artifact_id
-		where d.node_id = any($1)
-	`, elsewhere)
-	if err != nil {
-		return pmdoc.BlockWriting{}, nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var nodeID, typ, document, issue string
-		if err := rows.Scan(&nodeID, &typ, &document, &issue); err != nil {
-			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
-		}
-		target := found[nodeID]
-		target.Types = append(target.Types, typ)
-		target.Document, target.Issue = document, issue
-		found[nodeID] = target
-	}
-	if err := rows.Err(); err != nil {
-		return pmdoc.BlockWriting{}, nil, err
-	}
-	// Only a target in another document can sit in another issue, so the ancestor walk is paid
-	// for only here. A pending parent stands at the head of the answer, the walk starting there
-	// (DocumentAddress.PendingParent).
 	above := writing.Issue
 	if address.PendingParent != "" {
 		above = address.PendingParent
@@ -2008,6 +1982,53 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	writing.Ancestors = append(writing.Ancestors, ancestors...)
+
+	inTree, joins, visible := "false", "", ""
+	args := []any{elsewhere}
+	if len(qualified) > 0 {
+		visible = ` and not (d.node_id = any($2))`
+		args = append(args, qualified)
+		if actor.Credential != nil {
+			viewer, err := access.Resolve(ctx, q, actor)
+			if err != nil {
+				return pmdoc.BlockWriting{}, nil, err
+			}
+			joins = ` left join issues i on i.key = a.issue_key`
+			visible = ` and (not (d.node_id = any($2)) or (` +
+				access.OwnedRowClause("coalesce(i.project_key, a.project_key)", "a.session_id", "$3") + ` and ` +
+				VisibleKind("issue", "i.key", "$4") + ` and ` +
+				VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
+				VisibleKind("block", "d.node_id", "$4") + `
+				and not exists (select from artifact_deletions where artifact_id = a.id)
+				and not exists (select from artifact_retirements where artifact_id = a.id)))`
+			inTree = `case when d.node_id = any($2) and i.key is not null then
+				i.key = any($5) or ` + IssueAncestorsTerm("i.parent_key") + ` && $5::text[]
+				else false end`
+			args = append(args, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors))
+		}
+	}
+	rows, err := q.Query(ctx, `select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), `+inTree+`
+		from document_blocks d join artifacts a on a.id = d.artifact_id`+joins+`
+		where d.node_id = any($1)`+visible, args...)
+	if err != nil {
+		return pmdoc.BlockWriting{}, nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nodeID, typ, document, issue string
+		var sharesTree bool
+		if err := rows.Scan(&nodeID, &typ, &document, &issue, &sharesTree); err != nil {
+			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
+		}
+		target := found[nodeID]
+		target.Types = append(target.Types, typ)
+		target.Document, target.Issue = document, issue
+		target.InIssueTree = sharesTree
+		found[nodeID] = target
+	}
+	if err := rows.Err(); err != nil {
+		return pmdoc.BlockWriting{}, nil, err
+	}
 	return writing, found, nil
 }
 

@@ -72,7 +72,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(20);
+  expect(version).toBe(21);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -264,9 +264,8 @@ test("a task's pull request does not raise the page's creation version until sch
     since: 20,
     creatable_since: 22,
   });
-  expect(compiledBlockSchema.version).toBe(20);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 22 })).toBe(20);
 });
 

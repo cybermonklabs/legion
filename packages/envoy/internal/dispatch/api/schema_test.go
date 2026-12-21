@@ -195,8 +195,8 @@ func TestBlockSchemaReadsAPlanTaskPullRequestWithoutCreatingIt(t *testing.T) {
 		t.Fatalf("GET /api/v2/block-schema: %d %s", response.Code, response.Body.String())
 	}
 	schema := decodeBody[pmdoc.BlockSchema](t, response)
-	if schema.Version != 20 {
-		t.Errorf("installed schema = %d, want 20", schema.Version)
+	if schema.Version != 21 {
+		t.Errorf("installed schema = %d, want 21", schema.Version)
 	}
 	for _, typ := range schema.Types {
 		if typ.Name != "plan_task" {

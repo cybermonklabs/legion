@@ -337,12 +337,13 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	// resolve answers where the write lands and the blocks it is asked for, by node id, and
 	// counts its calls: a check looks its targets up at most once.
 	var calls int
-	resolve := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	resolve := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		calls++
 		found := make(map[string]BlockTarget)
-		for _, target := range targets {
-			if held, ok := blocks[text.TargetID(target)]; ok {
-				found[text.TargetID(target)] = held
+		for _, pointer := range pointers {
+			id := text.TargetID(pointer.Target)
+			if held, ok := blocks[id]; ok {
+				found[id] = held
 			}
 		}
 		return writing, found, nil
@@ -409,11 +410,12 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	}
 
 	// A document a project holds, and no issue does, points only inside itself.
-	project := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	project := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		found := make(map[string]BlockTarget)
-		for _, target := range targets {
-			if held, ok := blocks[text.TargetID(target)]; ok {
-				found[text.TargetID(target)] = held
+		for _, pointer := range pointers {
+			id := text.TargetID(pointer.Target)
+			if held, ok := blocks[id]; ok {
+				found[id] = held
 			}
 		}
 		return BlockWriting{Document: "CORE/handbook-md"}, found, nil
@@ -433,9 +435,9 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 
 	// Two blocks share a node id only across a store's rows; any of their types outside the
 	// targets refuses.
-	shared := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	shared := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return writing, map[string]BlockTarget{
-			text.TargetID(targets[0]): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
+			text.TargetID(pointers[0].Target): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
 		}, nil
 	}
 	if err := CheckBlockPointers(claim(requirement), nil, shared); !errors.Is(err, ErrBlockPointer) {
@@ -443,7 +445,7 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	}
 	// A pointer with no targets points at any block, so nothing is looked up for it.
 	useTestBlockSchema(t, anyBlock)
-	if err := CheckBlockPointers(claim(callout), nil, func([]text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	if err := CheckBlockPointers(claim(callout), nil, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return BlockWriting{}, nil, errors.New("looked up a pointer with no targets")
 	}); err != nil {
 		t.Fatalf("a pointer with no targets = %v, want accepted", err)

@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 21,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -130,7 +130,8 @@
         "needs": {
           "kind": "block[]",
           "targets": ["plan_task"],
-          "scope": "document"
+          "scope": "document",
+          "issue_tree_creatable_since": 22
         },
         "steps": {
           "kind": "string",

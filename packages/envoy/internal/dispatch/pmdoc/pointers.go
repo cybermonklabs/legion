@@ -19,13 +19,19 @@ var ErrBlockPointer = errors.New("block pointer refused")
 // targets (none: any block) and the scope its declaration limits it to (none: any block of the
 // writing document's own issue or of one above it).
 type BlockPointer struct {
-	Block     string
-	BlockType string
-	Attribute string
-	Ref       string
-	Target    text.Ref
-	Targets   []string
-	Scope     BlockAttributeScope
+	Block           string
+	BlockType       string
+	Attribute       string
+	Ref             string
+	Target          text.Ref
+	Targets         []string
+	Scope           BlockAttributeScope
+	issueTree       bool
+	writesIssueTree bool
+}
+
+func (p BlockPointer) ChecksIssueTree(issue string) bool {
+	return p.issueTree && p.Target.IssueKey != issue
 }
 
 // BlockPointers lists, in document order, each reference each typed block's `block[]` attributes
@@ -73,6 +79,8 @@ func BlockPointers(tree *Node) []BlockPointer {
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
+					issueTree:       declared.IssueTreeCreatableSince > 0,
+					writesIssueTree: declared.IssueTreeCreatableSince <= manifest.schema.Version,
 				})
 			}
 		}
@@ -85,9 +93,10 @@ func BlockPointers(tree *Node) []BlockPointer {
 // block index holds under its node id, the document holding it (an artifact's reference key),
 // and that document's issue, "" for a document a project holds.
 type BlockTarget struct {
-	Types    []string
-	Document string
-	Issue    string
+	Types       []string
+	Document    string
+	Issue       string
+	InIssueTree bool
 }
 
 // BlockWriting is where the write holding the pointers lands: the document it writes (an
@@ -118,13 +127,15 @@ type BlockWriting struct {
 // issue that is neither the writing document's own issue nor one above it, a block of another
 // document when a project holds the writing document and no issue does, or a block of another
 // document under an attribute the schema scopes to its own document (BlockAttributeScope).
+// An attribute staged for the issue tree can name a visible block of another issue in that
+// tree once its writer version is active. The resolver omits unreadable targets before this
+// check can disclose their type.
 // Only a write that comes this way is held to this: a browser's edit never does, and a pointer it
 // leaves at a block no document holds stays the unresolved reference it is.
 //
-// resolve is called at most once, with the target of each introduced pointer whose attribute has
-// targets, and answers where the write lands and the block each target names by node id
-// (text.TargetID), with none for an id no block has. Its error is returned as it is.
-func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error)) error {
+// resolve is called at most once, with each introduced pointer whose attribute has targets.
+// It answers where the write lands and the block each pointer names by node id (text.TargetID).
+func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
 	pointers := BlockPointers(tree)
 	if len(pointers) == 0 {
 		return nil
@@ -134,7 +145,6 @@ func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (Blo
 		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
 	}
 	var introduced []BlockPointer
-	var targets []text.Ref
 	for _, pointer := range pointers {
 		if len(pointer.Targets) == 0 {
 			continue
@@ -143,12 +153,11 @@ func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (Blo
 			continue
 		}
 		introduced = append(introduced, pointer)
-		targets = append(targets, pointer.Target)
 	}
 	if len(introduced) == 0 {
 		return nil
 	}
-	writing, found, err := resolve(targets)
+	writing, found, err := resolve(introduced)
 	if err != nil {
 		return err
 	}
@@ -176,6 +185,14 @@ func CheckBlockPointers(tree, prior *Node, resolve func(targets []text.Ref) (Blo
 				return fmt.Errorf("%w: %s, a block of %s; a document a project holds, which no issue does, points only at a block of itself",
 					ErrBlockPointer, at(), target.Document)
 			}
+		case pointer.ChecksIssueTree(writing.Issue) && target.Issue != "":
+			if !target.InIssueTree {
+				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
+			}
+			if !pointer.writesIssueTree {
+				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
+			}
+			continue
 		case target.Issue != writing.Issue && !slices.Contains(writing.Ancestors, target.Issue):
 			return fmt.Errorf("%w: %s, a block of %s; it points only at a block of %s or of an issue above it",
 				ErrBlockPointer, at(), issueOf(target), writing.Issue)
