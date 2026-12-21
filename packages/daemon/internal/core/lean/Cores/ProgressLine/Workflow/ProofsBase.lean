@@ -60,7 +60,7 @@ abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s 
 
 /-- `current` (doc.go rule 9), as the copy tests it. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
+  reported s r == stands s r && (stands s r != StepPhase || _root_.Workflow.runsAt s StepPhase r.role)
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
@@ -79,7 +79,7 @@ variable (s : State) (r : Report)
 
 
 /-- The runner handles retries and write failures before the core: only a nonnegative return is checked here. -/
-def Fresh (_s : State) : Prop := 0 ≤ r.returnTo
+def Fresh (_s : State) (r : Report) : Prop := 0 ≤ r.returnTo
 
 def NoRun : Prop :=
   Fresh s r ∧ r.serving = 0 ∧ (taskIndex s.tasks r.task).2 = true
@@ -106,14 +106,14 @@ def EntryDiffers : Prop :=
     (Case.entry s r).entry ∧ r.entry ≠ 0 ∧ (Case.entry s r).entry ≠ 0 ∧ r.entry ≠ (Case.entry s r).entry
 
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (runsAt s (Case.stands s r) r.role = false ∨ r.entry > (Case.entry s r).entry)
+  EntryDiffers s r ∧ (_root_.Workflow.runsAt s (Case.stands s r) r.role = false ∨ r.entry > (Case.entry s r).entry)
 
 def Answers : Prop :=
   (handoffOf (Case.stands s r)).1 ≠ "" ∧ (Case.entry s r).movedBack = false ∧ r.commit ≠ "" ∧
   r.commit = s.pullRequest.head
 
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+  EntryDiffers s r ∧ _root_.Workflow.runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
   ¬ Answers s r
 
 /-- Past rule 8 and the run-superseded refusal: the owed entry does not supersede the run. -/
@@ -553,13 +553,13 @@ theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
 
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
     (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
-    runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+    _root_.Workflow.runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
       behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
         (Case.entry s r).movedBack = "" := by
   obtain ⟨hw, ha, hb, hs⟩ := h
   have hd : EntryDiffers s r := ⟨hw, hs, by simpa only [Bool.and_eq_true, bne_iff_ne, and_assoc] using hD⟩
-  have h1 : runsAt s (Case.stands s r) r.role = true := by
-    cases hc : runsAt s (Case.stands s r) r.role
+  have h1 : _root_.Workflow.runsAt s (Case.stands s r) r.role = true := by
+    cases hc : _root_.Workflow.runsAt s (Case.stands s r) r.role
     · exact absurd ⟨hd, Or.inl hc⟩ ha
     · rfl
   have h2 : ¬ r.entry > (Case.entry s r).entry := fun hc => ha ⟨hd, Or.inr hc⟩
@@ -911,7 +911,7 @@ theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhe
   rcases ha with ha | ha
   · navigate [↓ite_serves hd.1.1.1, f0, hd.2.1, g1, g2, g3, fwk, fd, ha]
     exact ⟨_, _, rfl⟩
-  · by_cases hra : runsAt s (Case.stands s r) r.role = true
+  · by_cases hra : _root_.Workflow.runsAt s (Case.stands s r) r.role = true
     · navigate [↓ite_serves hd.1.1.1, f0, hd.2.1, g1, g2, g3, fwk, fd, hra, ha]
       exact ⟨_, _, rfl⟩
     · navigate [↓ite_serves hd.1.1.1, f0, hd.2.1, g1, g2, g3, fwk, fd, Bool.eq_false_iff.mpr hra]
