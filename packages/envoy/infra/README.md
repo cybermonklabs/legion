@@ -1096,13 +1096,6 @@ input turns on, and the app's policy admits the `allowedNamespaces` alone. The S
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
 It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`.
 It holds no sign-in client secret because the mode takes no sign-in input.
-
-The Web Push key has a fixed length and no inputs that cause Pulumi to replace it.
-`deletionProtection` protects the key against deletion or replacement by default.
-Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
-A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -2045,8 +2038,14 @@ and the position and generation it refuses. Rotating the key is three applies of
 under [The pods](#the-pods).
 
 The component takes no input for the Web Push key.
-It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY`.
+It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`.
 Signing-key rotation does not replace the Web Push key.
+The Web Push key has a fixed length and no inputs that cause Pulumi to replace it.
+`deletionProtection` protects the key against deletion or replacement by default.
+Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
+A new key invalidates every existing push subscription.
+If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,

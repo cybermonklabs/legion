@@ -2565,7 +2565,9 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
-// Existing infrastructure keeps its own protection even when deletionProtection is set.
+// dispatchDeletionProtection defaults to true for the cluster, Cloud SQL instance and database,
+// Tailscale Service, and Web Push key that the component creates. Both resolvers use it because
+// clusterOnly also makes its own cluster. Existing infrastructure keeps its own protection.
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true

@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const dispatchPushVAPIDKeyEnv = "DISPATCH_PUSH_VAPID_KEY"
-
 // dispatchSOCKS5Port is the port the front door's tailscaled binds its userspace SOCKS5 proxy on
 // without natsInCluster, which its Service publishes, its NetworkPolicy admits, and the two
 // workloads that dial the NATS hub through it name. With natsInCluster none of the four renders.
@@ -508,7 +506,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	databaseURL := password.ApplyT(func(password string) string {
 		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
 	}).(pulumi.StringOutput)
-	// Keep a single signing generation byte-for-byte so an existing session still verifies.
+	// auth.ParseSigningKeys reads generations in order, separated by one space. A single
+	// generation must keep the existing signing bytes so a session still verifies
+	// (TestDispatchDefaultSigningKeySetIsTodaysOneKey).
 	results := make(pulumi.StringArray, 0, len(database.signing))
 	for _, key := range database.signing {
 		results = append(results, key.Result)
@@ -542,9 +542,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// sign-in inputs signInClientSecret is nil, which refuseDispatchSeedInSecret cannot take, and
 	// the app reads no such variable anyway.
 	dispatchData := pulumi.StringMap{
-		"DATABASE_URL":          databaseURL,
-		"DISPATCH_SIGNING_KEY":  signingKey,
-		dispatchPushVAPIDKeyEnv: pushVAPIDKey,
+		"DATABASE_URL":            databaseURL,
+		"DISPATCH_SIGNING_KEY":    signingKey,
+		"DISPATCH_PUSH_VAPID_KEY": pushVAPIDKey,
 	}
 	if s.sharedAgentToken {
 		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
@@ -556,8 +556,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	// The listener uses a separate bearer so its pod never reads the app's Secret.
-	// Its ServiceAccount cannot project the app's identity.
+	// The listener's Deployment, Service, ServiceAccount and bearer Secret share one name.
+	// A separate Secret keeps DATABASE_URL, DISPATCH_SIGNING_KEY and DISPATCH_PUSH_VAPID_KEY
+	// out of the listener. Its account cannot project the app's identity: dispatch_cloud.go
+	// grants it only the NATS seed, and no grant with natsAudience.
 	listenerName := s.hostname + "-listener"
 	listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
 		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
@@ -919,7 +921,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv,
 		secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
-		secretEnv(dispatchPushVAPIDKeyEnv, dispatchSecretName, dispatchPushVAPIDKeyEnv),
+		secretEnv("DISPATCH_PUSH_VAPID_KEY", dispatchSecretName, "DISPATCH_PUSH_VAPID_KEY"),
 	)
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))

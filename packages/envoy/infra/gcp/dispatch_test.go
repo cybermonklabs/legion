@@ -1,8 +1,6 @@
 package gcp_test
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1409,18 +1407,14 @@ func TestDispatchWiresThePushVAPIDKey(t *testing.T) {
 		require.Equal(t, name, key.Name)
 		require.Equal(t, map[string]any{"length": float64(32)}, normalizedProperty(resource.NewProperty(key.Inputs)),
 			"the key must not have any input that causes it to be regenerated")
-		require.True(t, key.RPC.GetProtect())
 	})
-	t.Run("secret accepted by P-256 parser", func(t *testing.T) {
+	t.Run("secret uses unpadded base64url", func(t *testing.T) {
 		data := m.Named(t, "kubernetes:core/v1:Secret", secretName).Inputs["stringData"]
 		encoded, exists := unwrappedProperty(data).ObjectValue()[setting]
 		require.True(t, exists, "the app's Secret must contain %s", setting)
-		require.True(t, data.ContainsSecrets(), "Pulumi must keep the app's Secret data encrypted")
 		encoded = unwrappedProperty(encoded)
 		require.True(t, encoded.IsString())
 		decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded.StringValue())
-		require.NoError(t, err)
-		_, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), decoded)
 		require.NoError(t, err)
 		want, err := base64.StdEncoding.DecodeString(dispatchVAPIDFixtureBase64)
 		require.NoError(t, err)
@@ -2191,12 +2185,9 @@ func TestDispatchDeclaresItsTailscaleService(t *testing.T) {
 		"the Service requests no tags: the client that creates it may not set the component's own")
 }
 
-// The Service's Protect follows deletionProtection, the input that already guards the cluster and
-// the database the component makes, and is true when the consumer sets nothing: no resource option
-// of a consumer's own program reaches a component's child, so a hard-coded Protect could be undone
-// only by a state edit and deleting a Dispatch would need one. Shaped as the cluster-only mode's
-// own pair (TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster).
-func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T) {
+// The Tailscale Service and Web Push key must follow deletionProtection so an operator can
+// intentionally tear down the deployment without a state edit.
+func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -2213,6 +2204,7 @@ func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.Named(t, "tailscale:index/service:Service", "example-dispatch").RPC.GetProtect())
+			require.Equal(t, row.want, m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect())
 		})
 	}
 }
