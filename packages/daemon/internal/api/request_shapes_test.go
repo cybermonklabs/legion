@@ -135,6 +135,7 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/suspend":        true,
 	"POST /legion/v1/operator/claims/{token}/resume":         true,
 	"POST /legion/v1/operator/claims/{token}/forget-session": true,
+	"POST /legion/v1/tasks/stop":                             true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
