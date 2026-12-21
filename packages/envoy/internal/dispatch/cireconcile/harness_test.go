@@ -463,6 +463,16 @@ func (h *harness) replica() *Reconciler {
 	}
 }
 
+// restart stands for a restart of the process h's Reconciler runs in: h's Reconciler is a new one,
+// with a GitHub client of its own over the same stand-in, database, NATS and shared rate limits
+// (replica), on h's log and clock, and with nothing the passes before it kept in memory.
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
+}
+
 // longAgo is the event time a seeded head row carries: older than UnreadGrace, so a pass takes the
 // head up at once.
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)

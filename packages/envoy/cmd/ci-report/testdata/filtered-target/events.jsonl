@@ -1,0 +1,2 @@
+{"id":{"targetConfigured":{"label":"//bazel/sh:test_path_test"}},"children":[{"targetCompleted":{"label":"//bazel/sh:test_path_test","configuration":{"id":"bd83b514ba35aad3d5094c8a0ebb14f050b1f7aa1194f1949bd24e86821350ad"}}}],"configured":{"targetKind":"sh_test rule","testSize":"MEDIUM"}}
+{"id":{"targetCompleted":{"label":"//bazel/sh:test_path_test","configuration":{"id":"bd83b514ba35aad3d5094c8a0ebb14f050b1f7aa1194f1949bd24e86821350ad"}}},"completed":{"success":true,"outputGroup":[{"name":"default","fileSets":[{"id":"0"}]}],"tag":["medium","moderate","noflaky","nolocal"]}}

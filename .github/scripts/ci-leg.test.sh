@@ -32,7 +32,10 @@
 #     identifies its container's image and options, and fails without BROWSER_IMAGE;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
-#     while the step succeeds, and a fresh dispatch; on the pull_request route the fast filters
+#     while the step succeeds, and a fresh dispatch; the --config set each run of Bazel's tests
+#     declares (ci), written as leg/<run>/configs.json with the step output invoked=true for the
+#     ordinary run and the run from nothing alike, and the same set on the stand-in Bazel's command
+#     line; neither where the run never starts Bazel; on the pull_request route the fast filters
 #     (short and moderate timeouts, no external test), on group and full neither, with a broken
 #     copy that keys them on another route;
 #   - the ordinary step run from ci.yaml's own `run:` text as the runner runs it: a plain run ends
@@ -1155,11 +1158,16 @@ printf '%s\n' '1048576 2048 500000 1.50' > "$temp/machine"
 printf '%s\t%s\t%s\n' 2097152 compile 'internal/foo in //x:y_test' >> "$temp/machine"
 printf '%s\t%s\t%s\n' 1048576 omp '' >> "$temp/machine"
 export CI_LEG_MACHINE_SNAPSHOT="$temp/machine"
-leg ordinary test-arm64 1
+GITHUB_OUTPUT="$temp/output" leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+check "writes the run's declared --config set, ci, as leg/ordinary/configs.json" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/configs.json" 2> /dev/null)" '["ci"]')"
+check "the stand-in Bazel's test command took that set's one --config, --config=ci" \
+  "$(is "$(grep -F -- "--build_event_json_file=$temp/leg/ordinary/bep.json" <<<"$calls" | grep -oE -- '--config=[^ ]+' | paste -sd ' ' -)" "--config=ci")"
+check "writes invoked=true, once, to the step's outputs" "$(is "$(cat "$temp/output" 2> /dev/null)" "invoked=true")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
@@ -1596,10 +1604,13 @@ check "no process the step started is left" "$(is "$left" '')"
 new_case "the test step's limit missing from the manifest fails the step by name"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' 'del(.legs["test-arm64"]["1"].step_minutes)'
 leg service test-arm64 1
-leg ordinary test-arm64 1
+GITHUB_OUTPUT="$temp/output" leg ordinary test-arm64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the field" "$(contains "$err" "the selection manifest gives test-arm64 leg 1 the test step limit missing; want whole minutes, at least 2")"
 check "runs no Bazel test" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/ordinary/bep.json")" 0)"
+check "writes no configs.json, since it never started Bazel" \
+  "$(is "$(test -e "$temp/leg/ordinary/configs.json" && echo yes || echo no)" no)"
+check "writes no invoked output" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
 
 # broken_root <name> <text> <replacement>: a copy of the checkout whose ci-leg.sh holds the
 # replacement in place of the text, which it must hold exactly once; its path in $broken.
@@ -1670,8 +1681,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test "${configs[@]/#/--config=}" "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test "${configs[@]/#/--config=}" "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
@@ -1770,12 +1781,17 @@ ready() {
 
 new_case "the daily pair: one run from nothing and one comparator call over the whole set"
 ready test-arm64 1 '["//:pass_test", "//:reports_test"]' '["//:pass_test", "//:reports_test"]'
-leg daily test-arm64 1
+GITHUB_OUTPUT="$temp/output" leg daily test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes the set" "$(is "$(cat "$temp/leg/daily/set.txt")" "//:pass_test
 //:reports_test")"
 check "the run from nothing has its own output base, reads the frozen file, no cache and no cached result, makes no symlink, and writes its own BEP" \
   "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc test --config=ci --remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
+check "writes the run's declared --config set, ci, as leg/fresh/configs.json" \
+  "$(is "$(jq -c . "$temp/leg/fresh/configs.json" 2> /dev/null)" '["ci"]')"
+check "the stand-in Bazel's run from nothing took that set's one --config, --config=ci" \
+  "$(is "$(grep -F -- "--build_event_json_file=$temp/leg/fresh/bep.json" <<<"$calls" | grep -oE -- '--config=[^ ]+' | paste -sd ' ' -)" "--config=ci")"
+check "writes invoked=true, once, to the daily step's outputs" "$(is "$(cat "$temp/output" 2> /dev/null)" "invoked=true")"
 check "one run from nothing" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
 check "the ordinary run's output base is not that one" "$(is "$(count "$calls" "--output_base=")" 2)"
 check "its server is stopped after it" "$(has "$calls" "--output_base=$temp/bazel-from-nothing --bazelrc=$temp/runtime.bazelrc shutdown")"
@@ -1832,12 +1848,14 @@ cache_hit_case "left no action summary" 'if .id.buildMetrics then del(.buildMetr
 
 new_case "an empty daily set writes its record, runs nothing, and owes no comparison"
 ready test-x86_64 2 '["//:pass_test"]' '[]'
-leg daily test-x86_64 2
+GITHUB_OUTPUT="$temp/output" leg daily test-x86_64 2
 check "exits 0" "$(is "$status" 0)"
 check "leg/daily/empty names the leg and its part" \
   "$(is "$(jq -c '[.leg, .part, .labels]' "$temp/leg/daily/empty")" "[\"test-x86_64-2\",\"$temp/ci-targets/parts/test-x86_64-2.txt\",[\"//:pass_test\"]]")"
 check "no fresh run" "$(is "$(count "$calls" "/fresh/")" 0)"
 check "no comparator call" "$(is "$(count "$calls" "bazel-cache -- daily")" 0)"
+check "writes no leg/fresh/configs.json and no invoked output, since it never started Bazel" \
+  "$(is "$(test -e "$temp/leg/fresh/configs.json" && echo yes || echo no) $(test -e "$temp/output" && echo yes || echo no)" "no no")"
 leg verdict test-x86_64 2
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict reads the record as no comparison owed" "$(contains "$out" "no daily comparison owed")"

@@ -200,6 +200,7 @@ jobs:
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CHECK_RUN_ID: ${{ job.check_run_id }} # the selection snapshot's producer
           CI_LEG_FRESH: ${{ inputs.fresh }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
@@ -226,6 +227,47 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+
+  # Sends targets' selection snapshot to Dispatch unchanged, in the same run and attempt.
+  # why: .github/actions/dispatch-results/README.md#the-selection-report
+  selection-report:
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: download
+        name: Download this run's selection
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ci-targets
+          path: ci-targets
+      - if: ${{ !cancelled() && hashFiles('ci-targets/selection-snapshot.json') != '' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Report the selection to Dispatch
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+          SELECTION_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-selection: ci-targets/selection-snapshot.json
 
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
@@ -468,8 +510,11 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
     permissions: &leg-permissions
       contents: read
+      checks: read
+      id-token: write
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -720,6 +765,7 @@ jobs:
       # and the verdict their minutes inside the job's limit.
       - &daily
         name: Run the daily pair from nothing and compare it
+        id: daily
         if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
@@ -783,6 +829,23 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      # Spec checks and each target of each run that started Bazel (ci-leg.sh invoked).
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - &results
+        name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          report: ${{ runner.temp }}/spec-report/*.jsonl
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
@@ -958,6 +1021,7 @@ jobs:
       - *upload-warning
       - *verdict
       - *failed-targets
+      - *results
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -975,6 +1039,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
@@ -1009,6 +1074,22 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
+      # Its container cannot start tailscaled.
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
+          join-tailnet: 'false'
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

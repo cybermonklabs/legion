@@ -1,0 +1,14 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/bun:git_index_deadline_test
+-----------------------------------------------------------------------------
+bun test v1.4.4 (38afee6c8)
+
+::group::git-index-deadline.test.ts:
+(pass) the copy tracks every runner it holds, deadline.sh among them [27.10ms]
+
+::endgroup::
+
+ 1 pass
+ 0 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [52.00ms]

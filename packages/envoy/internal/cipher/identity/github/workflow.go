@@ -31,8 +31,8 @@ func (k workflowKey) principal() string { return Principal(k.repository, k.workf
 func (k workflowKey) address() string { return k.repository + "/" + k.workflow + "@" + k.ref }
 
 // resultKey is a workflow the result entries list, by its repository and its path: the session
-// and the principal every run of it writes under (ResultSession, resultKey.principal), whatever the
-// ref of the run and the pattern that takes it.
+// and the principal every run of it writes under (oauthwire.ResultSession, resultKey.principal),
+// whatever the ref of the run and the pattern that takes it.
 type resultKey struct{ repository, workflow string }
 
 // principal is the result workflow's principal, workflow-results: and its repository and path:
@@ -159,7 +159,7 @@ func (p *Provider) resultRun(token map[string]any, repository, workflow, workflo
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	name, err := exchange.ResolveSession(ResultSession(key.repository, key.workflow), session, key.repository+"/"+key.workflow)
+	name, err := exchange.ResolveSession(oauthwire.ResultSession(key.repository, key.workflow), session, key.repository+"/"+key.workflow)
 	if err != nil {
 		return exchange.Claims{}, err
 	}

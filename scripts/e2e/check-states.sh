@@ -42,9 +42,14 @@
 # made it, read off the credential it carries: an App JWT is Dispatch's App (an installation
 # lookup or a token mint); the daemon's workflow token is the daemon's own read; and each
 # installation token the stand-in mints is one of Dispatch's two App clients'. A token is the CI
-# reconcile pass's once the stand-in has seen it list the runs of the CI-results workflows, which
-# that pass alone lists, in every pass; the driver waits for that listing before any case drives a
-# head, and before-start, which restarts Dispatch, runs before any row hands a head to the pass.
+# reconcile pass's once the stand-in has seen it list the installation's repositories a hundred to
+# a page, which the pass's App check sends in a process's first pass, before it reads any head,
+# where a project defaults to a repository: the driver starts Dispatch again once the run's project
+# defaults to one, so the new process's first pass lists. The one other sender of that request,
+# the delivery reconcile's merged-PR search, runs only with delivery settings, which the run sets
+# none of, and the API client's own listings ask for one or two to a page. The driver waits for
+# that listing before any case drives a head, and before-start, which restarts Dispatch, runs
+# before any row hands a head to the pass.
 # Every other minted token is the client of Dispatch's API, which the delivery intakes and the API
 # routes share and which is the one GitHub client the check states settler could reach. A read of a
 # commit's CI evidence (its check runs, check suites or statuses, or one check run) made with that

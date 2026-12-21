@@ -1,0 +1,141 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy/cmd/cipher-refgen:cipher-refgen_test
+-----------------------------------------------------------------------------
+=== RUN   TestOnlyTheRenewCredentialListsEnrollmentNotLive
+--- PASS: TestOnlyTheRenewCredentialListsEnrollmentNotLive (0.85s)
+=== NAME  
+=== RUN   TestOnlyTheHoldStepsClassesListTheHoldsRefusals
+--- PASS: TestOnlyTheHoldStepsClassesListTheHoldsRefusals (0.12s)
+=== NAME  
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function (0.15s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit (0.00s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler (0.00s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/literal_callback
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/literal_callback (0.00s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/changed_row
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/changed_row (0.00s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row (0.02s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback (0.00s)
+=== NAME  TestSecretFormCallbacksKeepExitCodesChecked
+--- PASS: TestSecretFormCallbacksKeepExitCodesChecked (0.17s)
+=== NAME  
+=== RUN   TestAStorePackageCallsNoExit
+=== RUN   TestAStorePackageCallsNoExit/store_exit
+--- PASS: TestAStorePackageCallsNoExit/store_exit (0.00s)
+=== NAME  TestAStorePackageCallsNoExit
+=== RUN   TestAStorePackageCallsNoExit/store_without_exit
+--- PASS: TestAStorePackageCallsNoExit/store_without_exit (0.00s)
+=== NAME  TestAStorePackageCallsNoExit
+--- PASS: TestAStorePackageCallsNoExit (0.00s)
+=== NAME  
+=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI
+=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag
+--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag (0.02s)
+=== NAME  TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI
+=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform
+--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform (0.00s)
+=== NAME  TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI
+--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI (0.02s)
+=== NAME  
+=== RUN   TestConfigReadsEachStoresVariables
+--- PASS: TestConfigReadsEachStoresVariables (0.83s)
+=== NAME  
+=== RUN   TestConfigReadsEachProvidersVariables
+--- PASS: TestConfigReadsEachProvidersVariables (0.04s)
+=== NAME  
+=== RUN   TestSettingsFieldsAreDocumented
+--- PASS: TestSettingsFieldsAreDocumented (0.03s)
+=== NAME  
+=== RUN   TestANoAccountRefusalReadsEveryProvidersReason
+--- PASS: TestANoAccountRefusalReadsEveryProvidersReason (0.10s)
+=== NAME  
+=== RUN   TestANoAccountLiteralRefgenCannotReadIsRefused
+--- PASS: TestANoAccountLiteralRefgenCannotReadIsRefused (0.00s)
+=== NAME  
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader (0.01s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound (0.01s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix (0.01s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection (0.00s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+    recorder_test.go:389: drove 10 of the 10 rows of refusedForms
+=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source (0.14s)
+=== NAME  TestARefusalIsWrittenOnlyThroughARegisteredWriter
+--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter (0.19s)
+=== NAME  
+=== RUN   TestRefusalsPrintsEachRouteOfTheAPIPage
+--- PASS: TestRefusalsPrintsEachRouteOfTheAPIPage (0.20s)
+=== NAME  
+=== RUN   TestTheApprovalPagesRoutesAreReadInTheirOwnPackage
+--- PASS: TestTheApprovalPagesRoutesAreReadInTheirOwnPackage (0.09s)
+=== NAME  
+=== RUN   TestLifetimeRefusalDocumentsItsStructuredBound
+=== PAUSE TestLifetimeRefusalDocumentsItsStructuredBound
+=== NAME  
+=== RUN   TestAVerbatimJSONFieldIsNamedAsTheJSONItIs
+--- PASS: TestAVerbatimJSONFieldIsNamedAsTheJSONItIs (0.31s)
+=== NAME  
+=== RUN   TestTheSignInClassRefusesPastTheRateLimit
+--- PASS: TestTheSignInClassRefusesPastTheRateLimit (0.35s)
+=== NAME  
+=== RUN   TestTheServiceClassRefusesAnUnreadableIssuer503
+--- PASS: TestTheServiceClassRefusesAnUnreadableIssuer503 (0.33s)
+=== NAME  
+=== RUN   TestACallOfANameTwoDeclarationsShareIsRefused
+--- PASS: TestACallOfANameTwoDeclarationsShareIsRefused (0.16s)
+=== NAME  
+=== RUN   TestTheCarriedRouteNamesItsBodyAndItsRefusals
+--- PASS: TestTheCarriedRouteNamesItsBodyAndItsRefusals (0.29s)
+=== NAME  
+=== RUN   TestTheReleaseDocumentsEachNamesVariables
+--- PASS: TestTheReleaseDocumentsEachNamesVariables (0.23s)
+=== NAME  
+=== RUN   TestAnAliasedResponseWithNoDocNamesItsOwnSource
+=== PAUSE TestAnAliasedResponseWithNoDocNamesItsOwnSource
+=== NAME  
+=== CONT  TestLifetimeRefusalDocumentsItsStructuredBound
+=== CONT  TestAnAliasedResponseWithNoDocNamesItsOwnSource
+--- PASS: TestAnAliasedResponseWithNoDocNamesItsOwnSource (0.17s)
+--- PASS: TestLifetimeRefusalDocumentsItsStructuredBound (0.37s)
+PASS

@@ -1,0 +1,14 @@
+events.jsonl is every event naming //bazel/sh:test_path_test in the build events of one Bazel
+8.9.0 run at main 9ad0c45d0a3bc17c9fd553a187900a34064dd2e9, taken on 2026-12-21 on the build
+cluster (legion-remote-test run 20261221T051924Z-9ad0c45d0a3b-27db), but the pattern event, which
+the reporter does not read. The test is MEDIUM, its timeout moderate, so --test_timeout_filters=short
+leaves it out, as a pull request's leg leaves out a long test (--test_timeout_filters=short,moderate)
+or an external one (--test_tag_filters=-external). Bazel built the target and posted its
+targetConfigured and targetCompleted events, and no testResult or testSummary of it; the run tested
+nothing and exited 4. A run at the same commit with --test_timeout_filters=moderate (run
+20261221T050954Z-9ad0c45d0a3b-991e) posted a testResult and a testSummary of the target, and a
+targetCompleted with those two children.
+
+bazel test --config=ci --test_timeout_filters=short --nocache_test_results //bazel/sh:test_path_test \
+  --build_event_json_file=bep.json --nobuild_event_json_file_path_conversion
+jq -c 'select((.id|tostring)|test("test_path_test"))' bep.json

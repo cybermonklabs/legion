@@ -743,7 +743,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_access.principal_kind": {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_default_repo_ids": {
+		meets: "project_default_repo_ids_check, a row of a repository's ids and a row of a refusal, never both",
+		rows:  []map[string]string{{"refusal": "null"}, {"repo_id": "null", "owner_id": "null", "refusal": "'seed refusal'"}},
+	},
 	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",

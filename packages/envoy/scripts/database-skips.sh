@@ -61,7 +61,7 @@ github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormHub i
 github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which the restart storm starts with NATSCALLOUT_STORM_SERVICE_DIR set
 github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestExecutedTargetsReadsTheRecordedStagingDrill needs testdata/drill, a recorded staging drill the repository does not hold yet
 github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTargetsReadsTheRecordedStagingDrill needs testdata/drill, as the executed-targets row does
-github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
+github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which //packages/envoy/internal/cipher/proxyrules:formal_model_airlock builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold

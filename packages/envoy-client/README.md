@@ -1098,7 +1098,7 @@ In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEA
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.
-`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`).
+`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`), and a silence of 22 s (`JOB_WRITE_SILENCE_MS`), past the slowest answer Dispatch gives before a handler runs, so that answer is read as a token it did not check.
 The credential gets the remaining budget less the request's reserve (`#credentialSignal`).
 Its trade still runs under its own 30 s bound for other requests that share it.
 The original retry and silence values come from 3,612 successful `dispatch` write commands timed whole between 2026-10-31 21:00Z and 2026-11-02 07:30Z (p50 1.8 s, p95 19.6 s, p99 45.5 s).
@@ -1314,8 +1314,9 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 `key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
-write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`), and its `503 CHECK_STATES_UNSETTLED`, a test
+write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`),
+and its `503 CHECK_STATES_UNSETTLED`, a test
 handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
 (`isStoredKeyAnswer`), which is thrown as the `DispatchServiceError` it is. The unsettled write's
 message says to check whether it took effect before retrying it, with no words of a key. A body
@@ -1442,8 +1443,9 @@ loopback, and no refusal names the URL or the token. It asks for a new token at 
 since the broker takes each GitHub token once, and the broker answers it from the workflow's
 entry. `AGENT_SECRETS_MACHINE_AUDIENCE` must equal the broker's `BROKER_EXCHANGE_GITHUB_AUDIENCE`.
 An identity with one of its variables missing is an error that names the variable.
-A CI job's `dispatch result --project` trades no identity: it holds the proxy placeholder of
-its run (`DISPATCH_RESULTS_TOKEN`, [`docs/ci-results.md`](docs/ci-results.md)).
+A CI job's `dispatch result --project` trades no identity: it holds its own GitHub Actions OIDC
+token, or the proxy placeholder of its run (`DISPATCH_RESULTS_TOKEN`,
+[`docs/ci-results.md`](docs/ci-results.md)).
 
 `device-login` is the identity of a machine that has none of its own, such as a person's laptop
 (`device-login.ts` in `@legion/cipher-client`). The machine logs in once with
@@ -1665,6 +1667,7 @@ on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispat
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
 and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE`,
 its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing, which
 the command prints as the refusal it is, or
 where it got no answer after it went out or its answer's body broke off after the status came,
@@ -1709,7 +1712,7 @@ on the machine, as above. A deployment sets the variable on a session whose Disp
 must be traded at the broker. The controller that `legion controller start` launches under
 `dispatch_token_broker` is such a session. It runs in the operator's own HOME, where that
 person's envoy.json holds their `dispatch.token`. Any other value of the variable is refused,
-naming it: `DISPATCH_TOKEN_BROKER is "<value>" and takes 1 …`. The start also sets
+naming the setting and the accepted value without quoting the supplied value. The start also sets
 `PERSON_SIGNIN_TRADE=off` for the controller, so its broker route trades the machine and never
 the operator's sign-in (above).
 
@@ -2132,7 +2135,7 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`: it
+other than its `503 BROKER_UNAVAILABLE`, its `503 ACTIONS_ISSUER_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`: it
 exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
 which says so and to check whether it took effect before retrying it. A test handoff it sends that
 Dispatch answers `503 CHECK_STATES_UNSETTLED` met Dispatch's definite refusal, which recorded
@@ -2282,11 +2285,11 @@ does not exist, 126 for a command that cannot run, 128 plus the signal's number 
 a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
-one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results, and the results
-Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
-checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works.
+one call that is no session's. It writes with the job's own GitHub Actions OIDC token, which
+`.github/actions/dispatch-results` gives it, or under `agent-secrets result-grant`, which gives it
+the airlock's placeholder of its run, and with no other Dispatch credential. A session reads those
+results with `dispatch results --project`, and an issue's checks with `dispatch results --issue`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
 

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "configuration.go",
         "inputs.go",
+        "observations.go",
         "outcome.go",
         "validate.go",
     ],

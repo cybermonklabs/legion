@@ -1,0 +1,191 @@
+{"Action":"start","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Output":"exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Output":"Executing tests from //packages/envoy/cmd/cipher-refgen:cipher-refgen_test\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Output":"-----------------------------------------------------------------------------\n"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheRenewCredentialListsEnrollmentNotLive"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheRenewCredentialListsEnrollmentNotLive","Output":"=== RUN   TestOnlyTheRenewCredentialListsEnrollmentNotLive\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheRenewCredentialListsEnrollmentNotLive","Output":"--- PASS: TestOnlyTheRenewCredentialListsEnrollmentNotLive (0.85s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheRenewCredentialListsEnrollmentNotLive","Elapsed":0.85}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheHoldStepsClassesListTheHoldsRefusals"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheHoldStepsClassesListTheHoldsRefusals","Output":"=== RUN   TestOnlyTheHoldStepsClassesListTheHoldsRefusals\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheHoldStepsClassesListTheHoldsRefusals","Output":"--- PASS: TestOnlyTheHoldStepsClassesListTheHoldsRefusals (0.12s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestOnlyTheHoldStepsClassesListTheHoldsRefusals","Elapsed":0.12}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked\n","OutputType":"frame"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function (0.15s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function","Elapsed":0.15}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/literal_callback"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/literal_callback","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/literal_callback\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/literal_callback","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/literal_callback (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/literal_callback","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/changed_row"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/changed_row","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/changed_row\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/changed_row","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/changed_row (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/changed_row","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row (0.02s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row","Elapsed":0.02}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback","Output":"=== RUN   TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked","Output":"--- PASS: TestSecretFormCallbacksKeepExitCodesChecked (0.17s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSecretFormCallbacksKeepExitCodesChecked","Elapsed":0.17}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit","Output":"=== RUN   TestAStorePackageCallsNoExit\n","OutputType":"frame"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_exit"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_exit","Output":"=== RUN   TestAStorePackageCallsNoExit/store_exit\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_exit","Output":"--- PASS: TestAStorePackageCallsNoExit/store_exit (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_exit","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_without_exit"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_without_exit","Output":"=== RUN   TestAStorePackageCallsNoExit/store_without_exit\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_without_exit","Output":"--- PASS: TestAStorePackageCallsNoExit/store_without_exit (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit/store_without_exit","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit","Output":"--- PASS: TestAStorePackageCallsNoExit (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAStorePackageCallsNoExit","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI","Output":"=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI\n","OutputType":"frame"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag","Output":"=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag","Output":"--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag (0.02s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag","Elapsed":0.02}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform","Output":"=== RUN   TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform","Output":"--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI","Output":"--- PASS: TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI (0.02s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI","Elapsed":0.02}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachStoresVariables"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachStoresVariables","Output":"=== RUN   TestConfigReadsEachStoresVariables\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachStoresVariables","Output":"--- PASS: TestConfigReadsEachStoresVariables (0.83s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachStoresVariables","Elapsed":0.83}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachProvidersVariables"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachProvidersVariables","Output":"=== RUN   TestConfigReadsEachProvidersVariables\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachProvidersVariables","Output":"--- PASS: TestConfigReadsEachProvidersVariables (0.04s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestConfigReadsEachProvidersVariables","Elapsed":0.04}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSettingsFieldsAreDocumented"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSettingsFieldsAreDocumented","Output":"=== RUN   TestSettingsFieldsAreDocumented\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSettingsFieldsAreDocumented","Output":"--- PASS: TestSettingsFieldsAreDocumented (0.03s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestSettingsFieldsAreDocumented","Elapsed":0.03}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountRefusalReadsEveryProvidersReason"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountRefusalReadsEveryProvidersReason","Output":"=== RUN   TestANoAccountRefusalReadsEveryProvidersReason\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountRefusalReadsEveryProvidersReason","Output":"--- PASS: TestANoAccountRefusalReadsEveryProvidersReason (0.10s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountRefusalReadsEveryProvidersReason","Elapsed":0.1}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountLiteralRefgenCannotReadIsRefused"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountLiteralRefgenCannotReadIsRefused","Output":"=== RUN   TestANoAccountLiteralRefgenCannotReadIsRefused\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountLiteralRefgenCannotReadIsRefused","Output":"--- PASS: TestANoAccountLiteralRefgenCannotReadIsRefused (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestANoAccountLiteralRefgenCannotReadIsRefused","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter\n","OutputType":"frame"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture's_writers_alone","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader (0.01s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader","Elapsed":0.01}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound (0.01s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound","Elapsed":0.01}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix (0.01s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix","Elapsed":0.01}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux","Elapsed":0}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter","Output":"    recorder_test.go:389: drove 10 of the 10 rows of refusedForms\n"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source","Output":"=== RUN   TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source (0.14s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker's_own_source","Elapsed":0.14}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter","Output":"--- PASS: TestARefusalIsWrittenOnlyThroughARegisteredWriter (0.19s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestARefusalIsWrittenOnlyThroughARegisteredWriter","Elapsed":0.19}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestRefusalsPrintsEachRouteOfTheAPIPage"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestRefusalsPrintsEachRouteOfTheAPIPage","Output":"=== RUN   TestRefusalsPrintsEachRouteOfTheAPIPage\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestRefusalsPrintsEachRouteOfTheAPIPage","Output":"--- PASS: TestRefusalsPrintsEachRouteOfTheAPIPage (0.20s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestRefusalsPrintsEachRouteOfTheAPIPage","Elapsed":0.2}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheApprovalPagesRoutesAreReadInTheirOwnPackage"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheApprovalPagesRoutesAreReadInTheirOwnPackage","Output":"=== RUN   TestTheApprovalPagesRoutesAreReadInTheirOwnPackage\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheApprovalPagesRoutesAreReadInTheirOwnPackage","Output":"--- PASS: TestTheApprovalPagesRoutesAreReadInTheirOwnPackage (0.09s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheApprovalPagesRoutesAreReadInTheirOwnPackage","Elapsed":0.09}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound","Output":"=== RUN   TestLifetimeRefusalDocumentsItsStructuredBound\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound","Output":"=== PAUSE TestLifetimeRefusalDocumentsItsStructuredBound\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAVerbatimJSONFieldIsNamedAsTheJSONItIs"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAVerbatimJSONFieldIsNamedAsTheJSONItIs","Output":"=== RUN   TestAVerbatimJSONFieldIsNamedAsTheJSONItIs\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAVerbatimJSONFieldIsNamedAsTheJSONItIs","Output":"--- PASS: TestAVerbatimJSONFieldIsNamedAsTheJSONItIs (0.31s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAVerbatimJSONFieldIsNamedAsTheJSONItIs","Elapsed":0.31}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheSignInClassRefusesPastTheRateLimit"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheSignInClassRefusesPastTheRateLimit","Output":"=== RUN   TestTheSignInClassRefusesPastTheRateLimit\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheSignInClassRefusesPastTheRateLimit","Output":"--- PASS: TestTheSignInClassRefusesPastTheRateLimit (0.35s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheSignInClassRefusesPastTheRateLimit","Elapsed":0.35}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheServiceClassRefusesAnUnreadableIssuer503"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheServiceClassRefusesAnUnreadableIssuer503","Output":"=== RUN   TestTheServiceClassRefusesAnUnreadableIssuer503\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheServiceClassRefusesAnUnreadableIssuer503","Output":"--- PASS: TestTheServiceClassRefusesAnUnreadableIssuer503 (0.33s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheServiceClassRefusesAnUnreadableIssuer503","Elapsed":0.33}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestACallOfANameTwoDeclarationsShareIsRefused"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestACallOfANameTwoDeclarationsShareIsRefused","Output":"=== RUN   TestACallOfANameTwoDeclarationsShareIsRefused\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestACallOfANameTwoDeclarationsShareIsRefused","Output":"--- PASS: TestACallOfANameTwoDeclarationsShareIsRefused (0.16s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestACallOfANameTwoDeclarationsShareIsRefused","Elapsed":0.16}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheCarriedRouteNamesItsBodyAndItsRefusals"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheCarriedRouteNamesItsBodyAndItsRefusals","Output":"=== RUN   TestTheCarriedRouteNamesItsBodyAndItsRefusals\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheCarriedRouteNamesItsBodyAndItsRefusals","Output":"--- PASS: TestTheCarriedRouteNamesItsBodyAndItsRefusals (0.29s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheCarriedRouteNamesItsBodyAndItsRefusals","Elapsed":0.29}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheReleaseDocumentsEachNamesVariables"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheReleaseDocumentsEachNamesVariables","Output":"=== RUN   TestTheReleaseDocumentsEachNamesVariables\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheReleaseDocumentsEachNamesVariables","Output":"--- PASS: TestTheReleaseDocumentsEachNamesVariables (0.23s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestTheReleaseDocumentsEachNamesVariables","Elapsed":0.23}
+{"Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource","Output":"=== RUN   TestAnAliasedResponseWithNoDocNamesItsOwnSource\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource","Output":"=== PAUSE TestAnAliasedResponseWithNoDocNamesItsOwnSource\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound","Output":"=== CONT  TestLifetimeRefusalDocumentsItsStructuredBound\n","OutputType":"frame"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource","Output":"=== CONT  TestAnAliasedResponseWithNoDocNamesItsOwnSource\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource","Output":"--- PASS: TestAnAliasedResponseWithNoDocNamesItsOwnSource (0.17s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestAnAliasedResponseWithNoDocNamesItsOwnSource","Elapsed":0.17}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound","Output":"--- PASS: TestLifetimeRefusalDocumentsItsStructuredBound (0.37s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Test":"TestLifetimeRefusalDocumentsItsStructuredBound","Elapsed":0.37}
+{"Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Output":"PASS\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipher-refgen","Elapsed":4.972}

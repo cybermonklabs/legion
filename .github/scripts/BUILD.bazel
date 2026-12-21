@@ -92,6 +92,7 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "build-envoy-command.sh",
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",

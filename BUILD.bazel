@@ -436,6 +436,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
         # The merge bot runner's checks_inventory_test holds RequiredChecks to ci.yaml's group-route steps.
         "//packages/envoy/internal/dispatch/mergebot/runner:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
@@ -510,9 +511,11 @@ filegroup(
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/design:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
 )
 
 # The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
@@ -556,6 +559,7 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 
@@ -584,7 +588,10 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
@@ -704,6 +711,7 @@ filegroup(
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modelfake:all_files",
         "//packages/daemon/internal/modeltoken:all_files",
         "//packages/daemon/internal/natsauth:all_files",
         "//packages/daemon/internal/notify:all_files",
@@ -996,6 +1004,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/boardrank:all_files",
         "//packages/envoy/internal/dispatch/brokertokens:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cireports:all_files",

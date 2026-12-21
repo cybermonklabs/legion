@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="1" assertions="5" failures="0" skipped="0" time="0.05223038">
+  <testsuite name="git-index-deadline.test.ts" file="git-index-deadline.test.ts" tests="1" assertions="5" failures="0" skipped="0" time="0.039518349" hostname="runnervm0bzw9">
+    <testcase name="the copy tracks every runner it holds, deadline.sh among them" classname="" time="0.027104" file="git-index-deadline.test.ts" line="9" assertions="5" />
+  </testsuite>
+</testsuites>

@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
@@ -7,6 +8,7 @@ load(":test_groups.bzl", "NO_DATABASE")  # keep
 go_library(
     name = "api",
     srcs = [
+        "actions_token.go",
         "agent_artifacts.go",
         "agent_interrupts.go",
         "agent_stream.go",
@@ -873,6 +875,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/cireports",
@@ -985,6 +988,11 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
+# The test of .github/actions/dispatch-results (dispatch_results_action_test.go), which reads the
+# workflow files and the action file it runs: in api_results_action_test, which alone holds them,
+# so an edit of a workflow or of the action reaches that part and not api_test.
+RESULTS_ACTION = ["TestTheResultsActionWritesTheChecksOfItsCheckRunsJob"]
+
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
 # (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
 # checkouts). No CI configuration gives that database, so the test runs only in
@@ -1034,13 +1042,13 @@ go_test(
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
     # Every test of the package but the tests that need no database, the dispatch command's test,
-    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
-    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # the results action's test, the access-plan check and the corpus measurements, each a part of
+    # its own below, dealt over the shards by rules_go's test main (shards): a test added later
+    # lands in a shard with no edit, and api_test_shards_test holds each test to exactly one shard.
+    # APPEND_COST says why it is here.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + RESULTS_ACTION + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1160,6 +1168,7 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
@@ -1175,6 +1184,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/cireports",
         "//packages/envoy/internal/dispatch/citarget",
@@ -1285,11 +1295,13 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
@@ -1306,6 +1318,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -1358,6 +1371,36 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
+    ],
+)
+
+# The results action's test (RESULTS_ACTION) with what it reads and runs: the workflow files and
+# the action file, the build script the action runs, the report it gives the action, the
+# dispatch command it runs under Bun over the install with-tools.sh publishes, the sources of
+# the commands it builds with the host go, and the spec files, which its caller check holds each
+# check's job to.
+# keep
+go_test_part(
+    name = "api_results_action_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(RESULTS_ACTION),
+    ],
+    data = [
+        ":results_action_go_srcs",
+        "//:dispatch_spec",
+        "//.github/actions/dispatch-results:action.yml",
+        "//.github/scripts:build-envoy-command.sh",
+        "//:github_workflows",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],
 )
 
@@ -1633,10 +1676,14 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
+# The commands api_results_action_test builds with the host go, as their sources.
 # keep
-exports_files(
-    ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+go_srcs(
+    name = "results_action_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/ci-report",
+        "//packages/envoy/cmd/spec-check",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

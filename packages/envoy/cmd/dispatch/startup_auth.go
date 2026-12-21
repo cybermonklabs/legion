@@ -85,7 +85,34 @@ func serviceTokenVerifier(boot bootConfig) *oidc.VerifierSet {
 	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
-// oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
+// resultsAudiences is the canonical server URL exactly as configured, and each currently served
+// origin, each taken once: the verifier compares a token's audience exactly, so a canonical URL
+// configured with a trailing slash admits the token minted for that string. Former origins and
+// proof-only origins admit no GitHub Actions token.
+func resultsAudiences(boot bootConfig, serverURL string) []string {
+	var audiences []string
+	for _, audience := range slices.Concat([]string{serverURL}, boot.ServedOrigins) {
+		if audience != "" && !slices.Contains(audiences, audience) {
+			audiences = append(audiences, audience)
+		}
+	}
+	return audiences
+}
+
+// actionsTokenVerifier builds the results route's GitHub Actions verifier from the same resolved
+// URL and boot configuration the server uses. No audience means no verifier. Discovery and keys
+// are lazy and shared across audiences; until they can be read, a token is answered 503
+// ACTIONS_ISSUER_UNAVAILABLE.
+func actionsTokenVerifier(boot bootConfig, serverURL string) (*oidc.LazyVerifier, error) {
+	audiences := resultsAudiences(boot, serverURL)
+	if len(audiences) == 0 {
+		return nil, nil
+	}
+	return oidc.NewLazyVerifierFor(oidc.GitHubActionsIssuer, audiences, oidcDiscoveryRetry(boot)...)
+}
+
+// oidcDiscoveryRetry is the discovery options each issuer Dispatch discovers takes, the sign-in
+// issuer, the service-account issuer and GitHub Actions': the one wait
 // DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
 // background loop's first wait, where it is set, and none of their own otherwise.
 func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {

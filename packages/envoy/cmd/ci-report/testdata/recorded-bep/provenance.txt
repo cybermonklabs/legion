@@ -1,0 +1,61 @@
+Recorded Bazel invocation for ci-report's Bazel tests (bazel_test.go)
+
+Source: cybermonklabs/legion CI run 50543908335, attempt 1
+  https://github.com/cybermonklabs/legion/actions/runs/50543908335
+  event merge_group, head 3ad7b45f9eb3c90af44b9f9fa86bf99612afcbaa
+  (gh-readonly-queue/main/pr-6818-d0775ac646c1a929b2f7dc44def14da880fa08ed), conclusion failure
+Artifact: bazel-bep-test-arm64-6 (artifact id 17333380001), the leg test-arm64 6, whose
+  invocation directory "ordinary" holds bep.json, test-results.jsonl, testlogs/ and
+  go-test-events/ (Bazel 8.9.0, --config=ci, exit BUILD_FAILURE: 69 passed, 1 failed, and Bazel
+  aborted 3 after the build failure).
+Fetched: 2026-12-20 with
+  gh run download 50543908335 -R cybermonklabs/legion -n bazel-bep-test-arm64-6 -D <scratch>
+Made by: make-fixture.sh <scratch>, which ordinary/ holds the output of; run it again (with no
+  argument it downloads the artifact) to make ordinary/ again. ci-targets.golden.jsonl is what
+  `go test ./cmd/ci-report -run TestBazelReporterMatchesCapturedRecords -update` writes from it.
+
+Kept, as recorded (each line byte for byte as the artifact holds it):
+  //packages/envoy/cmd/cipher-refgen:cipher-refgen_test   go_test, executed, PASSED, Go events
+  //packages/envoy/internal/lint/headcuts:headcuts_test   sh_test wrapping a go test, executed,
+                                                          PASSED, Go events
+  //bazel/go/testdata/wrapped:pipeline_test               sh_test, executed, PASSED, tag external,
+                                                          JUnit test.xml, no Go events recorded
+  //packages/envoy:go_vet_linux                           sh_test, executed, FAILED
+  //bazel/bun:git_index_deadline_test                     sh_test (bun), reused from the remote
+                                                          cache (cachedRemotely), PASSED, JUnit
+  //packages/envoy-client:bun_test_dispatch_keyed_resend  sh_test (bun), executed, PASSED, tag
+                                                          external, JUnit
+  //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_host_test
+                                                          aborted: Bazel posted an "aborted" event
+                                                          for its testResult and testSummary, and
+                                                          the capture copied it with status null
+  plus the started event (the --config names configs.json copies) and the stream's last message
+  (buildMetrics, lastMessage true).
+  go-cases.jsonl is the two lines of go-test-events/bazel/test-arm64-6/executed.jsonl for the two
+  Go results above, and cases/ their go-test-events/<file> streams, byte for byte.
+  configs.json is ["ci"], the started event's one --config name, as the capture writes it.
+
+Derived, since no recorded run held such a result (only these fields changed):
+  //bazel/tools:tool_lean_test (recorded: PASSED, cachedRemotely true)
+    reused from the local cache: testResult.cachedLocally set true, and
+    testResult.executionInfo.cachedRemotely removed; its test-results.jsonl line's execution
+    "reused-remote" -> "reused-local".
+  //scripts:control_live_conversation_send_order_case3 (recorded: attempt 1 PASSED, cachedRemotely)
+    flaky: the recorded testResult event, with testResult.executionInfo.cachedRemotely removed,
+    becomes two events: attempt 1 with status FAILED and its testActionOutput URIs moved from
+    test.log/test.xml to test_attempts/attempt_1.log/attempt_1.xml, and attempt 2 (id.attempt 2)
+    as recorded; testSummary.overallStatus PASSED -> FLAKY, totalRunCount 1 -> 2, attemptCount
+    1 -> 2; its test-results.jsonl line becomes two (attempt 1 FAILED, attempt 2 PASSED, execution
+    "executed"). testlogs/.../test_attempts/attempt_1.log is the recorded test.log;
+    attempt_1.xml is the recorded test.xml with errors="0" -> errors="1" and
+    <error message="exited with error code 1"></error> in its testcase, as Bazel writes a run
+    that exited 1.
+  //bazel/sh:deadline_test (recorded: PASSED, cachedRemotely true)
+    timed out: testResult.status PASSED -> TIMEOUT, testResult.executionInfo.cachedRemotely
+    removed (Bazel caches no failed test), testSummary.overallStatus PASSED -> TIMEOUT; its
+    test-results.jsonl line's status -> TIMEOUT and execution -> "executed". Its logs are the
+    recorded ones.
+
+Not kept: the other 64 targets of the invocation, every event of theirs, and every testlogs file
+but test.log and test.xml (test.outputs/ and manifests, which the reporter does not read but a
+Playwright report).

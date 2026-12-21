@@ -78,7 +78,7 @@ const (
 	// whose jobs the run ran (job_workflow_sha).
 	exchangeRepository = "example-org/example-repo"
 	releaseWorkflow    = ".github/workflows/release.yaml"
-	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflow    = ".github/workflows/results.yaml"
 	resultsWorkflowRef = "refs/heads/main"
 	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsSession     = "ci-results:" + exchangeRepository + "/" + resultsWorkflow

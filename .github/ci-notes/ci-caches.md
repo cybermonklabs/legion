@@ -1260,7 +1260,7 @@ Setup reports `remote-cache=true` only after bazel-remote starts.
 
 The R2 key reaches only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: it reaches the cache decision and the step that starts bazel-remote, and a later process of the job that runs as the same user can read bazel-remote's environment.
 That step gives bazel-remote an empty session token, so a token the step inherits never goes with the key.
-No job of ci.yaml grants `id-token: write`, so neither `ACTIONS_ID_TOKEN_REQUEST_TOKEN` nor `ACTIONS_ID_TOKEN_REQUEST_URL` is set there; `.github/scripts/ci-leg.sh` still removes both from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment.
+The legs of `test-arm64` and `test-x86_64` grant `id-token: write` for their results step, so `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` are set there: `.github/scripts/ci-leg.sh` removes both from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment, and setup-bazel removes both before its own Bazel commands.
 No other Bazel command of a job of ci.yaml writes build events.
 bazel-remote's private process log is not printed or uploaded, since its lines name the bucket.
 

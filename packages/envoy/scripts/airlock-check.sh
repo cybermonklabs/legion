@@ -2740,9 +2740,9 @@ check_k15() {
 	(cd "$LEAN_DIR" && lake env lean "$WORK_DIR/Statements.lean") >"$WORK_DIR/statements.txt" 2>&1
 	local statements_status=$?
 	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and the airlock model's
-	# run (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock, and ci-results.yaml's
-	# formal-models job) runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
-	# text where this block reads it back, and says on its standard error what is wrong.
+	# run (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock) runs the same one: it
+	# runs lake env lean Axioms.lean, keeps the axiom text where this block reads it back, and says
+	# on its standard error what is wrong.
 	local bad
 	bad="$(bash "$SCRIPT_DIR/airlock-lean-axioms.sh" "$LEAN_DIR" --axioms-file "$WORK_DIR/axioms.txt" 2>&1 >/dev/null)"
 	local axioms_status=$?

@@ -35,8 +35,6 @@ var passedOver = map[string]string{
 		"which gives the status GitHub reported; it gives no class or group",
 	"internal/cistore/render.go classify switch c.Status":              "a check run's status before it completes; its conclusion is classed by Conclusion.Class above it",
 	"internal/contracts/normalize.go TerminalStatusState switch state": "a commit status's state (success, failure, error), no conclusion",
-	"internal/dispatch/delivery/ci_results.go reportingJob switch *named[0].Conclusion": "the exact word skipped, not its class: a job GitHub skipped ran no step and " +
-		"uploaded no report, where a neutral job, of the same class, ran",
 	"internal/dispatch/delivery/containment.go skippedCaller expression *job.Conclusion": "the exact word skipped, not its class: GitHub lists a call of a reusable " +
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
@@ -50,8 +48,6 @@ var passedOver = map[string]string{
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
-	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
-		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
 }

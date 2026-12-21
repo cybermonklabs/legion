@@ -499,7 +499,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE":  varGitHubAud,
 		"BROKER_EXCHANGE_WORKFLOWS":        varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson,
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
-		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
+		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 	})
 	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
 		return oidc.NewKeysAt(varGitHubIssuer), nil

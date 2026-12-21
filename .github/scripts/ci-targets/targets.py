@@ -113,17 +113,22 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
      LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
      for the family, which test-times measures as all of a leg's time outside its test step (the
-     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
-     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
-     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
-     before it, in a job container too, where the runner's signal at the limit reaches no process
-     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
-     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
-     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
-     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
-     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
-     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
-     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
+     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. A leg of a job that ends
+     with ci.yaml's results step (RESULTS_JOBS: test-arm64, test-x86_64 and test-browser) takes
+     that step's RESULTS_STEP_MINUTES on top of its limit, still within MAX_MINUTES. The test
+     step's own limit
+     is the leg's limit less its setup, LEG_TAIL_MINUTES and, on such a leg, RESULTS_STEP_MINUTES,
+     at least 2 minutes (a shorter one refuses the selection), so below MAX_MINUTES the results
+     step's minutes do not shorten the test step. The leg's entry carries that step limit as
+     step_minutes: ci-leg.sh interrupts Bazel 60 s before it, in a job container too, where the
+     runner's signal at the limit reaches no process of the step, and the step ends `failure`, so
+     the evidence, upload and verdict steps after it still run. On a run that owes the daily pair,
+     whose run from nothing follows the evidence step, that step gets a limit of its own: the
+     table's pair limit less the ordinary limit, and at least its run's own estimate
+     (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within MAX_MINUTES and at least 2 (a
+     shorter one refuses the selection); the leg's limit is the ordinary limit plus the daily
+     step's, and on such a leg RESULTS_STEP_MINUTES. GitHub cancels a leg that runs past its own
+     limit, which then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -145,7 +150,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   It takes one leg for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS and at
   most one for each package; each package's labels go to one leg, where their dependencies
   overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
-  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. It appends
+  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. On a pull
+  request's run that selected a test, it writes selection-snapshot.json too, the snapshot
+  ci.yaml's selection-report job sends Dispatch: every test of the graph, those this run runs and
+  the rest (write_selection_snapshot). It appends
   to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
   from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
   `<job>-<leg>`, which its timeout-minutes reads; `ordinary-timeouts=<JSON>`, each leg's test step
@@ -295,6 +303,15 @@ LEG_BUILD_MINUTES = 15
 # other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
 # slowest legs, so its bound adds about a minute: 5.
 LEG_TAIL_MINUTES = 5
+
+# The jobs whose legs end with ci.yaml's step "Report the results of this leg's spec checks", which
+# reports the leg's spec checks and its test targets, and that step's own timeout-minutes. It runs
+# after the steps LEG_TAIL_MINUTES holds, so a leg's limit takes it on top of the rest and its test
+# step's limit does not: a job that reaches its own limit fails whatever the step's
+# continue-on-error says, and the step runs on every leg whose run started Bazel
+# (.github/actions/dispatch-results/README.md, "The step's time bound").
+RESULTS_JOBS = ("test-arm64", "test-x86_64", "test-browser")
+RESULTS_STEP_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
@@ -1168,27 +1185,31 @@ def select(args):
             # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
             # deadline and the builds.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
+            # A leg that ends with the results step takes that step's minutes on top
+            # (RESULTS_STEP_MINUTES): its test step's and its daily step's limits stay as without it.
+            results = RESULTS_STEP_MINUTES if job in RESULTS_JOBS else 0
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
                           + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
-                             for seconds in deadlines if seconds])
+                             for seconds in deadlines if seconds]) + results
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
-            step = minutes - setup - LEG_TAIL_MINUTES
+            step = minutes - setup - LEG_TAIL_MINUTES - results
             # ci-leg.sh's own deadline falls 60 s before the step's limit (its
             # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
             if step < 2:
                 raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
-                              f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
-                              f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
+                              f"setup of {setup}, the {LEG_TAIL_MINUTES} minutes after the step "
+                              f"(LEG_TAIL_MINUTES) and the results step's {results}, where it needs 2: raise the limit "
+                              f"{TIMES} names")
             # On a run that owes the daily pair, its run from nothing follows the evidence step
             # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
             # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
             # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
             # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
             if pair:
-                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
+                daily = max((pair_limit or 0) - (minutes - results), leg_minutes(None, 0, predicted[number - 1]))
                 if minutes + daily > MAX_MINUTES:
                     print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
                           f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
@@ -1256,6 +1277,63 @@ def select(args):
         sizes = ", ".join(f"leg {number}: {len(part)}" for number, part in enumerate(build, start=1))
         print(f"build: {sum(map(len, build))} label(s) over {len(build)} leg(s) of at most {BUILD_MAX_LEGS} ({sizes})",
               file=sys.stderr)
+    write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
+
+
+def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
+    """selection-snapshot.json: on a pull request's run that selected a test, the one selection
+    snapshot ci.yaml's selection-report job sends Dispatch (POST
+    /api/v2/projects/{key}/ci-selections, through .github/actions/dispatch-results'
+    bazel-selection), so a check that names a test target this run did not run reads that target's
+    result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
+
+    It is a JSON array of one snapshot, of the declared configuration set every leg runs with
+    (`configuration` "", ci-leg.sh's `configs`, --config=ci alone): `tested_tree` the merge commit
+    the run checked out (GITHUB_SHA), `base` the run's base (--base, its first parent), `universe`
+    every test of the whole graph a route can run, with its tags (population and step_tests over
+    //...), `reached` the tests this run's legs run and the ci-step tests it keeps, and
+    `not_selected` the rest: the tests the change does not reach, and those it reaches that only a
+    group runs (left_out). Both lists are explicit, so a missing report is never read as a
+    nonselection. `producer` is the job that writes it, this one, by its own check run
+    (CHECK_RUN_ID, `job.check_run_id`), run and attempt: Dispatch asks GitHub for that check run's
+    job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
+    left empty: ci-report sets it to the check run's head.
+
+    Any other route selects every test a group needs, so it makes no nonselection claim and writes
+    none; so does a run that selected nothing. A run that cannot name its own check run writes
+    none and warns: Dispatch then reads no result for a target it did not run, never a pass."""
+    if args.route != "pull_request":
+        return
+    reached = sorted({label for labels in chosen.values() for label in labels}
+                     | {label for labels in stepped.values() for label in labels})
+    if not reached:
+        return
+    producer = {"job": os.environ.get("GITHUB_JOB", "")}
+    for key, name in (("check_run_id", "CHECK_RUN_ID"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
+        value = os.environ.get(name, "")
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            print(f"::warning::no selection snapshot: {name} is {value!r}, not the positive number of the job that "
+                  f"writes it, so Dispatch reads no result for a test target this run does not run", file=sys.stderr)
+            return
+        producer[key] = int(value)
+    if not producer["job"]:
+        print("::warning::no selection snapshot: GITHUB_JOB names no job that writes it", file=sys.stderr)
+        return
+    every = {**tests, **steps} if universe is None else {**population(None), **step_tests(None)}
+    missing = sorted(set(reached) - set(every))
+    if missing:
+        raise Refusal(f"the selection reaches {', '.join(missing[:5])}, which no test of the whole graph holds")
+    snapshot = {
+        "commit": "", "tested_tree": os.environ.get("GITHUB_SHA", ""), "base": args.base, "comparison_head": "",
+        "configuration": "",
+        "universe": [{"label": label, "tags": sorted(every[label]["tags"])} for label in sorted(every)],
+        "reached": reached,
+        "not_selected": sorted(set(every) - set(reached)),
+        "producer": producer,
+    }
+    (out / "selection-snapshot.json").write_text(json.dumps([snapshot], sort_keys=True, separators=(",", ":")) + "\n")
+    print(f"select: the selection snapshot names {len(reached)} reached and {len(snapshot['not_selected'])} not "
+          f"selected of {len(every)} tests, base {args.base}", file=sys.stderr)
 
 
 def is_seconds(value):

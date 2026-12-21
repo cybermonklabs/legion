@@ -511,20 +511,25 @@ func CIRunOf(claim any) (*CIRun, error) {
 	return &run, nil
 }
 
-// Run is a CIRun read whole by ParseCIRun: each field in the form the broker mints it in, the
-// path of the job's workflow file read out of its workflow_ref, and its three numbers read as
-// numbers, each held once. It is the one validated form of a run, which every reader takes its
-// fields from rather than parsing the strings again.
+// Run is the one validated form of a run, which every reader takes its fields from rather than
+// parsing the strings again: each field in the form GitHub writes it in, and its three numbers read
+// as numbers, each held once. It has two producers. ParseCIRun reads a broker's run (CIRun) whole,
+// with the path of the job's workflow file read out of its job_workflow_ref at a branch
+// (JobWorkflowPath). Dispatch's results route builds one from a CI job's own GitHub Actions token
+// (model.ActionsRun), whose WorkflowRef is the token's job_workflow_ref at the run's own ref,
+// refs/pull/<n>/merge for a pull request's run, with Workflow read out of it at that ref
+// (WorkflowPath), and whose SHA is the commit of the run's check run.
 type Run struct {
 	// Repository, WorkflowRef, JobWorkflowSHA, Ref, SHA, EventName and RunnerEnvironment are the
-	// run's fields of those names as its token's claims spell them (CIRun).
+	// run's fields of those names as its token's claims spell them (CIRun; WorkflowRef is the
+	// job_workflow_ref), but for SHA in a run the results route builds.
 	Repository, WorkflowRef, JobWorkflowSHA, Ref, SHA, EventName, RunnerEnvironment string
-	// Workflow is the path, inside the repository, of the workflow file the job is written in
-	// (JobWorkflowPath).
+	// Workflow is the path, inside the repository, of the workflow file the job is written in.
 	Workflow string
-	// ID, Attempt and CheckRun are CIRun's RunID, RunAttempt and CheckRunID read as numbers: each
-	// positive, and no larger than a resource server's bigint. A reader that writes one as text
-	// writes it in decimal (strconv.FormatInt), the one spelling ParseCIRun reads.
+	// ID, Attempt and CheckRun are the run's run_id, run_attempt and check_run_id claims read as
+	// numbers (PositiveDecimal): each positive, and no larger than a resource server's bigint. A
+	// reader that writes one as text writes it in decimal (strconv.FormatInt), the one spelling
+	// PositiveDecimal reads.
 	ID, Attempt, CheckRun int64
 }
 
@@ -564,7 +569,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 		{"run_id", run.RunID, &read.ID}, {"run_attempt", run.RunAttempt, &read.Attempt},
 		{"check_run_id", run.CheckRunID, &read.CheckRun},
 	} {
-		number, ok := positiveDecimal(field.value)
+		number, ok := PositiveDecimal(field.value)
 		if !ok {
 			return Run{}, fmt.Errorf("%s claim is not a positive decimal number a signed 64-bit integer holds", field.claim)
 		}
@@ -586,9 +591,11 @@ func isCommit(text string) bool {
 	return true
 }
 
-// positiveDecimal is text read as a positive decimal number with no sign and no leading zero,
-// and whether it is one that a signed 64-bit integer holds.
-func positiveDecimal(text string) (int64, bool) {
+// PositiveDecimal is text read as a positive decimal number with no sign and no leading zero,
+// and whether it is one that a signed 64-bit integer holds: the one spelling GitHub writes a run's
+// numbers in, so one number has one spelling. ParseCIRun reads a broker's run by it, and
+// Dispatch's results route a GitHub Actions token's run.
+func PositiveDecimal(text string) (int64, bool) {
 	if text == "" || text[0] < '1' || text[0] > '9' {
 		return 0, false
 	}
@@ -653,6 +660,15 @@ func JobWorkflowPath(jobWorkflowRef, repository string) (string, bool) {
 // one string with one definition.
 func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
+}
+
+// ResultSession is the session a result entry's token writes under: ci-results:<repository>/<the
+// workflow's path>, one name for every run of the workflow, whatever its ref and its pattern. The
+// broker names a result entry's session so (the github identity provider), and Dispatch's results
+// route writes a GitHub Actions token's result under it, so a reader finds one writer of a
+// workflow's results whichever credential its job held.
+func ResultSession(repository, workflow string) string {
+	return "ci-results:" + repository + "/" + workflow
 }
 
 // TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no

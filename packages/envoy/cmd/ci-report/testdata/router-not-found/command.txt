@@ -1,0 +1,15 @@
+old-main-router-not-found.json is the whole answer of the production Dispatch server, at main's
+commit b13e819d57758044a6879fb02979b07cb6a8e333 (its /healthz commit before and after the request),
+to a POST of a report route it does not serve yet: status, headers and body, as curl recorded them
+on 2026-12-21 at 02:44:01Z (the answer's Date header). ci-report's TestBazelReportHTTPOutcomes serves
+it. That commit serves /api/v2 and no ci-targets or ci-selections route, so its router answers
+404 NO_ROUTE "no route for POST <path>" (routes/router.go, writeNoRoute).
+
+The request went straight to the server over HTTPS, with no proxy and no credential: the server
+answers a path no route serves without asking for one. The body {} is not a report; the
+answer stores nothing. The server's private host is replaced by dispatch.ci-results.test in the
+url below and in the fixture.
+
+curl -sS --max-time 40 -D headers -o body -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' --data '{}' \
+  https://dispatch.ci-results.test/api/v2/projects/ACME/ci-targets

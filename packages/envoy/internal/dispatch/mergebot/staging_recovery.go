@@ -144,6 +144,10 @@ var stagingSetupSteps = [...]string{
 	"Keep this leg's evidence",
 	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
 	"Warn that this leg's evidence was not kept",
+	// It hands the spec reports earlier steps wrote to Dispatch (.github/actions/dispatch-results),
+	// and ci.yaml runs it with continue-on-error, so its failure is Dispatch's or the runner's, never
+	// the members' change.
+	"Report the results of this leg's spec checks",
 }
 
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the

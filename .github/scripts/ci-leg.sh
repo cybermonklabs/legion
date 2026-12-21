@@ -199,6 +199,11 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             Then, just before Bazel starts (invoked), it writes the run's declared --config names
+#             (configs) as leg/<run>/configs.json and the step output invoked=true, so the leg's
+#             results step reports the targets of each run that started Bazel, and a run that
+#             started and left no BEP as UNKNOWN. The daily step does the same for the run from
+#             nothing, leg/fresh.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs, each failed action's stderr and its Go
 #             tests' test2json events (each executed result's file listed in the ledger's
@@ -282,6 +287,10 @@ HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_imag
 # executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
 fresh_base=$RUNNER_TEMP/bazel-from-nothing
 FROM_NOTHING=(--remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore)
+# The --config names each bazel test run of the leg declares, the ordinary run's and the run from
+# nothing's: invoked writes them beside the run's BEP, so each target report carries the set its
+# own invocation ran with (INFRA-8642 R2), never one read back from Bazel's configuration checksum.
+configs=(ci)
 
 fail() {
   echo "::error::ci-leg: $job leg $leg: $*" >&2
@@ -876,6 +885,16 @@ go_ledger() {
   bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$1" "$2"
 }
 
+# invoked <run>: just before the run's bazel test starts, its declared --config set as
+# leg/<run>/configs.json, and the step output invoked=true, from which the leg's results step
+# reports the run's targets (.github/actions/dispatch-results, bazel-results). A run that never
+# started Bazel ran no target and reports none; one that started and left no BEP is reported as
+# UNKNOWN.
+invoked() {
+  jq -n '$ARGS.positional' --args "${configs[@]}" > "$legdir/$1/configs.json"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'invoked=true\n' >> "$GITHUB_OUTPUT"
+}
+
 # cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
 # ledger, and its status.
 cmd_evidence() {
@@ -947,7 +966,8 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
+  invoked ordinary
+  (exec bazel --bazelrc="$rc" test "${configs[@]/#/--config=}" "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
@@ -1030,7 +1050,8 @@ cmd_daily() {
   go_ledger fresh "$legdir/daily/set.txt"
   echo "ci-leg: $job leg $leg: running ${#daily[@]} target(s) from nothing in $fresh_base (${#labels[@]} in the part; the rest are tagged external or withheld)"
   local status=0
-  bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
+  invoked fresh
+  bazel --output_base="$fresh_base" --bazelrc="$rc" test "${configs[@]/#/--config=}" "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"

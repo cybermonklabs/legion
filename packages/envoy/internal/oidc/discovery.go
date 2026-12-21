@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -252,16 +253,29 @@ type LazyVerifier struct {
 // NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
 // discovery document is read by Discover, by Run, or by the first Verify. options change when it
 // reads the document again after a failed read; with none it keeps this package's own timings.
-// WithWaitArm arms discovery and key-set reads, and caller waits through WaitWithin.
+// WithWaitArm arms discovery and key-set reads, and caller waits through WaitWithin. It is
+// NewLazyVerifierFor of the one audience, which that refuses only for an empty list.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
+	verifier, _ := NewLazyVerifierFor(issuer, []string{audience}, options...)
+	return verifier
+}
+
+// NewLazyVerifierFor is NewLazyVerifier for one or more audiences, over one discovery and key
+// cache. It copies audiences at construction and reads no issuer until discovery is needed.
+// Each token gets the one signature check NewWithKeysFor performs.
+func NewLazyVerifierFor(issuer string, audiences []string, options ...LazyOption) (*LazyVerifier, error) {
+	if len(audiences) == 0 {
+		return nil, errors.New("oidc: a verifier needs one or more audiences")
+	}
+	audiences = slices.Clone(audiences)
 	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
 		keys, err := newKeys(ctx, issuer, settings.arm)
 		if err != nil {
 			return nil, err
 		}
-		return NewWithKeys(issuer, audience, keys), nil
-	}, settings)}
+		return NewWithKeysFor(issuer, audiences, keys)
+	}, settings)}, nil
 }
 
 // LazyOption changes discovery retry timings or the bounds on calls to an issuer.
@@ -332,6 +346,17 @@ func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 		return Claims{}, err
 	}
 	return verifier.Verify(ctx, raw)
+}
+
+// VerifyClaims is Verifier.VerifyClaims once the issuer is discovered, discovering it first as
+// Verify does; before that every error matches ErrIssuerUnavailable. It reads each claim a caller
+// acts on from the payload the signature covers, as Verifier.VerifyClaims does.
+func (v *LazyVerifier) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, error) {
+	verifier, err := v.discovery.discover(ctx)
+	if err != nil {
+		return Claims{}, err
+	}
+	return verifier.VerifyClaims(ctx, raw, into...)
 }
 
 // VerifyGoogleIdentity is Verifier.VerifyGoogleIdentity once the issuer is discovered, discovering

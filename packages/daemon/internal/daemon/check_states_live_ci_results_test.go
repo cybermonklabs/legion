@@ -51,8 +51,8 @@ import (
 const statesCIResultsGroup = "ci-results-from-record"
 
 // The rows of the group, in the order a run makes them. before-start comes first: it restarts
-// Dispatch, whose new CI reconcile pass has a token the stand-in learns at its first listing, which
-// no head a later row hands the pass can come before.
+// Dispatch, whose new CI reconcile pass has a token the stand-in learns at its App check's listing
+// of the installation's repositories, which no head a later row hands the pass can come before.
 var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal", "former-head", "recovered-current"}
 
 // statesCIResultsIssues is each issue of the group, by its row.

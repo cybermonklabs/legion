@@ -1,0 +1,8 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="5.430" name="packages/envoy/internal/lint/headcuts/headcuts_test_inner.TestAPlainCutOffTheListIsReported" timestamp="2026-12-19T21:54:44.358Z">
+		<testcase classname="headcuts_test_inner" name="TestAPlainCutOffTheListIsReported" time="5.430"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="5.159" name="packages/envoy/internal/lint/headcuts/headcuts_test_inner.TestEveryEntryNamesAFileOfTheModule" timestamp="2026-12-19T21:54:44.629Z">
+		<testcase classname="headcuts_test_inner" name="TestEveryEntryNamesAFileOfTheModule" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

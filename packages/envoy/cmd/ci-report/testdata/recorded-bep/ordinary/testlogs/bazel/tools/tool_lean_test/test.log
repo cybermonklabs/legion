@@ -1,0 +1,6 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/tools:tool_lean_test
+-----------------------------------------------------------------------------
+tools.test.sh lean: lean --version printed: Lean (version 4.35.0, aarch64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)
+tools.test.sh lean: lake --version printed: Lake version 5.0.0-src+eb6cafb (Lean version 4.35.0)
+tools.test.sh lean: passed

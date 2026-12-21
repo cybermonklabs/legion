@@ -32,7 +32,8 @@ A case drives GitHub's side alone: each `pull_request` and `check_run` delivery 
 It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and what the daemon holds (its store's `HeadStates`, and its engine's `workflow: a check state is held`).
 
 The stand-in logs each request with what made it, read off the credential it carries: an App JWT is Dispatch's App (an installation lookup or a token mint), the daemon's workflow token is the daemon's own read, and each installation token it mints is one of Dispatch's two App clients'.
-A minted token is the CI reconcile pass's once the stand-in has seen it list the runs of the CI-results workflows, which that pass alone lists, in every pass; the driver waits for that listing before any case drives a head.
+A minted token is the CI reconcile pass's once the stand-in has seen it list the installation's repositories a hundred to a page, which the pass's App check sends in a process's first pass, before it reads any head, where a project defaults to a repository; the one other sender of that request, the delivery reconcile's merged-PR search, runs only with delivery settings, which the run sets none of, and the API client's own listings ask for one or two to a page.
+The driver starts Dispatch again once the run's project defaults to its repository, so the new process's first pass lists, and waits for that listing before any case drives a head.
 Every other minted token is the client of Dispatch's API, the one GitHub client the check states settler could reach, and a read of a commit's check runs, check suites or statuses made with it is attributable to state settlement: the stand-in answers it 500 and logs it so.
 The listener is given no GitHub address and reads nothing from GitHub.
 
