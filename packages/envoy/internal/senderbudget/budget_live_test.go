@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,28 +139,23 @@ func (r *budgetRig) start(member int) *replica {
 	return &replica{proxy: proxy, service: service}
 }
 
-// replicaClockEnv names the file a replica process reads its clock from (startProcess): set, it
-// makes a copy of this test binary started with -test.run=^TestReplicaProcessHelper$ that replica.
-const replicaClockEnv = "ENVOY_SENDERBUDGET_TEST_REPLICA_CLOCK"
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// replicaServing is what a replica process prints once it serves its endpoints.
+// replicaServing is what a replica process prints once it serves its endpoints (testdata/replica).
 const replicaServing = "the replica process serves its endpoints"
 
-// startProcess starts a replica whose connections reach member in a process of its own: a copy of
-// this test binary that runs TestReplicaProcessHelper on the rig's clock and shares no memory with
-// this process. It returns once every member holds the interest of each of the replica's
-// endpoints. The replica stops at the end of the test.
+// startProcess starts a replica whose connections reach member in a process of its own: the
+// program of testdata/replica, on the rig's clock, sharing no memory with this process. It returns
+// once every member holds the interest of each of the replica's endpoints. The replica stops at
+// the end of the test.
 func (r *budgetRig) startProcess(member int) {
 	r.t.Helper()
 	r.clock.file = filepath.Join(r.t.TempDir(), "clock")
 	r.clock.write()
-	binary, err := os.Executable()
-	if err != nil {
-		r.t.Fatalf("find the test binary: %v", err)
-	}
-	cmd := exec.Command(binary, "-test.run=^TestReplicaProcessHelper$")
+	binary := cmdtest.BuildCommand(r.t, cmdtest.Command{Name: "senderbudget-replica", Target: "./testdata/replica"})
+	cmd := exec.Command(binary, r.clock.file)
 	settings := append([]string{catchup.NATSURLsSetting + "=" + r.cluster.Servers[member].URL()}, r.env...)
-	cmd.Env = append(catchuptest.Environ(r.t, r.cluster, settings...), replicaClockEnv+"="+r.clock.file)
+	cmd.Env = catchuptest.Environ(r.t, r.cluster, settings...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		r.t.Fatalf("make the replica process's standard input: %v", err)
@@ -174,45 +168,6 @@ func (r *budgetRig) startProcess(member int) {
 	process.WaitForOutput(r.t, replicaServing)
 	for _, subject := range catchuptest.EndpointSubjects() {
 		r.cluster.AwaitAccountInterest(r.t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
-	}
-}
-
-// TestReplicaProcessHelper runs only in a replica process startProcess starts, as a catch-up
-// replica on the settings of its environment and on the clock in the file replicaClockEnv names,
-// until its standard input ends.
-func TestReplicaProcessHelper(t *testing.T) {
-	file := os.Getenv(replicaClockEnv)
-	if file == "" {
-		t.Skip("subprocess helper")
-	}
-	values, err := catchup.ReadSettings(os.Environ())
-	if err != nil {
-		t.Fatalf("the replica process's settings: %v", err)
-	}
-	now := func() time.Time {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			panic(fmt.Sprintf("read the clock's file: %v", err))
-		}
-		at, err := time.Parse(time.RFC3339Nano, string(raw))
-		if err != nil {
-			panic(fmt.Sprintf("the clock's file holds %q: %v", raw, err))
-		}
-		return at
-	}
-	service, err := catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), Chain: catchuptest.NewChains(), Now: now})
-	if err != nil {
-		t.Fatalf("make the replica: %v", err)
-	}
-	if err := service.Start(t.Context()); err != nil {
-		t.Fatalf("start the replica: %v", err)
-	}
-	fmt.Println(replicaServing)
-	_, _ = io.Copy(io.Discard, os.Stdin)
-	stop, cancel := context.WithTimeout(context.Background(), values.DrainLimit)
-	defer cancel()
-	if err := service.Stop(stop); err != nil {
-		t.Fatalf("stop the replica: %v", err)
 	}
 }
 

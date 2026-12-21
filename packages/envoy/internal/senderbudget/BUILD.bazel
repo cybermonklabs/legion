@@ -31,7 +31,8 @@ go_test(
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
-    # Its live tests start an in-process NATS cluster and dial it.
+    # Its live tests start an in-process NATS cluster and dial it, and build testdata/replica with
+    # the host go in the checkout (testcheckout, cmdtest.BuildCommand) to run it as a process.
     tags = [
         "no-sandbox",
         "requires-network",

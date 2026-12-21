@@ -13,6 +13,7 @@ import (
 )
 
 func TestAReaderIncludesAdditionalSubjectsWithoutOverlappingFilters(t *testing.T) {
+	t.Parallel()
 	const stream = "READER_SUBJECTS"
 	_, uri := testnats.Start(t)
 	client, js := streamOn(t, uri, jetstream.StreamConfig{Name: stream, Subjects: []string{"mailbox.>"}, Storage: jetstream.MemoryStorage})
