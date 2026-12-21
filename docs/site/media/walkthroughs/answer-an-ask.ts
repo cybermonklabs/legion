@@ -91,10 +91,10 @@ const blockedOnYou = (page: Page, count = "\\d+") =>
 /** The next question's issue link, which opens the spec both questions are written in. */
 const specLink = (page: Page) =>
   alertRow(page).getByRole("link", { name: `${ISSUE_KEY} ${ISSUE_TITLE}` });
-/** Below 1280 px, the frame's width included, the Inbox's short row only names its question:
- *  the reading view the row opens in place of the list draws the question's spec, and its
- *  decision block's card in it. */
-const readingView = (page: Page) => page.getByTestId("inbox-reading-view");
+/** From 1024 px, the frame's width, the Inbox draws its list and its reading column side by
+ *  side: the short row names its question, and the column beside it draws the question's spec
+ *  with its decision block's card in it. */
+const readingPane = (page: Page) => page.getByTestId("inbox-pane");
 const answeredBlock = (page: Page) => page.locator('[data-dispatch-ask-block="retry-limit"]');
 
 async function blockedOnYouCount(page: Page): Promise<number> {
@@ -119,7 +119,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
         { at: "asker", text: "This one is the Planner's." },
         { at: "ask-back", text: "Unclear? Ask back." },
         { at: "pick", text: "Pick an option, and give your reason in a note." },
-        { at: "answer", text: "Answer, and it leaves your Inbox." },
+        { at: "answer", text: "Answer, and it leaves." },
         { at: "open", text: `${ISSUE_KEY}'s spec keeps your answer.` },
         { at: "click", text: "Open it from here." },
       ],
@@ -136,18 +136,18 @@ const answerAnAsk: Walkthrough<Seeded> = {
         const countBefore = await blockedOnYouCount(page);
         await linger(page, 1.5);
         // The pointer moves to the question as the first line names it, and its click opens the
-        // reading view on the question's spec.
+        // question's spec in the reading column beside the list.
         const question = retryRow(page).getByText(
           "How many times should a failed delivery be retried?"
         );
         await pointTo(page, question);
         await linger(page, 1.7);
         await question.click();
-        const card = readingView(page).locator('[data-dispatch-ask-block="retry-limit"]');
+        const card = readingPane(page).locator('[data-dispatch-ask-block="retry-limit"]');
         await expect(card).toBeVisible();
         // The pointer moves onto the spec's own scroll box, which scrolls under the wheel, and
         // one visible scroll brings the question's card to its top.
-        const scroller = readingView(page).getByTestId("inbox-pane-scroller");
+        const scroller = readingPane(page).getByTestId("inbox-pane-scroller");
         await pointTo(page, scroller);
         const [view, box] = await Promise.all([scroller.boundingBox(), card.boundingBox()]);
         if (view === null || box === null) throw new Error("the question's card is not rendered");
@@ -177,12 +177,9 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await pointTo(page, answer);
         cue("answer");
         await answer.click();
-        // The view moves on to the next question; the pointer takes it back to the list, where
-        // the question is gone and the Inbox's own count, one lower, is ringed.
+        // The column moves on to the next question; beside it the answered question is gone from
+        // the list, and the Inbox's own count, one lower, is ringed.
         await expect(answeredBlock(page)).toContainText("Answered by alice");
-        const back = page.getByRole("button", { name: "Back to the Inbox list" });
-        await pointTo(page, back);
-        await back.click();
         await expect(retryRow(page)).toHaveCount(0);
         await expect(blockedOnYou(page, String(countBefore - 1))).toBeVisible();
         await ring(page, blockedOnYou(page));

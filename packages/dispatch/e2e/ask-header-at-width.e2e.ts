@@ -33,8 +33,9 @@ import {
   seedAnsweredBlock,
 } from "./ask-header-rows";
 import { documentEditor, marginCard } from "./editor";
-import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, dragDividerTo, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
@@ -202,25 +203,20 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The pane shows from 1280 px (`READING_PANE_QUERY`), where its narrowest is narrowest.
-    await page.setViewportSize({ height: 900, width: 1280 });
+    // The pane is narrowest at the split width, where the list gives way first.
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
     const row = page.locator(`[data-inbox-row="${replyRowId(blockAsk.id)}"]`);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     // The reader drags the line between the list and the pane as far right as it goes, where
-    // the pane keeps 30% of the two columns (`PaneDivider`): about 266 px.
+    // the pane keeps its 480 px (`PANE_MIN_WIDTH` in `useInboxLayout.ts`).
+    await dragDividerTo(page, SPLIT_WIDTH - 1);
     const divider = page.getByTestId("inbox-pane-divider");
-    await expect(divider).toBeVisible();
-    // The wait above drew the divider, and a drawn element has a box.
-    const line = await divider.boundingBox();
-    if (line === null) throw new Error("the Inbox draws no pane divider");
-    const y = line.y + line.height / 2;
-    await page.mouse.move(line.x + line.width / 2, y);
-    await page.mouse.down();
-    await page.mouse.move(1279, y, { steps: 5 });
-    await page.mouse.up();
-    await expect(divider).toHaveAttribute("aria-valuenow", "30");
+    await expect(divider).toHaveAttribute(
+      "aria-valuenow",
+      (await divider.getAttribute("aria-valuemax")) ?? "no largest value"
+    );
     const header = inboxPane(page).locator(
       '[data-dispatch-ask-block="decide"] header[data-ask-header]'
     );
