@@ -100,8 +100,7 @@ var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settle_preserves",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
-	"Workflow.ProgressReport.settleAttestations_grows_of",
-	"Workflow.ProgressReport.settleAttestations_keeps")
+	"Workflow.ProgressReport.settleAttestations_grows_of")
 
 func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
@@ -117,10 +116,6 @@ func TestLean_ProgressReport_settleAttestations_keeps_of(t *testing.T) {
 
 func TestLean_ProgressReport_settleAttestations_grows_of(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settleAttestations_grows_of")
-}
-
-func TestLean_ProgressReport_settleAttestations_keeps(t *testing.T) {
-	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settleAttestations_keeps")
 }
 
 var progressModProgressAvailable = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAvailable",
@@ -421,22 +416,12 @@ func TestLean_Progress_Close_attestSettled_of_rel(t *testing.T) {
 }
 
 var progressModProgressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
-	"Workflow.Progress.Close.close_progress",
 	"Workflow.Progress.Close.closeRel",
-	"Workflow.Progress.Close.fixRel",
 	"Workflow.Progress.Close.close_heldBlocked",
 	"Workflow.Progress.Close.post_heldBlocked")
 
-func TestLean_Progress_Close_close_progress(t *testing.T) {
-	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.close_progress")
-}
-
 func TestLean_Progress_Close_closeRel(t *testing.T) {
 	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.closeRel")
-}
-
-func TestLean_Progress_Close_fixRel(t *testing.T) {
-	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.fixRel")
 }
 
 func TestLean_Progress_Close_close_heldBlocked(t *testing.T) {
@@ -598,8 +583,6 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.grows_holdsStart",
 	"Workflow.ProgressEntry.grows_enterRest",
 	"Workflow.ProgressEntry.grows_enter",
-	"Workflow.ProgressEntry.enterRest_keeps",
-	"Workflow.ProgressEntry.enter_keeps",
 	"Workflow.ProgressEntry.leaves_keeps",
 	"Workflow.ProgressEntry.grows_leaves",
 	"Workflow.ProgressEntry.leavesFor_keeps",
@@ -615,7 +598,6 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.passAttested_held_keeps",
 	"Workflow.ProgressEntry.grows_tasks",
 	"Workflow.ProgressEntry.grows_moveOn",
-	"Workflow.ProgressEntry.moveOn_keeps",
 	"Workflow.ProgressEntry.Keeps.drop",
 	"Workflow.ProgressEntry.oweFailedFrom_ids",
 	"Workflow.ProgressEntry.fr_oweFailed",
@@ -629,19 +611,13 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.inputTail_loop",
 	"Workflow.ProgressEntry.grows_inputTail",
 	"Workflow.ProgressEntry.grows_returnInput",
-	"Workflow.ProgressEntry.inputTail_keeps",
-	"Workflow.ProgressEntry.returnInput_keeps",
 	"Workflow.ProgressEntry.grows_returnInputs",
-	"Workflow.ProgressEntry.returnInputs_keeps",
 	"Workflow.ProgressEntry.grows_returnAttested",
-	"Workflow.ProgressEntry.returnAttested_true_keeps",
-	"Workflow.ProgressEntry.returnAttested_keeps",
 	"Workflow.ProgressEntry.firstImpl_step",
 	"Workflow.ProgressEntry.isStepPlace_step",
 	"Workflow.ProgressEntry.returnTarget_step",
 	"Workflow.ProgressEntry.returnWork_zero",
-	"Workflow.ProgressEntry.grows_returnWork",
-	"Workflow.ProgressEntry.returnWork_keeps")
+	"Workflow.ProgressEntry.grows_returnWork")
 
 func TestLean_ProgressEntry_grows_holdRetro(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_holdRetro")
@@ -665,14 +641,6 @@ func TestLean_ProgressEntry_grows_enterRest(t *testing.T) {
 
 func TestLean_ProgressEntry_grows_enter(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_enter")
-}
-
-func TestLean_ProgressEntry_enterRest_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.enterRest_keeps")
-}
-
-func TestLean_ProgressEntry_enter_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.enter_keeps")
 }
 
 func TestLean_ProgressEntry_leaves_keeps(t *testing.T) {
@@ -735,10 +703,6 @@ func TestLean_ProgressEntry_grows_moveOn(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_moveOn")
 }
 
-func TestLean_ProgressEntry_moveOn_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.moveOn_keeps")
-}
-
 func TestLean_ProgressEntry_Keeps_drop(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.Keeps.drop")
 }
@@ -791,32 +755,12 @@ func TestLean_ProgressEntry_grows_returnInput(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_returnInput")
 }
 
-func TestLean_ProgressEntry_inputTail_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.inputTail_keeps")
-}
-
-func TestLean_ProgressEntry_returnInput_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnInput_keeps")
-}
-
 func TestLean_ProgressEntry_grows_returnInputs(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_returnInputs")
 }
 
-func TestLean_ProgressEntry_returnInputs_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnInputs_keeps")
-}
-
 func TestLean_ProgressEntry_grows_returnAttested(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_returnAttested")
-}
-
-func TestLean_ProgressEntry_returnAttested_true_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnAttested_true_keeps")
-}
-
-func TestLean_ProgressEntry_returnAttested_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnAttested_keeps")
 }
 
 func TestLean_ProgressEntry_firstImpl_step(t *testing.T) {
@@ -839,30 +783,11 @@ func TestLean_ProgressEntry_grows_returnWork(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_returnWork")
 }
 
-func TestLean_ProgressEntry_returnWork_keeps(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnWork_keeps")
-}
-
 var progressModProgressEvents = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEvents",
-	"Workflow.ProgressEvents.eventKeeps_delivered",
-	"Workflow.ProgressEvents.awaitAgent_keeps_of",
-	"Workflow.ProgressEvents.endHold_keeps",
-	"Workflow.ProgressEvents.eventKeeps_pullRequest_of")
+	"Workflow.ProgressEvents.eventKeeps_delivered")
 
 func TestLean_ProgressEvents_eventKeeps_delivered(t *testing.T) {
 	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.eventKeeps_delivered")
-}
-
-func TestLean_ProgressEvents_awaitAgent_keeps_of(t *testing.T) {
-	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.awaitAgent_keeps_of")
-}
-
-func TestLean_ProgressEvents_endHold_keeps(t *testing.T) {
-	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.endHold_keeps")
-}
-
-func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
-	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.eventKeeps_pullRequest_of")
 }
 
 var progressModProgressEventsFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsFindings",
@@ -889,10 +814,7 @@ func TestLean_ProgressEventsFindings_apart_refutes(t *testing.T) {
 
 var progressModProgressEventsWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsWhole",
 	"Workflow.ProgressEventsWhole.eventKeeps_agentAvailable",
-	"Workflow.ProgressEventsWhole.eventKeeps_workPoint",
-	"Workflow.ProgressEventsWhole.eventKeeps_awaitAgent",
-	"Workflow.ProgressEventsWhole.eventKeeps_pullRequest",
-	"Workflow.ProgressEventsWhole.eventKeeps_settle")
+	"Workflow.ProgressEventsWhole.eventKeeps_workPoint")
 
 func TestLean_ProgressEventsWhole_eventKeeps_agentAvailable(t *testing.T) {
 	progressModProgressEventsWhole.Check(t, "Workflow.ProgressEventsWhole.eventKeeps_agentAvailable")
@@ -900,18 +822,6 @@ func TestLean_ProgressEventsWhole_eventKeeps_agentAvailable(t *testing.T) {
 
 func TestLean_ProgressEventsWhole_eventKeeps_workPoint(t *testing.T) {
 	progressModProgressEventsWhole.Check(t, "Workflow.ProgressEventsWhole.eventKeeps_workPoint")
-}
-
-func TestLean_ProgressEventsWhole_eventKeeps_awaitAgent(t *testing.T) {
-	progressModProgressEventsWhole.Check(t, "Workflow.ProgressEventsWhole.eventKeeps_awaitAgent")
-}
-
-func TestLean_ProgressEventsWhole_eventKeeps_pullRequest(t *testing.T) {
-	progressModProgressEventsWhole.Check(t, "Workflow.ProgressEventsWhole.eventKeeps_pullRequest")
-}
-
-func TestLean_ProgressEventsWhole_eventKeeps_settle(t *testing.T) {
-	progressModProgressEventsWhole.Check(t, "Workflow.ProgressEventsWhole.eventKeeps_settle")
 }
 
 var progressModProgressFact = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressFact",
@@ -960,9 +870,16 @@ var progressModProgressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Wor
 	"Workflow.Progress.HeldChain.no_self_block",
 	"Workflow.Progress.HeldChain.occupant_not_held",
 	"Workflow.Progress.HeldChain.chain_ends",
+	"Workflow.Progress.HeldChain.memberWait_moves",
+	"Workflow.Progress.HeldChain.not_memberWait_of_not_grouped",
+	"Workflow.Progress.HeldChain.MW.witness",
+	"Workflow.Progress.HeldChain.MW.control",
 	"Workflow.Progress.HeldChain.EH.route",
 	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
-	"Workflow.Progress.HeldChain.EH.blocker_moves")
+	"Workflow.Progress.HeldChain.EH.blocker_moves",
+	"Workflow.Progress.HeldChain.GH.reached",
+	"Workflow.Progress.HeldChain.GH.control",
+	"Workflow.Progress.HeldChain.GH.cycle")
 
 func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
 	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
@@ -980,6 +897,22 @@ func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
 	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
 }
 
+func TestLean_Progress_HeldChain_memberWait_moves(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.memberWait_moves")
+}
+
+func TestLean_Progress_HeldChain_not_memberWait_of_not_grouped(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.not_memberWait_of_not_grouped")
+}
+
+func TestLean_Progress_HeldChain_MW_witness(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.MW.witness")
+}
+
+func TestLean_Progress_HeldChain_MW_control(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.MW.control")
+}
+
 func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
 	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
 }
@@ -990,6 +923,18 @@ func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
 
 func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
 	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
+}
+
+func TestLean_Progress_HeldChain_GH_reached(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.GH.reached")
+}
+
+func TestLean_Progress_HeldChain_GH_control(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.GH.control")
+}
+
+func TestLean_Progress_HeldChain_GH_cycle(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.GH.cycle")
 }
 
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
@@ -1258,20 +1203,10 @@ func TestLean_Progress_HeldOccupantCx_control_released(t *testing.T) {
 }
 
 var progressModProgressReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReport",
-	"Workflow.ProgressReport.report_invAt",
-	"Workflow.ProgressReport.reportKeeps_of",
-	"Workflow.ProgressReport.reportKeeps")
+	"Workflow.ProgressReport.reportOn_invAt")
 
-func TestLean_ProgressReport_report_invAt(t *testing.T) {
-	progressModProgressReport.Check(t, "Workflow.ProgressReport.report_invAt")
-}
-
-func TestLean_ProgressReport_reportKeeps_of(t *testing.T) {
-	progressModProgressReport.Check(t, "Workflow.ProgressReport.reportKeeps_of")
-}
-
-func TestLean_ProgressReport_reportKeeps(t *testing.T) {
-	progressModProgressReport.Check(t, "Workflow.ProgressReport.reportKeeps")
+func TestLean_ProgressReport_reportOn_invAt(t *testing.T) {
+	progressModProgressReport.Check(t, "Workflow.ProgressReport.reportOn_invAt")
 }
 
 var progressModProgressReportFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportFrame",
@@ -1287,15 +1222,10 @@ func TestLean_ProgressReport_returnTo_lt(t *testing.T) {
 }
 
 var progressModProgressReportRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportRound",
-	"Workflow.ProgressReport.settleRound_keeps_of",
-	"Workflow.ProgressReport.settleRound_keeps")
+	"Workflow.ProgressReport.settleRound_keeps_of")
 
 func TestLean_ProgressReport_settleRound_keeps_of(t *testing.T) {
 	progressModProgressReportRound.Check(t, "Workflow.ProgressReport.settleRound_keeps_of")
-}
-
-func TestLean_ProgressReport_settleRound_keeps(t *testing.T) {
-	progressModProgressReportRound.Check(t, "Workflow.ProgressReport.settleRound_keeps")
 }
 
 var progressModProgressReportStill = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportStill",

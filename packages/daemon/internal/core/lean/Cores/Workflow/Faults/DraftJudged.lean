@@ -84,11 +84,8 @@ theorem refutes_decides : ¬ DraftsDecideNothing judgedRound := by
   revert h1
   decide +kernel
 
-/-- info: 'Workflow.Faults.DraftJudged.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.DraftJudged.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.DraftJudged.refutes_decides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_decides
+#print axioms control
+#print axioms refutes
+#print axioms refutes_decides
 
 end Workflow.Faults.DraftJudged

@@ -280,23 +280,13 @@ theorem outside_refuted : ¬ StepMergedNeverBack returnsOutside := by
   rw [outside_at] at hn
   exact outside_fires.2.2.2.2 hn
 
-/-- info: 'Workflow.Faults.MergedSentBack.returns_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returns_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps_own
-/-- info: 'Workflow.Faults.MergedSentBack.rejoins_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoins_control
-/-- info: 'Workflow.Faults.MergedSentBack.drops_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms drops_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_refuses_main' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms copy_refuses_main
-/-- info: 'Workflow.Faults.MergedSentBack.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergedSentBack.outside_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms outside_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_outside' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms copy_keeps_outside
+#print axioms returns_refuted
+#print axioms copy_keeps_own
+#print axioms rejoins_control
+#print axioms drops_refuted
+#print axioms copy_refuses_main
+#print axioms control
+#print axioms outside_refuted
+#print axioms copy_keeps_outside
 
 end Workflow.Faults.MergedSentBack

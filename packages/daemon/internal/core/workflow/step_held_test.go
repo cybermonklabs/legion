@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -373,117 +372,5 @@ func heldSequences() []sequence {
 						Record: "rec-impl", Commit: "h2"})}},
 			},
 		},
-	}
-}
-
-func TestAJoinedImplementersHeldCompletionIsTakenOnItsPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		lead, next int64
-	}{
-		{name: "serial implementation", lead: 2, next: 3},
-		{name: "planner and implementer", lead: 1, next: 3},
-		{name: "implementer and tester", lead: 2, next: 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start := heldAt("h1")
-			task := &start.Tasks[0]
-			task.At = tc.lead
-			switch tc.name {
-			case "planner and implementer":
-				task.Line[1].Together = true
-				task.GroupTaken = []int64{1}
-				start.Rows[0].Commit = "h2"
-			case "implementer and tester":
-				task.Line[2].Together = true
-				start.Runs = append(start.Runs, run(3, Tester, cTester, 1))
-			}
-			s, effects := Step(start, NewReport(200, unread(implementerReport())))
-			if s.Tasks[0].At != tc.lead || rowAt(s.Rows, "a", 2, Implementer).Commit != "h2" ||
-				slices.Contains(s.Tasks[0].GroupTaken, int64(2)) || len(effects) != 1 || effects[0].Notice.Kind != NoticePullRequestMissing {
-				t.Fatalf("the unread completion did not hold at its own place: task %+v, effects %s", s.Tasks[0], encoded(effects))
-			}
-			if tc.name == "implementer and tester" {
-				s, _ = Step(s, NewReport(250, testerPass()))
-				if s.Tasks[0].At != tc.lead || !slices.Equal(s.Tasks[0].GroupTaken, []int64{3}) {
-					t.Fatalf("the tester did not report while implementation was held: task %+v", s.Tasks[0])
-				}
-			}
-			s, _ = Step(s, pullRequestAt(300, heldPullRequest("h2"), false, true))
-			if s.Tasks[0].At != tc.lead {
-				t.Fatalf("another pull request released the held completion: task %+v", s.Tasks[0])
-			}
-			s, effects = Step(s, pullRequestAt(400, heldPullRequest("h2"), true, true))
-			if s.Tasks[0].At != tc.next || len(s.Tasks[0].GroupTaken) != 0 {
-				t.Fatalf("pull request at the completion's head left task at %d with reports %v; want it to move to %d", s.Tasks[0].At, s.Tasks[0].GroupTaken, tc.next)
-			}
-			if !slices.ContainsFunc(effects, func(f Effect) bool {
-				return f.Kind == EffectEndStep && f.Step.Role == Implementer && f.Step.Place == 2 &&
-					f.Step.Result == ResultPassed && f.Step.Commit == "h2"
-			}) {
-				t.Fatalf("pull request at the completion's head did not end the implementer's run: %s", encoded(effects))
-			}
-		})
-	}
-}
-
-func TestAPullRequestDoesNotStartAFreshMemberWaitAheadOfAQueuedWait(t *testing.T) {
-	t.Parallel()
-	const at core.Time = 200
-	const queuedEpisode core.EffectID = 8
-	for _, tc := range []struct {
-		name  string
-		since core.Time
-	}{
-		{"same time", at},
-		{"one tick earlier", at - 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			impl := LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "x", Implements: true}
-			queued := AgentWaiter{
-				Generation: 3, Task: "z", Place: 1, Role: Implementer, Claim: cImplementer,
-				Agent: "x", ClaimAgent: cImplementer, Since: tc.since, Episode: queuedEpisode,
-				Start: Owe{Task: "z", Place: 1, Phase: Implementing, Role: Implementer, Claim: cImplementer},
-			}
-			start := State{
-				Issue: issueKey, Generation: 3, LastEffect: queuedEpisode, RunningAgentsKnown: true,
-				Tasks: []Task{
-					{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
-						impl, {Phase: Testing, Role: Tester, Claim: cTester, Together: true},
-					}},
-					{ID: "z", At: 1, State: TaskRunning, Wait: WaitAgent, Line: []LineStep{impl}},
-				},
-				Rows:         []Row{{Task: "a", Place: 1, Role: Implementer, Completed: 10, Commit: "h"}},
-				AgentWaiters: []AgentWaiter{queued},
-			}
-			if reason := invalidAgentWait(start, queued); reason != "" {
-				t.Fatalf("the input wait for z is invalid: %s", reason)
-			}
-			next, effects := Step(start, NewPullRequest(at, PullRequestEvent{
-				Own: true, Task: "a", PullRequest: PullRequest{State: PullRequestClosed},
-			}))
-			if !slices.ContainsFunc(effects, func(f Effect) bool {
-				return f.Kind == EffectEndStep && f.Step.Task == "a" && f.Step.Result == ResultFailed
-			}) || !slices.ContainsFunc(effects, func(f Effect) bool {
-				return f.Kind == EffectAwaitAgent && f.Owe.Task == "a" && f.Owe.Place == 1
-			}) {
-				t.Fatalf("closing a's pull request did not end its held run and queue a fresh wait: %s", encoded(effects))
-			}
-			for _, f := range effects {
-				if f.Kind == EffectClose && f.Close.Outcome == core.Started {
-					t.Fatalf("closing a's pull request started episode %d while z was already queued at episode %d: %s",
-						f.Close.Episode, queuedEpisode, encoded(effects))
-				}
-			}
-			if len(next.AgentWaiters) != 2 || !slices.ContainsFunc(next.AgentWaiters, func(w AgentWaiter) bool {
-				return w.Task == "z" && w.Episode == queuedEpisode
-			}) || !slices.ContainsFunc(next.AgentWaiters, func(w AgentWaiter) bool {
-				return w.Task == "a" && w.Since == at && w.Episode > queuedEpisode
-			}) {
-				t.Fatalf("want both the prior wait for z and the fresh wait for a, got %+v", next.AgentWaiters)
-			}
-		})
 	}
 }

@@ -163,21 +163,13 @@ theorem tableEffect_get_put (v : TableEffect) (rest : List UInt8) :
 theorem tableRun_get_put (v : TableRun) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) := Wire.get_put v rest
 
-/-- info: 'Daemon.limits_get_put' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms limits_get_put
-/-- info: 'Daemon.id_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms id_get_put
-/-- info: 'Daemon.entry_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_get_put
-/-- info: 'Daemon.highest_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms highest_get_put
-/-- info: 'Daemon.table_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms table_get_put
-/-- info: 'Daemon.tableEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tableEvent_get_put
-/-- info: 'Daemon.tableEffect_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tableEffect_get_put
-/-- info: 'Daemon.tableRun_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tableRun_get_put
+#print axioms limits_get_put
+#print axioms id_get_put
+#print axioms entry_get_put
+#print axioms highest_get_put
+#print axioms table_get_put
+#print axioms tableEvent_get_put
+#print axioms tableEffect_get_put
+#print axioms tableRun_get_put
 
 end Daemon

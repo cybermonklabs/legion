@@ -458,8 +458,9 @@ func (runs *factRuns) named() []string {
 // nameMoveEnd names the end of the run s's task stands in on its walk that a move on trigger into
 // to, the place of the move's row, ends: the table's own result for the trigger, the step the work
 // returns to, and the report handoff names (endOfTransition). The move names it on the task as it
-// stood, before the write that moves it. For a join, preserve any end already named by the
-// member's own report.
+// stood, before the write that moves it. At a join it names the end of the run of each step of it
+// (standingSteps), leaving each end the join's own move named already by the step's own report
+// (nameJoinEnds) as it is.
 func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
 	steps := standingSteps(s)
 	for _, step := range steps {

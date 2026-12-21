@@ -5,6 +5,13 @@ import (
 	"testing"
 )
 
+// Two joined steps of one agent take turns (R25: "a step whose agent does another step starts at
+// that head when its agent is free"), also when both run again. Task a stands at its group of a
+// checker and a critic joined, both of agent k; the pull request is at h2, and both report at h1,
+// an earlier head. Once both reported, both reports are of another head, so both run again on h2:
+// one of them starts at once, or at the agent-available fact after it, and the other waits for it
+// in the agent queue.
+//
 // The fault it catches is a member waiting in the agent queue that holds the agent through the
 // open run of its report on the earlier head (a member's run stands while its group runs): each
 // rerun member then waits for the other, and neither ever starts.

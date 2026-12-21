@@ -424,8 +424,10 @@ func joinedMemberAtTesting(t *testing.T, pool *pgxpool.Pool, testerReported bool
 
 // A promotion of a member at testing's tester+reviewer join while both of its steps still run, and
 // whose runs a re-admission ended, starts each step again on its own claim, at its own place, under
-// its own resume entry. If the promotion keeps only the reviewer's start, the core builds
-// a fresh start for the tester instead of resuming its work.
+// an entry of its own, as the promotion of a step of its own starts it: on its own resume task
+// (R25: "Legion starts each of them at that head"). The fault it catches is a promotion whose fact
+// holds one start of the task for the core, the reviewer's, so the core's start of the group
+// composes the tester's afresh: a start that is no resume task.
 func TestAPromotionStartsBothJoinedStepsEachOnItsOwnResume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

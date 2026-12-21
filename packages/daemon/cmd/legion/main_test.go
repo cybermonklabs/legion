@@ -1350,6 +1350,8 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 // `legion config check` prints each project's `default_steps` beside its `production_check`, in
 // key order: the steps the file names, and today's line up to the owner's acceptance, the tester
 // and the reviewer joined, for the project that names none, each list as the file would write it.
+// A project whose `default_steps` joins two steps with `+` runs them together (R25: "Steps of one
+// task that the plan joins run together on one head"), and its line writes the join as the file does.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)

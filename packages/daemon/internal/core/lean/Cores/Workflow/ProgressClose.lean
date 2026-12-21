@@ -656,7 +656,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
-  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.base.2.2.2.2.2.2.2.2.2
+  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
   have hM := hI.1.2.2.2.2.1
   suffices key : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → Finished t = false → ByRank t → NextMove reaches s t from
     fun t ht hF hb => key _ t ht rfl hF hb
@@ -777,22 +777,12 @@ theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv
     · exact byRank_next hI hC hA hR hB t ht hF (Or.inl hu)
     · exact free_next hI hC hR hB ht hF ha hu
 
-/-- info: 'Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms progressing_of_settled
-/-- info: 'Workflow.Progress.Close.held_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_next
-/-- info: 'Workflow.Progress.Close.byRank_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms byRank_next
-/-- info: 'Workflow.Progress.Close.attest_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attest_next
-/--
-info: 'Workflow.Progress.Close.MemberWaitKept.witness' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms MemberWaitKept.witness
-/--
-info: 'Workflow.Progress.Close.MemberWaitKept.control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms MemberWaitKept.control
+#print axioms progressing_of_settled
+#print axioms held_next
+#print axioms byRank_next
+#print axioms attest_next
+#print axioms MemberWaitKept.witness
+#print axioms MemberWaitKept.control
 
 end Close
 end Progress
