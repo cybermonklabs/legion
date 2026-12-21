@@ -25,7 +25,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	t := s.Tasks[ti]
 	if t.State == TaskRunning && grouped(t) {
 		if !s.Lingers {
-			st.releaseGroupImplementation(ti, p.Tells)
+			st.releaseGroupImplementation(ti, p.Tells, s.AgentWaiters)
 		}
 	} else if standing(t) == Implementing && !(onMain(t) && stepsPassed(t)) {
 		st.releaseImplementation(ti, p.Tells)
@@ -33,7 +33,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	return st.s, st.effects
 }
 
-func (st *stepping) releaseGroupImplementation(ti int, tells bool) {
+func (st *stepping) releaseGroupImplementation(ti int, tells bool, inputWaiters []AgentWaiter) {
 	t := st.s.Tasks[ti]
 	if t.Wait == "" {
 		for _, place := range groupOf(t) {
@@ -49,13 +49,13 @@ func (st *stepping) releaseGroupImplementation(ti int, tells bool) {
 			take := groupTake{place: place}
 			st.group = &take
 			st.releaseImplementation(ti, tells)
-			st.afterMemberReport(ti, t.At)
+			st.afterMemberReport(ti, t.At, inputWaiters)
 			if take.reported {
 				return
 			}
 		}
 	}
-	st.settleGroup(ti)
+	st.settleGroup(ti, inputWaiters)
 }
 
 func (st *stepping) releaseImplementation(ti int, tells bool) {

@@ -32,7 +32,7 @@ func TestAJoinedCompletionWithNoVerdictPassesForItsGroup(t *testing.T) {
 			if m := st.readMember(s.Tasks[0], 3); !m.passed {
 				t.Fatalf("the %s's completion with no verdict read as %+v, want a pass for its group", member.Role, m)
 			}
-			st.settleGroup(0)
+			st.settleGroup(0, s.AgentWaiters)
 			if a := st.s.Tasks[0]; a.Pass != 0 || a.State == TaskRunning {
 				t.Fatalf("a after its group's settle = %+v (effects %s), want it moved on past its group with no return: each joined step passed",
 					a, encoded(st.effects))

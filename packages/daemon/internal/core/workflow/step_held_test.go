@@ -427,3 +427,63 @@ func TestAJoinedImplementersHeldCompletionIsTakenOnItsPullRequest(t *testing.T) 
 		})
 	}
 }
+
+func TestAPullRequestDoesNotStartAFreshMemberWaitAheadOfAQueuedWait(t *testing.T) {
+	t.Parallel()
+	const at core.Time = 200
+	const queuedEpisode core.EffectID = 8
+	for _, tc := range []struct {
+		name  string
+		since core.Time
+	}{
+		{"same time", at},
+		{"one tick earlier", at - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			impl := LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "x", Implements: true}
+			queued := AgentWaiter{
+				Generation: 3, Task: "z", Place: 1, Role: Implementer, Claim: cImplementer,
+				Agent: "x", ClaimAgent: cImplementer, Since: tc.since, Episode: queuedEpisode,
+				Start: Owe{Task: "z", Place: 1, Phase: Implementing, Role: Implementer, Claim: cImplementer},
+			}
+			start := State{
+				Issue: issueKey, Generation: 3, LastEffect: queuedEpisode, RunningAgentsKnown: true,
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
+						impl, {Phase: Testing, Role: Tester, Claim: cTester, Together: true},
+					}},
+					{ID: "z", At: 1, State: TaskRunning, Wait: WaitAgent, Line: []LineStep{impl}},
+				},
+				Rows:         []Row{{Task: "a", Place: 1, Role: Implementer, Completed: 10, Commit: "h"}},
+				AgentWaiters: []AgentWaiter{queued},
+			}
+			if reason := invalidAgentWait(start, queued); reason != "" {
+				t.Fatalf("the input wait for z is invalid: %s", reason)
+			}
+			next, effects := Step(start, NewPullRequest(at, PullRequestEvent{
+				Own: true, Task: "a", PullRequest: PullRequest{State: PullRequestClosed},
+			}))
+			if !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectEndStep && f.Step.Task == "a" && f.Step.Result == ResultFailed
+			}) || !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectAwaitAgent && f.Owe.Task == "a" && f.Owe.Place == 1
+			}) {
+				t.Fatalf("closing a's pull request did not end its held run and queue a fresh wait: %s", encoded(effects))
+			}
+			for _, f := range effects {
+				if f.Kind == EffectClose && f.Close.Outcome == core.Started {
+					t.Fatalf("closing a's pull request started episode %d while z was already queued at episode %d: %s",
+						f.Close.Episode, queuedEpisode, encoded(effects))
+				}
+			}
+			if len(next.AgentWaiters) != 2 || !slices.ContainsFunc(next.AgentWaiters, func(w AgentWaiter) bool {
+				return w.Task == "z" && w.Episode == queuedEpisode
+			}) || !slices.ContainsFunc(next.AgentWaiters, func(w AgentWaiter) bool {
+				return w.Task == "a" && w.Since == at && w.Episode > queuedEpisode
+			}) {
+				t.Fatalf("want both the prior wait for z and the fresh wait for a, got %+v", next.AgentWaiters)
+			}
+		})
+	}
+}
