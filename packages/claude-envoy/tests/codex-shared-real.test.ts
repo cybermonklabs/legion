@@ -22,6 +22,7 @@ import {
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -1005,24 +1006,41 @@ interface Thread {
   server(deadline?: number): Promise<ServerStart>
 }
 
-async function startThread(home: Home): Promise<Thread> {
+/** With `ownServer` the thread starts a plugin server of its own at `thread/start` on every
+ *  version. Codex 0.172.0, 0.173.0 and 0.174.0, under `mcp_lazy_stdio_startup` (on by default),
+ *  start no server for a thread whose plugin tools are already in the tool cache that every thread
+ *  of the app server shares, so that thread turns the feature off. Earlier versions start one for
+ *  each thread and are not given the setting: 0.164.0 does not know it. */
+async function startThread(home: Home, ownServer = false): Promise<Thread> {
   const control = await new ControlClient(home).open()
   const before = launches().length
   const { thread } = await control.call<{ thread: { id: string } }>("thread/start", {
     cwd: home.cwd,
+    ...(ownServer && sharedMcp ? { config: { "features.mcp_lazy_stdio_startup": false } } : {}),
   })
   let observed: ServerStart | undefined
-  const server = async (deadline = Date.now() + bound): Promise<ServerStart> => {
-    if (observed !== undefined) return observed
-    const launched = await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`)
+  const accept = (launched: ServerStart) => {
     expect(processCommand(launched.parent)).toContain("app-server")
     expect(processCommand(launched.parent)).toContain("--managed-daemon")
     observed = launched
     return launched
   }
+  const server = async (deadline = Date.now() + bound): Promise<ServerStart> =>
+    observed ?? accept(await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`))
   // Codex 0.172.0, 0.173.0 and 0.174.0 share MCP connections and may not start one until the
-  // first prompt.
-  if (!sharedMcp) await server()
+  // first prompt, unless the thread starts its own.
+  if (ownServer) {
+    // The Together order starts the next thread only once this one's own server has launched: a
+    // wait for a fact, so it ends at the row's guard.
+    const launched = await untilAtGuard(`the own plugin server of thread ${thread.id}`, () => {
+      if (modelFailure !== undefined) throw modelFailure
+      return launches()[before]
+    })
+    home.mcp = launched
+    accept(launched)
+  } else if (!sharedMcp) {
+    await server()
+  }
   return { id: thread.id, control, server }
 }
 
@@ -2107,15 +2125,14 @@ function serverRecords(home: Home, appServer: number, threads: readonly string[]
 // The Together order is confirmed from the published entries, not from which processes run: the
 // owner first looks for a standby when it reads the first thread record, and that look
 // (`hasSeparateStandby`) reads the entries in `codex-servers/<app server pid>/`. So the order
-// holds when two live plugin servers of this app server had their entries in place before the
-// first thread record was written: each entry's ctime is before that record's mtime.
-// A standby is never one of the two; a plugin may start a separate standby after that boundary.
-// On 0.164.0 to 0.171.0 the two must be each thread's own plugin server, which `threadServers`
-// names; on 0.172.0, 0.173.0 and 0.174.0 the case cannot tie a server to a thread.
+// holds when each thread's own plugin server, which `threadServers` names, had its live entry in
+// place before the first thread record was written: each entry's ctime is before that record's
+// mtime. A standby is never one of the two; a plugin may start a separate standby after that
+// boundary.
 function togetherConfirmed(
   read: ServerRecords,
   appServer: number,
-  threadServers?: readonly [number, number],
+  threadServers: readonly [number, number],
 ): { readonly confirmed: boolean; readonly reason: string } {
   const { firstRecordNs } = read
   if (firstRecordNs === undefined) {
@@ -2130,63 +2147,47 @@ function togetherConfirmed(
   const pids = [...new Set(inPlace.map(({ pid }) => pid))]
   const entries = inPlace.map(({ seq, pid }) => `${seq}.json of pid ${pid}`).join(", ")
   const before = `before the first thread record, written at ${isoNs(firstRecordNs)}`
-  if (threadServers !== undefined) {
-    const [aPid, bPid] = threadServers
-    if (aPid === bPid) {
-      return { confirmed: false, reason: `threads A and B name one plugin server, pid ${aPid}` }
-    }
-    const missing = threadServers.filter((pid) => !pids.includes(pid)).join(" and ")
-    if (missing !== "") {
-      return { confirmed: false, reason: `thread server ${missing} had no live entry ${before}` }
-    }
-    return {
-      confirmed: true,
-      reason: `thread servers ${aPid} (A) and ${bPid} (B) had live entries ${before}: ${entries}`,
-    }
+  const [aPid, bPid] = threadServers
+  if (aPid === bPid) {
+    return { confirmed: false, reason: `threads A and B name one plugin server, pid ${aPid}` }
   }
-  if (pids.length < 2) {
-    return {
-      confirmed: false,
-      reason: `only ${pids.length} plugin servers had live entries ${before}`,
-    }
+  const missing = threadServers.filter((pid) => !pids.includes(pid)).join(" and ")
+  if (missing !== "") {
+    return { confirmed: false, reason: `thread server ${missing} had no live entry ${before}` }
   }
   return {
     confirmed: true,
-    reason: `plugin servers of app server ${appServer} had live entries ${before}: ${entries}`,
+    reason: `thread servers ${aPid} (A) and ${bPid} (B) had live entries ${before}: ${entries}`,
   }
 }
 
 // The Together order: B starts before A's first prompt, and both first prompts go at the same
-// moment. On 0.164.0 to 0.171.0 each thread starts its own plugin server at `thread/start`, and the
-// case waits for both servers' entries before the prompts; on 0.172.0, 0.173.0 and 0.174.0 no
-// plugin server need start before a first prompt.
+// moment. Each thread starts its own plugin server at `thread/start` (`startThread`'s
+// `ownServer`), B only once A's has launched, and the case waits for both servers' entries before
+// the prompts.
 async function togetherThreads(home: Home) {
-  const a = await startThread(home)
-  const b = await startThread(home)
-  let threadServers: readonly [number, number] | undefined
-  if (!sharedMcp) {
-    const aServer = await a.server()
-    const servers = [aServer.pid, (await b.server()).pid] as const
-    threadServers = servers
-    const published = () => {
-      const { entries } = serverEntries(home, aServer.parent)
-      return servers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
-    }
-    // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
-    // all the same: the order check reads what was in place.
-    const waitedAt = Date.now()
-    let both = published()
-    while (!both && Date.now() < waitedAt + bound) {
-      await Bun.sleep(75)
-      both = published()
-    }
-    const which = `thread servers ${servers.join(" and ")}`
-    console.log(
-      both
-        ? `live entries of ${which} after ${elapsed(waitedAt)} s`
-        : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
-    )
+  const a = await startThread(home, true)
+  const b = await startThread(home, true)
+  const aServer = await a.server()
+  const threadServers = [aServer.pid, (await b.server()).pid] as const
+  const published = () => {
+    const { entries } = serverEntries(home, aServer.parent)
+    return threadServers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
   }
+  // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
+  // all the same: the order check reads what was in place.
+  const waitedAt = Date.now()
+  let both = published()
+  while (!both && Date.now() < waitedAt + bound) {
+    await Bun.sleep(75)
+    both = published()
+  }
+  const which = `thread servers ${threadServers.join(" and ")}`
+  console.log(
+    both
+      ? `live entries of ${which} after ${elapsed(waitedAt)} s`
+      : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
+  )
   const [aTurn, bTurn] = await Promise.all([idle(a), idle(b)])
   await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
   const appServer = (await a.server()).parent
