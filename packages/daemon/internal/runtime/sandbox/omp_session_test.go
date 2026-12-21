@@ -14,6 +14,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+func TestSessionEvidenceFlagNamesTheActualOhMyPiSession(t *testing.T) {
+	t.Parallel()
+	spec := workerSpec(t)
+	for _, enabled := range []bool{false, true} {
+		g := newRig(t, nil, exchangeKeyed(), withOptions(func(o *Options) { o.CaptureSessionEvidence = enabled }))
+		for _, requested := range []runtime.SpawnSpec{spec, resumeAt(spec, resumeSession, recordedSessionID), claudeWorkerSpec(t)} {
+			launch := launchOf(t, g.r, requested)
+			start := launcherCommand(launch, g.r)
+			separator := slices.Index(start.Argv, "--")
+			if separator < 0 {
+				t.Fatal("the start has no worker shim argument separator")
+			}
+			flag := slices.Index(start.Argv[:separator], "--session-evidence-id")
+			if !enabled || launch.runsClaude() {
+				if flag >= 0 {
+					t.Fatal("a launch not opted in to Oh My Pi evidence received the worker flag")
+				}
+				continue
+			}
+			session := sessionWords(start.Argv[separator+1:])
+			if flag < 0 || flag+1 >= separator || len(session) != 2 || start.Argv[flag+1] != session[1] {
+				t.Fatalf("capture flag does not bind the agent's session %q", session)
+			}
+		}
+	}
+}
+
 // recordedSessionID is the session id an Oh My Pi claim recorded at its registration, as a
 // resume's spec carries it (SpawnSpec.ResumeSessionID): another id than the one resumeSession's
 // name gives, so a launch that resumes by it is told apart from one that read the file's name.
