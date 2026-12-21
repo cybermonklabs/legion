@@ -23,7 +23,12 @@ var _ = declareRoute(routeDecl{
 		"reply_block includes the stored quote and occurrence if the reply quotes the block. If the answered " +
 		"post is deleted, new reads and events omit the quote and occurrence and set reply_block.deleted_at. " +
 		"Event payloads written before that deletion keep their excerpt and quote fields. A reply’s own " +
-		"delete event omits them.",
+		"delete event omits them." +
+		" A comment on a document, a reply in its thread included, is held to the document's project, as the " +
+		"document's own comment list is: where the caller does not read that project, the route answers 404 " +
+		"NOT_FOUND, as for an id no comment holds. A token is held to the projects it reads itself, not to the " +
+		"projects its person reads at a browser. The caller's access is read as it stands today, also for a " +
+		"read at a cut.",
 	Handler:   (*server).getComment,
 	Successor: successorIs(http.MethodGet, "/comments/{id}"),
 	// The read answers writeHandlerError's NOT_FOUND for a comment id no row holds.
