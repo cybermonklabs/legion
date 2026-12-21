@@ -26,12 +26,17 @@ func IsLegionDaemonSession(id string) bool {
 	return found && projectKey.MatchString(project)
 }
 
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -48,6 +53,24 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
 	}
+}
+
+// GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
+// webhook. Only that route calls it; the ordinary GitHub event normalizer leaves these kinds out.
+func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	if input.Event != "status" && input.Event != "repository_ruleset" {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(input.Body)
+	item := GithubEnvelope(input)
+	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	item.Topic = GithubSubject(owner, repo, GitHubAuthorityKindRepository)
+	if input.Event == "repository_ruleset" && input.Raw != nil {
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+	}
+	return item, true
 }
 
 // The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
@@ -91,6 +114,11 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body.
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -465,7 +493,8 @@ func TerminalStatusState(state string) bool {
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// carries no pull request, and the listener records none; it publishes a status's copy alone
+// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -765,8 +794,8 @@ var githubEventKinds = map[string]string{
 	"issues":                        "issue",
 	"sub_issues":                    "sub_issue",
 	"push":                          "push",
-	"check_run":                     "ci",
-	"check_suite":                   "ci",
+	"check_run":                     GithubCIKind,
+	"check_suite":                   GithubCIKind,
 	"workflow_run":                  "workflow",
 	"issue_comment":                 "comment",
 	"pull_request_review":           "review",
@@ -791,13 +820,13 @@ const githubMentionKind = "mention"
 const githubDefaultBranchKind = "default_branch"
 
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// and parent kind the two tables name, githubMentionKind, githubJobKind, githubDefaultBranchKind
+// and githubStreamKind (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A
+// token there that is none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubStreamKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -808,13 +837,31 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI is a consumer's filters for every GitHub kind except ci: each kind
-// and the subtree under it, after prefix, the subject up to the kind token without its
-// trailing dot (GithubTopicPrefix+"*.*" for every repository).
+// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix,
+// the Event Streams events (githubStreamKind) among them, but the CI copies (GithubCIKind):
+// prefix.<kind> and prefix.<kind>.> for each other kind of GithubTopicKinds, in its order. prefix
+// is a repository's (GithubRepositoryPrefix), or GithubTopicPrefix followed by `*.*` for every
+// repository's. They are the keeper's, which holds every kind a reader may name but the copies; a
+// reader of the lane's events takes GithubFiltersWithoutNamedOnly.
 func GithubFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
+}
+
+// GithubFiltersWithoutNamedOnly are the filter subjects of a reader of every GitHub subject under
+// prefix but those of the kinds a subscriber gets only by naming them (githubKindsNamedOnly): the
+// CI copies, which carry each CI delivery's body whole, the busiest subjects of the lane, and the
+// Event Streams events, which a reader that does not decode them would give up. prefix is as
+// GithubFiltersWithoutCI's. A reader that filters on prefix.> instead takes both.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
+}
+
+// githubFiltersWithout are prefix.<kind> and prefix.<kind>.> for each kind of GithubTopicKinds
+// but those of left, in GithubTopicKinds' order.
+func githubFiltersWithout(prefix string, left []string) []string {
 	filters := make([]string, 0, 2*len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {
-		if kind != "ci" {
+		if !slices.Contains(left, kind) {
 			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
 		}
 	}
@@ -1100,16 +1147,12 @@ func githubSummary(event string, body map[string]any) string {
 			nestedString(body, "pusher", "name"),
 		)
 	case "workflow_run":
-		status := nestedString(body, "workflow_run", "status")
-		if conclusion := nestedString(body, "workflow_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
 		summary = fmt.Sprintf(
 			"workflow %s %s run %s %s",
 			nestedString(body, "workflow_run", "name"),
 			nestedString(body, "workflow_run", "head_branch"),
 			nestedNumberString(body, "workflow_run", "id"),
-			status,
+			githubCIStatus(body, "workflow_run"),
 		)
 	case "check_run":
 		runID, _, ok := githubActionsJob(event, body)
@@ -1117,11 +1160,7 @@ func githubSummary(event string, body map[string]any) string {
 			summary = fmt.Sprintf("%s %s", event, action)
 			break
 		}
-		status := nestedString(body, "check_run", "status")
-		if conclusion := nestedString(body, "check_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
-		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, githubCIStatus(body, "check_run"))
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
 		summary = githubAuthoritySummary(event, repository, action, body)
 	default:
@@ -1212,6 +1251,15 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody)
+	case "repository_ruleset":
+		if nestedString(body, "repository_ruleset", "target") == "branch" {
+			data = map[string]string{"kind": "policy", "repo": repo, "action": action}
+		}
+	case "status":
+		if sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]); sha != "" && name != "" && state != "" {
+			data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
+				"context": name, "state": state, "created_at": stringValue(body["created_at"])}
+		}
 	case "pull_request":
 		data = map[string]string{
 			"kind":     "pr",

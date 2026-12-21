@@ -78,7 +78,8 @@ type Readiness struct {
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
 // It requires the snapshot's ruleset checks (mergewindow.RequiredHeadChecks), at a stacked head as
-// at any other.
+// at any other, each that apps, the Apps the rules take each required check from alone
+// (mergewindow.BranchRules.CheckApps), pins to an App from a run of that App alone.
 // Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
 // The first fact that does not hold is the answer's code:
 //
@@ -116,6 +117,8 @@ type Readiness struct {
 //     required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
+//     A run from the App that the rule pins must pass a pinned check.
+//     A newer run from a different App does not replace it.
 //   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
@@ -126,7 +129,7 @@ type Readiness struct {
 //     repository until the bot reads the Dispatch check's verdict, a check that names no branch
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
@@ -152,7 +155,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadiness(pr, approvalRules, approval); !r.Ready {
+	if r := mergewindow.ApprovalReadiness(pr, approvalRules, apps, approval); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
@@ -169,7 +172,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks); failed {
+	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
 		return notPassed(name)
 	}
 	if results.DesignGateNotOpen {

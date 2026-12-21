@@ -19,6 +19,7 @@ import (
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
