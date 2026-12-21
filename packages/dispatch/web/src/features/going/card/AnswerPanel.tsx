@@ -24,7 +24,7 @@ import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { AnswerBlock } from "../../search/blocks/AnswerBlock";
-import { endWords } from "../run-states";
+import { failureWords } from "../run-states";
 import { useWaitWords } from "../useWaitWords";
 import { answerSettled, type GoingAnswer } from "./useGoingAnswer";
 
@@ -45,7 +45,7 @@ const RUN_FAILURES: Readonly<Record<string, string>> = {
 const FULL_ANSWER_STEP = "Ask for the full answer.";
 
 /** The failures of the short answer the card says in its own sentence, rather than a run's
- *  (`endWords`), by the code its `error` frame carries, and whether the full answer is its step.
+ *  (`failureWords`), by the code its `error` frame carries, and whether the full answer is its step.
  *  The run's window ended while a model call waited on its reply, which only a model service
  *  that does not reply reaches (`GOING_ERROR_ANSWER_DID_NOT_ARRIVE`), and a run's
  *  `MODEL_CALL_TIME` words would say that one model call passed its own time. The window ended
@@ -64,7 +64,7 @@ const STOPPED_WORDS = "You stopped this answer.";
 
 /**
  * A failed short answer in the reader's words (design v3, rules 1 and 7), by the code its `error`
- * frame carries: why, in the sentence a run's same failure says (`endWords`), or in the card's own
+ * frame carries: why, in the sentence a run's same failure says (`failureWords`), or in the card's own
  * where the model did not reply or Dispatch was too busy, then, where the card `offered` Open in
  * panel, its one next step, the full answer. A code this page does not know, one a later Dispatch
  * added, is said in words too, never as the code. A Dispatch with no answering model says the one
@@ -73,7 +73,7 @@ const STOPPED_WORDS = "You stopped this answer.";
 function errorText(code: string, offered: boolean): string {
   const own = CARD_FAILURES[code];
   const reason = RUN_FAILURES[code];
-  const words = reason === undefined ? undefined : endWords("failed", reason, "", "");
+  const words = reason === undefined ? undefined : failureWords(reason);
   if (words?.noModel === true) return words.text;
   const text = own?.text ?? words?.text ?? "Dispatch could not write a short answer.";
   return offered && own?.step !== false ? `${text} ${FULL_ANSWER_STEP}` : text;

@@ -51,7 +51,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
-import { NO_MODEL_WORDS } from "../going/run-states";
+import { NO_MODEL_WORDS } from "../going/answer-status";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";

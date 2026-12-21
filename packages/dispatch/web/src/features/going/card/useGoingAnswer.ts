@@ -14,7 +14,7 @@ import { sleep } from "@legion/contracts/dispatch-api-constants";
 
 import { readEventStream } from "../../../api/event-stream";
 import type { GoingBlockData, GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
-import { waitUntil } from "../run-states";
+import { waitUntil } from "../answer-status";
 
 /** Where one answer stands: asked and not yet streaming, streaming, ended with its `end` frame,
  *  failed - an `error` frame, or a request that never reached the stream - or stopped by the

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
 
-import { endWords, NO_MODEL_WORDS, providerRefused, reasonCode, withdrawalOf } from "./run-states";
+import { NO_MODEL_WORDS } from "./answer-status";
+import { endWords, providerRefused, reasonCode, withdrawalOf } from "./run-states";
 
 // How each end reason the run frames carry reads for the person (design v2, state 9): one
 // sentence and one action, never the reason's code or its own words, which are a developer's.

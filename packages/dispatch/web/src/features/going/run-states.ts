@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts";
 
 import { clockWords } from "../search/blocks/block-cells";
+import { NO_MODEL_WORDS } from "./answer-status";
 
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of
@@ -133,9 +134,6 @@ const FAILURE_WORDS: Readonly<
   MODEL_REPLY_TOO_LARGE: { text: "The model's reply was too long to read." },
 };
 
-/** The sentence of a Dispatch with no answering model (design v2, state 13). */
-export const NO_MODEL_WORDS = "Answers are off on this Dispatch: it has no answering model.";
-
 /** How an answer was withdrawn: a comment or an issue message it read
  *  was deleted by another writer (`read_deleted`), or only by deletes the run's own approved plan
  *  made (`run_deleted`). */
@@ -166,18 +164,42 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
   }
 }
 
-/** The moment a `wait` frame's `until` names (RFC 3339, UTC): the moment a wait on a 429 the
- *  model service answered ends, for a run or a short answer that waits it out. Undefined for a
- *  frame with no `until`, which says the wait ended, and for one whose `until` names no time. */
-export function waitUntil(until: unknown): string | undefined {
-  return typeof until === "string" && !Number.isNaN(Date.parse(until)) ? until : undefined;
-}
-
 /** What a run, its chip and a short answer say while they wait on a 429 the model service
  *  answered, until `until` (`waitUntil`), a time the reader's own clock writes in hours and
  *  minutes (`clockWords`): "Waiting for the model service until 10:05". */
 export function waitWords(until: string): string {
   return `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+}
+
+function withdrawalEndWords(reason: string): EndWords | undefined {
+  const withdrawal = withdrawalOf(reason);
+  if (withdrawal === undefined) return undefined;
+  return {
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: WITHDRAWN_WORDS[withdrawal],
+  };
+}
+
+/** The failed state is shared by a card and a run; the card never needs the run's stop states. */
+export function failureWords(reason: string): EndWords {
+  const withdrawal = withdrawalEndWords(reason);
+  if (withdrawal !== undefined) return withdrawal;
+  const code = reasonCode(reason);
+  if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
+    return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
+  }
+  if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
+    return { action: undefined, continueInDeep: false, noModel: false, text: reason };
+  }
+  const failure = FAILURE_WORDS[code];
+  return {
+    action: failure?.action ?? "retry",
+    continueInDeep: false,
+    noModel: false,
+    text: failure?.text ?? "Dispatch's agent failed on this run.",
+  };
 }
 
 /**
@@ -204,19 +226,14 @@ export function endWords(
   level: string,
   didSoFar: string
 ): EndWords | undefined {
+  if (state === "failed") return failureWords(reason);
   const code = reasonCode(reason);
-  const ended = state === "stopped_bound" || state === "stopped_person" || state === "failed";
-  const withdrawal = ended ? withdrawalOf(reason) : undefined;
-  if (withdrawal !== undefined) {
-    return {
-      action: undefined,
-      continueInDeep: false,
-      noModel: false,
-      text: WITHDRAWN_WORDS[withdrawal],
-    };
-  }
-  if (code === EMPTY_REPLY && (state === "stopped_bound" || state === "stopped_person")) {
-    return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
+  if (state === "stopped_bound" || state === "stopped_person") {
+    const withdrawal = withdrawalEndWords(reason);
+    if (withdrawal !== undefined) return withdrawal;
+    if (code === EMPTY_REPLY) {
+      return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
+    }
   }
   switch (state) {
     case "stopped_bound": {
@@ -264,21 +281,6 @@ export function endWords(
         continueInDeep: false,
         noModel: false,
         text: didSoFar === "" ? "Stopped · kept what it did" : `Stopped · ${didSoFar}`,
-      };
-    }
-    case "failed": {
-      if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
-        return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
-      }
-      if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
-        return { action: undefined, continueInDeep: false, noModel: false, text: reason };
-      }
-      const failure = FAILURE_WORDS[code];
-      return {
-        action: failure?.action ?? "retry",
-        continueInDeep: false,
-        noModel: false,
-        text: failure?.text ?? "Dispatch's agent failed on this run.",
       };
     }
     default:
