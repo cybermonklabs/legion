@@ -60,7 +60,7 @@ export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 (
   cd "$packages/perennial"
   for tool in goose proofgen; do
-    "$GOROOT/bin/go" build -mod=readonly -trimpath -buildvcs=false -o "$bundle/tools/$tool" "./goose/cmd/$tool"
+    "$GOROOT/bin/go" build -mod=readonly -modcacherw -trimpath -buildvcs=false -o "$bundle/tools/$tool" "./goose/cmd/$tool"
   done
 )
 
@@ -109,4 +109,4 @@ printf '%s' "${GITHUB_TOKEN:?}" | "$work/oras" login ghcr.io --username "${GITHU
     "$registry:goose-$arch-$sha" 'goose.tar.zst:application/vnd.oci.image.layer.v1.tar+zstd'
 )
 "$work/oras" blob fetch --descriptor "$registry@sha256:$sha" | jq -e --arg sha "sha256:$sha" '.digest == $sha'
-printf '| `%s` | `%s` | `%s` |\n' "$platform" "$sha" "$input_digest" >> "${GITHUB_STEP_SUMMARY:?}"
+printf '| %s | %s | %s |\n' "$platform" "$sha" "$input_digest" >> "${GITHUB_STEP_SUMMARY:?}"
