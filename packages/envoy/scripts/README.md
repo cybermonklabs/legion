@@ -2577,17 +2577,17 @@ into a fresh test database under each issue's own key, with its latest title and
 each issue that is done on the server (`DISPATCH_RECALL_LOAD_OPEN=1` loads every issue open).
 It then analyzes the database: a test database keeps no statistics of `search_items` on its own.
 For each pair it sets the target's title and spec to their text at the query's filing, takes the
-query out of the search, runs the check's old 40-word OR query and its keyword search over the
-query's text, then puts both issues back. It prints each pair's wording, direction, the target's
+query out of the search, ranks the query's text three ways (the check's old 40-word OR query, its
+keyword search, and that search with `main`'s ranking of its matches, a statement the test keeps
+for itself), then puts both issues back. It prints each pair's wording, direction, the target's
 rank in each search and whether each lists it among its three related items, then the counts per
-wording over the pairs whose target is open, and over every pair.
-`DISPATCH_RECALL_REQUIRE_NO_LOSS=1` fails it if the keyword search lists fewer targets than the
-old query.
-`DISPATCH_RECALL_OPEN_FLOOR`, a share such as `0.475`, fails it where the keyword search lists the
-target for less than that share of the pairs whose target is open, or where the old query lists it
-for no less, since that run would not tell the two apart.
-A pair whose old query ends with an error, such as its statement bound, is printed with it and
-counted as listed by the old query for both settings, and the run goes on.
+wording over the pairs whose target is open, over every pair, and one result line with the load's
+census and the three counts.
+`DISPATCH_RECALL_MAIN_RATIO`, `a/b` such as `133/138`, fails it where the keyword search lists
+fewer open targets than ⌈M × a / b⌉, M being the count of `main`'s ranking in the same run.
+`DISPATCH_RECALL_MAIN_COUNT` fails it where M is another number.
+The old query is printed and judged by neither: a pair whose old query ends with an error, such as
+its statement bound, is printed with it, and the run goes on.
 A load of a production export takes hours. `DISPATCH_RECALL_TEMPLATE`, a database name, keeps the
 load on the test server under that name the first time and copies it each time after: each copy's
 row counts and digests, and the export's SHA-256, must equal what the load recorded, and the copy is
