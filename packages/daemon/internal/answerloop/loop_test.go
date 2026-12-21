@@ -247,7 +247,7 @@ func TestA27AnotherProjectCanAnswerWhileAllFourSlotsAreHeld(t *testing.T) {
 				first.loop.mu.Unlock()
 			}
 			const session = "ses_other"
-			handoff := envoyHandoff(subject+session, session, "a27-other-event", "a27-other-key", "Can the other project answer?")
+			handoff := envoyHandoff("notifications.agent."+session, session, "a27-other-event", "a27-other-key", "Can the other project answer?")
 			handoff.Project = second.cfg.Project
 			second.conversation(session, testerToken, 0)
 			second.receive(handoff)

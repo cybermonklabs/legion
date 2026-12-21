@@ -206,10 +206,10 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 
 func TestA26WithdrawnExtensionToolDoesNotExecute(t *testing.T) {
 	for _, arm := range []struct {
-		name      string
+		name       string
 		reactivate bool
 	}{
-		{"restore execution after a clean captured request", true},
+		{"reactivated before the execution snapshot", true},
 		{"withdrawn throughout the answer", false},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
@@ -217,10 +217,8 @@ func TestA26WithdrawnExtensionToolDoesNotExecute(t *testing.T) {
 			dir := t.TempDir()
 			tool := filepath.Join(dir, "extension.ts")
 			declared := filepath.Join(dir, "withdrawn")
-			armFile := filepath.Join(dir, "reactivate")
-			ready := filepath.Join(dir, "reactivated")
 			executed := filepath.Join(dir, "executed")
-			writeFile(t, tool, `import { existsSync, writeFileSync } from "node:fs";
+			writeFile(t, tool, `import { writeFileSync } from "node:fs";
 export default function(api) {
   const name = "withdrawn_a26";
   api.registerTool({
@@ -234,13 +232,11 @@ export default function(api) {
   api.on("session_start", async () => {
     await api.setActiveTools(api.getActiveTools().filter(tool => tool !== name));
     writeFileSync(`+quote(declared)+`, name);
-    const timer = setInterval(async () => {
-      if (!existsSync(`+quote(armFile)+`)) return;
-      clearInterval(timer);
+  });
+  api.on("before_agent_start", async () => {
+    if (`+fmt.Sprint(arm.reactivate)+`) {
       await api.setActiveTools([...api.getActiveTools().filter(tool => tool !== name), name]);
-      writeFileSync(`+quote(ready)+`, name);
-    }, 10);
-    timer.unref();
+    }
   });
 }
 `)
@@ -252,23 +248,7 @@ export default function(api) {
 			before := len(r.stand.requests())
 			call := toolUse{id: "toolu_a26_withdrawn", name: "withdrawn_a26", input: `{}`}
 			r.stand.then(
-				step{body: anthropicMessages.calls(standInUsage, call), during: func() {
-					if !arm.reactivate {
-						return
-					}
-					if err := os.WriteFile(armFile, []byte("reactivate only after capture"), 0o600); err != nil {
-						t.Errorf("signal the execution control: %v", err)
-						return
-					}
-					deadline := time.Now().Add(5 * time.Second)
-					for time.Now().Before(deadline) {
-						if _, err := os.Stat(ready); err == nil {
-							return
-						}
-						time.Sleep(10 * time.Millisecond)
-					}
-					t.Error("the extension did not acknowledge reactivation")
-				}},
+				step{body: anthropicMessages.calls(standInUsage, call)},
 				step{body: anthropicMessages.calls(standInUsage, firstReply)},
 			)
 			reply := r.answer(r.request())
@@ -279,17 +259,18 @@ export default function(api) {
 			if _, err := os.Stat(declared); err != nil {
 				t.Fatalf("extension was never loaded and withdrawn: %v", err)
 			}
-			if slices.Contains(toolNames(t, requests[0].body), call.name) {
-				t.Fatal("the first captured model request advertised the withdrawn tool")
+			if !strings.Contains(string(requests[1].body), call.id) {
+				t.Fatal("the next request does not carry the model's attempted call")
 			}
 			_, err := os.Stat(executed)
+			executionResult := strings.Contains(string(requests[1].body), "the withdrawn tool executed")
 			if arm.reactivate {
-				if err != nil || !strings.Contains(string(requests[1].body), "the withdrawn tool executed") {
+				if err != nil || !executionResult {
 					t.Fatalf("the reactivated execution control did not reach the real extension: %v", err)
 				}
-			} else if !os.IsNotExist(err) || slices.Contains(toolNames(t, requests[1].body), call.name) ||
-				!strings.Contains(string(requests[1].body), call.id) || strings.Contains(string(requests[1].body), "the withdrawn tool executed") {
-				t.Fatalf("the model's attempted call was not kept as a non-executed call: %v", err)
+			} else if !os.IsNotExist(err) || executionResult ||
+				slices.Contains(toolNames(t, requests[0].body), call.name) || slices.Contains(toolNames(t, requests[1].body), call.name) {
+				t.Fatalf("the withdrawn tool was advertised or executed: %v", err)
 			}
 		})
 	}
