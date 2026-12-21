@@ -16,9 +16,8 @@ A `test-x86_64` leg builds it in every merge group, train and daily run, and on 
 This is a placement, not a measured `slow` test: the worker build and the real-cluster sandbox rigs that need a head-built image keep their merge-group and daily placement.
 The [selection rules](ci-job-targets.md#slow-tests-and-placements) tell placements from slow tests.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
-ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
-`release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
-neither ci.yaml route pushes or attests an image.
+`release.yaml` calls the publishing build only after verifying its main source. A direct dispatch
+runs on any branch. `ci.yaml` builds the Bazel test target and pushes or attests nothing.
 Its image target, `//packages/daemon:worker_image`, is tagged `merge-group-placement`, so the graph
 runs it on every route but a pull request: a merge group, the merge bot's staging push and the daily
 full run.
@@ -152,7 +151,7 @@ main's build.
 
 worker-image.yaml's push and its Record digest step require `inputs.publish`, and the `attest` job
 requires the same term alongside its build-result and `skip_attest` terms.
-`release.yaml`'s build-only call passes `publish: true` only for a tested tree.
+`release.yaml` calls the build only for a verified main source.
 A dispatch of `worker-image.yaml` keeps the default `publish: true`. It pushes and attests a new image
 or keeps the image the commit's tag already names without adding an attestation.
 Any call or dispatch with `publish: false` builds and probes but pushes nothing.
@@ -161,36 +160,22 @@ Any call or dispatch with `publish: false` builds and probes but pushes nothing.
 
 Concurrency is job-level rather than workflow-level because this file is a called workflow.
 Job-level concurrency behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
-`BUILT_SHA` is `github.sha`, the commit the build uses and the `sha-` tag names.
-That is the triggering commit for `release.yaml`'s call and for a `workflow_dispatch`.
+`BUILT_SHA` is the verified `release_sha` passed by `release.yaml`, or `github.sha` on a
+direct dispatch. The build and attestation check that it equals their run's source SHA.
 
-A build that publishes takes the `concurrency` `group: worker-image-${{ github.sha }}` with
-`cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
-another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. A build of the same commit that is still pending is cancelled, though, when the
-next one is queued, and `.github/scripts/dispatch-worker-image.sh` then takes instead a
-successful dispatched run of the commit, else the oldest one still queued or running.
-While each pull request called the file, its builds shared one group per pull request
-number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
-head's; no pull request calls the file now.
+Publishing builds of one commit share the `worker-image-<commit>` group. With
+`cancel-in-progress: false` and `queue: max`, a direct dispatch of the same commit cannot
+replace a pending production build. This group does not serialize releases of different commits;
+`release.yaml` holds the separate production group for that.
 
 A build with `publish: false`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
 A probe pushes nothing and skips the kept step, so no build of its commit needs to wait for it.
 In the commit's group it would hold a release build of the same commit behind it, or take that build's pending place.
 A probe's dispatch is titled `Worker Image probe` by the workflow's `run-name`, and `.github/scripts/dispatch-worker-image.sh` leaves a run of that title out: a probe that succeeded pushed no image for the kind proof to read.
 
-Two runs of one commit do share a group: release.yaml's build on a push to main, and a publishing
-dispatch of worker-image.yaml at that same commit. Such a dispatch at a commit another run is
-building waits for that build, and then keeps the image that build pushed without reading
-attestations or labels and without adding an attestation
-([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
-GitHub keeps one running and one pending run a
-group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
-`gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
-release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
-nothing names an unattested image. Only the first call can enter the build group. When the first call
-returns no digest, `worker_image_attest` skips. When it returns a digest, the attest-only call
-passes that digest and the reusable workflow skips its build job.
+A direct dispatch that waits for a production build of the same commit can keep the image that
+build pushed without creating an attestation ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+The production attest-only call takes the build's digest and does not enter the build group.
 
 ## Why the build keeps the image its commit's tag already names
 
@@ -341,7 +326,7 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 The layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
 The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
 Every build reads it, but only a build on main writes it.
-`release.yaml` calls this workflow on main pushes.
+`release.yaml` calls this workflow for the checked main commit.
 Off main, `cache-to` is empty, which passes no `--cache-to`.
 
 A branch's build, a dispatch of worker-image.yaml off main, reads the entries main wrote and writes none.
@@ -413,8 +398,8 @@ Every other proof skips that job and runs as it did, and a failure or a cancella
 
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
 The nightly runs main's head, skips the `dispatch_only` rows and builds no worker image.
-`release.yaml` builds the worker image on every main push but pushes its `sha-` tag only for
-a tested tree. The nightly cannot rely on that tag.
+`release.yaml` builds and pushes `sha-` tags only for verified main sources. The nightly cannot
+rely on every main commit's tag.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.

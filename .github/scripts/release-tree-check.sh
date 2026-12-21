@@ -2,10 +2,8 @@
 # release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
 # so that a release is cut only from a tree some CI run passed.
 #
-# The merge bot lands a tested group as one squash commit per PR on main. Each group's last
-# member's tree equals the tested tree; the earlier members' do not. release.yaml runs on
-# each push to main, so without this check a release tag can come from an untested prefix
-# tree. This script finds a successful CI run whose tested tree equals the commit's tree.
+# The last squash of a tested merge group can have the staging run's tree; the earlier
+# squashes need not. CI evidence must match the tree, not merely contain the commit's changes.
 #
 # A tree counts as tested when any of:
 #   A. the commit is the head of a merge-group CI run that concluded success, AND the commit
@@ -21,20 +19,20 @@
 # from its own check suite.
 #
 # Inputs (env):
-#   COMMIT_SHA              the commit to check (defaults to GITHUB_SHA).
+#   COMMIT_SHA              optional: check this specific commit instead of resolving main.
 #   GITHUB_REPOSITORY       the repository.
 #   COMMIT_TREE             optional: the tree the commit names; computed from git when absent.
 #   RELEASE_TREE_CHECK_GH   optional: path to a gh to use instead of gh_wait_reset gh, for
 #                           tests that put a stub gh first on PATH.
 #
-# Output on stdout: tested=true or tested=false (for $GITHUB_OUTPUT).
-# Reasoning on stderr.
+# Output: tested=true or tested=false, and release_sha for an independently tested main tip.
+# Publication must separately compare that tip to the run's source claim.
 # Exit 0 on a decision; non-zero only on a bad input or a failed read.
 #
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
-# Run from anywhere:
-#   COMMIT_SHA=... COMMIT_TREE=... GITHUB_REPOSITORY=... \
-#     .github/scripts/release-tree-check.sh
+# With no explicit commit, run from a trusted repository checkout whose origin is GitHub.
+# --source checks the receiving workflow's source snapshot instead, after proving it remains
+# on main. The immutable source claims in its attestations cannot be retargeted to a newer tip.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -50,7 +48,27 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
-COMMIT_SHA=${COMMIT_SHA:-$GITHUB_SHA}
+resolve_main=false
+if [[ -z ${COMMIT_SHA:-} ]]; then
+  [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
+  git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+  COMMIT_SHA=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+  if [[ ${1:-} == --source && $COMMIT_SHA != "$GITHUB_SHA" ]]; then
+    # A later untested push must not discard a tested snapshot already waiting to release.
+    depth=()
+    if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+      depth+=(--unshallow)
+    fi
+    git fetch --no-tags --filter=tree:0 "${depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
+    if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+      echo "::notice::The release run's source is not in main's history." >&2
+      exit 0
+    fi
+    COMMIT_SHA=$GITHUB_SHA
+  fi
+  COMMIT_TREE=$(git rev-parse --verify "$COMMIT_SHA^{tree}")
+  resolve_main=true
+fi
 COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
 [[ $COMMIT_SHA =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::COMMIT_SHA is no commit sha: $COMMIT_SHA" >&2; exit 2; }
@@ -144,3 +162,6 @@ verdict=$(jq -r '.verdict' <<<"$result")
 
 echo "$reason" >&2
 echo "$verdict"
+if [[ $resolve_main == true && $verdict == tested=true ]]; then
+  printf 'release_sha=%s\n' "$COMMIT_SHA"
+fi

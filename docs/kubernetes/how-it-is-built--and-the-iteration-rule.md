@@ -7,15 +7,14 @@ a merge group's or a branch's build reads what main wrote and writes none, and G
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs in two ways:
 
-1. `release.yaml` builds the worker image on every `main` push, linking the plugin pair `legion_build` decides.
-   The build pushes the `sha-` tag only when `tree_tested` finds a passing run for the tree.
+1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
    When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
 2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
    and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
+The [worker image's build group](../../.github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled) keeps pending builds of one commit separate from the production release queue.
 `ci.yaml` does not call this workflow.
 CI builds the image as the test target `//packages/daemon:worker_image`, which builds the run's commit with `docker buildx build` for linux/amd64, probes it in the Dockerfile's last step, and pushes and attests nothing (`.github/ci-notes/ci-job-worker-image.md`, "Where CI builds the worker image").
 The target is tagged `merge-group-placement`, so no pull request run builds the image.
@@ -63,14 +62,10 @@ a failure the change caused needs a fix and a new build.
 A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
-A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
-the job holds only `contents: read` and no secret, so its rerun writes nothing), and `publish` releases that tag again, each step safe to repeat:
-the image is not rebuilt where the first attempt's `worker_image_attest` attested it, since the build keeps that image under the commit's `sha-` tag, which carries that same version as its label;
-`worker_image_release` tags that same digest with the `<legion version>` tag again, and the release body's "Worker image" names it.
-Where the first attempt attested no image, as when its `publish` failed before both plugins were on npm, no release named that image: the rerun builds the image again, moves the `sha-` tag to it, and names the new build.
-`release-envoy-listener.yaml` needs no re-run when its `release_publish` finds, at "Confirm the version", that another run took the tag first:
-it publishes nothing and, when its commit still needs a release and no later run on main still running holds it, starts a new run on main itself by `workflow_dispatch`, which decides the version again and re-stamps the binaries.
-That dispatched run is a concurrency group of its own, so no newer push to main replaces it while it waits; of the pushes waiting in the workflow's own per-ref group only the newest builds, and it holds the replaced commit's change.
+A whole-run rerun or dispatch skips building when all three publishers already completed for that
+exact commit. Otherwise it checks the source and repeats the release, reusing the worker image
+when the first attempt attested it. If a newer arrival replaced a pending production run, use the
+[shared release queue's recovery procedure](../../.github/ci-notes/release.md#why-the-queue-covers-all-production-publishers).
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

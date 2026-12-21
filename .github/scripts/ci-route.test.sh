@@ -1114,16 +1114,34 @@ class Shape(unittest.TestCase):
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
-    def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
+    def test_ci_ok_needs_every_check_job_and_no_job_writes_checks(self):
         # private-names is needed too: the verdict judges it wherever it ran, ci-ok posts only once the
         # scan ended, and the merge bot reads ci-ok alone, so its staging push's verdict requires the
         # public scan (rule 13).
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", "release_cue"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
+
+    def test_only_full_main_bot_dispatch_relays_a_release_cue(self):
+        document = load(CI_TEXT)
+        relay = document["jobs"]["release_cue"]
+        self.assertEqual(needs_of(relay), ["ci-ok"])
+        self.assertEqual(relay["permissions"], {"actions": "write"})
+        self.assertIs(relay["continue-on-error"], True)
+        self.assertNotIn("environment", relay)
+        self.assertFalse(any("uses" in step for step in relay["steps"]))
+        cases = [
+            Case("full bot dispatch", "workflow_dispatch", "refs/heads/main", actor="github-actions[bot]"),
+            Case("human dispatch", "workflow_dispatch", "refs/heads/main"),
+            Case("partial bot dispatch", "workflow_dispatch", "refs/heads/main", actor="github-actions[bot]",
+                 inputs={"job": "test-x86_64"}),
+            Case("staging push", "push", STAGING_REF, actor="github-actions[bot]"),
+        ]
+        self.assertEqual([case.name for case in cases if runs(relay, Evaluator(case.context(document)), case.name)],
+                         ["full bot dispatch"])
 
     @staticmethod
     def workflow_documents():

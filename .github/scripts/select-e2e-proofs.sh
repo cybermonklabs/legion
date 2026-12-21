@@ -14,8 +14,8 @@
 # that branch's head), never on the nightly's main, because it runs the image of its checkout's
 # own commit (shared-clone-kind.sh's worker image), or because it holds the head's whole answer to
 # a frozen baseline commit's (results-many-heads.sh), which a later intended change of that answer
-# would fail. release.yaml builds the worker image on every main push but pushes its `sha-` tag
-# only for a tested tree, so a nightly cannot rely on that tag. A run that selects a row carrying
+# would fail. Production builds the worker image only for verified main sources, so the nightly
+# cannot rely on every main commit's sha- tag. A run that selects a row carrying
 # `"head_worker_image": true` writes head_worker_image=true. Other runs write head_worker_image=false.
 #
 # Every refusal names the file, the row and the remedy, and no input reaches a traceback. The

@@ -73,6 +73,9 @@
 #     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
+#     The production release's tested-source output is not a changed-path condition. It
+#     keeps untested commits from publishing; the same-commit read-only intake and the
+#     push path into the release are still checked below.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
 #     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a
@@ -767,13 +770,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "worker_image_attest",
         "needs.worker_image.outputs.digest != ''",
         "the term reads the digest release.yaml's build-only call, worker_image, hands on; "
-        "worker-image.yaml's Record digest step writes one only where that call's publish input "
-        "is true, and fails the call on an empty one. Where the term is false and worker_image "
-        "succeeded, that call built and probed this same commit in this same run, under the "
-        "same triggers, with publish false, so a build here would build the same commit again "
-        "and push nothing. Where the term is true, this call sets attest_digest and its build "
-        "job skips on worker-image.yaml's call-mode term. worker_image's build, which this check "
-        "reads under the same triggers, catches a change that breaks the build.",
+        "the production build always publishes or keeps the pinned source's image and its "
+        "Record digest step fails on an empty digest. The attest-only call runs with that "
+        "digest and never builds again; the build-only call and CI's image target still "
+        "cover the image's inputs.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -1165,6 +1165,7 @@ def gate_terms(
     condition: str,
     modes: dict[str, str | None],
     excused_terms: dict[str, tuple[str, str, str, str]],
+    verified_release: bool = False,
 ) -> tuple[set[str], bool, list[tuple[str, str, str, str]]]:
     """The trigger events an `if:` admits, whether it skips a draft, and the PINNED_IMAGE_GATES
     entries it carries.
@@ -1192,6 +1193,8 @@ def gate_terms(
     if not condition.strip():
         return admitted, skips_draft, taken
     for part in [unwrap(part) for part in split_top(unwrap(condition), "&&")]:
+        if verified_release and part == "needs.tree_tested.outputs.release_sha != ''":
+            continue
         entry = excused_terms.get(" ".join(part.split()))
         if entry is not None:
             taken.append(entry)
@@ -1262,8 +1265,22 @@ def gate_events(
     no default, because every caller has both to hand and a gate read without the job it is in
     could excuse no term at all."""
     condition = str(holder.get("if", ""))
+    jobs = documents[workflow].get("jobs") or {}
+    gate = jobs.get("tree_tested") or {}
+    gate_path = ".github/workflows/release-tree-tested.yaml"
+    needs = holder.get("needs") or []
+    verified_release = (
+        str(workflow) == ".github/workflows/release.yaml"
+        and holder is jobs.get(job_name)
+        and "tree_tested" in ([needs] if isinstance(needs, str) else needs)
+        and gate.get("uses") == f"./{gate_path}"
+        and gate.get("permissions") == {"actions": "read", "checks": "read", "contents": "read"}
+        and Path(gate_path) in documents
+    )
     try:
-        admitted, skips_draft, taken = gate_terms(condition, modes or {}, excused_gate_terms(workflow, job_name))
+        admitted, skips_draft, taken = gate_terms(
+            condition, modes or {}, excused_gate_terms(workflow, job_name), verified_release
+        )
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return set(PATH_EVENTS)

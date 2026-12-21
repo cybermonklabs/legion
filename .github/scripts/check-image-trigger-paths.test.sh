@@ -514,6 +514,29 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
 
+echo "case: the tested-source gate keeps the production push's coverage"
+root=$(fixture called-release-pin)
+callers "$root"
+cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
+name: Release tree check
+on: workflow_call
+jobs: {}
+YAML
+sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  image:\n    needs: tree_tested\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != ''|" \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "pin and full push coverage pass together" "$(is "$status" 0)"
+check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.image)')"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "the pin does not excuse missing inputs" "$(is "$status" 1)"
+check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.image) does not cover')"
+sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
+check "names the rejected pin condition" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
+
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
 # call_modes <root> <docker job if line> <calling job if line> [extra release.yaml on: line]:
 # makes image.yaml a called workflow declaring one workflow_call input, mode, beside a

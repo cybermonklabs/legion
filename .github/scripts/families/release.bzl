@@ -143,6 +143,27 @@ def release_targets():
         ],
     )
 
+    tool_harness_test(
+        name = "release_concurrency_test",
+        src = "release-concurrency.test.py",
+        data = [
+            "gh-read.sh",
+            "release-bump.sh",
+            "release-push.sh",
+            "release-tree-check.sh",
+            "workflow_expressions.py",
+            "//:.github/workflows/ci.yaml",
+            "//:.github/workflows/image-candidate.yaml",
+            "//:.github/workflows/main-bypass-check.yaml",
+            "//:.github/workflows/release-envoy-infra.yaml",
+            "//:.github/workflows/release-envoy-listener.yaml",
+            "//:.github/workflows/release-tree-tested.yaml",
+            "//:.github/workflows/release.yaml",
+            "//:.github/workflows/worker-image.yaml",
+        ],
+        tools = ["pyyaml"],
+    )
+
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
     # PyYAML.
     tool_harness_test(

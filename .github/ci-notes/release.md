@@ -10,33 +10,31 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 ## Why a release is cut only from a tested tree
 
-The `tree_tested` job (`release-tree-tested.yaml`, called by each release workflow) requires a
-passing CI run of the exact main tree before release. The merge bot merges one squash commit
-per pull request. The last commit in a group matches the staging tree; earlier commits usually
-do not, so their pushes cannot rely on the staging run.
+`release.yaml` is the production entry for packages, the Envoy Listener and Envoy infrastructure.
+A push to `main`, a relevant completion of the same repository's `CI` workflow, or a dispatch
+on `main` starts its read-only `tree_tested` job. The job uses the receiving run's source, not
+the CI event's commit, code or artifacts. It fetches `refs/heads/main` and verifies that the run's
+source is in that history. Checkout, version choice and publication use the resulting `release_sha`.
+The release's attestations claim the receiving workflow's source commit, so a pin that does not
+match that commit cannot publish.
 
-The job runs `.github/scripts/release-tree-check.sh`, which queries GitHub for merge-group runs, ci-ok check runs and recent successful push and dispatch CI runs whose `head_commit.tree_id` matches the commit's tree, within a three-day window.
-Its test (`.github/scripts/release-tree-check.test.sh`) drives it from a stub `gh` with no network.
-A tree counts as tested when any of:
+A tree counts as tested when either:
 
-- the commit is the head of a merge-group CI run that concluded success, and the commit carries a ci-ok check run that concluded success (the merge queue landed it);
+- The source commit is the exact head of a successful merge-group CI run and carries a passing `ci-ok`.
+- A successful staging push, train dispatch or main dispatch tested the same tree in the last three
+  days, and that run's own check suite has a passing `ci-ok` (or `ci-ok (dispatch)` off main).
 
-- a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names).
+The merge bot merges one squash per pull request. The final squash can match the tested staging
+tree even if that last push does not change a release path. Prefix squashes usually do not match;
+they start no build. A failed run, or a partial run without its own passing check, authorizes
+nothing. The job has no Environment, secrets or write permission.
 
-Off main the check skips its lookup and leaves `tested` empty. The production jobs that require
-`tested == 'true'` skip, and off-main listener candidate builds proceed.
-On main, `legion_build`, the worker image build and the listener image builds can run without a
-passing tree check. The gate still prevents those runs from publishing packages or pushing images.
-
-If the merge bot merges a group whose staging CI run failed, the failed run cannot authorize
-a release. Without a separate passing CI run of that tree, the group's changes ship with the
-next tested tree. Each package's version step includes changes since that package's last tag.
-
-A direct (bypass) push to main triggers each release workflow, but the tree has no passing CI run yet, so the release skips.
-The bypass check (`.github/workflows/main-bypass-check.yaml`) dispatches `ci.yaml` on main's tip.
-Once that run passes, `gh workflow run release.yaml --ref main` checks and releases main's tip: its tree matches the passing run's tree, and the check finds it; a dispatch on an untested tree fails `tree_tested` with an error (unless it is an automated restart from `release-push.sh`, which is let through).
-A bypass push's release also arrives when the next merge-bot group's last commit carries the bypass commit's changes: that commit's tree matches its group's tested tree.
-A bypass push is by definition an override of the normal process, so the manual dispatch is a deliberate step, not an omission.
+The main bypass check dispatches full CI for an untested direct push. The CI job `release_cue`,
+after `ci-ok`, dispatches `release.yaml` for a full main run started by GitHub Actions. The receiving
+run waits briefly for that exact CI run to finish, then applies the same tree and check-suite rules.
+A relay whose dispatch captures a different commit starts no build. For a manual release of the
+current tip, run `gh workflow run release.yaml --ref main`; an untested tip is an error.
+Use `release-envoy-listener.yaml` only for a branch candidate.
 
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
@@ -89,12 +87,19 @@ that is what skipped legion's publish job in the first run on the build/publish 
 condition tests the result of every job whose outputs it reads, else a skipped or failed job is
 read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 
-## Why a run a newer one replaces loses nothing
+## Why the queue covers all production publishers
 
-Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
-nothing: each build releases every commit in its package's paths since that package's last tag,
-not this run's commit alone, so the next run that passes the tree check releases every commit a replaced run would have.
-A run whose tree is not tested skips publication. If the group's final tree passed CI, its run releases the group's commits.
+GitHub Actions keeps one running and one pending run in `release-production`. The running run
+holds the group from before version selection through all three publishers. A newer arrival
+replaces only the pending run; an unrelated CI completion or a branch candidate cannot compete.
+An untested main arrival can replace a pending tested run, but it cannot build. The next tested
+tip can publish the accumulated changes. If the tip stays untested, rerun the original tested
+arrival with `gh run rerun <run-id>` to keep its main source digest rather than dispatching the
+untested tip. Rerun an arrival of the shared production workflow while its CI evidence is still valid.
+
+An exact duplicate skips builds only when a successful release run for that SHA has a successful
+`Release graph finished` job. A failed run, missing job receipt or successful inspection that
+started no builds does not qualify.
 
 ## What the version argument lists are, and the Envoy plugin's own
 
@@ -189,38 +194,10 @@ check.
 
 ## Why the ref job, and not github.ref, decides main
 
-The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
-`[ "$GITHUB_REF" = refs/heads/main ]`. `release-tree-tested.yaml` runs it as a step of its check job; off main it skips the tree lookup and leaves `tested` empty, so the build and publish jobs that read `tested == 'true'` skip.
-release.yaml's publish also reads it, before the checkout. The other
-workflows run it in a `ref` job,
-whose verdict each such job reads as `needs.ref.outputs.main == 'true'`. An `if:` cannot make
-that test itself. GitHub compares
-strings in an expression ignoring case (docs.github.com, "Evaluate expressions in workflows and
-actions", Operators), and `startsWith`, `endsWith` and `contains` do too, so
-`github.ref == 'refs/heads/main'` is also true on a branch named `Main` or `MAIN`.
-
-GitHub keeps such a branch beside `main` as a branch of its own, no ruleset of this repository
-covers it, and a workflow_dispatch runs on it: measured on a scratch repository on 2026-11-21,
-where a job behind that `if:` ran in a push run and in a dispatched run on `Main` while `main`
-stood at another commit. GitHub itself compares the ref exactly elsewhere, measured the same day:
-`on.push.branches: [main]` starts no run on a push to `Main`, so only a dispatch reaches these
-jobs; two branches whose names differ only in case get two concurrency groups from a group keyed
-on `github.ref`, and two Actions cache scopes; and `gh attestation verify` refused an archive
-attested on main when asked for `refs/heads/Main`, so a deployment's check, which asks for
-`refs/heads/main`, refuses an attestation made on `Main`. The npm publishes and the GitHub
-releases and tags check nothing of the kind; the listener's `latest` step alone also checks that
-its commit is on main. The `github.ref` comparisons that stay, in cache conditions
-(setup-bun's `no-cache`, `.github/workflows/worker-image.yaml#cache-to`, the `restore-keys` lines)
-still take `Main` for main. On `Main`, `no-cache` and
-`cache-to` write only `Main`'s own cache scope, and the `restore-keys` lines write nothing and only
-restore less.
-
-`github.ref_protected` would answer only while the rulesets protect `main` and no branch named
-`Main`, which a settings change outside this tree can alter. A `ref` job holds no permission
-and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
-bounds a lost runner only. It is a job of its own, since a job's outputs are read when the job ends,
-after every step of it. release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
-dispatch-grant-backfill.yaml keep their `ref` job.
+GitHub compares strings in expressions without regard to case. A branch named `Main` can
+therefore reach a job guarded by `github.ref == 'refs/heads/main'`. The read-only intake uses
+the case-sensitive shell test `[ "$GITHUB_REF" = refs/heads/main ]` before checkout. The two
+called publishers also verify the caller, ref and pin before any job builds.
 
 ## What legion_build releases and why it holds no credential
 

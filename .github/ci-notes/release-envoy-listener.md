@@ -11,32 +11,13 @@ In the text moved here, "this workflow" and "this file" refer to
 ## What the image check covers
 
 `.github/scripts/check-image-trigger-paths.sh` fails the build when the image target's declared data misses a file the image build reads.
-The workflow runs on every push to main (no path filter); the `tree_tested` gate skips the production image pushes and `release_publish` on untested prefix trees, so only the last commit of a merge-bot group publishes images and moves `latest`.
-Each build's version step decides which commits cut a version.
+`release.yaml` calls this workflow only after it has verified the main source tree. Both
+version selection and publication run inside the [shared release queue](release.md#why-the-queue-covers-all-production-publishers).
 
-## Why only the newest waiting push builds, and why a dispatch is never replaced
+## Candidate images
 
-One build at a time per ref, and of the pushes waiting in the group only the newest builds: the
-default queue (no `queue:` key) keeps one run waiting and replaces it with the next arrival
-(docs.github.com, "Control the concurrency of workflows and jobs"), and cancel-in-progress: false
-never cancels the running one. A replaced run is cancelled having started no job at all, so it costs
-no runner minute, and the push that replaced it holds its commit: what the replaced commit loses is
-an image and a version number of its own, never its change (release-push.sh version counts every
-commit since the newest tag, and packages/envoy/deploy/scripts/autodeploy.sh deploys the commit
-whose image the `latest` tag names, so the next release carries every older commit's
-change). That sentence is this repository's one copy of the reasoning: the Confirm the version step
-of release_publish, `.github/scripts/release-push.sh#restart)` and
-.github/scripts/check-release-credentials.sh's rule 4 point to this section instead of restating it,
-so the day autodeploy reads another number of commits there is one paragraph to correct.
-
-Each `workflow_dispatch` is a group of its own, keyed on github.run_id, and is never replaced:
-release-push.sh restart starts a dispatch when a run loses its version race, and a group keyed on
-the ref alone would let a newer push replace that waiting restart and leave its commit in no release
-— the state .github/scripts/check-release-credentials.sh rule 4 exists to prevent.
-
-release_publish keeps its job-level `release-envoy-listener` group with `queue: max` as well: the
-workflow-level group coalesces runs that have started no job, the job-level one serializes the jobs
-of runs that have already built and pushed an image, and none of them is dropped.
+An off-main dispatch of this workflow builds the candidate archives without using the production
+queue. [Image Candidate](image-candidate.md) publishes those archives after the dispatch succeeds.
 
 ## Why the workflow level permissions are empty, and the three kinds of job
 
@@ -344,10 +325,9 @@ laptop runs the CLI, never the helper.
 
 release_build decides the release's version first and stamps the tag into each binary: `--version`
 prints it and the helper's startup line carries it, which is how a restart onto a release is
-checked. It runs outside release_publish's concurrency group, so two runs can decide the same
-version; release_publish confirms the version against the tags inside that group before it tags, and
-when another run took it first, publishes nothing and sees to it that a run releases this commit
-("Confirm the version"). Like build and docker, release_build runs the module's code and holds no
+checked. The shared production group covers this job and `release_publish`, which checks
+the version against the tags again before publication. Like build and docker, release_build
+runs the module's code and holds no
 write scope and no secret: whatever that code does to this VM never meets the deploy key, the write
 token or the OIDC token, which release_publish holds on a VM of its own. Only main releases: a
 workflow_dispatch from any other branch builds, smoke-tests and stops there, and
@@ -386,8 +366,8 @@ the legion-envoy-v* tags:
   legion-envoy-v* tag holds (group_commits), and for each fragment the commit in HEAD's history
   that added it (added_in_group).
 - release_publish's Determine latest reads main as it is now and its history, which it fetches
-  itself (`git fetch --no-tags origin main`). Its job holds the `release-envoy-listener` concurrency group from
-  its first step, so Confirm the version reads the tags as they are inside the group.
+  itself (`git fetch --no-tags origin main`). The workflow still holds the shared
+  `release-production` group when Confirm the version reads those tags.
   `release-push.sh tag` fetches the tags again (`git fetch origin 'refs/tags/*:refs/tags/*'`, the
   tags alone, which is what `--tags` adds without the remote's branches beside it) before it tags,
   and the two-build step reads the newest legion-envoy-v* tag merged into this commit.
@@ -531,9 +511,9 @@ steps, so the scopes and the deploy key it holds never meet the code the build j
 
 ## What release_publish needs, and when it runs
 
-docker_push and image_index publish the immutable `envoy:<sha>` index in parallel with the release
-jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
-Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
+docker_push and image_index publish the immutable `envoy:<sha>` index alongside the other
+build jobs inside the shared production group.
+Only a production run on main moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
 pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest,
 merge_window_attest and intake_receiver_attest to succeed. The release's own Envoy, merge-window
@@ -550,17 +530,6 @@ holds contents: write, the deploy key and the rest, so it runs no script to deri
 tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
 targets directly.
 
-## Why release_publish queues every run
-
-release_publish runs one at a time, and every run's turn comes: `queue: max` keeps up to 100 jobs
-pending in the group, first in, first out, where the default keeps one and cancels it for the next
-(docs.github.com, "Control the concurrency of workflows and jobs"). A job joins the queue when the
-jobs it needs end, not in commit order, so with the default an older commit's job could cancel a
-newer one's, leaving that commit in no release and its run merely cancelled; "Confirm the version"
-also leaves a commit to a later run, which must then come to its turn. Its "Determine latest" step
-moves `latest` forward only, to this run's own commit, and release_build bumps the version
-from the last tag to HEAD.
-
 ## What each scope of release_publish is for
 
 In release_publish, packages: write moves the `latest` tag to this run's own image, when its commit descends from the one `latest` names
@@ -568,35 +537,18 @@ In release_publish, packages: write moves the `latest` tag to this run's own ima
 its version (Tag the Envoy image with the release version); contents: write creates and uploads
 the GitHub release (`release-push.sh release`); id-token and attestations: write are for the
 agent-secrets provenance attestation, and attestations: write also lets the version step read the
-index's attestation; actions: write lists this workflow's runs and starts a new one
-when another run took the version (`release-push.sh restart`), and lets the Fill the cache of the
-earlier Dispatch builds with this release step dispatch ci-caches.yaml, and the Run the two-build
-job at this release step dispatch ci.yaml, with `gh workflow run`. The
+index's attestation; actions: write lets the cache-fill and two-build steps dispatch
+`ci-caches.yaml` and `ci.yaml`.
 git tag push uses the deploy key, held only by the "Tag release" step's env, not any of these
 scopes.
 
 ## How Confirm the version decides, and what a lost race does
 
-release_build decided the version outside release_publish's concurrency group, from the tags as they
-were then. Inside it, with the tags the job fetched at its start, the same computation must give the
-same version (or the tag an earlier attempt pushed for this commit), and only then do the release
-steps after it run (`release`). When another run took the tag first, release-push.sh version
---expect says so in a notice and exits 3 when nothing of this commit is left to release, or 4 when
-this commit is in no release yet. Either way release_publish publishes nothing, and on 4
-release-push.sh restart sees to it that a run releases the commit: a later run on main that holds it
-and has not finished, or a new run it starts on main by workflow_dispatch, which decides the version
-again from the tags as they are then. A workflow_dispatch made with release_publish's GITHUB_TOKEN
-creates a run, unlike most events that token causes (docs.github.com, "Triggering a workflow from a
-workflow"), and on main that run's release_build and release_publish run as a push run's do;
-actions: write is what lets the token make it. Each loss means another run published a release
-between this run's release_build and its release_publish, so a chain of started runs ends once
-releases stop landing; the bound only ends a chain a fault keeps alive: a started run gets
-lost_races + 1, and the one that loses with lost_races 3 fails instead of starting a fourth, naming
-the command a person runs. A commit release_publish leaves to another run loses an image and a
-version number of its own, never its change:
-.github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-says why, and is the one copy of that reasoning. The run release-push.sh restart starts is a
-workflow_dispatch, a concurrency group of its own, which no newer push replaces while it waits.
+`release_build` and `release_publish` both hold the shared production queue. The publish job
+reads the tags again before publishing the built version. `release-push.sh version --expect`
+exits 3 when there is nothing left to release and 4 when a tag changed outside the queue and
+the built version is no longer correct. Neither result publishes that version. On exit 4,
+dispatch `release.yaml` on main to recompute the version and build under the same queue.
 $LEGION_ENVOY_VERSION_ARGS is expanded unquoted on purpose, as in release_build.
 
 ## What the hand-over check names and writes
