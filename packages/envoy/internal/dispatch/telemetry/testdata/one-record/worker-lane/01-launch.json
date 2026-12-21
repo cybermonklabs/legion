@@ -34,6 +34,10 @@
         "to": "implementing",
         "reason": "tester_failed",
         "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "kind": "tick",
+        "state_seq": 7
       }
     ]
   }

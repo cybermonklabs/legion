@@ -228,6 +228,11 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `insert into state_published (project, seq) values ($1, $2)
+		on conflict (project) do update set seq = greatest(state_published.seq, excluded.seq)`,
+		head.Issue, max(head.StateSeq, through)); err != nil {
+		return fmt.Errorf("record state sequence %d of %s published: %w", max(head.StateSeq, through), head.Issue, err)
+	}
 	if through <= head.StateSeq {
 		return nil
 	}
@@ -236,6 +241,37 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
+}
+
+// PublishedStateSeq answers the project's row of state_published, 0 where it has none.
+func (s *Postgres) PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow(ctx, `select coalesce((select seq from state_published where project = $1), 0)`, project).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("read the state sequence published for %s: %w", project, err)
+	}
+	return seq, nil
+}
+
+// RefreshQueuedTick reads project's worker lane rows, which carry the bare project key as their
+// issue (internal/daemon's queueWorkerEvent), for one holding a tick, and answers whether one
+// waits. A waiting tick no run holds now is given seq and at, so the tick the lane publishes once
+// it can names the sequence of the latest tick that came due; one a run holds is left as that run
+// sends it.
+func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2
+		and payload @> '{"events":[{"kind":"tick"}]}')`, string(OutboxKindWorkerEvent), project).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a tick of %s waits in the outbox: %w", project, err)
+	}
+	if !queued {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{events,0,state_seq}', to_jsonb($3::bigint)), '{at}', to_jsonb($4::text))
+		where kind = $1 and issue = $2 and payload @> '{"events":[{"kind":"tick"}]}' and lease_token = ''`,
+		string(OutboxKindWorkerEvent), project, seq, at.UTC().Format(time.RFC3339Nano)); err != nil {
+		return true, fmt.Errorf("refresh the tick of %s that waits in the outbox: %w", project, err)
+	}
+	return true, nil
 }
 
 // RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease

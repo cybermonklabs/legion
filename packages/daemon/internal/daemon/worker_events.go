@@ -235,11 +235,12 @@ func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (roleNoti
 // order (record's outboxInOrder). The message names the project of the event's issue: the
 // daemon's own, or, for a claim the daemon runs of another project's issue (an operator's spawn),
 // that issue's project, so a reader that keys on the message's project (the event store's
-// public view among them) counts the work under the issue's project, never the daemon's.
+// public view among them) counts the work under the issue's project, never the daemon's. An event
+// of no issue, the daemon's tick, names the daemon's own project.
 func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {
 	at := time.Now().UTC()
 	project := w.dispatchProject
-	if !claim.KeyOfProject(project, event.Issue) {
+	if event.Issue != "" && !claim.KeyOfProject(project, event.Issue) {
 		project = claim.ProjectOfKey(event.Issue)
 	}
 	payload := record.WorkerEvent{Project: project, Run: w.stateRun, At: at, Events: []workerevent.Event{event}}

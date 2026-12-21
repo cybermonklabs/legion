@@ -33,6 +33,12 @@ func (e WorkerEvent) validate() error {
 		return errors.New("worker event requires project, run, time and events")
 	}
 	for _, event := range e.Events {
+		if event.Kind == workerevent.Tick {
+			if event.Issue != "" || event.Role != "" || event.Session != "" || event.StateSeq < 0 {
+				return errors.New("worker tick names no issue, role or session, and a state sequence of at least 0")
+			}
+			continue
+		}
 		if event.Issue == "" || event.Role == "" {
 			return errors.New("worker event requires issue and role")
 		}
