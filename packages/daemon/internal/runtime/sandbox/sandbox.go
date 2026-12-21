@@ -67,6 +67,7 @@ import (
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
+var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
 
 // apiTimeout bounds one call the runtime makes: each request of its requests' Kubernetes client,
 // from the moment the client's rate limiter lets it go (requestConfig), and any call its clients do
@@ -345,6 +346,9 @@ type Runtime struct {
 	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and
 	// has logged, so each is logged once.
 	occupiedCaches map[string]bool
+	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
+	// The next pass starts after this name. Read and written under mu.
+	cacheSweepAfter string
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
@@ -1618,9 +1622,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // next sweep judges it again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
 // and never an orphan: the probe deletes it, and its shutdown time has the controller delete it
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
-// either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the
-// claim path. known's located claims join the watch, unless it already holds a newer incarnation
-// of the claim, and are evaluated at once: all of them in one hold of r.mu, in which the line of
+// either: reconciliation skips it, and SweepRepositoryCaches keeps, repairs or retires it
+// separately. Known claims with locators join the watch unless it already holds a newer
+// incarnation, and are evaluated at once: in one hold of r.mu, in which the line of
 // each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
 // A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
 // informers read every end that came while no daemon ran before that hold, an event before the
@@ -1677,7 +1681,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			errs = append(errs, err)
 		}
 	}
-	r.sweepCaches(ctx)
 	return errors.Join(errs...)
 }
 
@@ -1694,9 +1697,8 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,
-// on its way out, and is nothing of u's to warn about. No cache Sandbox is ever warned of, for the
-// account as for the image: ReconcileOrphans passes over it before the call, since its own sweep
-// replaces its pod for either drift without a relaunch to wait for.
+// on its way out, and is nothing of u's to warn about. ReconcileOrphans skips cache Sandboxes:
+// SweepRepositoryCaches replaces their pods for either drift without waiting for a launch.
 func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	pod := r.storedPod(u.GetName())
 	if !ownedBy(pod, u.GetUID()) {
