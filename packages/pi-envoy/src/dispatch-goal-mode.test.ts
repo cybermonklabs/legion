@@ -4,7 +4,7 @@ import { DispatchGoalMode, type GoalHost } from "./dispatch-goal-mode";
 
 const goal = { id: "dispatch-a", objective: "Matching objective" };
 
-function rig(openGoal = async () => goal) {
+function rig(openGoal: () => Promise<typeof goal | undefined> = async () => goal) {
   const entries: unknown[] = [];
   const requests: GoalModeRequest[] = [];
   const reported: { id: string; session_id: string; host_goal_id: string; kind: string }[] = [];
