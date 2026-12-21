@@ -98,7 +98,7 @@ test("no credential value of the run reaches a written record, and the record sa
   ]);
 });
 
-const WHOLE_RECORDS = "gs://theorem-build-io/out/linux/linux-3300/run-1/results.tgz";
+const WHOLE_RECORDS = "gs://example-job-bucket/out/example/run-1/results.tgz";
 
 const header = {
   command: "the command",

@@ -13,7 +13,7 @@ import (
 // issue-pod-start-small-kind.sh, whose driver is issue_pod_start_live_test.go, built with -tags
 // e2e) writes its legion.yaml and builds its Sandbox runtime with what is here and in
 // burstable_kind_test.go. They are untagged so `go test` holds them to the loader's and the
-// runtime's current contracts on every run, as the shared clone proof's are.
+// runtime's current contracts on every run.
 
 // issuePodStartLiveProject is the proof's project; its two issues are START-1 and START-2
 // (issuePodStartLiveIssues).
