@@ -427,6 +427,50 @@ func TestARelatedTieStepPastItsBoundMarksItsAnswerAndReordersOnlyATie(t *testing
 	}
 }
 
+// The meaning statements rank every tied keyword row by its vector, whatever the tie bound: they
+// fuse each kind's keyword places to $7 (relatedMeaningDepth), so a tied row's place moves its own
+// score and its neighbours'. Under a one-row bound, which caps the keyword statement's answer, each
+// answers the head's page row for row, score for score, uncapped.
+func TestTheRelatedMeaningStatementsRankEveryTiedKeywordRowAsTheHeadDoes(t *testing.T) {
+	t.Parallel()
+	fixture := newRelatedCoordinationFixture(t)
+	ctx := context.Background()
+	bound := relatedTieBound{rows: 1, bytes: 1 << 20}
+	tie := relatedRun{name: "RC, the tie lexeme", project: "RC", viewer: everyProjectViewer,
+		lexemes: relatedFixtureTerms.lexemes[:1], idf: relatedFixtureTerms.idf[:1]}
+	keyword := newRelatedStatements(true, bound).keyword.plain
+	var capped bool
+	runSearchStatement(t, ctx, fixture.database, keyword, tie.arguments(relatedHeadStatements[0]), nil, func(row pgx.CollectableRow) error {
+		values, err := row.Values()
+		if err == nil {
+			capped, _ = values[len(values)-1].(bool)
+		}
+		return err
+	})
+	if !capped {
+		t.Fatal("the one-row bound left the keyword statement uncapped, so it reaches no tie the meaning statements read")
+	}
+	for _, head := range relatedHeadStatements {
+		if !head.meaning {
+			continue
+		}
+		oracle := head.text(t)
+		for _, run := range fixture.runs() {
+			if run.project == "" {
+				continue
+			}
+			want := readStatementAnswer(t, ctx, fixture.database, oracle, run.arguments(head), nil)
+			for _, posts := range []bool{true, false} {
+				got := readStatementAnswer(t, ctx, fixture.database, head.of(newRelatedStatements(posts, bound)), run.arguments(head), nil)
+				if !slices.Equal(got.rows, want.rows) {
+					t.Errorf("%s under a one-row tie bound (posts %t), %s, answered\n%s\nwant the head's\n%s", head.name, posts, run.name,
+						strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
+				}
+			}
+		}
+	}
+}
+
 // relatedCutoverStates are the states of the document search cutover row: before the fill, the
 // fill done, the fill done and cut over, and a rollback's rebuild begun after the cutover. Only the
 // third lets the document arm skip the legacy rows (documentSearchLegacyRead).

@@ -40,7 +40,8 @@ const (
 // relatedKeywordDepth and relatedMeaningDepth are K, the deepest place of each kind's keyword list
 // that changes a statement's page: the keyword statement's page is $3 rows from $6, and a row at a
 // kind's place p has p - 1 rows of its kind above it; the meaning statement fuses each list's first
-// $7 places (contracts.SearchKindDepth), so a tied item's keyword place to $7 can move its score.
+// $7 places (contracts.SearchKindDepth), so a tied item's keyword place to $7 can move its score,
+// and the scores of the rows whose places it takes.
 const (
 	relatedKeywordDepth = `($3::bigint + $6::bigint)`
 	relatedMeaningDepth = `$7::bigint`
@@ -50,19 +51,26 @@ const (
 // 0.001 is T's weight, and the rest covers float8 rounding of C and float4 rounding of T.
 const relatedTieGap = `0.0011`
 
-// relatedTieBound bounds one kind's tie step (relatedTieStep): the tied rows read their vectors in
-// band order while they number at most rows and their stored sizes (pg_column_size, read from the
-// TOAST pointer without a detoast) sum to at most bytes. A tied row past it keeps r = C, so within
-// its C it goes after the tied rows that read theirs, by recency then id, and the statement marks
-// its answer capped (relatedCappedSQL).
+// relatedTieBound bounds the keyword statement's tie step (relatedTieStep): the tied rows read their
+// vectors in band order while they number at most rows and their stored sizes (pg_column_size, read
+// from the TOAST pointer without a detoast) sum to at most bytes. A tied row past it keeps r = C, so
+// within its C it goes after the tied rows that read theirs, by recency then id, and the statement
+// marks its answer capped (relatedCappedSQL).
+//
+// The meaning statements take no bound and read every tied row's vector. Cut at $7 places, some
+// kind's tied rows outran 32 rows or 1 MiB on each of the recipe fixture's nine inputs, and a tied
+// row that keeps r = C moves the fused scores of rows the head does not tie with it. The head reads
+// every matching row's vector there, and the meaning stage runs under its deadline, past which the
+// check answers by keywords.
 type relatedTieBound struct {
 	rows, bytes int
 }
 
-// relatedTieLimit is the check's tie bound. On the copy of production, cold, on a node of 1.55 ms a
-// random read, the step read at most 418 blocks in 0.35 s at it, against 2,886 blocks in 2.0 s at
-// 200 rows and 8 MB, the step that held the related keyword statement past 5 s on the single-word
-// ties; tied documents' vectors are 130-225 KB compressed, so 1 MiB reads 1 to 23 of them.
+// relatedTieLimit is the keyword statement's tie bound. On the copy of production, cold, on a node
+// of 1.55 ms a random read, the step read at most 418 blocks in 0.35 s at it, against 2,886 blocks
+// in 2.0 s at 200 rows and 8 MB, the step that held the related keyword statement past 5 s on the
+// single-word ties; tied documents' vectors are 130-225 KB compressed, so 1 MiB reads 1 to 23 of
+// them.
 var relatedTieLimit = relatedTieBound{rows: 32, bytes: 1 << 20}
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
@@ -84,7 +92,7 @@ type relatedStatements struct {
 
 // newRelatedStatements is the four statements, whose comment, ask and message arms read
 // search_items through its post index where posts holds (relatedPostArms) and the live tables as
-// search's arms read them otherwise, with the tie bound bound.
+// search's arms read them otherwise, the keyword statement's tie step under bound.
 //
 // The keyword statement is the check's stage 1. Parameters: searchQueryBody's $1-$8, then $9 the
 // lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg), $12 the caller's viewer
@@ -100,7 +108,7 @@ type relatedStatements struct {
 func newRelatedStatements(posts bool, bound relatedTieBound) relatedStatements {
 	keyword := relatedStatement{plain: relatedKeywordText(posts, bound, false), excluding: relatedKeywordText(posts, bound, true)}
 	meaning := func(scope meaningProjectScope) relatedStatement {
-		return relatedStatement{plain: relatedMeaningText(posts, bound, scope, false), excluding: relatedMeaningText(posts, bound, scope, true)}
+		return relatedStatement{plain: relatedMeaningText(posts, scope, false), excluding: relatedMeaningText(posts, scope, true)}
 	}
 	return relatedStatements{keyword: keyword, meaning: meaning(meaningEveryProject), meaningScoped: meaning(meaningOneProject),
 		meaningJoined: meaning(meaningOneProjectJoined)}
@@ -138,24 +146,25 @@ func relatedKeywordText(posts bool, bound relatedTieBound, excluding bool) strin
 	if excluding {
 		seen, exclude = relatedKeywordExcludingSeen, relatedExcludedOwners(11)
 	}
-	return relatedQOpener(seen) + relatedTermWeights(9) + relatedCoordination(relatedKeywordDepth, exclude, posts, bound) +
+	return relatedQOpener(seen) + relatedTermWeights(9) + relatedCoordination(relatedKeywordDepth, exclude, posts, &bound) +
 		searchRankedBody(relatedKindsCTE(relatedKeywordLegs(posts), exclude, seen), relatedFusedSQL, searchPresentTexts, "", seen,
 			relatedCappedSQL(posts))
 }
 
 // relatedMeaningText is the meaning statement of newRelatedStatements' form over scope: search's
 // meaning arms and own-window legs (buildSearchMeaningBody's) over the same CTEs the keyword
-// statement reads, with each kind's band cut at relatedMeaningDepth.
-func relatedMeaningText(posts bool, bound relatedTieBound, scope meaningProjectScope, excluding bool) string {
+// statement reads, with each kind's band cut at relatedMeaningDepth and every tied row ranked by
+// its vector (relatedTieBound), so its answer is never capped.
+func relatedMeaningText(posts bool, scope meaningProjectScope, excluding bool) string {
 	seen, exclude := relatedMeaningSeen, ""
 	if excluding {
 		seen, exclude = relatedMeaningExcludingSeen, relatedExcludedOwners(14)
 	}
 	arms := searchMeaningUnindexedKinds
-	return relatedQOpener(seen) + relatedTermWeights(12) + relatedCoordination(relatedMeaningDepth, exclude, posts, bound) +
+	return relatedQOpener(seen) + relatedTermWeights(12) + relatedCoordination(relatedMeaningDepth, exclude, posts, nil) +
 		searchMeaningArms(seen, scope, searchSince, arms, searchMeaningWalkOfTheCheck) +
 		searchMeaningRankedPageOf(relatedKindsCTE(searchMeaningKindArms(relatedKeywordLegs(posts), arms), exclude, seen), relatedFusedSQL,
-			searchPresentTexts, "", seen, searchOwnWindowLegs(0, seen), relatedCappedSQL(posts))
+			searchPresentTexts, "", seen, searchOwnWindowLegs(0, seen), "false")
 }
 
 // relatedKindsCTE is the check's kinds CTE: search's (searchKindsCTEOver), with the visibility
@@ -209,8 +218,8 @@ const (
 
 // relatedCoordination is the CTEs the keyword legs (relatedKeywordLegs) read: each kind's rows,
 // each carrying its coordination sum, with the excluded owners left out of them (exclude), its band
-// at depth and its tie step under bound. The comment, ask and message rows are here where posts
-// holds; otherwise those arms are search's own.
+// at depth and its tie step, under bound where bound is not nil. The comment, ask and message rows
+// are here where posts holds; otherwise those arms are search's own.
 //
 // Documents. doc_chunk_hits is one probe of the chunk GIN for each lexeme, which reads no vector:
 // a complete state names one chunk for each of its buckets and a lexeme lies in one bucket, so a
@@ -240,7 +249,7 @@ const (
 // kind (<kind>_tied_rows).
 //
 // q's status, author and date filters are no filter here: relatedQOpener binds all three empty.
-func relatedCoordination(depth, exclude string, posts bool, bound relatedTieBound) string {
+func relatedCoordination(depth, exclude string, posts bool, bound *relatedTieBound) string {
 	var sql strings.Builder
 	sql.WriteString(`doc_legacy as materialized (
   select ` + documentSearchLegacyRead + ` as read
@@ -400,11 +409,15 @@ post_artifacts as materialized (
      where x.kind = 'message' and m.deleted_at is null and `+searchOneProject.ofReadable("i.project_key"), exclude))
 	for _, kind := range relatedPostKinds {
 		sql.WriteString(relatedBand(kind, depth, "", kind+"_rows x", "x.updated_at"))
+		within := ""
+		if bound != nil {
+			within = fmt.Sprintf(" order by b.band_pos limit %d", bound.rows)
+		}
 		sql.WriteString(fmt.Sprintf(`%[1]s_tied_rows as materialized (
   select s.id, s.search from search_items s
-   where s.kind = '%[1]s' and s.id = any(array(select b.id from %[1]s_band b where b.tied order by b.band_pos limit %[2]d))
+   where s.kind = '%[1]s' and s.id = any(array(select b.id from %[1]s_band b where b.tied%[2]s))
 ),
-`, kind, bound.rows))
+`, kind, within))
 		sql.WriteString(relatedTieStep(kind, `
     join `+kind+`_tied_rows s on s.id = b.id`, "s.search", "pg_column_size(s.search)", bound))
 	}
@@ -451,10 +464,22 @@ func relatedBandFloor(name, depth string) string {
                              '-infinity'::float8) - %[3]s`, name, depth, relatedTieGap)
 }
 
-// relatedTieStep is the CTEs <name>_tied, the band's tied rows within bound's rows in band order
-// with the running sum of bytes, the stored size of each one's vector, and <name>_tie, the rank
-// C + 0.001 * T of those within bound's bytes, T read from vector, which join reads for band row b.
-func relatedTieStep(name, join, vector, bytes string, bound relatedTieBound) string {
+// relatedTieStep is the CTEs <name>_tied, the band's tied rows, and <name>_tie, the rank
+// C + 0.001 * T of each, T read from vector, which join reads for band row b. Under bound,
+// <name>_tied holds the tied rows within bound's rows in band order with the running sum of bytes,
+// the stored size of each one's vector, and <name>_tie those within bound's bytes; with no bound,
+// every tied row.
+func relatedTieStep(name, join, vector, bytes string, bound *relatedTieBound) string {
+	if bound == nil {
+		return fmt.Sprintf(`%[1]s_tied as materialized (
+  select b.* from %[1]s_band b where b.tied
+),
+%[1]s_tie as materialized (
+  select b.id, b.coord + 0.001 * ts_rank_cd(%[3]s, q.tsq, 32) as r
+    from %[1]s_tied b%[2]s, q
+),
+`, name, join, vector)
+	}
 	return fmt.Sprintf(`%[1]s_tied as materialized (
   select b.*, sum(%[4]s) over (order by b.band_pos) as running_bytes
     from (select * from %[1]s_band where tied order by band_pos limit %[5]d) b%[2]s
