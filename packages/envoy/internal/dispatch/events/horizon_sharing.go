@@ -94,7 +94,8 @@ func (h *Horizon) observationBoundary() uint64 {
 // Horizon's own instead: once they have run horizonObservationBound, measured on its clock from
 // their send, the observation is overdue, and each caller waiting on it looks again. The first to
 // look starts another in its place, which the others and the later callers join, and logs that it
-// passed the hung one over, at most once every warnEvery. The hung one runs on, on its own
+// passed the hung one over, at most once every warnEvery, and the hung one's lag line
+// (LagMeasurement, with passed_over), at every pass-over. The hung one runs on, on its own
 // goroutine, and when it ends it records nothing and answers no caller (run).
 //
 // Callers that read the count while one observation ran, or that wait out the same one, therefore
@@ -114,6 +115,12 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 		joined := flight != nil && !flight.isOverdue()
 		var passedOver uint64
 		var ranFor time.Duration
+		// passLag is the lag line (LagMeasurement) of the observation this caller passes over, if
+		// it does: the observation records nothing, so without it the gauge goes silent for as
+		// long as observations stop answering. Its lag_ms keeps the meaning of an ended
+		// observation's line (run): how long the horizon has been held, from the oldest unproven
+		// observation's record, or from the passed-over one's send where that is earlier.
+		var passLag []any
 		if !joined {
 			if err := ctx.Err(); err != nil {
 				h.mu.Unlock()
@@ -123,6 +130,15 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 				now := h.clock.Now()
 				if h.passWarnedAt.IsZero() || now.Sub(h.passWarnedAt) >= h.warnEvery {
 					h.passWarnedAt, passedOver, ranFor = now, flight.number, now.Sub(flight.sentAt)
+				}
+				start := flight.sentAt
+				if len(h.pending) > 0 && h.pending[0].at.Before(start) {
+					start = h.pending[0].at
+				}
+				passLag = []any{"lag_ms", now.Sub(start).Milliseconds(), "newest", h.newest, "horizon", h.name, "passed_over", true}
+				// Before the first proven horizon, newest less an H of 0 is an event id, not a lag.
+				if !h.safeAt.IsZero() {
+					passLag = append(passLag, "lag_ids", h.newest-h.safe, "safe_horizon", h.safe)
 				}
 			}
 			h.started++
@@ -145,6 +161,9 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 			if passedOver > 0 {
 				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
 					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
+			}
+			if passLag != nil {
+				h.log().Info(LagMeasurement, passLag...)
 			}
 			if h.afterObservationStarted != nil {
 				h.afterObservationStarted()

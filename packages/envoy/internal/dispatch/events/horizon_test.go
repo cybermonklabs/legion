@@ -2057,6 +2057,122 @@ func TestHorizonACallerThatPassesOverStartsTheNewObservationBeforeItWarns(t *tes
 	}
 }
 
+// A caller that passes over an observation logs a lag line (LagMeasurement) for it, marked
+// passed_over=true, beside the head and the horizon as they stand: the passed-over observation
+// records nothing, so it moves neither, and it never becomes the newest ended. Its lag_ms keeps an
+// ended observation's meaning, how long the horizon has been held, so it runs from the oldest
+// unproven observation where that is older than the passed-over one's send: in each case the
+// observation before the passed-over one ends unproven (an event writer below its observer is
+// open) with newest 5 at the start, the passed-over one is sent a gap later and passed over at its
+// bound, and lag_ms is the gap and the bound, where a lag measured from its own send would read the
+// bound alone. Before the first proven horizon, newest less an H of 0 is an event id, not a lag, so
+// the line leaves lag_ids and safe_horizon out. The observation started in the passed-over one's
+// place is held too, so nothing records between the pass-over and the test's read. The two held
+// observations are let go one at a time, since each takes the next answer of the script.
+func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// before is the observations that end before the passed-over one, which the script answers first.
+		before []scriptedObservation
+		gap    time.Duration
+		fields string
+		safe   int64
+	}{
+		{
+			name:   "past a proven horizon",
+			before: []scriptedObservation{{newest: 3, newestAt: horizonTestStart.Add(-time.Minute), xid: 100, selfProves: true}, {newest: 5, writer: 100, xid: 101}},
+			gap:    2 * time.Second,
+			fields: "lag_ms=12000 newest=5 horizon=events passed_over=true lag_ids=2 safe_horizon=3",
+			safe:   3,
+		},
+		{
+			name:   "before the first proven horizon",
+			before: []scriptedObservation{{newest: 5, writer: 100, xid: 101}},
+			gap:    time.Second,
+			fields: "lag_ms=11000 newest=5 horizon=events passed_over=true",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			passed, next := newObservationHold(), newObservationHold()
+			releasePassed := sync.OnceFunc(func() { close(passed.release) })
+			releaseNext := sync.OnceFunc(func() { close(next.release) })
+			// Each held observation takes the next answer of the script once let go, so the one
+			// started in the passed-over one's place ends before the passed-over one is let go, on
+			// a failure too (cleanups run last registered first). The cleanup waits on it with a
+			// plain receive: a scripted observation ends at once when let go, and a testwait give-up
+			// at the binary's deadline would let go of both at once.
+			var replacement *horizonFlight
+			t.Cleanup(releasePassed)
+			t.Cleanup(func() {
+				releaseNext()
+				if replacement != nil {
+					<-replacement.finished
+				}
+			})
+			number := int32(len(tc.before)) + 1
+			script := append(slices.Clone(tc.before),
+				scriptedObservation{newest: 8, xid: 102, selfProves: true},
+				scriptedObservation{newest: 9, xid: 103, selfProves: true})
+			db, _ := holdingScriptedHorizonDB(map[int32]observationHold{number: passed, number + 1: next}, script...)
+			horizon := NewHorizon(db)
+			fake := clocktest.New(horizonTestStart)
+			horizon.clock = fake
+			logged := &storetest.LockedLog{}
+			horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+			for i := range tc.before {
+				if _, err := horizon.Safe(ctx); err != nil {
+					t.Fatalf("Safe of observation %d: %v", i+1, err)
+				}
+			}
+			fake.Advance(tc.gap)
+			answers := make(chan observeAnswer, 1)
+			go observeInto(ctx, horizon, horizon.observationBoundary(), answers)
+			testwait.Receive(t, "the held observation's statement to reach the database", passed.entered)
+			horizon.mu.Lock()
+			held := horizon.inFlight
+			horizon.mu.Unlock()
+			bound := horizonTestStart.Add(tc.gap + horizonObservationBound)
+			fake.AwaitArmedAt(t, "the held observation's bound", bound)
+			fake.Set(bound)
+			testwait.Receive(t, "the observation started in the held one's place to reach the database", next.entered)
+			horizon.mu.Lock()
+			replacement = horizon.inFlight
+			horizon.mu.Unlock()
+			line := testwait.Until(t, "the passed-over observation's lag line", func() (string, bool) {
+				for _, line := range strings.Split(logged.String(), "\n") {
+					if strings.Contains(line, LagMeasurement) && strings.Contains(line, "passed_over=") {
+						return line, true
+					}
+				}
+				return logged.String(), false
+			})
+			if _, fields, _ := strings.Cut(line, LagMeasurement+`" `); fields != tc.fields {
+				t.Fatalf("the passed-over observation's lag line is %q, want its fields to be %q", line, tc.fields)
+			}
+			if got := strings.Count(logged.String(), "passed_over="); got != 1 {
+				t.Fatalf("%d lag lines of a passed-over observation, want 1:\n%s", got, logged.String())
+			}
+			_, ended, safe, recorded := flightState(horizon)
+			horizon.mu.Lock()
+			newest := horizon.newest
+			horizon.mu.Unlock()
+			if want := uint64(len(tc.before)); ended != want || recorded != want || safe != tc.safe || newest != 5 {
+				t.Errorf("after the pass-over, observation %d is the newest ended, %d the newest recorded, H %d and newest %d; want observation %d, observation %d, H %d and newest 5",
+					ended, recorded, safe, newest, want, want, tc.safe)
+			}
+			releaseNext()
+			if got := testwait.Receive(t, "the caller that passed over the held observation to return", answers); got.err != nil || got.number != uint64(number)+1 {
+				t.Fatalf("observe past the passed-over observation = observation %d, %v; want observation %d, started in its place", got.number, got.err, number+1)
+			}
+			releasePassed()
+			testwait.Receive(t, "the passed-over observation's run to end", held.finished)
+		})
+	}
+}
+
 // heldLog is a slog handler that holds each record in Handle until until closes, or ended does,
 // and then hands it to the handler it wraps.
 type heldLog struct {
@@ -2475,9 +2591,11 @@ type scriptedHorizonDB struct {
 // transaction id, and writer, the oldest transaction id an event writer holds as its read finds
 // it. selfProves is a read that finds no event writer open at all, which is what makes an
 // observation prove itself; without it the script alone decides which observation proves which,
-// since every script here has writer at or below xid.
+// since every script here has writer at or below xid. newestAt is the created_at of the event at
+// newest, none when it is zero.
 type scriptedObservation struct {
 	newest     int64
+	newestAt   time.Time
 	writer     uint64
 	xid        uint64
 	selfProves bool
@@ -2545,6 +2663,9 @@ func (r *scriptedResults) QueryRow() pgx.Row {
 		}
 		*dest[0].(*int64) = r.observation.newest
 		*dest[1].(**time.Time) = nil
+		if at := r.observation.newestAt; !at.IsZero() {
+			*dest[1].(**time.Time) = &at
+		}
 		*dest[2].(*string) = strconv.FormatUint(r.observation.xid, 10)
 		return nil
 	})

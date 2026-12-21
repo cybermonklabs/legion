@@ -625,9 +625,9 @@ func (s *Service) blockIndexHorizon() *events.Horizon {
 				"error", err)
 		}
 		if err == nil {
-			s.eventHorizon = events.NewHorizon(pool)
+			s.eventHorizon = events.NewHorizon(pool).Named("block_index")
 		} else {
-			s.eventHorizon = events.NewHorizon(s.store.Pool)
+			s.eventHorizon = events.NewHorizon(s.store.Pool).Named("block_index")
 		}
 	})
 	return s.eventHorizon
