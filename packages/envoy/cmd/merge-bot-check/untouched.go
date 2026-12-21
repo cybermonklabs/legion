@@ -195,7 +195,10 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	}
 	for _, t := range cause.Targets {
 		reached := "the group's change does not reach it"
-		if len(t.Members) > 0 {
+		switch {
+		case t.Unknown != "":
+			reached = "it names no member: it failed to build " + t.Unknown
+		case len(t.Members) > 0:
 			reached = "the group's change reaches it"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed target %s (%s): %s", t.Label, t.Status, reached))

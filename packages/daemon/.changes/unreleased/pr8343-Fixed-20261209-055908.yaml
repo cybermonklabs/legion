@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Test-built `legion` binaries now link `leakguardtest.NoNetworkLinked`,
+  directly, through `leakguardtest.LegionLinkFlags` or in the Bazel `legion`
+  of the tmux runtime's tests, so their leak guards neither run curl nor ask
+  `github.com` with an anonymous `git ls-remote`, and a module-wide AST census
+  checks that each test build of `./cmd/legion` it finds links
+  `NoNetworkLinked` or records why it needs no link.
+time: 2026-12-09T05:59:08Z
+custom:
+  Issue: pr8343

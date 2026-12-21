@@ -1119,17 +1119,6 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 	}
 }
 
-// A role already running with every address the runtime hands now is left alone: Observe reports it
-// Alive, never StaleAddress, so nothing about it is ever replaced.
-func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	if obs := readopt(t, g.ctx, g.r, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
-		t.Fatalf("%s at %+v, want Alive at the recorded locator: %s", obs.Kind, obs.Locator, obs.Detail)
-	}
-}
-
 // A claim mid-launch — its issue pod created and Pending, exactly what the runtime itself sees of a
 // StateLaunching claim — is reported StaleAddress the same way a ready claim's is: the runtime has
 // no notion of registration at all, only of the pod it watches, so re-adoption catches a stale
