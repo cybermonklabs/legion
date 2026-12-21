@@ -598,13 +598,11 @@ go_code_rules_vet(
     tags = ["exclusive"],
 )
 
-# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
-# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# Unlike :go_tree, :go_source_tree covers Go tests, fixtures, and the nested infra module.
 # keep
 tree_files(
     name = "gofmt_files",
-    srcs = [":tree"],
+    srcs = [":go_source_tree"],
     name_suffixes = [".go"],
 )
 

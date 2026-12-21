@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# keep
+exports_files(
+    ["pulumitest.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 go_library(
     name = "pulumitest",
     srcs = [

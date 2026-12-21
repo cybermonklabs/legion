@@ -66,11 +66,9 @@ _FILE_CHECKS = {
     ]),
 }
 
-# Checks that walk the tree for the files of their kind, wherever they are. The data of each is the
-# files of //:tree that its script's walk keeps, by name or directory, and the files it opens by
-# path (bazel/tree_files.bzl: `files` holds tree_files' attributes), with the scripts it imports.
-# A change to any other file of the tree leaves its result cached, and a file of its kind that a
-# change adds anywhere joins its data through //:tree.
+# Checks that walk the tree for matching files wherever they are. Kind trees find new files
+# without giving the check a dependency on unrelated files. The filter still checks that each
+# file the script opens by path is present.
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
@@ -103,6 +101,16 @@ _WALK_CHECKS = {
             ],
         },
         "src": "check-bun-version.sh",
+        "srcs": [
+            "//:.bun-version",
+            "//:.github/ci-images.yaml",
+            "//:MODULE.bazel",
+            "//:action_tree",
+            "//:dockerfile_tree",
+            "//:mise_config_tree",
+            "//:mise_tree",
+            "//:workflows_tree",
+        ],
     },
     # "Check frozen Bun installs copy every workspace manifest": every Dockerfile, and the root
     # package.json and each workspace manifest it lists, which are package.json files too
@@ -118,6 +126,7 @@ _WALK_CHECKS = {
             ],
         },
         "src": "check-bun-workspace-manifests.sh",
+        "srcs": ["//:dockerfile_tree", "//:package_json_tree"],
     },
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": every file under
     # .github/, which rules 3 and 4 sweep and where the manifest, its helper ci-tools.sh and
@@ -142,6 +151,15 @@ _WALK_CHECKS = {
             ],
         },
         "src": "check-ci-tools.sh",
+        "srcs": [
+            "//:.bazelversion",
+            "//:.bun-version",
+            "//:dockerfile_tree",
+            "//:github_tree",
+            "//packages/daemon:docker/worker.Dockerfile",
+            "//packages/envoy/infra/internal/pulumitest:pulumitest.go",
+            "//packages/envoy/loadtest:cluster/render-nats.sh",
+        ],
     },
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
     # go.dev, and every buildx step skips the builder's teardown": every workflow and every action
@@ -156,6 +174,7 @@ _WALK_CHECKS = {
             ],
         },
         "src": "check-action-pins.sh",
+        "srcs": ["//:action_tree", "//:workflows_tree"],
     },
     # "Check every build tag a Go file needs is declared for its package": every Go file, whose
     # //go:build line it reads, and every BUILD file, whose build_tags and exclude directives it
@@ -170,6 +189,7 @@ _WALK_CHECKS = {
             ],
         },
         "src": "check-go-build-tags.sh",
+        "srcs": ["//:build_file_tree", "//:go_source_tree"],
     },
 }
 
@@ -406,7 +426,7 @@ def tree_checks_targets():
     for name, check in _WALK_CHECKS.items():
         tree_files(
             name = name + "_files",
-            srcs = ["//:tree"],
+            srcs = check["srcs"],
             **check["files"]
         )
         tool_harness_test(

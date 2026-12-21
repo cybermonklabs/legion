@@ -1,14 +1,8 @@
-"""tree_files: the files of a tree aggregate (a package's :tree, which bazel/go/defs.bzl's
-all_files() declares) that one check reads, as the data of its test in place of the whole tree.
+"""tree_files: the files of srcs that one check reads, selected at analysis time.
 
-A check that walks the tree reads only the files its walk keeps: gofmt -l keeps each *.go file, and
-a lint of the workflows keeps each workflow and action file. With the whole tree as its data, its
-key holds every file, and a change to any of them, a migration or a README, runs it again for
-nothing. tree_files keeps the files of srcs that the check's own selectors keep, by each file's name
-or directory, and the files it opens by path, so the test's key holds those files alone. It reads
-paths and names only, at analysis, so an edit to any other file of the tree leaves its output, and
-the test's cached result, as they were. A file of the kind that a change adds anywhere joins srcs
-through its package's all_files, and so joins the output: no list names each file.
+Use `<kind>_tree` aggregates (bazel/go/defs.bzl) for files the check finds by name or
+directory, and exact file labels for files it opens by path. The aggregates bring in new
+matching files without making an unrelated edit select the check.
 
 A file is kept where any of these holds:
   names        its own name is one of them (`action.yml`);
@@ -56,7 +50,7 @@ tree_files = rule(
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),
         "paths": attr.string_list(doc = "Paths from the repository's root, each kept, each required: a path srcs lack fails the analysis."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The tree: a :tree aggregate."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "File aggregates and exact file labels the check reads."),
     },
     doc = "The files of srcs that a check's walk keeps, by name or directory, and the files it opens by path.",
 )

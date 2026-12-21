@@ -17,11 +17,15 @@ Gazelle reads as false. A step that reads every non-test Go file of a module hol
 the module's directory, which holds the `go_files` of every package under it outside a Go module
 of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
 
-all_files() declares the three aggregates of every package, and every package calls it: through
+all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
 through its own all_files().
+
+A check that walks for files of a kind takes the relevant `<kind>_tree` aggregates instead of
+`tree`, so unrelated edits do not select the check. Add a kind in bazel/kinds.bzl when a check
+needs to find a set of files by name or directory across package boundaries.
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -101,6 +105,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:kinds.bzl", "KINDS")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
@@ -215,8 +220,7 @@ TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, and its aggregates `tree`, `context_tree` and
-    `go_tree`, once."""
+    earlier rule of the package declared it, and its tree aggregates, once."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -246,10 +250,32 @@ def all_files():
     if not native.existing_rule("tree"):
         _aggregates()
 
+def _kind_globs(selectors, package):
+    patterns = [
+        "**/" + name
+        for name in getattr(selectors, "names", [])
+    ] + [
+        "**/" + prefix + "*"
+        for prefix in getattr(selectors, "name_prefixes", [])
+    ] + [
+        "**/*" + suffix
+        for suffix in getattr(selectors, "name_suffixes", [])
+    ]
+    for directory in getattr(selectors, "directories", []):
+        if package == directory or package.startswith(directory + "/"):
+            patterns.append("**")
+        elif not package:
+            patterns.append(directory + "/**")
+        elif directory.startswith(package + "/"):
+            patterns.append(directory[len(package) + 1:] + "/**")
+    return patterns
+
+
 def _aggregates():
-    """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
-    same name of each subpackage directly below it (native.subpackages: a package under this one
-    with no package between them), which holds those of its own subpackages in turn."""
+    """Build each aggregate from local files and the same aggregate of each direct subpackage.
+
+    native.subpackages finds the first package on each branch below this package.
+    """
     package = native.package_name()
     prefix = "//" + package + "/" if package else "//"
     below = native.subpackages(include = ["**"], allow_empty = True)
@@ -263,6 +289,15 @@ def _aggregates():
         srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
+    for kind, selectors in KINDS.items():
+        name = kind + "_tree"
+        patterns = _kind_globs(selectors, package)
+        own = native.glob(patterns, allow_empty = True) if patterns else []
+        native.filegroup(
+            name = name,
+            srcs = own + [prefix + sub + ":" + name for sub in below],
+            visibility = ["//visibility:public"],
+        )
 
     # A go.mod of this package below its own directory starts a Go module of its own, whose
     # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through

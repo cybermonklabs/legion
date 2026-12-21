@@ -58,9 +58,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The selector's base-worktree control reads the current rc as fixture input.
+# The selector's base-worktree control reads the rc; check_ci_tools reads the Bazel pin.
 exports_files(
-    [".bazelrc"],
+    [".bazelrc", ".bazelversion"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
