@@ -4,9 +4,9 @@ import {
   branchPosition,
   isHandoffPrompt,
   isPerRequestMessage,
-  isSideTurn,
   leadingText,
   messageKey,
+  sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
@@ -640,6 +640,9 @@ export interface RereadMemory {
   due: boolean;
   /** When the last read that answered started, which the next read takes closed records since. */
   readAt: string | undefined;
+  /** Whether the session's last main-loop request was made while the host compacted, and so
+   *  carried no re-read: a side turn or the handoff after it carries none either. */
+  mainCompacting?: boolean;
 }
 
 /** The last message of `messages` the session's branch holds, which a new re-read message is
@@ -650,26 +653,14 @@ function anchorOf(messages: readonly unknown[]): unknown {
 }
 
 /**
- * The messages one main-loop provider request of the controller carries: every re-read message the
- * branch records whose anchor the request holds, rebuilt where it went (after its anchor and the
- * messages other handlers added right after it), and a new one after the last message when the
- * request holds none (the first request ever, or the first after a compaction) or `memory.due`
- * says so (the first request of a process or a session, or the one after a read that failed). The
- * read takes the records closed since the last read that answered: this process's, else the one
- * the branch records, else `FIRST_READ_LOOKBACK_MS` back. Undefined when the request carries no
- * such message, and for a request that is not the main loop's: a side turn, the handoff prompt, a
- * conversion up to a compaction's cut, or any request while the host compacts.
+ * `messages` with every re-read message the branch records whose anchor they hold rebuilt where it
+ * went (after its anchor and the messages other handlers added right after it), with those records
+ * in branch order (`present`) and every record the branch holds (`recorded`).
  */
-export async function rereadRecords(
-  request: RereadRequest,
-  memory: RereadMemory
-): Promise<unknown[] | undefined> {
-  const { messages, branch } = request;
-  if (isSideTurn(messages) || isHandoffPrompt(messages) || request.compacting) return undefined;
-  if (branchPosition(messages, branch).at === "before") return undefined;
-  // A copy of the message the request already carries, as another handler left it, is not added
-  // twice.
-  if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
+function withRereadsSent(
+  messages: readonly unknown[],
+  branch: readonly unknown[]
+): { rebuilt: unknown[]; present: Reread[]; recorded: Reread[] } {
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) {
     if (!isPerRequestMessage(message)) lastAt.set(messageKey(message), index);
@@ -689,6 +680,47 @@ export async function rereadRecords(
     rebuilt.push(message);
     for (const reread of after.get(index) ?? []) rebuilt.push(userTextMessage(reread.text));
   }
+  return { rebuilt, present, recorded };
+}
+
+/**
+ * The messages one main-loop provider request of the controller carries: every re-read message the
+ * branch records whose anchor the request holds, rebuilt where it went (`withRereadsSent`), and a
+ * new one after the last message when the request holds none (the first request ever, or the first
+ * after a compaction) or `memory.due` says so (the first request of a process or a session, or the
+ * one after a read that failed). The read takes the records closed since the last read that
+ * answered: this process's, else the one the branch records, else `FIRST_READ_LOOKBACK_MS` back.
+ *
+ * A side turn or the handoff goes out over the conversation the main loop sent: it carries the
+ * re-read messages that conversation holds, where they went, before its own messages (a side turn's
+ * notice, history and prompt, or the handoff prompt), and reads and records nothing. Without them
+ * it would change bytes from the first of them on, and the provider would write the whole
+ * conversation after it to its cache again. It repeats the main loop's last request,
+ * so it carries none after a main-loop request made while the host compacted, and carries them
+ * while a compaction that started after that request runs, as during Oh My Pi's handoff.
+ *
+ * Undefined when the request carries no re-read message, and for a conversion up to a compaction's
+ * cut and any main-loop request while the host compacts.
+ */
+export async function rereadRecords(
+  request: RereadRequest,
+  memory: RereadMemory
+): Promise<unknown[] | undefined> {
+  const { messages, branch } = request;
+  const own =
+    sideTurnStart(messages) ?? (isHandoffPrompt(messages) ? messages.length - 1 : undefined);
+  if (own !== undefined) {
+    if (memory.mainCompacting === true) return undefined;
+    const sent = withRereadsSent(messages.slice(0, own), branch);
+    return sent.present.length === 0 ? undefined : [...sent.rebuilt, ...messages.slice(own)];
+  }
+  if (branchPosition(messages, branch).at === "before") return undefined;
+  memory.mainCompacting = request.compacting;
+  if (request.compacting) return undefined;
+  // A copy of the message the request already carries, as another handler left it, is not added
+  // twice.
+  if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
+  const { rebuilt, present, recorded } = withRereadsSent(messages, branch);
   let text = memory.text;
   if (memory.due || text === undefined || present.length === 0) {
     const since =
