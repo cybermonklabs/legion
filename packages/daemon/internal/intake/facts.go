@@ -1420,29 +1420,17 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
-	// Commits is what the commits the move brought come to for the approval of a task's own pull
-	// request, read before the fact is applied (ConsumerSpec.ReadHeadCommits, or the daemon's own
-	// read of the head), since the workflow decides inside a transaction and performs no I/O; nil
-	// where nothing read them.
+	// Commits classifies a moved head outside the workflow transaction, which cannot read GitHub.
+	// Nil leaves the move unclassified; it cannot prove a forward merge.
 	Commits *HeadCommits
 }
 
-// HeadCommits is the read of the commits a moved head of a pull request brought, From, the head the
-// record held when it was read, to To, the new head (INFRA-3570 spec v117, R13; the owner's answer
-// to D7, INFRA-3570 ask cb294037, and "of course merging main doesn't reset an approval",
-// dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): NewWork, whether one of them
-// is new work, a commit the base lacks that is no merge of main (a merge commit one of whose
-// parents the base holds is a merge of main, extra edits included, read from the commits' parents
-// with no comparison of trees); a head that left commits behind and brought none (a force-push back)
-// brings none. Sessions is the session each commit the move brought that the base lacks names in its
-// last Omp-Session trailer, once each, in the order GitHub lists them: the engine counts a commit of
-// the reviewing agent as new work, merge or not, by the claim its session belongs to. The engine
-// reads a read only for the move it names, From the head the record holds before the fact, To the
-// head the fact moves to; any other move is one nobody read.
+// HeadCommits classifies a pull request's move from From to To. NewWork is false only when the
+// head did not change or a chain of forward merges of the repository's default branch connects
+// the two heads. The workflow uses the classification only when both heads match the move.
 type HeadCommits struct {
 	From, To string
 	NewWork  bool
-	Sessions []string
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1491,13 +1479,6 @@ func (PullRequestReview) namedIssue() (string, bool) { return "", false }
 func (r PullRequestReview) Decides() bool {
 	state := strings.ToLower(r.State)
 	return state == "approved" || state == "changes_requested"
-}
-
-// Order is where the review falls among the pull request's reviews (record.ReviewOrder): when it
-// was submitted, then GitHub's review id. The workflow orders a deciding review against the pull
-// request's newest by it.
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
 }
 
 // CheckRun is one latest-run identity in a checks settlement.
@@ -1683,6 +1664,9 @@ type PullRequestMerged struct {
 	HeadSHA  string
 	Base     string
 	MergedAt time.Time
+	// Commits classifies a head first seen in the merge. When unread, the changed head
+	// cannot inherit a pass without proof of a forward merge.
+	Commits *HeadCommits
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1696,9 +1680,7 @@ type PullRequestClosed struct {
 	HeadSHA   string
 	UpdatedAt time.Time
 	ClosedAt  time.Time
-	// Commits is the read of the commits a close at another head than the record holds brought
-	// (HeadCommits; ConsumerSpec.ReadHeadCommits), nil where nothing read them: the workflow core
-	// hears that move as it hears a synchronize's.
+	// Commits classifies the moved head for a webhook or daemon read. Nil proves no forward merge.
 	Commits *HeadCommits
 }
 

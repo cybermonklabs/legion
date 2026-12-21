@@ -114,3 +114,58 @@ func TestATasksRerunsKeepLineOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestATasksRerunsEndWithItsStopOrMoveOutOfTheMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	records := NewStore()
+	merge := TaskPlace{Kind: PlaceMerge}
+	step := TaskPlace{Kind: PlaceStep, Position: 1}
+	for _, tc := range []struct {
+		name  string
+		write func(pgx.Tx, TaskID) error
+		place TaskPlace
+		state TaskState
+		want  []int64
+	}{
+		{name: "stop at the merge", place: merge, state: TaskStopped, write: func(tx pgx.Tx, id TaskID) error {
+			return records.StopTask(ctx, tx, id, "the owner stopped it")
+		}},
+		{name: "return to a step", place: step, state: TaskRunning, write: func(tx pgx.Tx, id TaskID) error {
+			return records.MoveTask(ctx, tx, id, step, TaskRunning)
+		}},
+		{name: "return to no act", state: TaskWaiting, write: func(tx pgx.Tx, id TaskID) error {
+			return records.MoveTask(ctx, tx, id, TaskPlace{}, TaskWaiting)
+		}},
+		{name: "stay running at the merge", place: merge, state: TaskRunning, want: []int64{2, 3}, write: func(tx pgx.Tx, id TaskID) error {
+			return records.MoveTask(ctx, tx, id, merge, TaskRunning)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				putKeyedPlan(t, tx, 1, 1,
+					PlanStep{Role: "implementer", Type: "implementation", Agent: "implementer"},
+					PlanStep{Role: "tester", Type: "testing", Agent: "tester"},
+					PlanStep{Role: "reviewer", Type: "review", Agent: "reviewer"})
+				id := taskOf(t, tx, planIssue, 1, "a").ID
+				must(t, records.MoveTask(ctx, tx, id, merge, TaskRunning))
+				must(t, records.PutReturnCounts(ctx, tx, planIssue, 1, "a", ReturnCounts{Pass: 3}))
+				must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{2, 3}))
+				since := planGivenAt
+				must(t, records.SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAgent, &since))
+				if got := taskOf(t, tx, planIssue, 1, "a"); got.StepWait != StepWaitAgent || !slices.Equal(got.Reruns, []int64{2, 3}) {
+					t.Fatalf("the wait at the merge has wait %q and reruns %v, want an agent wait and [2 3]", got.StepWait, got.Reruns)
+				}
+				must(t, tc.write(tx, id))
+				got := taskOf(t, tx, planIssue, 1, "a")
+				if got.State != tc.state || got.Place != tc.place || got.Counts.Pass != 3 {
+					t.Fatalf("task stands %s at %+v with pass %d, want %s at %+v with pass still 3", got.State, got.Place, got.Counts.Pass, tc.state, tc.place)
+				}
+				if !slices.Equal(got.Reruns, tc.want) {
+					t.Fatalf("task keeps reruns %v, want %v", got.Reruns, tc.want)
+				}
+			})
+		})
+	}
+}

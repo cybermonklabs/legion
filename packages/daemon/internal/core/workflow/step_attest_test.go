@@ -478,7 +478,7 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictRead, Report: "rec-c-review"}}
 				s.Tasks[1].JoinedHead = "c1"
 				s.LastEffect = 1
-			}), "c", 1), []Effect{roundAsked(1, "c", 1)}}},
+			}), "c", 1), []Effect{roundAsked(1, "c")}}},
 		},
 		{
 			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once, and ends the step's run",

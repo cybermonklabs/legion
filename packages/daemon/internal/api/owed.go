@@ -246,24 +246,22 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for
 //     the run and the entry its completion names to the workflow core, and for its own
-//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule; it reads them as the
-//     reminder hold and the backstop read them too
-//     (supervise.Claim.ServingAt). The daemon's own delivery of a relaunch's record
+//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule. The daemon's own delivery
+//     of a relaunch's record
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
-//   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request merged
-//     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
+//   - The claim runs its task's current step or its first rerun at the merge. The tree does not
+//     linger, where a completion moves nothing, and the work is not merging with its pull request
+//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
 //     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
 //     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
 //     role whose phase has ended owes nothing, whatever it was handed: the issue moved to another
 //     role's phase or another step's role, to one no role works (awaiting_person,
 //     awaiting_children, done, held), or its tree closed. A merger in merging whose pull request is
 //     not merged owes the merge, since the merger merges.
-//   - The claim is neither behind nor above the entry its role's phases row stands on
-//     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
+//   - The claim is neither behind nor above the run's entry. A rerun must match its open run's
+//     entry exactly; for the ordinary phase where either entry is 0 nothing is compared. The
 //     workflow core's entry rule compares the entry a completion names with its run's the same
 //     way. A claim behind its entry owes nothing: the core refuses its completion
 //     HANDOFF_STALE_ENTRY wherever its behind-entry clause gives one, and the daemon sends
@@ -313,18 +311,21 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
-	at := position.phase
+	at := position.workPhase()
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
 		return nothing
 	}
-	works := issue.RunsAt(at, role)
+	works := position.rerun || issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
 	entered := position.roleEntry(role).Entry.Entry
 	serving, entry, _ := position.claimServes(c, role, entered)
+	if position.rerun && (entered != position.run.Entry.Entry || entry != entered) {
+		return nothing
+	}
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),

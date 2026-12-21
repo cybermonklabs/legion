@@ -374,7 +374,7 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := records.ReportJoinedStep(t.Context(), tx, member, 1, task, 3, 0); err != nil {
+		if err := recordtest.SeedJoinReports(t.Context(), tx, member, 1, task, []int{3}, 0); err != nil {
 			t.Fatalf("report the tester's step of %s: %v", member, err)
 		}
 		open, err := records.OpenRuns(t.Context(), tx, []string{member})

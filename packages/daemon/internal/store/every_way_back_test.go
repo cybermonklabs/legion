@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,4 +41,151 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 			chain[0].Name, err)
 	}
 	runTheWaysBack(t, conn, 0, 0, "ACME")
+}
+
+func TestPullRequestApprovalWayBackRetiresWorkflowRoundObligations(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	const previous = pullRequestApprovalVersion - 1
+	migrateThrough(t, st, previous)
+	oldSchema := schemaShape(t, st)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('ACME-20', 'ACME-20', 'ACME', 'legacy merge', 'merging', 1, 'retro', 'A', 1)`,
+		`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
+			blocked_attempts, check_runs, generation, snapshot, head_counted, state, base)
+			values ('ACME-20', 'acme/widgets', 42, 'legion/ACME-20', 'h2', now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'main')`)
+	execAll(t, st, planSQL("ACME-20", "a:running:merge:0")...)
+	execAll(t, st, `insert into plan_steps (issue, generation, task, position, role, type, agent)
+		values ('ACME-20', 1, 'a', 1, 'implementer', 'implementation', 'implementer'),
+			('ACME-20', 1, 'a', 2, 'reviewer', 'review', 'reviewer')`)
+	requireDefaults := func(when string) {
+		t.Helper()
+		const snapshot = `select p.head_sha || ' ' || t.running_kind || ' ' || (p.approval is null)::text || ' ' || t.reruns::text
+			from pull_requests p join plan_tasks t using (issue, generation)
+			where p.repo = 'acme/widgets' and p.number = 42 and t.task = 'a'`
+		if got, want := rowsAsText(t, st, snapshot), []string{"h2 merge true {}"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: legacy pull request and task = %q, want %q (head, place, approval absent, no reruns)", when, got, want)
+		}
+	}
+	if got := migrateThrough(t, st, pullRequestApprovalVersion); got != 1 {
+		t.Fatalf("upgrade applied %d migrations, want only pull-request approval", got)
+	}
+	requireDefaults("first upgrade")
+	upgradedSchema := schemaShape(t, st)
+	execAll(t, st,
+		`update pull_requests set approval = '{"yes":false,"resetWhy":"new work","mergerTold":"hold@h2"}'
+			where issue = 'ACME-20'`,
+		`update plan_tasks set reruns = '{2}' where issue = 'ACME-20' and task = 'a'`)
+
+	// Take the survivor snapshots before adding round material. The two start entries deliberately
+	// stand in reverse subject order; the other core's round even has the same subject and episode.
+	execAll(t, st,
+		`insert into core_obligation_tables (core, project, now, state) values
+		('workflow', 'ACME', 300, '{"Table":{"Entries":[
+			{"ID":{"Kind":"start","Subject":"ACME-1/z/1/implementer/agent-wait","Episode":11},"Outage":3},
+			{"ID":{"Kind":"start","Subject":"ACME-1/a/1/implementer/agent-wait","Episode":13},"Outage":0}
+		],"Highest":[
+			{"Kind":"start","Subject":"ACME-1/z/1/implementer/agent-wait","Episode":11},
+			{"Kind":"start","Subject":"ACME-1/a/1/implementer/agent-wait","Episode":13}
+		],"Outage":3,"LastOutage":3,"LastEffect":39},"Issues":null}'),
+		('other', 'ACME', 300, '{"Table":{"Entries":[
+			{"ID":{"Kind":"round","Subject":"ACME-1/a/reviewer/round","Episode":12},"Outage":0}
+		],"Highest":[{"Kind":"round","Subject":"ACME-1/a/reviewer/round","Episode":12}],
+		"Outage":0,"LastOutage":0,"LastEffect":3},"Issues":null}'),
+		('workflow', 'SOLO', 300, '{"Table":{"Entries":null,"Highest":null,
+		"Outage":0,"LastOutage":7,"LastEffect":21},"Issues":null}')`,
+		`insert into core_live_obligations (core, project, issue, generation, kind, subject, episode) values
+		('workflow', 'ACME', 'ACME-1', 2, 'start', 'ACME-1/z/1/implementer/agent-wait', 11),
+		('workflow', 'ACME', 'ACME-1', 2, 'start', 'ACME-1/a/1/implementer/agent-wait', 13),
+		('other', 'ACME', 'ACME-1', 2, 'round', 'ACME-1/a/reviewer/round', 12)`,
+		`insert into core_outage_origins (core, project, item, issue) values
+		('workflow', 'ACME', 3, 'ACME-1'), ('workflow', 'SOLO', 7, 'SOLO-2')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('core_point', 'ACME-1', '{"core":"workflow","project":"ACME","id":39,"due":400,
+			"obligation":{"kind":"start","subject":"ACME-1/a/1/implementer/agent-wait","episode":13},"point":"work"}',
+			0, to_timestamp(0.4), ''),
+		('core_point', 'ACME-1', '{"core":"other","project":"ACME","id":1,"due":400,
+			"obligation":{"kind":"round","subject":"ACME-1/a/reviewer/round","episode":12},"point":"work"}',
+			0, to_timestamp(0.4), ''),
+		('core_outage', 'SOLO-2', '{"project":"SOLO","action":"join","item":7,"effect":18,
+			"obligation":{"kind":"round","subject":"SOLO-2/old/reviewer/round","episode":2},"lastError":"no start error is recorded"}',
+			0, to_timestamp(0.2), '')`)
+	checks := []struct {
+		name, query string
+		added       int
+	}{
+		{"live obligations", `select to_jsonb(l)::text from core_live_obligations l order by core, project, kind, subject`, 2},
+		{"queued points", `select to_jsonb(o)::text from outbox o where kind = 'core_point' order by id`, 1},
+		{"stored obligation tables", `select to_jsonb(t)::text from core_obligation_tables t order by core, project`, 0},
+	}
+	want := make([][]string, len(checks))
+	for i, check := range checks {
+		want[i] = rowsAsText(t, st, check.query)
+		if len(want[i]) == 0 {
+			t.Fatalf("fixture has no surviving %s", check.name)
+		}
+	}
+	const originRows = `select to_jsonb(o)::text from core_outage_origins o order by project`
+	origins := rowsAsText(t, st, originRows)
+	const outages = `select issue || ' ' || project || ' ' || payload::text from outbox where kind = 'core_outage' order by id`
+	joins := rowsAsText(t, st, outages)
+	if len(joins) != 1 {
+		t.Fatalf("fixture queued %d outage joins, want one", len(joins))
+	}
+	// The end uses the original issue's lane, even though that issue's round has already ended.
+	wantOutages := append(joins, rowsAsText(t, st, `select 'SOLO-2 SOLO ' ||
+		'{"item":7,"action":"end","effect":21,"project":"SOLO"}'::jsonb::text`)...)
+	execAll(t, st,
+		`update core_obligation_tables set state =
+			jsonb_insert(jsonb_insert(jsonb_insert(state, '{Table,Entries,1}',
+				'{"ID":{"Kind":"round","Subject":"ACME-1/a/reviewer/round","Episode":12},"Outage":3}'),
+				'{Table,Highest,1}', '{"Kind":"round","Subject":"ACME-1/a/reviewer/round","Episode":12}'),
+				'{Table,Highest,3}', '{"Kind":"round","Subject":"ACME-1/done/reviewer/round","Episode":14}')
+			where core = 'workflow' and project = 'ACME'`,
+		`update core_obligation_tables set state = '{"Table":{"Entries":[
+			{"ID":{"Kind":"round","Subject":"SOLO-1/a/reviewer/round","Episode":3},"Outage":7}
+		],"Highest":[{"Kind":"round","Subject":"SOLO-2/old/reviewer/round","Episode":2},
+			{"Kind":"round","Subject":"SOLO-1/a/reviewer/round","Episode":3}],
+		"Outage":7,"LastOutage":7,"LastEffect":20},"Issues":null}' where core = 'workflow' and project = 'SOLO'`,
+		`insert into core_live_obligations (core, project, issue, generation, kind, subject, episode) values
+			('workflow', 'ACME', 'ACME-1', 2, 'round', 'ACME-1/a/reviewer/round', 12),
+			('workflow', 'SOLO', 'SOLO-1', 1, 'round', 'SOLO-1/a/reviewer/round', 3)`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until) values
+			('core_point', 'ACME-1', '{"core":"workflow","project":"ACME","id":36,"due":300,
+				"obligation":{"kind":"round","subject":"ACME-1/a/reviewer/round","episode":12},"point":"outage"}',
+				1, to_timestamp(0.3), '', 'stopped-daemon', to_timestamp(1))`)
+	for i, check := range checks {
+		if got := rowsAsText(t, st, check.query); len(got) != len(want[i])+check.added || slices.Equal(got, want[i]) {
+			t.Fatalf("fixture did not add workflow round material to %s: %q", check.name, got)
+		}
+	}
+
+	conn := openWayBackConn(t, st)
+	for run := 1; run <= 2; run++ {
+		runTheWaysBack(t, conn, previous, pullRequestApprovalVersion)
+		if got := schemaShape(t, st); !slices.Equal(got, oldSchema) {
+			extra, missing := shapeDiff(got, oldSchema)
+			t.Fatalf("way back run %d changed the previous schema: extra %q; missing %q", run, extra, missing)
+		}
+		for i, check := range checks {
+			if got := rowsAsText(t, st, check.query); !slices.Equal(got, want[i]) {
+				t.Errorf("way back run %d: %s = %q, want only the unchanged survivors %q", run, check.name, got, want[i])
+			}
+		}
+		if got := rowsAsText(t, st, outages); !slices.Equal(got, wantOutages) {
+			t.Errorf("way back run %d: queued outages = %q, want only the round-only outage's end after its unchanged join %q", run, got, wantOutages)
+		}
+		if got := rowsAsText(t, st, originRows); !slices.Equal(got, origins) {
+			t.Errorf("way back run %d: outage origins changed from %q to %q", run, origins, got)
+		}
+	}
+	if got := migrateThrough(t, st, pullRequestApprovalVersion); got != 1 {
+		t.Fatalf("roll forward applied %d migrations, want only pull-request approval", got)
+	}
+	if got := schemaShape(t, st); !slices.Equal(got, upgradedSchema) {
+		extra, missing := shapeDiff(got, upgradedSchema)
+		t.Fatalf("roll forward changed the upgraded schema: extra %q; missing %q", extra, missing)
+	}
+	requireDefaults("roll forward")
 }

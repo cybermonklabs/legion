@@ -19,6 +19,8 @@
 // the issue never enters implementing: every move the daemon logs for it goes from accepting to
 // retro to merging to verifying to done, no read of GET /legion/v1/state shows implementing, and
 // the daemon writes no in_progress status to Dispatch.
+// A separate case merges another task's branch. The merger is told to hold, and the tester
+// starts again while the task stays in merging at the new head.
 // scripts/e2e/conflict-merger.sh builds this driver with
 // `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
 // LEGION_TEST_PG_DSN, which it starts none of.
@@ -66,6 +68,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,12 +87,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The heads the proof drives: the head the review approved and the architect accepts, which the
-// push onto the base leaves conflicting, and the head the merger's merge of the base pushes.
+// The approved head, the default branch tip and the other branch fork at mergerFork.
 const (
-	mergerAcceptedHead = "head-accepted"
-	mergerMergeHead    = "head-merged"
+	mergerFork         = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+	mergerAcceptedHead = "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+	mergerMergeHead    = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+	mergerOtherTip     = "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+	mergerStaleHead    = "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
 )
+
+// conflictMergerAnswers gives both head moves two parents. Only the forward merge has a
+// second parent on the default branch. liveGitHub serves that branch at liveBaseSHA.
+func conflictMergerAnswers() map[string]any {
+	commit := func(sha string, parents ...string) map[string]any {
+		parentIDs := make([]map[string]string, 0, len(parents))
+		for _, parent := range parents {
+			parentIDs = append(parentIDs, map[string]string{"sha": parent})
+		}
+		return map[string]any{"sha": sha, "parents": parentIDs}
+	}
+	compare := func(status, base, mergeBase string, behind int, commits ...map[string]any) map[string]any {
+		return map[string]any{
+			"status": status, "ahead_by": len(commits), "behind_by": behind, "total_commits": len(commits),
+			"base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": mergeBase},
+			"commits": commits,
+		}
+	}
+	approved := commit(mergerAcceptedHead, mergerFork)
+	main := commit(liveBaseSHA, mergerFork)
+	forward := commit(mergerMergeHead, mergerAcceptedHead, liveBaseSHA)
+	side := commit(mergerOtherTip, mergerFork)
+	stale := commit(mergerStaleHead, mergerAcceptedHead, mergerOtherTip)
+
+	answers := conflictRulesFor(conflictBase, false)
+	answers["/compare/"+mergerAcceptedHead+"..."+mergerMergeHead] = compare("ahead", mergerAcceptedHead, mergerAcceptedHead, 0, main, forward)
+	answers["/compare/"+conflictBase+"..."+mergerMergeHead] = compare("ahead", liveBaseSHA, liveBaseSHA, 0, approved, forward)
+	answers["/compare/"+mergerAcceptedHead+"..."+mergerStaleHead] = compare("ahead", mergerAcceptedHead, mergerAcceptedHead, 0, side, stale)
+	answers["/compare/"+conflictBase+"..."+mergerStaleHead] = compare("diverged", liveBaseSHA, mergerFork, 1, approved, side, stale)
+	return answers
+}
 
 // conflictMergerLive is one run of the proof: the booted daemon, its log and the baseline of each
 // role topic (conflictLive), the three roles the driver acts as over the worker stream - the
@@ -106,55 +142,67 @@ type conflictMergerLive struct {
 // the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
 // merge closes it, without returning it to implementing.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
-	r := newConflictMergerLive(t)
-	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
-	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
-	r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
-	r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
-	r.step("step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing", r.mergeThenTheChecksCloseTheIssue)
+	// Both subtests use the script's broker, but each creates its own empty stream.
+	if os.Getenv(liveNATSURLEnv) == "" {
+		t.Skip("scripts/e2e/conflict-merger.sh starts the broker")
+	}
+	t.Run("other-branch-merge", func(t *testing.T) {
+		r := newConflictMergerLive(t, phase.Merging)
+		r.step("a-merge-of-another-branch-holds-the-merger-and-restarts-testing", r.staleHeadRestartsTesting)
+	})
+	t.Run("forward-merge", func(t *testing.T) {
+		r := newConflictMergerLive(t, phase.Accepting)
+		r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
+		r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
+		r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
+		r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
+		r.step("step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing", r.mergeThenTheChecksCloseTheIssue)
+	})
 }
 
-// newConflictMergerLive boots the daemon over the script's broker with the issue already recorded
-// in accepting (seed), and its architect's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches, then starts the watch of the issue's phase.
-func newConflictMergerLive(t *testing.T) *conflictMergerLive {
+// newConflictMergerLive starts the proof with the task approved at mergerAcceptedHead.
+func newConflictMergerLive(t *testing.T, at phase.Phase) *conflictMergerLive {
 	t.Helper()
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
 		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
-	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
-	r.seed()
+	// The daemon stops before this cleanup runs. The next subtest must not see this stream's events.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := r.js.DeleteStream(ctx, "ENVOY_NOTIFICATIONS"); err != nil {
+			t.Errorf("delete the proof's notification stream: %v", err)
+		}
+	})
+	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictMergerAnswers()})
+	r.seed(at)
 	r.bootLogged()
-	r.watch = watchPhase(t, r.d, r.key)
+	if at == phase.Accepting {
+		r.watch = watchPhase(t, r.d, r.key)
+	}
 	return r
 }
 
-// seed records the issue as the daemon holds it once its review approved its head and before its
-// architect signed off: a root handed to Legion, in accepting, holding its tree's admission slot,
-// its lifecycle open under the workflow, on an open pull request at the accepted head onto a base
-// that requires ci, where ci passed (the record's CheckRuns, stamped with that head) and GitHub
-// last answered the head mergeable and clean. Its architect's claim is a launch a previous daemon
-// began and never recorded, which the boot relaunches. Its reviewer's claim, launched in reviewing,
-// whose review approved the head, stands as the release of its idle pod leaves it
-// (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
-// it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
-// landed merge forward asks it for nothing, so nothing wakes it (step 5 reads that no
-// merge-forward message named it). Every other role is started by the
-// daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
-// merger by merging. The seed supplies prompt overrides for the architect, implementer and reviewer.
-func (r *conflictMergerLive) seed() {
+// seed records the approved task and its pull request in accepting or merging. The daemon
+// restarts the interrupted architect or merger launch. The released reviewer starts only if
+// the workflow has new work for it.
+func (r *conflictMergerLive) seed(at phase.Phase) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	r.board.show(r.key, "needs_review")
-	r.write("the issue in accepting, its pull request and its slot", func(tx pgx.Tx) error {
+	status := "needs_review"
+	launchRole := claim.RoleArchitect
+	approval := &record.Approval{Yes: true, Head: mergerAcceptedHead}
+	if at == phase.Merging {
+		status, launchRole = "retro", claim.RoleMerger
+		approval.MergerTold = "merge@" + mergerAcceptedHead
+	}
+	r.board.show(r.key, status)
+	r.write("the approved issue, its pull request and its slot", func(tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
-			Title: r.title, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
+			Title: r.title, Phase: at, Generation: 1, Status: status, DispatchStatus: status,
 			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}, phase.Accepting); err != nil {
+		}, at); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -162,6 +210,7 @@ func (r *conflictMergerLive) seed() {
 			HeadSHA: mergerAcceptedHead, Base: conflictBase, Failing: []string{}, CheckedHead: mergerAcceptedHead, Generation: 1,
 			CheckRuns:    []record.AttemptRun{{Name: conflictRequiredCheck, ID: 1, Head: mergerAcceptedHead, Conclusion: record.RunSucceeded}},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			Approval: approval,
 		}); err != nil {
 			return err
 		}
@@ -171,18 +220,57 @@ func (r *conflictMergerLive) seed() {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
+		Token: r.token(launchRole), Project: r.project, Tree: r.key, Issue: r.key, Role: launchRole,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		ServingGeneration: 1,
 	}); err != nil {
-		t.Fatalf("record the architect's unfinished launch: %v", err)
+		t.Fatalf("record the %s's unfinished launch: %v", launchRole, err)
 	}
 	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
+	for _, role := range []claim.Role{launchRole, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
-	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim released at launch 1 with session ses_reviewer kept",
-		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
+	r.note("seeded: %s in %s with pull request #%d approved at %s, its %s mid-launch and its reviewer released",
+		r.key, at, r.number, mergerAcceptedHead, launchRole)
+}
+
+// Merging a branch other than the default branch must not carry the approval, even though the
+// moved head descends from the approved head and has two parents, just like the forward merge.
+func (r *conflictMergerLive) staleHeadRestartsTesting() {
+	t := r.t
+	r.merger = r.claimant(claim.RoleMerger, "ses_merger")
+	if r.launched(r.token(claim.RoleTester)) || r.launched(r.token(claim.RoleReviewer)) {
+		t.Fatal("a stale step already launched before the head moved")
+	}
+	r.note("drove the push and synchronize of %s, a merge of another task's branch into %s", mergerStaleHead, mergerAcceptedHead)
+	r.pushAs(mergerAcceptedHead, mergerStaleHead, "Merge branch 'another-task'", implementerLogin)
+	r.waitProcessed(fmt.Sprintf("pr-%d-synchronize-%s", r.number, mergerStaleHead))
+
+	told := r.awaitHeard(claim.RoleMerger, 1, testwait.Bounded(t, time.Minute, time.Second))
+	wantHold := fmt.Sprintf("Do not merge pull request %s#%d now: its approval reads no", liveRepo, r.number)
+	if !strings.HasPrefix(told[0].Message, wantHold) {
+		t.Fatalf("merger got %q, want a hold after the approval reset", told[0].Message)
+	}
+	r.note("read back: the merger's role topic took the hold — %s", told[0].Message)
+	tester := r.claimant(claim.RoleTester, "ses_tester")
+	task := tester.takeTask("Phase: testing")
+	if !strings.Contains(task.Message, "Your step's pass went stale.") {
+		t.Fatalf("tester got %q, want the stale step's task", task.Message)
+	}
+	if got := r.issue(r.key); got.Phase != phase.Merging || got.PullRequest == nil || got.PullRequest.Head != mergerStaleHead {
+		t.Fatalf("after the tester starts, issue is in %s with pull request %+v, want merging at %s", got.Phase, got.PullRequest, mergerStaleHead)
+	}
+	r.note("read back at %s: the merger was told to hold, the tester took its stale step, and the issue stayed in merging", mergerStaleHead)
+}
+
+func (r *conflictMergerLive) awaitMergerMessage(before int, text string) {
+	r.t.Helper()
+	topic := r.roleTopic(r.key, claim.RoleMerger)
+	testwait.Eventually(r.t, "the merger's message "+text, func() bool {
+		return slices.ContainsFunc(r.notices.acceptedOn(topic)[before:], func(message listenerPublish) bool {
+			return message.Message == text
+		})
+	})
 }
 
 // Step 1. Another pull request lands on the base and GitHub answers the accepted head conflicting
@@ -384,18 +472,23 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 // nothing, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
 	t := r.t
+	topic := r.roleTopic(r.key, claim.RoleMerger)
+	before := len(r.notices.acceptedOn(topic))
 	r.github.conflicts(false)
 	r.pushAs(mergerAcceptedHead, mergerMergeHead, "Merge branch '"+conflictBase+"' into "+claim.IssueBranch(r.key), implementerLogin)
+	r.waitProcessed(fmt.Sprintf("pr-%d-synchronize-%s", r.number, mergerMergeHead))
 	r.note("drove the merger's push of %s, its merge of %s into %s, as %s, and GitHub's synchronize of #%d to it from %s, GitHub answering it mergeable",
 		mergerMergeHead, conflictBase, mergerAcceptedHead, implementerLogin, r.number, mergerAcceptedHead)
 	bound := testwait.Bounded(t, time.Minute, time.Second)
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
-	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if want := landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil)); told[1].Message != want {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, want)
-	}
-	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
+	landing := landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil))
+	r.awaitMergerMessage(before, landing)
+	permission := fmt.Sprintf("The approval of pull request %s#%d reads yes at head %s: merge that head only.",
+		liveRepo, r.number, mergerMergeHead)
+	r.awaitMergerMessage(before, permission)
+	r.note("read back: the merger's role topic took the landing — %s", landing)
+	r.note("read back: the merger's role topic took the approval — %s", permission)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
 	r.note("read back: the daemon logged %q for %s: head %v, landed %v, phase %v", logged.Message, r.key, logged.Attrs["head"], logged.Attrs["landed"], logged.Attrs["phase"])
 	pr := r.pullRequestOf(r.key)
@@ -406,6 +499,14 @@ func (r *conflictMergerLive) mergerMergeLands() {
 		pr.MergeForward.Phase, pr.MergeForward.Head, pr.MergeForward.Landed)
 	r.merger.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the merger's connection nothing", liveSettle)
+	if told := r.notices.acceptedOn(topic)[before:]; len(told) != 2 {
+		t.Fatalf("the merger was told %+v after the forward merge, want the landing and approval only", told)
+	}
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		if r.launched(r.token(role)) {
+			t.Fatalf("the %s started after a forward merge of %s, want no stale step", role, conflictBase)
+		}
+	}
 	if got := r.issue(r.key); got.Phase != phase.Merging || got.PullRequest == nil || got.PullRequest.Head != mergerMergeHead {
 		t.Fatalf("%s is in %s at %+v after the landing, want merging at %s", r.key, got.Phase, got.PullRequest, mergerMergeHead)
 	}

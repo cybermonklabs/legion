@@ -1,91 +1,260 @@
 package daemon
 
 import (
-	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// factsSeen is a handler that records each fact it is handed, ahead of the engine's.
-type factsSeen struct{ facts []intake.Fact }
-
-func (s *factsSeen) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	s.facts = append(s.facts, fact)
-	return intake.Result{}, nil
-}
-
-// mergeOfMainStandIn is pullRequestStandIn's acme/widgets#86 at head merged, a merge of main into
-// the record's head older (its parents older and m1, main's commit), with GitHub's compare of older
-// with merged (main's m1 and the merge) and of main with merged (older and the merge, which main
-// lacks).
-func mergeOfMainStandIn(t *testing.T, updated time.Time) *http.Server {
-	t.Helper()
-	return nil
-}
-
-// The daemon's own read of a head the record has not recorded classifies the move as its
-// synchronize webhook's would (INFRA-3570 spec v117, R13; "of course merging main doesn't reset an
-// approval", dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): the synchronize
-// followHead applies carries the read of the commits the head brought from the head the record
-// holds, so a merge of main reads as no new work and the workflow core keeps the approval. Without
-// that read the synchronize carries none, which the core counts as new work and resets on.
 func TestTheDaemonsOwnReadOfAMovedHeadClassifiesAMergeOfMain(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
-	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = 'older', base = 'main' where issue = 'CAPTURE-1'"); err != nil {
-		t.Fatalf("hold the record at older: %v", err)
+	for _, tc := range []struct {
+		name, target, parent, message     string
+		closed, attributed, long, wantYes bool
+		landed, comparisonFailed          bool
+	}{
+		{name: "reviewer merges the default branch", target: "trunk", parent: "d1",
+			message: "Resolve conflicts while merging trunk\n\nOmp-Session: ses-reviewer", attributed: true, wantYes: true},
+		{name: "an unattributed merge of the default branch", target: "trunk", parent: "d1",
+			message: "Merge trunk", wantYes: true},
+		{name: "stacked pull request merges the default branch", target: "feature", parent: "d1",
+			message: "Merge trunk", wantYes: true},
+		{name: "stacked pull request merges its target branch", target: "feature", parent: "f1",
+			message: "Merge feature"},
+		{name: "a close at a merge of the default branch", target: "trunk", parent: "d1",
+			message: "Merge trunk", closed: true, wantYes: true},
+		{name: "the merge is on the third compare page", target: "feature", parent: "d251",
+			message: "Merge trunk after 251 commits", long: true, wantYes: true},
+		{name: "a close at a merge of the target branch", target: "feature", parent: "f1",
+			message: "Merge feature", closed: true},
+		{name: "GitHub already merged a verified forward head", target: "trunk", parent: "d1",
+			message: "Merge trunk", landed: true, wantYes: true},
+		{name: "GitHub already merged an unread head", target: "trunk", parent: "d1",
+			message: "Merge trunk", landed: true, comparisonFailed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			seedObservationMerge(t, pool)
+			if _, err := pool.Exec(ctx, `update issues set default_branch = 'feature' where key = 'CAPTURE-1'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_requests set base = $1,
+				approval = '{"yes":true,"head":"code","mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`, tc.target); err != nil {
+				t.Fatal(err)
+			}
+			if tc.attributed {
+				if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ('reviewer-1', 'CAPTURE', 'CAPTURE-1', 'CAPTURE-1', 'reviewer', 1, 'ses-reviewer', '', 'working', 0, 0, 0, 0)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `insert into claim_sessions (project, kind, name, claim)
+					values ('capture', 'session', 'ses-reviewer', 'reviewer-1')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, listed := capturePhase(t, pool)
+			if listed == nil || listed.Approval == nil || !listed.Approval.Yes || listed.Approval.Head != "code" {
+				t.Fatalf("the recorded pull request was not approved before the read: %+v", listed)
+			}
+			updated := listed.HeadUpdatedAt.Add(time.Minute).Format(time.RFC3339)
+			state := "open"
+			if tc.closed || tc.landed {
+				state = "closed"
+			}
+			outcome := ""
+			if tc.landed {
+				outcome = fmt.Sprintf(`"merged":true,"merged_at":%q,"merge_commit_sha":"landed",`, updated)
+			}
+			pull := fmt.Sprintf(`{"number":86,"state":%q,"updated_at":%q,"closed_at":%q,%s`+
+				`"mergeable":true,"mergeable_state":"clean",`+
+				`"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"merged","repo":{"full_name":"acme/widgets"}}}`,
+				state, updated, updated, outcome, tc.target)
+			parent := fmt.Sprintf(`{"sha":%q,"commit":{"message":"branch work"},"parents":[{"sha":"m0"}]}`, tc.parent)
+			merged := fmt.Sprintf(`{"sha":"merged","commit":{"message":%q},"parents":[{"sha":"code"},{"sha":%q}]}`, tc.message, tc.parent)
+			older := `{"sha":"code","commit":{"message":"task work"},"parents":[{"sha":"m0"}]}`
+			compares := map[string][]string{
+				"code...merged":    {parent, merged},
+				"trunk...merged":   {older, merged},
+				"feature...merged": {older, merged},
+			}
+			if tc.long {
+				commits := make([]string, 0, 252)
+				for i := 1; i <= 251; i++ {
+					previous := "m0"
+					if i > 1 {
+						previous = fmt.Sprintf("d%d", i-1)
+					}
+					commits = append(commits, fmt.Sprintf(`{"sha":"d%d","parents":[{"sha":%q}]}`, i, previous))
+				}
+				compares["code...merged"] = append(commits, merged)
+				compares["feature...merged"] = append([]string{older}, compares["code...merged"]...)
+			} else if tc.parent == "d1" {
+				compares["feature...merged"] = []string{older, parent, merged}
+			} else {
+				compares["trunk...merged"] = []string{older, parent, merged}
+			}
+			github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch path := strings.ToLower(r.URL.Path); path {
+				case "/repos/acme/widgets":
+					w.Write([]byte(`{"full_name":"acme/widgets","default_branch":"trunk"}`))
+				case "/repos/acme/widgets/pulls/86":
+					w.Write([]byte(pull))
+				case "/repos/acme/widgets/activity":
+					w.Write([]byte(`[]`))
+				default:
+					if ref, ok := strings.CutPrefix(path, "/repos/acme/widgets/compare/"); ok {
+						if tc.comparisonFailed {
+							http.Error(w, `{"message":"GitHub could not compare the commits"}`, http.StatusBadGateway)
+							return
+						}
+						if commits, ok := compares[ref]; ok {
+							page, pageErr := strconv.Atoi(r.URL.Query().Get("page"))
+							perPage, sizeErr := strconv.Atoi(r.URL.Query().Get("per_page"))
+							if pageErr != nil || sizeErr != nil || page < 1 || perPage < 1 || perPage > 100 {
+								githubtest.Unexpected(t, w, r)
+								return
+							}
+							status := "diverged"
+							if ref == "code...merged" {
+								status = "ahead"
+							}
+							start := min(len(commits), (page-1)*perPage)
+							stop := min(len(commits), start+perPage)
+							fmt.Fprintf(w, `{"status":%q,"total_commits":%d,"commits":[%s]}`, status, len(commits), strings.Join(commits[start:stop], ","))
+							return
+						}
+					}
+					http.NotFound(w, r)
+				}
+			}})
+			w := readRuntime(pool, github.URL, quietLogger())
+			if _, err := w.readRecordedPullRequest(ctx, *listed); err != nil {
+				t.Fatalf("refetch the pull request: %v", err)
+			}
+			if tc.landed {
+				state = "merged"
+			}
+			_, pr := capturePhase(t, pool)
+			if pr == nil || pr.HeadSHA != "merged" || string(pr.State) != state {
+				t.Fatalf("pull request = %+v, want %s at merged", pr, state)
+			}
+			if pr.Approval == nil || pr.Approval.Yes != tc.wantYes {
+				t.Fatalf("approval after reading the merge = %+v, want yes %t", pr.Approval, tc.wantYes)
+			}
+			if tc.wantYes && pr.Approval.Head != "code" {
+				t.Fatalf("retained approval names %q, want the approved head code", pr.Approval.Head)
+			}
+		})
 	}
-	_, listed := capturePhase(t, pool)
-	updated := listed.HeadUpdatedAt.Add(time.Minute)
-	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
-		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"merged","repo":{"full_name":"acme/widgets"}},"updated_at":"` +
-		updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
+}
+
+func TestAnUnavailableGitHubClientMakesTheHeadComparisonUnread(t *testing.T) {
+	t.Parallel()
+	w := &workflowRuntime{tokens: refusingOwnerTokens{}, log: quietLogger()}
+	for _, tc := range []struct {
+		name, repo string
+		wantRemote bool
+	}{
+		{name: "mint failure", repo: "acme/widgets", wantRemote: true},
+		{name: "invalid repository is not a remote error", repo: "not-a-repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read, err := w.readHeadCommits(t.Context(), tc.repo, "code", "merged")
+			var remote *intake.HeadComparisonError
+			if read != nil || err == nil || errors.As(err, &remote) != tc.wantRemote {
+				t.Fatalf("readHeadCommits(%q) = %+v, %v; want no evidence, error classified as remote: %t", tc.repo, read, err, tc.wantRemote)
+			}
+		})
+	}
+}
+
+func TestAnEmptyComparisonToAnotherHeadIsNewWork(t *testing.T) {
+	t.Parallel()
 	github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
-		switch strings.ToLower(r.URL.Path) {
-		case "/repos/acme/widgets/pulls/86":
-			w.Write([]byte(pull))
-		case "/repos/acme/widgets/compare/older...merged":
-			w.Write([]byte(`{"total_commits":2,"commits":[{"sha":"m1","commit":{"message":"main's work"},"parents":[{"sha":"m0"}]},` +
-				`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"older"},{"sha":"m1"}]}]}`))
-		case "/repos/acme/widgets/compare/main...merged":
-			w.Write([]byte(`{"total_commits":2,"commits":[{"sha":"older","commit":{"message":"work"},"parents":[{"sha":"m0"}]},` +
-				`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"older"},{"sha":"m1"}]}]}`))
-		default:
-			http.NotFound(w, r)
+		if r.URL.Path != "/repos/acme/widgets/compare/code...prior" {
+			githubtest.Unexpected(t, w, r)
+			return
 		}
+		w.Write([]byte(`{"status":"behind","total_commits":0,"commits":[]}`))
 	}})
-	w := readRuntime(pool, github.URL, quietLogger())
-	seen := &factsSeen{}
-	w.handlers = append([]intake.Handler{seen}, w.handlers...)
-	client, read, err := w.readPullRequest(context.Background(), *listed)
-	if err != nil {
-		t.Fatalf("read the pull request: %v", err)
+	w := &workflowRuntime{tokens: outboxTokens{}, githubAPI: github.URL, log: quietLogger()}
+	got, err := w.readHeadCommits(t.Context(), "acme/widgets", "code", "prior")
+	want := intake.HeadCommits{From: "code", To: "prior", NewWork: true}
+	if err != nil || got == nil || *got != want {
+		t.Fatalf("readHeadCommits = %+v, %v; want %+v", got, err, want)
 	}
-	if _, err := w.followHead(context.Background(), client, *listed, read); err != nil {
-		t.Fatalf("followHead: %v", err)
-	}
-	var synced *intake.PullRequestSynchronized
-	for _, fact := range seen.facts {
-		if s, ok := fact.(intake.PullRequestSynchronized); ok {
-			synced = &s
-		}
-	}
-	if synced == nil {
-		t.Fatalf("followHead applied %d facts and no synchronize, want the synchronize to merged", len(seen.facts))
-	}
-	want := intake.HeadCommits{From: "older", To: "merged"}
-	if synced.Commits == nil || synced.Commits.From != want.From || synced.Commits.To != want.To || synced.Commits.NewWork || len(synced.Commits.Sessions) != 0 {
-		t.Fatalf("the synchronize followHead applied carries commits %+v, want %+v: a merge of main read as no new work", synced.Commits, want)
+}
+
+func TestAMovedHeadReadsGitHubsComparisonDirection(t *testing.T) {
+	t.Parallel()
+	const forward = `{"status":"ahead","total_commits":2,"commits":[{"sha":"d1","parents":[{"sha":"m0"}]},` +
+		`{"sha":"merged","parents":[{"sha":"code"},{"sha":"d1"}]}]}`
+	for _, tc := range []struct {
+		name, firstAnswer, defaultAnswer, nextDefaultAnswer string
+		wantNewWork, wantUnread                             bool
+	}{
+		{name: "a nonempty diverged comparison stops before the default-branch read", wantNewWork: true,
+			firstAnswer: `{"status":"diverged","total_commits":1,"commits":[{"sha":"merged","parents":[{"sha":"prior"},{"sha":"d1"}]}]}`},
+		{name: "a plain commit stops before the default-branch read", wantNewWork: true,
+			firstAnswer: `{"status":"ahead","total_commits":1,"commits":[{"sha":"merged","parents":[{"sha":"code"}]}]}`},
+		{name: "a comparison without the terminal commit proves nothing", wantUnread: true,
+			firstAnswer: `{"status":"ahead","total_commits":1,"commits":[{"sha":"d1","parents":[{"sha":"m0"}]}]}`},
+		{name: "a forward comparison accepts a head already on the default branch", firstAnswer: forward,
+			defaultAnswer: `{"status":"behind","total_commits":0,"commits":[]}`},
+		{name: "a truncated default branch comparison cannot keep approval", firstAnswer: forward,
+			defaultAnswer:     `{"status":"ahead","total_commits":2,"commits":[{"sha":"merged","parents":[{"sha":"code"},{"sha":"d1"}]}]}`,
+			nextDefaultAnswer: `{"status":"ahead","total_commits":2,"commits":[]}`, wantUnread: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/compare/code...merged":
+					w.Write([]byte(tc.firstAnswer))
+					return
+				case "/repos/acme/widgets":
+					if tc.defaultAnswer != "" {
+						w.Write([]byte(`{"full_name":"acme/widgets","default_branch":"release"}`))
+						return
+					}
+				case "/repos/acme/widgets/compare/release...merged":
+					switch r.URL.Query().Get("page") {
+					case "1":
+						if tc.defaultAnswer != "" {
+							w.Write([]byte(tc.defaultAnswer))
+							return
+						}
+					case "2":
+						if tc.nextDefaultAnswer != "" {
+							w.Write([]byte(tc.nextDefaultAnswer))
+							return
+						}
+					}
+				}
+				githubtest.Unexpected(t, w, r)
+			}})
+			w := &workflowRuntime{tokens: outboxTokens{}, githubAPI: github.URL, log: quietLogger()}
+			got, err := w.readHeadCommits(t.Context(), "acme/widgets", "code", "merged")
+			if tc.wantUnread {
+				if err != nil || got != nil {
+					t.Fatalf("readHeadCommits of the incomplete comparison = %+v, %v; want unread", got, err)
+				}
+				return
+			}
+			want := intake.HeadCommits{From: "code", To: "merged", NewWork: tc.wantNewWork}
+			if err != nil || got == nil || *got != want {
+				t.Fatalf("readHeadCommits = %+v, %v; want %+v", got, err, want)
+			}
+		})
 	}
 }

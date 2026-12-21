@@ -651,12 +651,13 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.Bool(u.ReviewType)
 	w.Bool(u.BeforeWait)
 	w.Int64(int64(u.RaisedAt))
+	w.Int64(u.PullRequest)
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
 	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()), ReviewType: r.Bool(),
-		BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64())}
+		BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64()), PullRequest: r.Int64()}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -666,7 +667,7 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		Given: leancodec.MarkBool(at+7, u.Given), Reviewed: leancodec.MarkString(at+8, u.Reviewed),
 		Phase:      workflow.Phase(leancodec.MarkString(at+9, string(u.Phase))),
 		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait),
-		RaisedAt: core.Time(leancodec.MarkInt64(at+12, int64(u.RaisedAt)))}
+		RaisedAt: core.Time(leancodec.MarkInt64(at+12, int64(u.RaisedAt))), PullRequest: leancodec.MarkInt64(at+13, u.PullRequest)}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {
@@ -922,13 +923,18 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
+	w.String(e.Bind.Task)
+	w.String(e.Bind.Head)
+	w.Int64(e.Bind.Entry)
+	w.Int64(e.Bind.PullRequest)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
 	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r)}
+		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
+		Bind: workflow.ApprovalBinding{Task: r.String(), Head: r.String(), Entry: r.Int64(), PullRequest: r.Int64()}}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -940,7 +946,10 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
-		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message)}
+		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
+		Bind: workflow.ApprovalBinding{Task: leancodec.MarkString(at+19, e.Bind.Task),
+			Head: leancodec.MarkString(at+20, e.Bind.Head), Entry: leancodec.MarkInt64(at+21, e.Bind.Entry),
+			PullRequest: leancodec.MarkInt64(at+22, e.Bind.PullRequest)}}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
@@ -1262,17 +1271,18 @@ func MarkAgentWaitIdentity(p int64, a workflow.AgentWaitIdentity) workflow.Agent
 		Agent: leancodec.MarkString(p+3, a.Agent), ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent)}
 }
 
-// PutApproval writes the copy's Approval: yes (INFRA-3570 spec v117, R13).
+// PutApproval writes the copy's Approval: yes, then the approved head.
 func PutApproval(w *leancodec.Writer, a workflow.Approval) {
 	w.Bool(a.Yes)
+	w.String(a.Head)
 }
 
 func GetApproval(r *leancodec.Reader) workflow.Approval {
-	return workflow.Approval{Yes: r.Bool()}
+	return workflow.Approval{Yes: r.Bool(), Head: r.String()}
 }
 
 func MarkApproval(at int64, a workflow.Approval) workflow.Approval {
-	return workflow.Approval{Yes: leancodec.MarkBool(at+1, a.Yes)}
+	return workflow.Approval{Yes: leancodec.MarkBool(at+1, a.Yes), Head: leancodec.MarkString(at+2, a.Head)}
 }
 
 // PutReview writes the copy's Review: repo, number, id, state, head, base, author, canWrite, byApp,

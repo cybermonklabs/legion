@@ -54,10 +54,8 @@ type WorkflowEffect struct {
 //
 //   - An event of the workflow core goes to workflow.Step of its issue; an issue s does not hold
 //     changes nothing. Each Open, Close and Moot the core answers becomes the table's input in the
-//     same step, at the event's time and in the order the core emitted them (C5), a Moot of kind
-//     round among them; a round effect becomes the Open of its round obligation (roundOpen). At a
-//     report, the round obligation of each task whose episode the core's step cleared then closes
-//     answered (answerRound). Every other effect of the core is an effect of the step.
+//     same step, at the event's time and in the order the core emitted them. Every other effect of
+//     the core is an effect of the step.
 //   - The runner gives the table only point events: an obligation is opened, closed or withdrawn
 //     only by its core's effect, and its owner is checked only after its core's step. Every effect
 //     of the table is an effect of the step, but AtWorkPoint.
@@ -92,26 +90,16 @@ func (st *workflowRouting) core(issue string, e workflow.Event) {
 	if !found {
 		return
 	}
-	before := st.s.Issues[i]
-	next, effects := workflow.Step(before, e)
+	next, effects := workflow.Step(st.s.Issues[i], e)
 	issues := slices.Clone(st.s.Issues)
 	issues[i] = next
 	st.s.Issues = issues
 	for _, f := range effects {
-		st.coreEffect(issue, before.Owner, e.At, f)
-	}
-	if e.Kind == workflow.EventReport {
-		for _, t := range before.Tasks {
-			st.answerRound(issue, e.At, next, t)
-		}
+		st.coreEffect(issue, e.At, f)
 	}
 }
 
-// coreEffect gives the table each Open, Close and Moot of the core, a round obligation's Moot among
-// them (the core's end of a round: endRound, rejoinAttester), and a round effect as the Open of its
-// round obligation (roundOpen), owed by the issue's owner; every other effect is an effect of the
-// step (LEGION 2026-12-19 07:21:25Z; the copy's coreEffect).
-func (st *workflowRouting) coreEffect(issue, owner string, at core.Time, f workflow.Effect) {
+func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Effect) {
 	switch f.Kind {
 	case workflow.EffectOpen:
 		st.give(OpenEvent(at, f.Open))
@@ -119,37 +107,9 @@ func (st *workflowRouting) coreEffect(issue, owner string, at core.Time, f workf
 		st.give(CloseEvent(at, f.Close))
 	case workflow.EffectMoot:
 		st.give(MootEvent(at, f.Moot))
-	case workflow.EffectRound:
-		st.give(OpenEvent(at, roundOpen(issue, owner, f)))
 	default:
 		st.effects = append(st.effects, WorkflowEffect{Part: PartWorkflow, Issue: issue, Workflow: f})
 	}
-}
-
-// roundOpen is the Open of the round obligation the round effect f of the core of issue asks for,
-// owed by owner, the issue's owner (its architect): kind round, subject workflow.RoundSubject,
-// episode the effect's id, which the task keeps as its Round, with core.StartBound, R7's "s + 1
-// minute, the start limit" (INFRA-6532 spec R7's row "A reviewer's completion leaves a review round
-// that answers nothing"; the copy's roundOpen).
-func roundOpen(issue, owner string, f workflow.Effect) core.Open {
-	return core.Open{Kind: string(workflow.EffectRound), Subject: workflow.RoundSubject(issue, f.Owe.Task),
-		Episode: int64(f.ID), Owner: owner, WorkLimit: core.StartBound}
-}
-
-// answerRound closes answered the round obligation of task t, of the issue state before a report,
-// where the core's step, which left next, cleared the episode t held: the reviewer's completion
-// clears it (clearRound) before its round settles, LEGION's "closes it on the next report of that
-// task by that role" (the copy's answerRound and cleared). An episode the same step mooted is gone
-// by then, and the close is late.
-func (st *workflowRouting) answerRound(issue string, at core.Time, next workflow.State, t workflow.Task) {
-	if t.Round == 0 {
-		return
-	}
-	if i := slices.IndexFunc(next.Tasks, func(n workflow.Task) bool { return n.ID == t.ID }); i >= 0 && next.Tasks[i].Round == t.Round {
-		return
-	}
-	st.give(CloseEvent(at, core.Close{Kind: string(workflow.EffectRound), Subject: workflow.RoundSubject(issue, t.ID),
-		Episode: t.Round, Outcome: core.Answered}))
 }
 
 // give applies e to the table; e is no point event, so the table answers no work point.

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -263,17 +264,22 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
-	want := stuckMergeStateReason(behind, classify.MergeWaitsTold)
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || told[0].Reason != want {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+	if len(told) != 1 {
+		t.Fatalf("review-stuck notices %+v, want one", told)
 	}
-	for _, phrase := range []string{"GitHub reports that head behind", `"unit tests" succeeded`,
-		"until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
-		if !strings.Contains(told[0].Reason, phrase) {
-			t.Fatalf("the notice reads %q, want it to name %q", told[0].Reason, phrase)
+	requireReason := func(reason string, state record.MergeState) {
+		t.Helper()
+		for _, phrase := range []string{"the reviewer approved head " + headOne + " on pull request sjawhar/legion#42",
+			"GitHub reports that head " + string(state) + " rather than one it would merge", `"unit tests" succeeded`,
+			"until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
+			if !strings.Contains(reason, phrase) {
+				t.Fatalf("the notice reads %q, want it to name %q", reason, phrase)
+			}
 		}
 	}
+	want := told[0].Reason
+	requireReason(want, record.MergeStateBehind)
 	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
 	})
@@ -291,11 +297,11 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	// GitHub answering the same head `draft` is a different finding, and is told once in its turn.
 	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	draft := behind
-	draft.MergeState = record.MergeStateDraft
-	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != stuckMergeStateReason(draft, classify.MergeWaitsTold) {
-		t.Fatalf("review-stuck notices %+v, want a second naming draft", again)
+	again := reviewStuckNotices(t, pool)
+	if len(again) != 2 || again[0].Reason != want {
+		t.Fatalf("review-stuck notices %+v, want the behind notice followed by a draft notice", again)
 	}
+	requireReason(again[1].Reason, record.MergeStateDraft)
 }
 
 // The reviewer's own push runs CI, so the head an approval stands on has checks running for as long
@@ -1472,8 +1478,8 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 
 // A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
 // person's approval of the head where the reviewer completed at another - tells the architect what
-// ends it: under `review_on_github: comment` (Config.CommentReviews) the reviewer's verdict at its
-// completion (verdictEnds), and otherwise an APPROVE of the head.
+// ends it: the reviewer's verdict at its completion in comment mode, or an approval of the head
+// in review mode.
 func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1488,15 +1494,32 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				t.Parallel()
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				engine.cfg.CommentReviews = comment
-				decision := tc.decision
-				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
-				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
-				r := engine.pullRound(phase.Reviewing, row, &pr, true)
-				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
-					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
+				pool := migratedPool(t)
+				root := reviewRoot()
+				seedAt(t, pool, root, phase.Reviewing)
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+					Number: 42, Branch: claim.IssueBranch(root.Key), Base: root.DefaultBranch, HeadSHA: headTwo, Failing: []string{}})
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4,
+					HandoffCommit: headOne, Decision: &tc.decision})
+				var reason string
+				onTask(t, pool, engine, root.Key, "default", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					var err error
+					reason, err = engine.coreEvents.StuckReason(ctx, tx, root.Key, s.taskID.String())
+					return err
+				})
+				verdict := "only the reviewer's verdict at its completion at " + headTwo
+				if strings.Contains(reason, verdict) != comment {
+					t.Errorf("stuck reason = %q, want verdict instruction only in comment mode", reason)
 				}
-				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
+				want := "only an APPROVE of " + headTwo
+				switch {
+				case comment:
+					want = verdict
+				case tc.decision.Person:
+					want = "only the reviewer's own APPROVE of " + headTwo
+				}
+				if !strings.Contains(reason, want) {
+					t.Errorf("stuck reason = %q, want %q", reason, want)
 				}
 			})
 		}

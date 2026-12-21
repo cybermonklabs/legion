@@ -86,17 +86,22 @@ func movedToRetro(s State, key string) State {
 	return with(completed(s, key, 200), func(s *State) {
 		s.Tasks[0].At = 5
 		s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-		s.LastEffect = 4
+		s.Owed = []Owed{{Effect: 2, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+		s.LastEffect = 5
 	})
 }
 
 // retroOwed is the retro's task owed to the implementer after the reviewer's approval, then the owner
 // told the review finished and the reviewer's run ended at the approved head.
 func retroOwed() []Effect {
-	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-		Entry: 2, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/5/implementer/2", 1),
-		finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""), reviewerEnd(4, ResultPassed, 0)}
+	return []Effect{bindApproval(1, "a", "h2", 1, 7),
+		{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+			Entry: 2, Report: reviewHandoff()}}, openStep(3, "LEG-7/a/5/implementer/2", 2),
+		finished(4, "a", 4, Reviewer, Reviewing, "reviewed", ""), reviewerEnd(5, ResultPassed, 0)}
+}
+
+func bindApproval(id core.EffectID, task, head string, entry, number int64) Effect {
+	return Effect{ID: id, Kind: EffectBindApproval, Bind: ApprovalBinding{Task: task, Head: head, Entry: entry, PullRequest: number}}
 }
 
 // returned is s once the reviewer's report under key at 200 is taken and the work returns to the
@@ -136,12 +141,14 @@ func mergeStuck(id core.EffectID, why string) []Effect {
 	}
 }
 
-// roundAsked is the round obligation a reviewer's completion that moves nothing asks for
-// (openRound), with id: cReviewer's run of entry 1 of task at place. Nothing sends it, so a quiet
-// round stays quiet.
-func roundAsked(id core.EffectID, task string, place int64) Effect {
-	return Effect{ID: id, Kind: EffectRound, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: task, Place: place, Phase: Reviewing, Entry: 1},
-		Message: Message{To: cReviewer, Role: Reviewer, Body: roundWords(task, place)}}
+func roundAsked(id core.EffectID, task string) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: "round", Subject: issueKey + "/" + task + "/reviewer/round",
+		Episode: int64(id), Owner: owner, WorkLimit: core.StartBound}}
+}
+
+func roundAnswered(id core.EffectID, task string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: "round", Subject: issueKey + "/" + task + "/reviewer/round",
+		Episode: episode, Outcome: core.Answered}}
 }
 
 // rounded is s with task's open round obligation at episode, the id of the round effect that opened
@@ -188,6 +195,59 @@ func auditorOn(task, verdict string) Report {
 	r := auditorReport(verdict)
 	r.Task = task
 	return r
+}
+
+func TestLinkedRoundNoticeIsToldAgainAfterReviewerRestart(t *testing.T) {
+	t.Parallel()
+	start := with(reviewing(approved("h2"), pull(nil)), func(s *State) {
+		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}
+	})
+	toldOwner := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck && e.Notice.To == owner
+		})
+	}
+	reported, effects := Step(start, NewReport(200, reviewerReport()))
+	if !toldOwner(effects) || !reflect.DeepEqual(reported.Linked[0].Decision, ReviewDecision{Stuck: []string{"undecided@l1"}}) {
+		t.Fatalf("the first report should tell the owner once about the undecided link and leave only its told mark; got %+v, %v",
+			reported.Linked[0].Decision, effectKindsOf(effects))
+	}
+	if _, effects := Step(reported, again("same-run", 300)); toldOwner(effects) {
+		t.Fatal("another report from the same run told the owner again")
+	}
+
+	for _, unrelated := range []bool{false, true} {
+		name := "mark only"
+		if unrelated {
+			name = "control: another link also held a decision"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Work returned to testing retains the linked review state until the next entry.
+			retesting := atTesting()
+			retesting.PullRequest = start.PullRequest
+			retesting.Linked = slices.Clone(reported.Linked)
+			retesting.Runs = putRun(retesting.Runs, run(4, Reviewer, cReviewer, 1))
+			if unrelated {
+				retesting.Linked = append(retesting.Linked, PullRequest{State: PullRequestOpen, Head: "l2", Repo: "o/r", Number: 10,
+					Draft: true, Decision: approved("l2")})
+			}
+			restarted, _ := Step(retesting, NewReport(400, testerPass()))
+			if next, _ := entryRun(restarted.Runs, "a", 4, Reviewer); restarted.Tasks[0].At != 4 || next.Entry != 2 {
+				t.Fatalf("the tester must start reviewer entry 2, got task %+v and run %+v", restarted.Tasks[0], next)
+			}
+			if d := restarted.Linked[0].Decision; !reflect.DeepEqual(d, ReviewDecision{}) {
+				t.Errorf("reviewer entry 2 kept the old linked decision: %+v", d)
+			}
+			row := rowAt(restarted.Rows, "a", 4, Reviewer)
+			row.Decision = approved("h2") // The new run approved the same own head; the linked head is still undecided.
+			restarted.Rows = putRow(restarted.Rows, row)
+			report := keyed(reviewerReport(), "new-run")
+			report.Entry = 2
+			if _, effects := Step(restarted, NewReport(500, report)); !toldOwner(effects) {
+				t.Errorf("the new reviewer's report at the same head did not tell the owner about the undecided link: %v", effectKindsOf(effects))
+			}
+		})
+	}
 }
 
 func reviewSequences() []sequence {
@@ -325,7 +385,7 @@ func reviewSequences() []sequence {
 						Verdict: VerdictPass, Report: "rec-review"}}
 				}), func() []Effect {
 					owed := retroOwed()
-					owed[0].Owe.Report.Head = "h1"
+					owed[1].Owe.Report.Head = "h1"
 					return owed
 				}()},
 			},
@@ -360,7 +420,7 @@ func reviewSequences() []sequence {
 					s.Evidence = []Attestation{{Task: "a", Attester: "a", Position: 4, Entry: 1, Attempt: 1, SourceHead: "h1", ReadHead: "h1",
 						Verdict: VerdictRead, Report: "rec-review"}}
 					s.LastEffect = 1
-				}), "a", 1), []Effect{roundAsked(1, "a", 4)}},
+				}), "a", 1), []Effect{roundAsked(1, "a")}},
 			},
 		},
 		{
@@ -377,7 +437,7 @@ func reviewSequences() []sequence {
 					s.Evidence = xEvidence
 					xJoined(s)
 					s.LastEffect = 1
-				}), "x", 1), []Effect{roundAsked(1, "x", 1)}},
+				}), "x", 1), []Effect{roundAsked(1, "x")}},
 				{NewReport(300, keyed(reviewedX, "reviewer-x-again")), rounded(with(attestingOne, func(s *State) {
 					s.Applied = []Applied{{Key: "reviewer-x", Report: reviewBody}, {Key: "reviewer-x-again", Report: reviewBody}}
 					s.MovedAt = 300
@@ -386,8 +446,8 @@ func reviewSequences() []sequence {
 						Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}
 					s.Evidence = xEvidence
 					xJoined(s)
-					s.LastEffect = 2
-				}), "x", 2), []Effect{roundAsked(2, "x", 1)}},
+					s.LastEffect = 3
+				}), "x", 2), []Effect{roundAsked(2, "x"), roundAnswered(3, "x", 1)}},
 			},
 		},
 		{
@@ -416,7 +476,7 @@ func reviewSequences() []sequence {
 					s.LastEffect = 2
 				}), "a", 2),
 					[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
-						roundAsked(2, "a", 4)}},
+						roundAsked(2, "a")}},
 			},
 		},
 		{
@@ -472,7 +532,7 @@ func reviewSequences() []sequence {
 			control: "a push from the head takes back no approval",
 			start:   onItsWay,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(onItsWay, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(onItsWay, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a")}},
 			},
 		},
 		{
@@ -486,7 +546,7 @@ func reviewSequences() []sequence {
 					s.LastEffect = 2
 				}), "a", 2),
 					[]Effect{stuckNotice(1, "a person approved head h2 on pull request o/r#7, and the reviewer completed its round at h1, so it has not read the approved code: only the reviewer's own APPROVE of h2 or a REQUEST_CHANGES ends the round", reviewerTopic),
-						roundAsked(2, "a", 4)}},
+						roundAsked(2, "a")}},
 			},
 		},
 		{
@@ -514,7 +574,7 @@ func reviewSequences() []sequence {
 					s.Rows[3].Decision = ReviewDecision{Stuck: []string{"undecided@h2"}} // the empty decision keeps its told mark (S3, N2)
 					s.LastEffect = 2
 				}), "a", 2),
-					[]Effect{stuckNotice(1, undecidedPrefix+"h2"+undecidedSuffix, reviewerTopic), roundAsked(2, "a", 4)}},
+					[]Effect{stuckNotice(1, undecidedPrefix+"h2"+undecidedSuffix, reviewerTopic), roundAsked(2, "a")}},
 			},
 		},
 		{
@@ -522,7 +582,7 @@ func reviewSequences() []sequence {
 			control: "an owed merge forward of the conflicting head does not hold the notice",
 			start:   conflicting,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(conflicting, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(conflicting, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a")}},
 			},
 		},
 		{
@@ -530,7 +590,7 @@ func reviewSequences() []sequence {
 			control: "the told mark of the stuck cause and head is not read",
 			start:   alreadyStuck,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(alreadyStuck, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(lastEffect(completed(alreadyStuck, "reviewer", 200), 1), "a", 1), []Effect{roundAsked(1, "a")}},
 			},
 		},
 		{

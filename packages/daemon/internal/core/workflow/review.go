@@ -35,14 +35,11 @@ type ReviewDecision struct {
 	Stuck     []string
 }
 
-// Approval is the approval of a task's own pull request (INFRA-3570 spec v117, R13 and design row
-// 13, with the owner's answer to D7; the copy's Approval): yes or no, which the merger reads when it
-// merges a head. A review that approves the head of the task's pull request sets Yes; each reset
-// event (the copy's resetBy) sets Yes to false when the event happens. It stores no commit and no
-// approver: Legion reads no earlier approval to decide whether an approval counts, and no reset
-// reads who approved.
+// Approval records whether the task's own pull request is approved, and the commit the review
+// approved. A forward merge leaves Head unchanged. A reset clears both fields.
 type Approval struct {
-	Yes bool
+	Yes  bool
+	Head string
 }
 
 // DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull
@@ -287,13 +284,9 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 	return round{}
 }
 
-// approvalStands says whether an approval of reviewed stands for the round, and no push is on its
-// way: the review approves the pull request's head (doc.go lines 717-718), or on the task's own pull
-// request (own) R13's approval reads yes (spec v117), so a merge of main since the review keeps the
-// round's approval (R27: "A forward merge of main (R13) is no change of the task's work"). It reads no
-// commit an approval approved.
+// A kept approval can carry its own reviewed head through forward merges, not a different review.
 func approvalStands(pr PullRequest, own bool, reviewed string) bool {
-	return reviewed != "" && (reviewed == pr.Head || own && pr.Approval.Yes) && !codeOnItsWay(pr)
+	return reviewed != "" && (reviewed == pr.Head || own && pr.Approval.Yes && reviewed == pr.Approval.Head) && !codeOnItsWay(pr)
 }
 
 // approvalSetAside says whether an approval of reviewed is set aside: it does not stand and no push
@@ -425,13 +418,17 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 		}
 		if !st.rejectedAttestation(t, row) {
 			st.tellRejection(t, row, r.other, by)
-			st.roundOpens(ti, by, worked)
+			st.roundOpens(ti, by)
 			return
 		}
 		if reviewRerun(t) {
 			// Q2: the return leaves the merge, and the stale steps run again in order on the way back;
 			// the request for changes already ended the approval (reviewOn, A5(d)).
 			st.clearReruns(ti)
+		}
+		// A GitHub rejection can return work before the reviewer has a handoff to carry.
+		if row.Commit == "" && row.Record == "" {
+			carried = Handoff{}
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
 	case roundApproved:
@@ -440,28 +437,39 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			return
 		}
 		if !st.approveAttestation(t, row) {
-			st.roundOpens(ti, by, worked)
+			st.roundOpens(ti, by)
 			return
 		}
-		st.moveOn(ti, carried, ended, worked)
+		st.moveOnWithApproval(ti, carried, ended, worked, row.Decision.Head, st.s.PullRequest.Number)
 	case roundStuck:
-		if r.cause == stuckMergeState {
-			st.tellStuckMergeState(t, row, r, by)
-		} else {
-			st.stuckRound(t, row, r, by)
-		}
-		st.roundOpens(ti, by, worked)
+		st.tellStuck(t, row, r, by)
+		st.roundOpens(ti, by)
 	default:
-		st.roundOpens(ti, by, worked)
+		st.roundOpens(ti, by)
 	}
 }
 
-// roundOpens is the round's answer that moves no task: at the reviewer's completion it opens the
-// round (openRound, LEGION 2026-12-17 23:07Z); a round settled at another fact (S3's widened
-// pull_request event) opens nothing, the completion's round already stands for it.
-func (st *stepping) roundOpens(ti int, by string, worked StepRecord) {
+// Only a completion can open a round; other events settle the episode it opened.
+func (st *stepping) roundOpens(ti int, by string) {
 	if by == byCompletion {
-		st.openRound(ti, worked)
+		st.openRound(ti)
+	}
+}
+
+const byDeferredReviewExpired = "the wait for a merge-state answer expired"
+
+// Expiry can tell the owner why the round is stuck but moves no task.
+func (st *stepping) tellDeferredReviewExpired(t Task, row Row, at core.Time) {
+	if r := reviewRound(st.s, t, row, at); r.outcome == roundStuck {
+		st.tellStuck(t, row, r, byDeferredReviewExpired)
+	}
+}
+
+func (st *stepping) tellStuck(t Task, row Row, r round, by string) {
+	if r.cause == stuckMergeState {
+		st.tellStuckMergeState(t, row, r, by)
+	} else {
+		st.stuckRound(t, row, r, by)
 	}
 }
 
@@ -529,28 +537,15 @@ func stuckWord(r round) string {
 	return cause + "@" + r.head
 }
 
-// openRound asks for the obligation of the review round of the task at ti that the reviewer's
-// completion, worked, left moving nothing: where the task runs, its step waits for nothing, no task
-// is still owed for it, and its round does not wait on GitHub's merge state (roundRuns), the round
-// effect names the reviewer's claim and run (Owe) and the words of the round (Message), and the task
-// keeps its id (Task.Round); it sends nothing at once, and nothing sends the words. The composed
-// route (core/daemon, coreEffect) opens the obligation on it: kind round, subject RoundSubject, the
-// effect's id its episode, owed by the issue's owner (its architect) with core.StartBound, R7's "s +
-// 1 minute, the start limit", whom the table tells at its points (LEGION 2026-12-19 07:21:25Z). A
-// later completion of the same open round (the reviewer's next report of the run's entry) clears the
-// episode (clearRound), which the route closes answered on that report, and asks again where the
-// round still answers nothing. A round that waits on GitHub holds no obligation; the core moots the
-// open episode when the round comes to wait on GitHub or a decision at the head moves the task out
-// of its round (endRound, rejoinAttester), and the route ends the entry by that moot (INFRA-6532
-// spec R7, revised 2026-12-19).
-func (st *stepping) openRound(ti int, worked StepRecord) {
+// openRound asks the table to time an unanswered review round that does not wait on GitHub.
+func (st *stepping) openRound(ti int) {
 	t := st.s.Tasks[ti]
 	if !roundRuns(st.s, t) {
 		return
 	}
-	t.Round = int64(st.emit(Effect{Kind: EffectRound,
-		Owe:     Owe{Claim: worked.Claim, Role: Reviewer, Task: t.ID, Place: t.At, Phase: Reviewing, Entry: worked.Entry},
-		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}}))
+	t.Round = int64(st.s.LastEffect + 1)
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationRound, Subject: RoundSubject(st.s.Issue, t.ID),
+		Episode: t.Round, Owner: st.s.Owner, WorkLimit: core.StartBound}})
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
@@ -562,16 +557,12 @@ func roundRuns(s State, t Task) bool {
 		roundStands(t) && !roundWaits(s, t)
 }
 
-// RoundSubject is the subject the composed route keys the round obligation of task of issue on
-// (doc.go, the round entry; the copy's roundSubject).
+// RoundSubject identifies a task's review round in the obligation table.
 func RoundSubject(issue, task string) string {
-	return issue + "/" + task + "/" + string(Reviewer) + "/round"
+	return issue + "/" + task + "/" + Reviewer + "/" + ObligationRound
 }
 
-// endRound moots the open round obligation of the task at ti wherever it may no longer stand open
-// (roundRuns): the task no longer runs free at its review, its round no longer stands, or the round
-// waits on GitHub's merge state, which holds no obligation (INFRA-3570 ask d5dc55fd). The moot is
-// NoLongerWanted, since the shared leaf has no Close outcome for kind round (the copy's endRound).
+// endRound withdraws an episode that no longer stands, including a wait on GitHub.
 func (st *stepping) endRound(ti int) {
 	if t := st.s.Tasks[ti]; t.Round != 0 && !roundRuns(st.s, t) {
 		st.mootRound(ti)
@@ -581,18 +572,22 @@ func (st *stepping) endRound(ti int) {
 // mootRound moots the open round obligation of the task at ti, and the task keeps no episode.
 func (st *stepping) mootRound(ti int) {
 	t := st.s.Tasks[ti]
-	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
+	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationRound, Subject: RoundSubject(st.s.Issue, t.ID), Episode: t.Round,
 		By: core.NoLongerWanted}})
 	t.Round = 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-// clearRound leaves the task at ti with no round episode, at the reviewer's completion: the composed
-// route closes that episode on the report it takes (the copy's clearRound).
-func (st *stepping) clearRound(ti int) {
+// clearRound frees the task to open another episode and returns the one the report answered.
+func (st *stepping) clearRound(ti int) int64 {
 	t := st.s.Tasks[ti]
+	if t.Round == 0 {
+		return 0
+	}
+	episode := t.Round
 	t.Round = 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	return episode
 }
 
 // roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570
@@ -871,8 +866,13 @@ func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
 	if slices.Contains(findings, finding) {
 		return
 	}
+	var topic string
 	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: stuckRoleMessageWords(r.reason)}})
+		if by == byDeferredReviewExpired {
+			topic = roleTopicPrefix + reviewer
+		} else {
+			st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: stuckRoleMessageWords(r.reason)}})
+		}
 	}
 	d.ToldHead, d.ToldState = r.head, r.state
 	d.Told = append(slices.Clone(findings), finding)
@@ -885,7 +885,7 @@ func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: by, Why: r.reason}})
+		Summary: by, Why: r.reason, Topic: topic}})
 }
 
 // toldFindings is every finding d was told for head: none for another head, the one state of a mark
@@ -1016,10 +1016,12 @@ func unreported(row Row) bool {
 		!(row.Decision.State == DecisionApproved && !row.Decision.Person)
 }
 
-// withoutLinkedDecisions is linked with no decision held, as the reviewer's start on a new round
-// leaves it.
+// A new reviewer entry forgets linked decisions and their per-round notice marks.
 func withoutLinkedDecisions(linked []PullRequest) []PullRequest {
-	if !slices.ContainsFunc(linked, func(pr PullRequest) bool { return decisionHeld(pr.Decision) }) {
+	if !slices.ContainsFunc(linked, func(pr PullRequest) bool {
+		d := pr.Decision
+		return decisionHeld(d) || d.Review != 0 || d.Entry != 0 || d.Base != "" || d.Told != nil || d.Stuck != nil
+	}) {
 		return linked
 	}
 	out := slices.Clone(linked)

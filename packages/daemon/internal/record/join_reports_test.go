@@ -30,20 +30,27 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 	return v, tasks, steps
 }
 
+// Tests in package record cannot import recordtest, which imports record.
+func seedJoinReports(t *testing.T, tx pgx.Tx, issue string, reported []int, returnTo int) {
+	t.Helper()
+	tag, err := tx.Exec(t.Context(), `update plan_tasks
+		set join_reported = coalesce($3::integer[], '{}'), join_return_to = $4
+		where issue = $1 and generation = 1 and task = $2`, issue, plan.DefaultTask, reported, returnTo)
+	must(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("seed joined reports of %s: updated %d task rows, want one", issue, tag.RowsAffected())
+	}
+}
+
 // A task that stands at a join runs each step of it: an issue in testing at `tester+reviewer`
 // reads two running steps, the tester's and the reviewer's, each at the join's place and phase
 // with its own role, agent and place (RunningStep.At: 2 for the tester and 3 for the reviewer).
-// ReportJoinedStep takes the report of one of them, so that step runs no longer and the other
-// still does, keeps a place taken twice once, and keeps the earliest step a
-// failed report named as the one the task returns to. RetractJoinedReport takes a report back,
-// after which that step runs again with the caller's retained return target. A carry that carries
-// its run copies what the task kept, and one that does not copies none of it. A move and a stop of
-// the task each clear it. A place below 1, a step to return to below 0, a task that does not run
-// and a task the plan does not hold are refused by each writer.
+// A saved report removes its step from the running read. Removing that report makes the step
+// visible again. Carrying the run preserves its reports and return target; carrying just the plan,
+// moving the task, or stopping it clears both.
 //
-// The fault it catches is a read of an issue's running steps that gives a task one step whatever
-// its plan joins, under which the reviewer of a stored tester+reviewer join is no running step in
-// testing, and a report that is not kept, under which the join moves on its first report.
+// Without the joined-step read, the reviewer never stands in testing. Without the saved-report
+// filter, a step that already reported still appears to be running.
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -73,29 +80,18 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("%s, the task keeps the reports of %v and returns to %d, want %v and %d", when, task.JoinReported, task.JoinReturnTo, reported, returnTo)
 		}
 	}
-	report := func(tx pgx.Tx, place, returnTo int) {
-		t.Helper()
-		must(t, records.ReportJoinedStep(ctx, tx, planIssue, 1, plan.DefaultTask, place, returnTo))
-	}
-	retract := func(tx pgx.Tx, place, returnTo int) {
-		t.Helper()
-		must(t, records.RetractJoinedReport(ctx, tx, planIssue, 1, plan.DefaultTask, place, returnTo))
-	}
-
 	inTx(t, st, func(tx pgx.Tx) {
 		stands(tx, "before any report", []RunningStep{tester, reviewer}, nil, 0)
 		if read, _ := records.Issue(ctx, tx, planIssue); !read.RunsAt(phase.Testing, claim.RoleReviewer) || !read.ReviewOpen() || read.RunsAt(phase.Reviewing, claim.RoleReviewer) {
 			t.Fatalf("%s at the join reads %+v, want its reviewer's step running at testing", planIssue, read.Running)
 		}
-		report(tx, 2, 0)
+		seedJoinReports(t, tx, planIssue, []int{2}, 0)
 		stands(tx, "after the tester's pass", []RunningStep{reviewer}, []int{2}, 0)
-		report(tx, 2, 2)
+		seedJoinReports(t, tx, planIssue, []int{2}, 2)
 		stands(tx, "after the tester's fail naming step 2", []RunningStep{reviewer}, []int{2}, 2)
-		report(tx, 3, 1)
+		seedJoinReports(t, tx, planIssue, []int{2, 3}, 1)
 		stands(tx, "after the reviewer's report naming step 1", nil, []int{2, 3}, 1)
-		report(tx, 3, 3)
-		stands(tx, "after a report naming the later step 3", nil, []int{2, 3}, 1)
-		retract(tx, 2, 1)
+		seedJoinReports(t, tx, planIssue, []int{3}, 1)
 		stands(tx, "after the tester's report is taken back", []RunningStep{tester}, []int{3}, 1)
 
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -106,8 +102,9 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		if fresh := readPlan(t, tx, planIssue, 3).Tasks[0]; fresh.JoinReported != nil || fresh.JoinReturnTo != 0 {
 			t.Fatalf("the task a carry copied with no run keeps %v and %d, want none", fresh.JoinReported, fresh.JoinReturnTo)
 		}
-		retract(tx, 3, 0)
+		seedJoinReports(t, tx, planIssue, nil, 0)
 		stands(tx, "after the stale return target is discarded", []RunningStep{tester, reviewer}, nil, 0)
+		seedJoinReports(t, tx, planIssue, []int{3}, 1)
 
 		task := taskOf(t, tx, planIssue, 1, plan.DefaultTask).ID
 		must(t, records.MoveTask(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
@@ -115,38 +112,10 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 			t.Fatalf("the task after its move keeps %v and %d, want none: a move ends the join's reports", moved.JoinReported, moved.JoinReturnTo)
 		}
 		must(t, records.MoveTask(ctx, tx, task, at, TaskRunning))
-		report(tx, 3, 1)
+		seedJoinReports(t, tx, planIssue, []int{3}, 1)
 		must(t, records.StopTask(ctx, tx, task, "its owner stopped it"))
 		if stopped := readPlan(t, tx, planIssue, 1).Tasks[0]; stopped.JoinReported != nil || stopped.JoinReturnTo != 0 {
 			t.Fatalf("the task after its stop keeps %v and %d, want none: a stop ends the join's reports", stopped.JoinReported, stopped.JoinReturnTo)
-		}
-
-		writers := []struct {
-			name  string
-			write func(task string, place, returnTo int) error
-		}{
-			{"ReportJoinedStep", func(task string, place, returnTo int) error {
-				return records.ReportJoinedStep(ctx, tx, planIssue, 1, task, place, returnTo)
-			}},
-			{"RetractJoinedReport", func(task string, place, returnTo int) error {
-				return records.RetractJoinedReport(ctx, tx, planIssue, 1, task, place, returnTo)
-			}},
-		}
-		for _, writer := range writers {
-			for _, refused := range []struct {
-				task            string
-				place, returnTo int
-				want            string
-			}{
-				{plan.DefaultTask, 0, 0, "names no step of a task"},
-				{plan.DefaultTask, 2, -1, "names no step of a task"},
-				{plan.DefaultTask, 2, 0, "the plan holds no such task that is running"},
-				{"b", 2, 0, "the plan holds no such task that is running"},
-			} {
-				if err := writer.write(refused.task, refused.place, refused.returnTo); err == nil || !strings.Contains(err.Error(), refused.want) {
-					t.Fatalf("%s(%s, step %d, returning to %d) = %v, want a refusal saying %q", writer.name, refused.task, refused.place, refused.returnTo, err, refused.want)
-				}
-			}
 		}
 	})
 }
@@ -205,7 +174,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		must(t, err)
 		check(tester, 1, phase.Testing, true)
 		check(reviewer, 1, phase.Testing, true)
-		must(t, records.ReportJoinedStep(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
+		seedJoinReports(t, tx, key, []int{2}, 0)
 		check(tester, 1, phase.Testing, false)
 		_, _, err = records.EndRun(ctx, tx, testerRun.Ref, "")
 		must(t, err)
@@ -213,7 +182,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		_, err = tx.Exec(ctx, `update plan_steps set role = 'tester'
 			where issue = $1 and generation = 1 and task = $2 and position = 2`, key, plan.DefaultTask)
 		must(t, err)
-		must(t, records.RetractJoinedReport(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
+		seedJoinReports(t, tx, key, nil, 0)
 		place := TaskPlace{Kind: PlaceStep, Position: 2}
 		_, err = records.StartRun(ctx, tx, task, place, runStart(place.StepPlace(plan.DefaultTask), tester, planGivenAt))
 		must(t, err)
@@ -283,7 +252,7 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 			}
 		}
 		check(map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: true}, true)
-		must(t, records.ReportJoinedStep(ctx, tx, key, 1, plan.DefaultTask, 2, 0))
+		seedJoinReports(t, tx, key, []int{2}, 0)
 		check(map[claim.Role]bool{claim.RoleTester: false, claim.RoleReviewer: true}, true)
 		must(t, records.FinishOutbox(ctx, tx, ids[claim.RoleReviewer], ""))
 		check(map[claim.Role]bool{claim.RoleTester: false}, false)

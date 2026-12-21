@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -72,24 +73,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		putProductionCheck(t, pool, check)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: check.Role})
 	}
-	reviewIssue := func(t *testing.T) (*pgxpool.Pool, record.PhaseRow) {
-		t.Helper()
-		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Reviewing)
-		row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: "head"}}
-		seedPhase(t, pool, row)
-		return pool, row
-	}
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head", state: "blocked", reason: "GitHub answers blocked"}
-	wantNotice := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		notices := reviewStuckNotices(t, pool)
-		if len(notices) != 1 || notices[0].Reason != stuck.reason || notices[0].Topic != "" {
-			t.Fatalf("review notices = %+v, want one stuck review notice with no topic", notices)
-		}
-	}
-
 	t.Run("leave", func(t *testing.T) {
 		pool := migratedPool(t)
 		stepRoot(t, pool, phase.Implementing)
@@ -146,16 +129,23 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			t.Fatalf("the retro's end queued %+v, want one close of its tester because the check has no worker", closes)
 		}
 	})
-	t.Run("tellStuckReview", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			return engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer")
-		})
-		wantNotice(t, pool)
+	t.Run("deferred review expiry", func(t *testing.T) {
+		// There is no runnable review fixture for an invalid issue key: the
+		// database loader rejects its step claims. Exercise the notice at the core.
+		const task = "default"
+		pr := coreworkflow.PullRequest{State: coreworkflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "head"}
+		s := coreworkflow.State{Issue: key, PullRequest: pr, Tasks: []coreworkflow.Task{{
+			ID: task, At: 1, State: coreworkflow.TaskRunning, Line: []coreworkflow.LineStep{{
+				Phase: coreworkflow.Reviewing, Role: coreworkflow.Reviewer, Claim: string(seededClaim(t, claim.RoleReviewer)),
+			}},
+		}}, Rows: []coreworkflow.Row{{Task: task, Place: 1, Role: coreworkflow.Reviewer, Commit: pr.Head}}}
+		_, effects := coreworkflow.Step(s, coreworkflow.NewPullRequest(1, coreworkflow.PullRequestEvent{
+			Task: task, PullRequest: pr, Cause: coreworkflow.CauseDeferredReviewExpired,
+		}))
+		if len(effects) != 1 || effects[0].Kind != coreworkflow.EffectNotice ||
+			effects[0].Notice.Kind != coreworkflow.NoticeReviewStuck || effects[0].Notice.Why == "" || effects[0].Notice.Topic != "" {
+			t.Fatalf("expiry effects = %+v, want one stuck review notice with no topic", effects)
+		}
 	})
 	t.Run("stepMovedRefusal", func(t *testing.T) {
 		pool := migratedPool(t)

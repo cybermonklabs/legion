@@ -233,6 +233,7 @@ func secondReadRunner(w *workflowRuntime) *outbox {
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
 		followHead:             w.followHead,
 		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
+		recordedHeadCommits:   w.recordedHeadCommits,
 		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
@@ -308,6 +309,8 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 	seed(t, rig.pool)
 	api := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) { rig.requests.add(r.URL.Path) }, Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repos/acme/widgets":
+			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 		case "/repos/acme/widgets/pulls/86":
 			read := rig.reads.Add(1)
 			got := refusedPull

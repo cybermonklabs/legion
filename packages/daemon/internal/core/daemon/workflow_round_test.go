@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -10,13 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// The round obligation through the composed step (LEGION 2026-12-19 07:21:25Z; INFRA-6532 spec R7's row "A
-// reviewer's completion leaves a review round that answers nothing", the copy's Cores/Daemon/WorkflowRound.lean). Task
-// a stands at its review (implement, review, merge), its own pull request open at h2, GitHub's merge state of it clean.
-// The reviewer's completion at 200 with no decision answers nothing: the core asks the round effect, and the route
-// opens the entry (kind round, subject LEG-7/a/reviewer/round, episode the effect's id, owed by the issue's owner,
-// with the start limit, R7's "s + 1 minute, the start limit"). The reviewer's next report closes it answered; an
-// approval at the head ends it by the core's round moot.
+// The workflow core opens an obligation when a completed review leaves the round unanswered.
+// The next report closes it as answered; a decision at the head can instead moot it.
 
 const wfRoundSubject = wfIssue + "/a/" + workflow.Reviewer + "/round"
 
@@ -55,18 +51,19 @@ func wfApproved(at core.Time) daemon.WorkflowEvent {
 			Claim: wfClaim(workflow.Reviewer), Entry: 1, Submitted: 100}}))
 }
 
-// wfRoundOpened runs the reviewer's completion at 200 and answers the state after it and the round's key: the
-// entry the route opened on the core's round effect, or an error where the core asked no round or the route opened
-// no entry of it.
+// wfRoundOpened completes the review and verifies that its requested episode reached the table.
 func wfRoundOpened(l daemon.Limits, step wfStepFunc) (daemon.WorkflowState, daemon.ID, error) {
 	start := daemon.WorkflowState{Issues: []workflow.State{wfRoundIssue()}}
-	_, answer := workflow.Step(start.Issues[0], workflow.NewReport(200, wfReviewed(200, "reviewer-1").Workflow.Report))
-	at := slices.IndexFunc(answer, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRound })
+	event := wfReviewed(200, "reviewer-1")
+	_, answer := workflow.Step(start.Issues[0], event.Workflow)
+	at := slices.IndexFunc(answer, func(f workflow.Effect) bool {
+		return f.Kind == workflow.EffectOpen && f.Open.Kind == "round"
+	})
 	if at < 0 {
 		return start, daemon.ID{}, fmt.Errorf("the case does not stand: the core asked no round at the completion, %+v", answer)
 	}
 	ref := daemon.ID{Kind: "round", Subject: wfRoundSubject, Episode: int64(answer[at].ID)}
-	s, out := step(l, start, wfReviewed(200, "reviewer-1"))
+	s, out := step(l, start, event)
 	entry, held := wfFind(s.Table, ref)
 	if !held || entry.Owner != wfOwner || entry.Created != 200 || entry.WorkPoint != 200+l.WorkStart ||
 		s.Issues[0].Tasks[0].Round != ref.Episode {
@@ -74,7 +71,7 @@ func wfRoundOpened(l daemon.Limits, step wfStepFunc) (daemon.WorkflowState, daem
 			ref, wfOwner, entry, held, s.Issues[0].Tasks[0].Round, wfKinds(out))
 	}
 	if slices.ContainsFunc(out, func(f daemon.WorkflowEffect) bool {
-		return f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectRound
+		return f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectOpen && f.Workflow.Open.Kind == "round"
 	}) {
 		return s, ref, fmt.Errorf("the route passed the round effect on: %v", wfKinds(out))
 	}
@@ -104,8 +101,7 @@ func wfRoundGone(step wfStepFunc) error {
 	return nil
 }
 
-// wfRoundAnswered: the reviewer reports again at 300, before the work point. The route closes the entry answered
-// and opens the next round's; at the first entry's work point nobody is told.
+// The next report opens a new round and closes the old episode before its work point can tell anyone.
 func wfRoundAnswered(step wfStepFunc) error {
 	l := daemon.DefaultLimits()
 	s, ref, err := wfRoundOpened(l, step)
@@ -122,6 +118,33 @@ func wfRoundAnswered(step wfStepFunc) error {
 	}
 	if _, told := wfToldAt(l, step, s, ref, 200+l.WorkStart); told {
 		return fmt.Errorf("the answered round's work point told the owner")
+	}
+	return nil
+}
+
+func wfRoundOutageAnswered(step wfStepFunc) error {
+	l := daemon.DefaultLimits()
+	s, ref, err := wfRoundOpened(l, step)
+	if err != nil {
+		return err
+	}
+	entry, _ := wfFind(s.Table, ref)
+	s, _ = step(l, s, daemon.WorkflowTableEvent(daemon.PointEvent(entry.OutagePoint, ref, daemon.PointOutage)))
+	item := s.Table.Outage
+	if item == 0 {
+		return fmt.Errorf("the first episode did not join an outage item")
+	}
+
+	s, out := step(l, s, wfReviewed(entry.OutagePoint+1, "reviewer-2"))
+	next := daemon.ID{Kind: "round", Subject: ref.Subject, Episode: s.Issues[0].Tasks[0].Round}
+	var got []daemon.TableEffectKind
+	for _, f := range out {
+		if f.Part == daemon.PartTable && (f.Table.Ref == next || f.Table.Kind == daemon.OutageEnd && f.Table.Item == item) {
+			got = append(got, f.Table.Kind)
+		}
+	}
+	if want := []daemon.TableEffectKind{daemon.AskPoint, daemon.AskPoint, daemon.AskPoint, daemon.OutageEnd}; !slices.Equal(got, want) {
+		return fmt.Errorf("the next round's points must precede ending the prior round's outage; got %v, want %v", got, want)
 	}
 	return nil
 }
@@ -160,6 +183,7 @@ func TestWorkflowRoundObligation(t *testing.T) {
 	for name, run := range map[string]func(wfStepFunc) error{
 		"the reviewer gone, the owner is told at the work point": wfRoundGone,
 		"the reviewer's next report closes it, nobody told":      wfRoundAnswered,
+		"the next round opens before the prior outage ends":      wfRoundOutageAnswered,
 		"an approval at the head moots it, nobody told":          wfRoundApproved,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -171,39 +195,55 @@ func TestWorkflowRoundObligation(t *testing.T) {
 	}
 }
 
-// wfRoundDropped is the route before this step: the round effect and the round moot pass on, and no report closes
-// a round.
-func wfRoundDropped(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
-	if e.Part != daemon.PartWorkflow {
-		return daemon.StepWorkflow(l, s, e)
-	}
-	before := s.Table
-	next, answer := workflow.Step(s.Issues[0], e.Workflow)
-	var out []daemon.WorkflowEffect
-	for _, f := range answer {
-		switch {
-		case f.Kind == workflow.EffectOpen:
-			before, _ = daemon.StepTable(l, before, daemon.OpenEvent(e.Workflow.At, f.Open))
-		case f.Kind == workflow.EffectClose:
-			before, _ = daemon.StepTable(l, before, daemon.CloseEvent(e.Workflow.At, f.Close))
-		case f.Kind == workflow.EffectMoot && f.Moot.Kind != "round":
-			before, _ = daemon.StepTable(l, before, daemon.MootEvent(e.Workflow.At, f.Moot))
-		default:
-			out = append(out, daemon.WorkflowEffect{Part: daemon.PartWorkflow, Issue: e.Issue, Workflow: f})
+// Drop just one obligation effect so losing a close or moot cannot fail at the opening instead.
+func wfRoundDropped(drop workflow.EffectKind) wfStepFunc {
+	return func(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
+		if e.Part != daemon.PartWorkflow {
+			return daemon.StepWorkflow(l, s, e)
 		}
+		next, answer := workflow.Step(s.Issues[0], e.Workflow)
+		var out []daemon.WorkflowEffect
+		for _, f := range answer {
+			var tableEvent daemon.TableEvent
+			var kind string
+			switch f.Kind {
+			case workflow.EffectOpen:
+				tableEvent, kind = daemon.OpenEvent(e.Workflow.At, f.Open), f.Open.Kind
+			case workflow.EffectClose:
+				tableEvent, kind = daemon.CloseEvent(e.Workflow.At, f.Close), f.Close.Kind
+			case workflow.EffectMoot:
+				tableEvent, kind = daemon.MootEvent(e.Workflow.At, f.Moot), f.Moot.Kind
+			default:
+				out = append(out, daemon.WorkflowEffect{Part: daemon.PartWorkflow, Issue: e.Issue, Workflow: f})
+				continue
+			}
+			if f.Kind == drop && kind == "round" {
+				continue
+			}
+			var applied []daemon.TableEffect
+			s.Table, applied = daemon.StepTable(l, s.Table, tableEvent)
+			for _, effect := range applied {
+				out = append(out, daemon.WorkflowEffect{Part: daemon.PartTable, Table: effect})
+			}
+		}
+		s.Issues = []workflow.State{next}
+		return s, out
 	}
-	return daemon.WorkflowState{Table: before, Issues: []workflow.State{next}}, out
 }
 
-// The fault the route had: a round that answers nothing, the reviewer gone, makes no entry and tells nobody. Each
-// case fails under it, and passes under the route.
 func TestWorkflowRoundObligationFaultControls(t *testing.T) {
 	t.Parallel()
-	for name, run := range map[string]func(wfStepFunc) error{
-		"gone": wfRoundGone, "answered": wfRoundAnswered, "approved": wfRoundApproved,
+	for _, c := range []struct {
+		drop workflow.EffectKind
+		run  func(wfStepFunc) error
+		want string
+	}{
+		{workflow.EffectOpen, wfRoundGone, "opened no round entry"},
+		{workflow.EffectClose, wfRoundAnswered, "next report left the round entry"},
+		{workflow.EffectMoot, wfRoundApproved, "approval left the round entry"},
 	} {
-		if err := run(wfRoundDropped); err == nil {
-			t.Errorf("%s: the dropped round passed; the case cannot see the fault", name)
+		if err := c.run(wfRoundDropped(c.drop)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("dropping the round %s gave %v, want a failure containing %q", c.drop, err, c.want)
 		}
 	}
 }

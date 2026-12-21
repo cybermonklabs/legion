@@ -2388,11 +2388,9 @@ type MergeWaitView struct {
 	// the head's runs and their status on GitHub before acting on it. It is written whatever its
 	// value, so 0 is that reading and not a gap.
 	CheckRuns int `json:"checkRuns"`
-	// ToldHead and ToldState are the reviewer's record.ReviewDecision.ToldStuckHead and
-	// ToldStuckState, the marks workflow's tellStuckMergeState leaves once the architect and the
-	// reviewer have been told of this round. They name the head and state the reviewer's decision
-	// last records as told, whatever the record holds of the merge state and the read time now,
-	// and a later answer may have moved past them; they are empty when that decision records none.
+	// ToldHead and ToldState name the head and merge state last reported to the architect
+	// and reviewer for this decision. A later GitHub answer may have a different state.
+	// Empty means the decision has no such notice on record.
 	ToldHead  string `json:"toldHead,omitempty"`
 	ToldState string `json:"toldState,omitempty"`
 }

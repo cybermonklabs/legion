@@ -61,6 +61,7 @@ type fakeDelivery struct {
 	termFails int
 	// onTerm runs at each termination, before it is answered.
 	onTerm func()
+	onAck  func()
 
 	mu    sync.Mutex
 	acks  int
@@ -83,7 +84,7 @@ func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64
 // asked of it yet.
 func (d *fakeDelivery) deliveredAgain(n uint64) *fakeDelivery {
 	again := &fakeDelivery{unexpectedMessage: d.unexpectedMessage, subject: d.subject, data: d.data, headers: d.headers,
-		metadata: d.metadata, onTerm: d.onTerm}
+		metadata: d.metadata, onTerm: d.onTerm, onAck: d.onAck}
 	again.metadata.NumDelivered = n
 	again.metadata.Sequence.Consumer = d.metadata.Sequence.Consumer + n - d.metadata.NumDelivered
 	return again
@@ -99,6 +100,9 @@ func (d *fakeDelivery) Headers() nats.Header { return d.headers }
 func (d *fakeDelivery) InProgress() error    { return nil }
 
 func (d *fakeDelivery) Ack() error {
+	if d.onAck != nil {
+		d.onAck()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.acks++
@@ -367,6 +371,109 @@ func TestTheGiveUpRule(t *testing.T) {
 				}
 				if marker == nil || *marker != reviewID {
 					t.Fatalf("the failure's hold = %v, want the kept review %d whose read failed", marker, reviewID)
+				}
+			}
+		})
+	}
+}
+
+func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	const id = "head-comparison"
+	const seq = 71
+	consumer := githubConsumerName("CAPTURE")
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		age        time.Duration
+		ordinary   bool
+		applyFails bool
+		nearExpiry bool
+		merged     bool
+		calls      int
+		wantAck    int
+		wantTerm   int
+		wantNak    int
+	}{
+		{name: "before the bound the webhook retries", age: time.Hour - time.Minute, wantNak: 1},
+		{name: "at the bound the unread head applies", age: time.Hour, calls: 1, wantAck: 1},
+		{name: "the first unread head applies before stream expiry", nearExpiry: true, calls: 1, wantAck: 1},
+		{name: "an ordinary read failure still terminates", age: time.Hour, ordinary: true, wantTerm: 1},
+		{name: "an unread-head apply failure still terminates", age: time.Hour, applyFails: true, calls: 1, wantTerm: 1},
+		{name: "an actual merge applies on the first comparison failure", merged: true, calls: 1, wantAck: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			payload := "pr-synchronized.json"
+			if tc.merged {
+				payload = "pr-merged.json"
+			}
+			data := envelopeWithID(t, capturedGitHubEnvelope(t, payload), id)
+			delivery := newDelivery(t, consumer, subject, data, seq, now)
+			if tc.nearExpiry {
+				delivery.metadata.Timestamp = now.Add(-notificationStreamMaxAge + 30*time.Second)
+			} else if !tc.merged {
+				delivery = delivery.deliveredAgain(21)
+				seedFailure(t, pool, record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq,
+					StoredAt: now, Payload: data, EventSource: "github", EventID: id}, 20, 20, now.Add(-tc.age))
+			}
+
+			reads := 0
+			run.spec.ReadHeadCommits = func(_ context.Context, repo string, number int, to string) (*HeadCommits, error) {
+				reads++
+				if repo != "sjawhar/legion" || number != 42 || to != "head-captured" {
+					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at head-captured", repo, number, to)
+				}
+				if tc.ordinary {
+					return nil, errors.New("read the prior head from the database")
+				}
+				return nil, &HeadComparisonError{Err: errors.New("GitHub answered 502")}
+			}
+			delivery.onAck = func() {
+				marks, err := Applied(ctx, run.pool, "github", []string{id})
+				if err != nil || !marks[id] {
+					t.Fatalf("acknowledged without the committed webhook: %v, %v", marks, err)
+				}
+				var position int64
+				if err := pool.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, consumer).Scan(&position); err != nil || position != seq {
+					t.Fatalf("acknowledged at stream sequence %d, %v; want %d", position, err, seq)
+				}
+				if got, found := intakeRecordOf(t, pool, consumer, seq); found {
+					t.Fatalf("acknowledged before the applied fact cleared its failure: %+v", got)
+				}
+			}
+			calls := 0
+			consumeDelivery(ctx, delivery, run, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+				calls++
+				if tc.merged {
+					merge, ok := fact.(PullRequestMerged)
+					if !ok || merge.MergeSHA != "merge-captured" || merge.HeadSHA != "head-captured" || merge.Base != "main" || merge.Commits != nil {
+						t.Fatalf("merge fact = %+v, want the original merge with unread commits", fact)
+					}
+					return Result{}, nil
+				}
+				sync, ok := fact.(PullRequestSynchronized)
+				if !ok || sync.Before != "head-before" || sync.HeadSHA != "head-captured" || sync.Base != "main" || sync.Commits != nil {
+					t.Fatalf("fact at exhaustion = %+v, want the original synchronize with unread commits", fact)
+				}
+				if tc.applyFails {
+					return Result{}, errors.New("the fact transaction's handler failed")
+				}
+				return Result{}, nil
+			}))
+			acks, terms, naks := delivery.asked()
+			if reads != 1 || calls != tc.calls || acks != tc.wantAck || terms != tc.wantTerm || len(naks) != tc.wantNak {
+				t.Fatalf("reads=%d fact calls=%d ack=%d term=%d naks=%v, want 1/%d/%d/%d/%d naks",
+					reads, calls, acks, terms, naks, tc.calls, tc.wantAck, tc.wantTerm, tc.wantNak)
+			}
+			if tc.wantAck == 0 {
+				got, found := intakeRecordOf(t, pool, consumer, seq)
+				if !found || got.GivenUp() != (tc.wantTerm == 1) {
+					t.Fatalf("record = %+v (found %t), want given up %t", got, found, tc.wantTerm == 1)
 				}
 			}
 		})

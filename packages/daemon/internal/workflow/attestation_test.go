@@ -1541,45 +1541,60 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	}
 }
 
-// C tests and reviews A together, a joined step, and A's own pull request merged. A maintainer
-// requests changes on C's review: the failure names only merged work, so it is main's on the
-// joined path too. A is not returned, C neither waits for an attestation nor is joined again, and
-// C's reviewer is told once that the failure is main's.
-//
-// The faults it catches are a joined report of the rejection that skips merged A and then joins C
-// again at once, and no word to the reviewer that the failure is main's.
+// The joined reviewer can be told of a failure on merged work without returning it or
+// joining it again. An App review cannot trigger that notice under comment reviews.
 func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-			state: record.TaskRunning, place: stepPlace(1)})
-	merged := f.pulls["a"]
-	merged.State = record.PullRequestMerged
-	seedPR(t, f.pool, merged)
-	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	pr := f.pulls["c"]
-	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
-	mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-	})
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-		t.Fatalf("A, whose own pull request merged, after the joined rejection = %+v, want it passed and not returned", a)
-	}
-	if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != 0 {
-		t.Fatalf("C after the joined rejection of merged work = %+v, want no attestation wait and no join again", c)
-	}
-	told := 0
-	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
-			told++
-		}
-	}
-	if told != 1 {
-		t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
+	for _, tc := range []struct {
+		name           string
+		byApp, comment bool
+		want           int
+	}{
+		{name: "writer under comment reviews", comment: true, want: 1},
+		{name: "App under deciding reviews", byApp: true, want: 1},
+		{name: "App under comment reviews", byApp: true, comment: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
+					state: record.TaskRunning, place: stepPlace(1)})
+			f.engine.cfg.CommentReviews, f.engine.cfg.ReviewAppLogin = tc.comment, testReviewApp
+			merged := f.pulls["a"]
+			merged.State = record.PullRequestMerged
+			seedPR(t, f.pool, merged)
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			pr := f.pulls["c"]
+			reviewer := agentClaim(t, f.issue.Key, "rev-c")
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+			if tc.byApp {
+				rejection.Author, rejection.AuthorCanWrite = testReviewApp, false
+				rejection.Submitted = submittedAt(reviewer, "head-c", 0)
+			}
+			mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
+			})
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+				t.Fatalf("A after the joined rejection = %+v, want it passed and not returned", a)
+			}
+			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != 0 {
+				t.Fatalf("C after the joined rejection = %+v, want no attestation wait and no join again", c)
+			}
+			messages := attestationMessages(t, f.pool, f.issue.Key)
+			told := 0
+			for _, message := range messages {
+				if message.Claim == reviewer && strings.Contains(message.Body, "failure is main's") {
+					told++
+				}
+			}
+			if told != tc.want {
+				t.Fatalf("C's reviewer was told %d times that the failure is main's, want %d: %+v", told, tc.want, messages)
+			}
+		})
 	}
 }
 

@@ -246,6 +246,8 @@ type Run struct {
 	// A person's review submitted more than ten seconds before it is of an earlier run (R27, "A
 	// review of an earlier run").
 	RaisedAt core.Time
+	// PullRequest is the number the run names, or zero when it names no pull request.
+	PullRequest int64
 }
 
 type Row struct {
@@ -515,19 +517,8 @@ const (
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
 
-// EffectRound asks for the obligation of a review round the reviewer's completion left moving
-// nothing, where the round does not wait on GitHub's merge state (openRound): Owe names the
-// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is the
-// round's words to the reviewer, which nothing sends. The composed route opens the obligation on it
-// (kind round, subject <issue>/<task>/reviewer/round, episode the effect's id, which the core keeps
-// as Task.Round, owed by the issue's owner with core.StartBound) and closes it answered on the
-// reviewer's next report of that task; it passes the effect on to no one. The core moots it
-// (EffectMoot, kind round, NoLongerWanted) when the round comes to wait on GitHub or a decision at
-// the head moves the task out of its round (INFRA-6532 spec R7, revised 2026-12-19); the table tells
-// the owner at its work point only where nothing ended it first (LEGION 2026-12-19 07:21:25Z).
-const EffectRound EffectKind = "round"
-
 const EffectReadMergeState EffectKind = "read_merge_state"
+const EffectBindApproval EffectKind = "bind_approval"
 
 // The causes of a widened pull_request event the round reads by name (S3): a review event, a
 // merge-state read, a failed merge-state read, a change of the draft flag alone and a push to the
@@ -581,6 +572,15 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Bind    ApprovalBinding
+}
+
+// ApprovalBinding identifies the pull request and review entry that let a task move on.
+type ApprovalBinding struct {
+	Task        string
+	Head        string
+	Entry       int64
+	PullRequest int64
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -676,8 +676,8 @@ type Refusal struct {
 // (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
 const ObligationStep = "step"
 
-// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
-// start obligation of a busy agent's held start. The composed step holds each until the core closes
-// or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
-// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
-var OpenedKinds = []string{ObligationStep, "start"}
+// ObligationRound is the table kind for an unanswered review round.
+const ObligationRound = "round"
+
+// OpenedKinds lists the kinds the workflow core can open. Each must have a production closer.
+var OpenedKinds = []string{ObligationStep, "start", ObligationRound}

@@ -305,8 +305,22 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
 		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Errorf("the deadline left a decision = %+v, want none", got)
+	if got := reviewerDecision(t, pool); got != nil && (got.DeferredStuck != nil || got.State != "") {
+		t.Fatalf("the deadline left a decision = %+v, want no deferral or verdict", got)
+	}
+	// A fresh answer on the same head settles the round again. It removes the
+	// conflict, not the reason already told: the reviewer still gave no verdict.
+	after := bound + 2*time.Minute
+	readAt := firstConflictRead.Add(after)
+	applyRefusingNothing(t, pool, readsAfter(after), intake.PullRequestMergeability{
+		Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictHead,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: readAt,
+	})
+	if pr := recordedPR(t, pool, key); !pr.StateReadAt.Equal(readAt) || pr.ConflictingHead != "" {
+		t.Fatalf("the later GitHub fact did not apply: read at %v, conflicting head %q", pr.StateReadAt, pr.ConflictingHead)
+	}
+	if got := reviewStuckNotices(t, pool); len(got) != 1 {
+		t.Fatalf("the later GitHub fact left notices %+v, want only the one sent at expiry", got)
 	}
 }
 

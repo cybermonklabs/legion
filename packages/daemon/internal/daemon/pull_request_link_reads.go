@@ -110,9 +110,13 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
 	fact.StreamAt = at
-	// A head the record does not hold is a move the workflow core classifies from the commits it
-	// brought, as the synchronize the read stands for would (recordedHeadCommits; R13 v117).
-	if fact.Commits, err = w.recordedHeadCommits(ctx, repo, number, pull.Head.SHA, pull.Base.Ref); err != nil {
+	// A link read can be the first observation of a changed head, just as a webhook can.
+	if fact.State == record.PullRequestMerged {
+		fact.Commits, err = readMergedHeadCommits(ctx, w.log, w.recordedHeadCommits, repo, number, pull.Head.SHA)
+	} else {
+		fact.Commits, err = w.recordedHeadCommits(ctx, repo, number, pull.Head.SHA)
+	}
+	if err != nil {
 		return linkRead{}, fmt.Errorf("read the commits of the linked pull request %s#%d at %s: %w", repo, number, pull.Head.SHA, err)
 	}
 	return linkRead{fact: fact, eventID: eventID}, nil

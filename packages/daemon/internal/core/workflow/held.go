@@ -12,7 +12,7 @@ func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
 	pr := p.PullRequest
 	pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
 	if why, _, ok := resetBy(ownEvent{old: old, new: pr, work: p.NewWork}); ok && old.Approval.Yes {
-		pr.Approval.Yes, pr.ResetWhy = false, why
+		pr.Approval, pr.ResetWhy = Approval{}, why
 	}
 	return pr
 }

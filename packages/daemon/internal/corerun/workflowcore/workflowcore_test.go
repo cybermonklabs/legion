@@ -316,9 +316,7 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
-		// (ii)), which the composed route turns into the Open of its round obligation in the same step:
-		// no round effect reaches the runner, and the table holds the round's entry.
+		// The runner sees the review-stuck notice; the table consumes the round open in the same step.
 		if len(effects) != 1 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
 			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" {
 			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion alone", got.Effects)

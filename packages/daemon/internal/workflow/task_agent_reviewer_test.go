@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,79 +15,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The engine's reader of a task's reviewer reads the agent the plan names for that task's reviewer
-// step: tasks a and b stand at their review (twoAgentTasks), and the stuck notice of b's round, which
-// the deferred-read sweep still tells (tellStuckReview), names rev-b's topic. The reviewer's row now
-// names a's rev-a. The other two readers - the claim a review-App review is judged by, and the stuck
-// round's role message - are the workflow core's since INFRA-3570 S3 (its reviewerClaim reads the
-// claim of the reviewer step's run, core/workflow/review.go), and its tables test them.
-//
-// The fault it catches is a reviewer read from the role's row (its control: tellStuckReview reading
-// stepWorker with no plan, under which it reaches a's rev-a).
-func TestTheReviewerReadersOfATaskReadItsOwnReviewer(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-	revB := agentClaim(t, "LEGION-208", "rev-b")
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: ownTaskHeadB, state: "blocked", reason: "GitHub answers blocked for head " + ownTaskHeadB}
-
-	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		return engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer")
-	})
-
-	var topic string
-	if err := pool.QueryRow(t.Context(), `select payload->>'topic' from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'topic' <> ''`).Scan(&topic); err != nil {
-		t.Fatalf("read the stuck round's notice: %v", err)
-	}
-	if want := notify.RoleTopicPrefix + string(revB); topic != want {
-		t.Errorf("the stuck round's notice names the topic %s, want %s", topic, want)
-	}
-}
-
-// The expiry of a deferred review on task b's reviewer step names task b's own reviewer agent
-// rev-b in the review-stuck notice's topic, while the reviewer's phases row now names task a's
-// rev-a: expireDeferredReviews reads each task's due row, resolves its task scope and pull request,
-// and passes the task's copy (s.issue) to finishDeferredReview and tellStuckReview.
-//
-// The fault it catches is expireDeferredReviews passing the bare issue (or reading only the role's
-// row now) to finishDeferredReview (its control: passing *issue instead of view in
-// expireDeferredReviews, under which tellStuckReview names a's rev-a).
+// Expiry tells task b's reviewer topic, not task a's newer role row. An approval
+// kept across a merge of main still counts: a behind head is stuck on GitHub's
+// merge state, and a clean head is not stuck at all.
 func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-	revB := agentClaim(t, "LEGION-208", "rev-b")
+	const key = "LEGION-208"
+	const approvedHead = "head-before-merge"
+	for _, tc := range []struct {
+		name       string
+		mergeState record.MergeState
+		wantReason string
+	}{
+		{name: "technical_review", wantReason: "with no review that decides it"},
+		{name: "kept_approval_on_behind_head", mergeState: record.MergeStateBehind, wantReason: "GitHub reports that head behind"},
+		{name: "kept_approval_on_clean_head", mergeState: record.MergeStateClean},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+			revB := agentClaim(t, key, "rev-b")
+			decision := &record.ReviewDecision{
+				DeferredStuck: &record.DeferredReviewStuck{
+					Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
+					HandoffRecord: "review-b", HandoffVersion: 1,
+				},
+			}
+			if tc.mergeState != "" {
+				onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, _ TaskScope, pr *record.PullRequest) error {
+					pr.ConflictingHead = ""
+					pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, tc.mergeState
+					pr.Approval = &record.Approval{Yes: true, Head: approvedHead}
+					pr.CheckedHead = pr.HeadSHA
+					pr.CheckRuns = []record.AttemptRun{{Name: "ci", ID: 1, Head: pr.HeadSHA, Conclusion: record.RunSucceeded}}
+					return engine.store.PutPullRequest(ctx, tx, *pr)
+				})
+				decision.State, decision.Head = "approved", approvedHead
+			}
+			// Task a's reviewer row has the newer entry. The due wait belongs to b.
+			seedPhase(t, pool, record.PhaseRow{
+				Issue: key, Role: claim.RoleReviewer, Claim: revB,
+				StepTask: "b", StepPlace: 3, Entry: 1,
+				CompletedAt:   engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+				HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
+				Decision: decision,
+			})
 
-	// Record a due deferred review on task b's reviewer row (entry 1), while task a's reviewer row
-	// (entry 2, seeded by twoAgentTasks) stands as the role's row now.
-	seedPhase(t, pool, record.PhaseRow{
-		Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: revB,
-		StepTask: "b", StepPlace: 3, Entry: 1,
-		CompletedAt:    engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
-		HandoffRecord:  "review-b",
-		HandoffVersion: 1,
-		Decision: &record.ReviewDecision{
-			State: "approved",
-			Head:  ownTaskHeadB,
-			DeferredStuck: &record.DeferredReviewStuck{
-				Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
-				HandoffRecord: "review-b", HandoffVersion: 1,
-			},
-		},
-	})
-
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		return engine.expireDeferredReviews(t.Context(), tx)
-	}); err != nil {
-		t.Fatalf("expireDeferredReviews: %v", err)
-	}
-
-	var topic string
-	if err := pool.QueryRow(t.Context(),
-		`select payload->>'topic' from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'review-stuck'`).Scan(&topic); err != nil {
-		t.Fatalf("read the expired deferred review's notice: %v", err)
-	}
-	if want := notify.RoleTopicPrefix + string(revB); topic != want {
-		t.Fatalf("expired deferred review notice topic = %s, want task b's reviewer %s", topic, want)
+			before := tasksOf(t, pool, engine, key)["b"]
+			for range 2 {
+				if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+					return engine.expireDeferredReviews(t.Context(), tx)
+				}); err != nil {
+					t.Fatalf("expireDeferredReviews: %v", err)
+				}
+			}
+			if deferredReviewDue(t, pool, engine.store, engine.cfg.Project, engine.now()) {
+				t.Fatal("the expired wait is still due")
+			}
+			notices := reviewStuckNotices(t, pool)
+			if tc.wantReason == "" {
+				if len(notices) != 0 {
+					t.Fatalf("expiry on a clean head sent %+v, want no stuck notice", notices)
+				}
+				after := tasksOf(t, pool, engine, key)["b"]
+				if after.Place != before.Place || after.State != before.State || after.Counts.Pass != before.Counts.Pass {
+					t.Errorf("expiry on a clean head moved task b from %v to %v", before.Place, after.Place)
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatalf("two expiry sweeps sent %+v, want one stuck notice", notices)
+			}
+			if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
+				t.Errorf("expiry sent separate reviewer messages %q, want only the architect's notice", messages)
+			}
+			got := notices[0]
+			if !strings.Contains(got.Reason, tc.wantReason) || !strings.Contains(got.Reason, "sjawhar/legion#45") ||
+				!strings.Contains(got.Reason, ownTaskHeadB) {
+				t.Errorf("expired deferred review reason = %q, want %q on task b's head", got.Reason, tc.wantReason)
+			}
+			if want := notify.RoleTopicPrefix + string(revB); got.Topic != want || got.Role != claim.RoleReviewer ||
+				got.Phase != phase.Reviewing || got.Summary != "the wait for a merge-state answer expired" {
+				t.Errorf("notice = %+v, want expiry in reviewing with task b's reviewer topic %s", got, want)
+			}
+		})
 	}
 }

@@ -3,23 +3,15 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The yes/no approval of a task's own pull request (INFRA-3570 spec v117, R13 and design row 13, with
-// the owner's answer to D7, dispatch://INFRA-3570/ask/cb294037-57aa-43bd-97f9-3c472cba0679; the Lean
-// copy's Approval, resetBy, resetOn, resetApproval, startApproval, changeOn, pullRequestEvent and
-// tellMerger): a review that approves the head of the task's pull request sets it to yes; a new commit
-// that is no merge of main, a dismissal and a request for changes set it to no when they happen; a
-// change of base and a merge of main reset nothing; the merger is told to merge a head only while the
-// approval reads yes and no stale step runs again.
-//
-// Each case is one event through Step on a concrete state. It compares abView, the part of the next
-// state and of the effects the rule reads, so a case fails on the rule and not on the rest of the
-// round, which S3's own tests cover.
+// Each case drives Step with one event and checks the approval, which steps
+// must run again, and what the merger hears.
 
 const abBase = "main"
 
@@ -27,7 +19,7 @@ const abBase = "main"
 const (
 	abWhyDismissed = "a review was dismissed"
 	abWhyChanges   = "a request for changes"
-	abWhyNewWork   = "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+	abWhyNewWork   = "the head changed without a forward merge of main"
 	abMergeWords   = "The approval of pull request o/r#7 reads yes at head "
 )
 
@@ -95,10 +87,206 @@ func TestStepApprovalBool(t *testing.T) {
 	}
 }
 
-// abCheck compares the view of got and effects with c's, and holds every case to the merge rule: a
-// merger newly told to merge, by a message or by a new mark, only where the approval reads yes and no
-// stale step runs again, at the head it is told (A8; the design's theorem 1). A mark the step left as
-// it was is no new tell: a return out of the merge leaves the old mark behind (case c).
+func TestASameHeadObservationDoesNotHoldALegacyMerger(t *testing.T) {
+	t.Parallel()
+	before := abAtMerge(abGitHub("h2"))
+	after, effects := Step(before, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: abGitHub("h2")}))
+	if after.PullRequest.Approval != (Approval{}) || after.PullRequest.MergerTold != "" ||
+		len(after.Tasks[0].Reruns) != 0 || len(effects) != 0 {
+		t.Fatalf("same head with no saved approval changed the merge: %+v, reruns %v, effects %+v",
+			after.PullRequest, after.Tasks[0].Reruns, effects)
+	}
+}
+
+func TestAMergeWithoutAStoredApprovalCanStillProceed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		decisionHead string
+		noReviewer   bool
+		newWork      bool
+		wantYes      bool
+		wantStatus   string
+		wantReruns   []int64
+	}{
+		{name: "forward from the recorded approved head", decisionHead: "h2", wantYes: true, wantStatus: "merge@h3"},
+		{name: "forward without a recorded approval", wantStatus: "hold@h3", wantReruns: []int64{4}},
+		{name: "forward from a head the review did not approve", decisionHead: "h1", wantStatus: "hold@h3", wantReruns: []int64{4}},
+		{name: "new work without a recorded approval", decisionHead: "h2", newWork: true, wantStatus: "hold@h3", wantReruns: []int64{3, 4}},
+		{name: "forward without a review step", noReviewer: true, wantStatus: "merge@h3"},
+		{name: "new work without a review step", noReviewer: true, newWork: true, wantStatus: "hold@h3", wantReruns: []int64{3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := abAtMerge(abGitHub("h2"))
+			before.Rows[3].Decision = ReviewDecision{}
+			if tc.decisionHead != "" {
+				before.Rows[3].Decision = ReviewDecision{State: DecisionApproved, Head: tc.decisionHead}
+			}
+			if tc.noReviewer {
+				task := &before.Tasks[0]
+				task.Line = slices.Delete(slices.Clone(task.Line), 3, 4)
+				task.At--
+				before.Runs = append([]Run(nil), before.Runs...)
+				for i := range before.Runs {
+					if before.Runs[i].Role == Merger {
+						before.Runs[i].Place = task.At
+					}
+				}
+			}
+
+			got, effects := Step(before, abChange(abGitHub("h3"), "synchronize", tc.newWork))
+			v := abViewOf(got, effects)
+			if v.Head != "h3" || v.Approval.Yes != tc.wantYes || v.MergerTold != tc.wantStatus || !slices.Equal(v.Reruns, tc.wantReruns) {
+				t.Fatalf("head %q, approval yes=%v, merger told %q, reruns %v; want h3, yes=%v, %q and %v",
+					v.Head, v.Approval.Yes, v.MergerTold, v.Reruns, tc.wantYes, tc.wantStatus, tc.wantReruns)
+			}
+			if len(tc.wantReruns) != 0 && !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == tc.wantReruns[0]
+			}) {
+				t.Fatalf("the first stale step %d has no start: %+v", tc.wantReruns[0], effects)
+			}
+		})
+	}
+}
+
+func TestOnlyAWriterCanReturnWorkFromAStandingReview(t *testing.T) {
+	t.Parallel()
+	for _, canWrite := range []bool{true, false} {
+		before := reviewing(ReviewDecision{}, abGitHub("h2"))
+		review := abPerson(22, DecisionChangesRequested, "h2")
+		review.CanWrite = canWrite
+		after, _ := Step(before, abReview(before, review))
+		want := Reviewing
+		if canWrite {
+			want = Implementing
+		}
+		if got := standing(after.Tasks[0]); got != want || after.PullRequest.Approval.Yes {
+			t.Errorf("canWrite=%v: task at %s, approval yes=%v; want %s and no approval", canWrite, got, after.PullRequest.Approval.Yes, want)
+		}
+	}
+}
+
+func TestALinkedDismissalDuringReviewTakesBackOnlyTheMatchingDecision(t *testing.T) {
+	t.Parallel()
+	own := ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 20}
+	start := reviewing(own, abYes("h2"))
+	start.Linked = []PullRequest{
+		{Repo: "o/lib", Number: 8, Head: "h2", State: PullRequestOpen,
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 21}},
+		{Repo: "o/lib", Number: 9, Head: "h2", State: PullRequestOpen,
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 22}},
+	}
+	review := abPerson(21, ReviewDismissed, "h2")
+	review.Repo, review.Number = "o/lib", 8
+	got, _ := Step(start, abReview(start, review))
+	if d := got.Linked[0].Decision; d.State != "" || d.Review != 0 {
+		t.Errorf("the dismissed linked review still decides: %+v", d)
+	}
+	if d := got.Linked[1].Decision; !reflect.DeepEqual(d, start.Linked[1].Decision) {
+		t.Errorf("the dismissal changed the other linked decision to %+v", d)
+	}
+	if d := got.Rows[3].Decision; !reflect.DeepEqual(d, own) || got.PullRequest.Approval != start.PullRequest.Approval {
+		t.Errorf("the linked dismissal changed the own decision or approval: %+v, %+v", d, got.PullRequest.Approval)
+	}
+}
+
+func TestAForcePushToAnEarlierHeadCannotEndReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		head    string
+		newWork bool
+		wantAt  int64
+	}{
+		{head: "h1", newWork: true, wantAt: 4},
+		{head: "h3", wantAt: 5},
+	} {
+		t.Run(tc.head, func(t *testing.T) {
+			before := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Review: 21}, pull(func(pr *PullRequest) {
+				pr.Base, pr.MergeState, pr.Approval = abBase, "", Approval{Yes: true, Head: "h2"}
+			}))
+			before.Rows[3] = reviewedRow(DecisionApproved, "h2")
+			pr := abGitHub(tc.head)
+			pr.MergeState = ""
+			waiting, _ := Step(before, abChange(pr, "synchronize", tc.newWork))
+			pr.MergeState = MergeStateClean
+			got, _ := Step(waiting, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
+			if got.Tasks[0].At != tc.wantAt || got.PullRequest.Approval.Yes == tc.newWork {
+				t.Fatalf("at %s: task at %d, approval yes=%v; want place %d and approval yes=%v",
+					tc.head, got.Tasks[0].At, got.PullRequest.Approval.Yes, tc.wantAt, !tc.newWork)
+			}
+		})
+	}
+}
+
+func TestOnlyTheApprovedOriginOrCurrentHeadCanEndReviewAfterAForwardMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		reviewed     string
+		wantApproved string
+		wantAt       int64
+	}{
+		{name: "unrelated old head", reviewed: "h1", wantApproved: "h2", wantAt: 4},
+		{name: "approved origin", reviewed: "h2", wantApproved: "h2", wantAt: 5},
+		{name: "current head", reviewed: "h3", wantApproved: "h3", wantAt: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := reviewing(ReviewDecision{}, abGitHub("h2"))
+			before.PullRequest.MergeState = ""
+			before.Rows[3] = reviewedRow("", "")
+			before.Rows[3].Commit = tc.reviewed
+			before.Rows[3].Report = fmt.Sprintf(`{"head":%q}`, tc.reviewed)
+			first, _ := Step(before, abReview(before, abPerson(21, DecisionApproved, "h2")))
+			if first.Tasks[0].At != 4 || first.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) {
+				t.Fatalf("the first approval moved the round or did not approve h2: place %d, approval %+v", first.Tasks[0].At, first.PullRequest.Approval)
+			}
+			pr := abGitHub("h3")
+			pr.MergeState = ""
+			forward, _ := Step(first, abChange(pr, "synchronize", false))
+			reviewed, _ := Step(forward, abReview(forward, abPerson(22, DecisionApproved, tc.reviewed)))
+			pr.MergeState = MergeStateClean
+			got, _ := Step(reviewed, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
+			if got.Tasks[0].At != tc.wantAt || got.PullRequest.Approval != (Approval{Yes: true, Head: tc.wantApproved}) {
+				t.Fatalf("review of %s at current head h3: place %d, approval %+v; want place %d and approval of %s",
+					tc.reviewed, got.Tasks[0].At, got.PullRequest.Approval, tc.wantAt, tc.wantApproved)
+			}
+		})
+	}
+}
+
+func TestReturningToTheApprovedHeadKeepsApproval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		head string
+		keep bool
+	}{
+		{head: "h2", keep: true},
+		{head: "h1"},
+	} {
+		t.Run(tc.head, func(t *testing.T) {
+			before := abAtMerge(abYes("h2"))
+			forward, _ := Step(before, abChange(abGitHub("h3"), "synchronize", false))
+			if !forward.PullRequest.Approval.Yes || forward.PullRequest.MergerTold != "merge@h3" {
+				t.Fatalf("forward-merge control lost approval: %+v", forward.PullRequest)
+			}
+			got, effects := Step(forward, abChange(abGitHub(tc.head), "synchronize", true))
+			wantApproval, wantReruns := Approval{}, []int64{3, 4}
+			status := "hold@" + tc.head
+			if tc.keep {
+				wantApproval, wantReruns, status = Approval{Yes: true, Head: "h2"}, nil, "merge@"+tc.head
+			}
+			testerOwed := rrOwed(effects, Tester, 3) != 0
+			if pr := got.PullRequest; pr.Head != tc.head || pr.Approval != wantApproval || pr.MergerTold != status ||
+				!slices.Equal(got.Tasks[0].Reruns, wantReruns) || testerOwed != !tc.keep {
+				t.Fatalf("back to %s: approval %+v, told %q, reruns %v, effects %v; want approval %+v, told %q and reruns %v",
+					tc.head, pr.Approval, pr.MergerTold, got.Tasks[0].Reruns, effectKinds(effects), wantApproval, status, wantReruns)
+			}
+		})
+	}
+}
+
+// abCheck also checks the merger is never newly told to merge while its work is stale.
 func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 	t.Helper()
 	v := abViewOf(got, effects)
@@ -124,7 +312,7 @@ func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 func abYes(head string) PullRequest {
 	return pull(func(pr *PullRequest) {
 		pr.Head, pr.Base, pr.MergerTold = head, abBase, "merge@"+head
-		pr.Approval = Approval{Yes: true}
+		pr.Approval = Approval{Yes: true, Head: head}
 	})
 }
 
@@ -145,12 +333,11 @@ func abAtMerge(pr PullRequest) State {
 	})
 }
 
-// abRerunOwed is case b's next state: at the merge, a dismissal reset the approval, the reviewer's
-// step runs again in place on entry 2 with a fresh row, the merger told to hold at h2.
+// abRerunOwed starts at the reviewer after a head move and the tester's rerun pass.
 func abRerunOwed() State {
 	return with(abAtMerge(abYes("h2")), func(s *State) {
-		s.PullRequest.Approval.Yes = false
-		s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyDismissed, "hold@h2"
+		s.PullRequest.Approval = Approval{}
+		s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyNewWork, "hold@h2"
 		s.Tasks[0].Reruns = []int64{4}
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
 		s.Rows[3] = Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer}
@@ -198,8 +385,11 @@ func abMerge(head string) string { return abMergeWords + head + ": merge that he
 
 func abCases() []abCase {
 	atMerge := abAtMerge(abYes("h2"))
-	atMergeH3 := abAtMerge(abYes("h3"))
+	atMergeH3 := abAtMerge(abYes("h2"))
+	atMergeH3.PullRequest.Head, atMergeH3.PullRequest.MergerTold = "h3", "merge@h3"
 	atReview := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.Base = abBase }))
+	atReviewApproved := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Review: 21, Person: true}, abGitHub("h2"))
+	atReviewApproved.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
 	// The merger returned task a to its implementer (a conflict it could not resolve): the approval
 	// still reads yes, the merger was told merge@h2 before the return.
 	returned := atImplementing(abYes("h2"))
@@ -211,7 +401,7 @@ func abCases() []abCase {
 	pushed, back := abGitHub("h3"), abGitHub("h2")
 	appAtRerun := abAppApproves(22, "h2", 2)
 	appAtRerun.Submitted = 400
-	yes := Approval{Yes: true}
+	yes := Approval{Yes: true, Head: "h2"}
 	return []abCase{{
 		name:    "a_an_approving_review_of_the_head_sets_yes",
 		start:   atReview,
@@ -219,18 +409,17 @@ func abCases() []abCase {
 		want:    abView{Approval: yes, Head: "h2", Base: abBase},
 		control: "the review that approves the head of the task's pull request sets the approval to yes (startApproval)",
 	}, {
-		name:  "b_a_dismissal_resets",
-		start: atMerge,
-		event: abReview(atMerge, abPerson(21, "dismissed", "h2")),
-		want: abView{Head: "h2", Base: abBase, ResetWhy: abWhyDismissed, MergerTold: "hold@h2", Reruns: []int64{4},
-			Effects: []Effect{abMerger(3, abReadsNo(abWhyDismissed))}},
-		control: "a dismissal sets the approval to no; the reviewer's step runs again in place, and the merger holds (resetOn)",
+		name:    "b_a_dismissal_in_a_standing_round_resets",
+		start:   atReviewApproved,
+		event:   abReview(atReviewApproved, abPerson(21, ReviewDismissed, "h2")),
+		want:    abView{Head: "h2", Base: abBase, ResetWhy: abWhyDismissed},
+		control: "a dismissal resets an approval during the round but owes no out-of-line start",
 	}, {
-		name:    "c_a_request_for_changes_resets",
-		start:   atMerge,
-		event:   abReview(atMerge, abPerson(22, DecisionChangesRequested, "h2")),
-		want:    abView{Head: "h2", Base: abBase, ResetWhy: abWhyChanges, MergerTold: "merge@h2"},
-		control: "a request for changes at the merge sets the approval to no as it returns the task (startApproval)",
+		name:    "c_a_request_for_changes_in_a_standing_round_resets",
+		start:   atReviewApproved,
+		event:   abReview(atReviewApproved, abPerson(22, DecisionChangesRequested, "h2")),
+		want:    abView{Head: "h2", Base: abBase, ResetWhy: abWhyChanges},
+		control: "a request for changes in a standing round resets the approval",
 	}, {
 		name:    "d_a_change_of_base_keeps_yes",
 		start:   atMerge,
@@ -252,12 +441,11 @@ func abCases() []abCase {
 			Effects: []Effect{abMerger(1, abMerge("h3"))}},
 		control: "a push whose new commits are merges of main keeps the approval, and the merger is told to merge the new head (changeOn, tellMerger)",
 	}, {
-		name:  "f2_a_force_push_with_no_new_commit_keeps_yes",
-		start: atMergeH3,
-		event: abChange(back, "synchronize", false),
-		want: abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2",
-			Effects: []Effect{abMerger(1, abMerge("h2"))}},
-		control: "a force-push back to an earlier head brings no new commit, so it keeps the approval (only a force-push with new commits resets)",
+		name:    "f2_a_force_push_to_the_approved_head_keeps_yes",
+		start:   atMergeH3,
+		event:   abChange(back, "synchronize", true),
+		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2", Effects: []Effect{abMerger(1, abMerge("h2"))}},
+		control: "the approval stands at the exact head the step read without a forward chain back from h3",
 	}, {
 		name:    "h_the_implementing_gate_keeps_the_approval_across_a_merge_of_main",
 		start:   returned,
@@ -274,14 +462,14 @@ func abCases() []abCase {
 		name:  "i1_merge_told_with_yes_and_no_rerun",
 		start: rerun,
 		event: abReview(rerun, appAtRerun),
-		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyDismissed, MergerTold: "merge@h2",
+		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "merge@h2",
 			Effects: []Effect{abMerger(5, abMerge("h2"))}},
 		control: "the reviewer's approval at its step's rerun sets yes, the rerun passes, and only then is the merger told merge (tellMerger)",
 	}, {
 		name:  "i2_no_merge_while_a_rerun_is_owed",
 		start: rerun,
 		event: abReview(rerun, abPerson(23, DecisionApproved, "h2")),
-		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyDismissed, MergerTold: "hold@h2",
+		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2",
 			Reruns: []int64{4}},
 		control: "a person's approval during the reviewer's rerun sets yes, but no merge is told while that rerun is owed (tellMerger)",
 	}}

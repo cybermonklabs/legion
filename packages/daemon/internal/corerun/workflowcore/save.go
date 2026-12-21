@@ -171,11 +171,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
+// write on a task the move left held or stopped. Leave runnable entries to the start carrier.
+// Leave verifying to the merge carrier even when the task already stands at its merge; otherwise
+// the carrier would find no merge to take. The release of a task held for its children before its
+// retro (the settle's releaseHeldRetro: held for them, then running or verifying at the same
 // place) writes the task free of its hold here, and leaves the rest of the release, the issue's
 // status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
 // move past the task's last step is kept for the apply's settle, which starts each task it made
@@ -219,9 +218,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
-				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -232,6 +228,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
 					deferRelease(ctx, issue.Key, l, task.At, task.State)
 				}
+			case task.State == workflow.TaskVerifying && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
+			case task.State == workflow.TaskRunning && task.At != before.At &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -254,17 +254,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				}
 				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
 					return "", err
-				}
-			}
-			// A move on from a review step on the approval its reviewer's row holds binds the issue's
-			// slot to that approval, as the engine's own move on an approved round did before S3 (its
-			// transition at TriggerReviewApproved): a move into the owner's acceptance raises no entry,
-			// so no carrier of a start sees it.
-			if movedOnFromReview(before, task) {
-				if row, ok := rowIn(next.Rows, task.ID, before.At, workflow.Reviewer); ok && row.Decision.State == workflow.DecisionApproved && row.Decision.Head != "" {
-					if err := c.flow.BindApproval(ctx, tx, issue, task.ID, row.Decision.Head); err != nil {
-						return "", err
-					}
 				}
 			}
 		}
@@ -301,15 +290,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		return "", nil
 	}
 	return standing, nil
-}
-
-// movedOnFromReview says whether task, as the step left it, moved on from the review step before
-// stood at: to a later place, or past its last step.
-func movedOnFromReview(before, task workflow.Task) bool {
-	if before.At < 1 || before.At > int64(len(before.Line)) || before.Line[before.At-1].Phase != workflow.Reviewing {
-		return false
-	}
-	return task.At > before.At || passedSteps(task.State) && !passedSteps(before.State)
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its
@@ -427,7 +407,7 @@ func approvalTo(pr workflow.PullRequest) *record.Approval {
 	if !pr.Approval.Yes && pr.ResetWhy == "" && pr.MergerTold == "" {
 		return nil
 	}
-	return &record.Approval{Yes: pr.Approval.Yes, ResetWhy: pr.ResetWhy, MergerTold: pr.MergerTold}
+	return &record.Approval{Yes: pr.Approval.Yes, Head: pr.Approval.Head, ResetWhy: pr.ResetWhy, MergerTold: pr.MergerTold}
 }
 
 // clockOrZero is t as the record keeps a moment, the zero moment for 0.

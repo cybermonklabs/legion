@@ -1,28 +1,46 @@
 -- 20261221053235_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
 --
--- The workflow core takes the review round and the approval of a task's own pull request
--- (INFRA-3570 one decider S3; spec v117, R13 and design row 13, with the owner's answer to D7;
--- LEGION's Q5). It keeps the one record of that approval per pull request (Q5: the engine decides
--- nothing of a review), which a fact handler does not write: pull_requests.approval, the jsonb of
--- record.Approval (yes or no, why it last reset, and the merger's told mark), null for none (every
--- row this migration finds). A new generation clears it with the review decision
--- (Store.ClearGeneration).
+-- The approval column is null on existing rows. A prior review can supply approval only
+-- when it recorded an approval at the head from which a forward merge started.
 --
--- When the approval resets while the task stands at its merge, the steps whose pass went stale run
--- again in place there, in line order, before the merger merges (R13, R24; LEGION 2026-12-17
--- 23:31Z): plan_tasks.reruns, the places of those steps, the first of which runs. '{}' is a task
--- with none, and the value of every row this migration finds.
---
--- Way back, with every daemon sharing this database stopped: the release before this one names
--- every column of pull_requests and plan_tasks in each statement it runs and names neither of these,
--- so it boots and writes with the columns in place, at their defaults. An approval and the reruns
--- the core kept at the rollback are not read by it: its own review round decides again from the
--- reviews GitHub reports. The way back drops both columns and deletes this migration's row; each
--- statement runs again with no error where a column or a table is gone.
+-- Way back, with every daemon sharing this database stopped: the preceding release reads
+-- neither column and cannot end a round obligation. Retire round points and table entries
+-- before the way back that drops the obligation tables (20261217084904).
+-- If rounds are the last members of an outage, queue its end on its original issue.
+-- Keep pending joins: Dispatch must open the item before it accepts the end.
 --
 -- begin;
 -- alter table if exists pull_requests drop column if exists approval;
 -- alter table if exists plan_tasks drop column if exists reruns;
+-- delete from outbox where kind = 'core_point'
+--   and payload @> '{"core":"workflow","obligation":{"kind":"round"}}';
+-- delete from core_live_obligations where core = 'workflow' and kind = 'round';
+-- with round_only_outages as (
+--   select t.core, t.project, (t.state->'Table'->>'Outage')::bigint as item
+--   from core_obligation_tables t
+--   where t.core = 'workflow' and (t.state->'Table'->>'Outage')::bigint > 0
+--     and (select bool_and(e->'ID'->>'Kind' is not distinct from 'round')
+--       from jsonb_array_elements(nullif(t.state->'Table'->'Entries', 'null'::jsonb)) e
+--       where e->'Outage' = t.state->'Table'->'Outage')
+-- ), ended as (
+--   update core_obligation_tables t set state = jsonb_set(jsonb_set(t.state, '{Table,Outage}', '0'),
+--     '{Table,LastEffect}', to_jsonb((t.state->'Table'->>'LastEffect')::bigint + 1))
+--   from round_only_outages o where t.core = o.core and t.project = o.project
+--   returning t.core, t.project, o.item, (t.state->'Table'->>'LastEffect')::bigint as effect
+-- )
+-- insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+-- select 'core_outage', (select issue from core_outage_origins o
+--   where o.core = e.core and o.project = e.project and o.item = e.item),
+--   jsonb_build_object('project', e.project, 'action', 'end', 'item', e.item, 'effect', e.effect), 0, now(), ''
+-- from ended e;
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', coalesce((
+--   select jsonb_agg(entry order by ord) from jsonb_array_elements(t.state->'Table'->'Entries')
+--     with ordinality as e(entry, ord) where entry->'ID'->>'Kind' is distinct from 'round'), 'null'::jsonb))
+--   where t.core = 'workflow' and t.state @> '{"Table":{"Entries":[{"ID":{"Kind":"round"}}]}}';
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Highest}', coalesce((
+--   select jsonb_agg(highest order by ord) from jsonb_array_elements(t.state->'Table'->'Highest')
+--     with ordinality as h(highest, ord) where highest->>'Kind' is distinct from 'round'), 'null'::jsonb))
+--   where t.core = 'workflow' and t.state @> '{"Table":{"Highest":[{"Kind":"round"}]}}';
 -- delete from schema_version where version = 20261221053235;
 -- commit;
 alter table pull_requests add column approval jsonb;

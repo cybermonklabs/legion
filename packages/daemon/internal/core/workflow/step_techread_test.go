@@ -200,7 +200,7 @@ func techreadSequences() []sequence {
 			control: "technicalReadOwed reads no merge forward",
 			start:   mergeOwed,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(trReviewed(mergeOwed, 3), "a", 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(trReviewed(mergeOwed, 3), "a", 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a")}},
 			},
 		},
 		{
@@ -213,7 +213,7 @@ func techreadSequences() []sequence {
 				}), "a", 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
-					roundAsked(4, "a", 4),
+					roundAsked(4, "a"),
 				}},
 			},
 		},

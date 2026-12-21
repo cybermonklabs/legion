@@ -245,8 +245,11 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			line = fmt.Sprintf("join task=%s attempt=%d", e.Join.Task, e.Join.Attempt)
 		case EffectLateReview:
 			line = fmt.Sprintf("late_review to=%s task=%s", e.Late.Claim, e.Late.Task)
-		case EffectRound:
-			line = fmt.Sprintf("round to=%s task=%s place=%d entry=%d", e.Owe.Claim, e.Owe.Task, e.Owe.Place, e.Owe.Entry)
+		case EffectOpen:
+			line = string(e.Kind)
+			if e.Open.Kind == "round" {
+				line = fmt.Sprintf("open round subject=%s", e.Open.Subject)
+			}
 		default:
 			line = string(e.Kind)
 		}
@@ -399,7 +402,7 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
-			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect bind_approval", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
@@ -410,7 +413,7 @@ func TestMergedStandsTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
-				"effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
+				"effect bind_approval", "effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
 		// Site 2a: t's failure records no failed input, and t's own pull request merged.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",

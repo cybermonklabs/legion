@@ -67,6 +67,7 @@ type completionPosition struct {
 	completion      phase.Phase
 	ran             bool
 	run             record.Run
+	rerun           bool
 	taskID          record.TaskID
 	taskState       record.TaskState
 	treeGeneration  uint64
@@ -92,7 +93,13 @@ type completionPosition struct {
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
+//
+// A rerun gets its own row, not the last row of that role before the merge.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
+	if p.rerun && role == p.run.Role {
+		row, _ := record.StepRowOf(p.rows, role, p.task, p.run.Ref.Position())
+		return row
+	}
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
@@ -114,7 +121,27 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
 // roleRow), and whether the task gives role one.
 func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
+	if p.rerun && role == p.run.Role {
+		return p.run.Ref.Place(), true
+	}
 	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
+}
+
+func (p completionPosition) workPhase() phase.Phase {
+	if p.rerun {
+		return p.completion
+	}
+	return p.phase
+}
+
+// servingWork lets only the current rerun's own delivery back a claim with no served run.
+// A claim serving another entry keeps that entry, not the one the store just opened.
+func (p completionPosition) servingWork(c supervise.Claim, role claim.Role) (uint64, int64) {
+	if d := c.Pending; p.rerun && c.ServingGeneration == 0 && d != nil && d.ConfirmedAt.IsZero() && d.DeliveredAt.IsZero() &&
+		!c.HoldsEntryOf(role, p.run.Entry.Entry) {
+		return 0, 0
+	}
+	return c.ServingAt(p.issue.Generation, p.workPhase(), role)
 }
 
 // roleEntry is the run whose start raised the entry role stands on where the task stands: the run
@@ -310,6 +337,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			pos.rerun = pos.phase == phase.Merging && activeRerun(task, run, completing)
 		}
 	}
 	pos.pass = counts.Pass
@@ -322,6 +350,15 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		return completionPosition{}, err
 	}
 	return pos, nil
+}
+
+// activeRerun holds a claim to the open run of the first stale step of its selected task.
+// The task's merge place remains its standing place throughout the rerun.
+func activeRerun(task record.PlanTask, run record.Run, completing claim.Token) bool {
+	return task.Place.Kind == record.PlaceMerge && task.State == record.TaskRunning && task.StepWait == record.StepWaitNone &&
+		run.Ref.Task() == task.ID && run.Ref.Kind() == record.PlaceStep && run.Mark == record.RunOpen &&
+		run.Claim == completing && run.Entry.Entry > 0 && run.Entry.Task != "" &&
+		len(task.Reruns) != 0 && task.Reruns[0] == int64(run.Ref.Position())
 }
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the

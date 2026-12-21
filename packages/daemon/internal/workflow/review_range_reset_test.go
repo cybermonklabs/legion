@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -323,19 +321,10 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 
 // Only the reviewer's own deciding review submitted at the entry that stands moves the commit, in
 // either deciding state. Round 2 here stands at headTwo, the commit round 1 read is headOne, and
-// each review is at headTwo. Round 1's entry is an older entry of the same issue generation. Since
-// INFRA-3570 S3 the workflow core decides and records the round, and logs no line of a review that
-// moves no reviewed commit (the engine's reviewedCommitStays left with its round). A record that
-// names no entry still decides the round and moves nothing. A review-App review naming an older
-// entry is a review of an earlier run, which decides nothing and moves nothing (R27 "A review of an
-// earlier run ... For Legion's own review, the run is the entry that its submission names"; CHECK's
-// reading of 2026-12-19, copy Step.lean reviewOn). A review-App review another claim submitted at
-// the entry that stands decides nothing and moves nothing, since it is not the reviewer's. Each
-// review is the review App's as production delivers it: the daemon never reads write access for the
-// review App's login (daemon's reviewerCanWrite), so AuthorCanWrite is false.
+// each review is at headTwo. A review whose record names no entry can decide the round without
+// moving the reviewed commit. A review of an earlier entry or by another claim does neither.
 func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
-	const why = "workflow: the reviewer's own review moves no reviewed commit: "
 	for _, tc := range []struct {
 		name  string
 		state string
@@ -360,8 +349,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			standsIn(t, pool, phase.Testing, "testing")
-			var logs bytes.Buffer
-			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
 			if result := complete(t, pool, engine, "round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 				Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {
@@ -394,7 +382,6 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			case "first":
 				submitted = submittedAt(by, headTwo, first)
 			}
-			logs.Reset()
 			apply("review-2", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: tc.state, CommitID: headTwo,
 				Author: testReviewApp, Body: "the review", Submitted: submitted, SubmittedAt: reviewTestedAt.Add(2 * time.Hour)})
 			row := reviewerRow(t, pool)
@@ -406,9 +393,6 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)
-			}
-			if lines := strings.Count(logs.String(), why); lines != 0 {
-				t.Fatalf("logs = %s, want no line that the review moves no reviewed commit", logs.String())
 			}
 		})
 	}
