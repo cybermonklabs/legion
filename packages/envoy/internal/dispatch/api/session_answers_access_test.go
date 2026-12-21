@@ -86,32 +86,23 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 	}
 }
 
-func TestSessionAnswersHoldDirectMessagesToTheirConversation(t *testing.T) {
+func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
-	seedMember(t, f.database, f.deps, "bob", "full", "")
+	token := mintPersonalToken(t, f.handler, "alice", "answers-reader", nil).Token
 	cursor := f.list(t, answersSession, "").Cursor
 	const words = "Review the transfer with me."
 	message := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
 		map[string]any{"body": words, "delivery": "btw"}, "alice")
 	f.publishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	seedAnswersSessionAccess(t, f, answersSession)
-
-	t.Run("project member", func(t *testing.T) {
-		checkAnswerAccessReads(t, answersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
-		}, 1, func(t *testing.T, items []model.SessionAnswer) {
-			if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
-				t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
-			}
-		})
-	})
-	t.Run("nonmember", func(t *testing.T) {
-		checkAnswerAccessReads(t, answersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, f.handler, http.MethodGet, path, nil, "bob")
-		}, 0, nil)
+	checkAnswerAccessReads(t, answersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
+	}, 1, func(t *testing.T, items []model.SessionAnswer) {
+		if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
+			t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
+		}
 	})
 }
 

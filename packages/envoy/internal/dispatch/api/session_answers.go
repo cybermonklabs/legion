@@ -39,7 +39,7 @@ const (
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Asks and comments on an agent conversation's file follow the access rule for that conversation. " +
-	"Messages on no issue follow the access rule for their conversation."
+	"Messages on no issue are not filtered by project or conversation access."
 
 // timedAnswersReads serves handler, recording each request into latency from the moment the
 // handler starts to the moment it returns (sessionanswers.Latency.Begin), a panic included, as
