@@ -13,10 +13,10 @@ index fd387499899..84e7ae53b71 100644
  	if repository, read := currentRepositoryIDOfNodeID(id); read {
  		return repository, true
  	}
--	kind, repository, _ := legacyNodeID(id)
--	return repository, kind == "Repository" && repository > 0
+-	repository, _ := legacyNodeID(id)
+-	return repository, repository > 0
 +	// MUTANT: a legacy repository id's text is read only as "010:Repository<digits>".
-+	number, isRepository := strings.CutPrefix(legacyNodeIDText(id), "010:Repository")
++	number, isRepository := strings.CutPrefix(string(legacyNodeIDText(id)), "010:Repository")
 +	repository, parsed := strconv.ParseInt(number, 10, 64)
 +	return repository, isRepository && parsed == nil && repository > 0
  }

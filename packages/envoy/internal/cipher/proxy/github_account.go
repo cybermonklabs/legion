@@ -796,9 +796,7 @@ func nodeIDNames(graphql githubGraphQL) []githubName {
 // visitGraphQLStrings hands visit each string a GraphQL request holds, in the order every reader
 // of them reads: each string of its variables, at any depth, maps in key order, and then each
 // string literal of its document. It stops at the first visit that answers false, and visits
-// nothing of a request it did not read. The readers keep their own reading of each string: the
-// chooser's node ids (nodeIDNames), and a stored token's node ids the broker does not read
-// (unreadNodeID).
+// nothing of a request it did not read.
 func visitGraphQLStrings(graphql githubGraphQL, visit func(string) bool) {
 	if !graphql.read {
 		return
@@ -851,8 +849,8 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
 	if repository, read := currentRepositoryIDOfNodeID(id); read {
 		return repository, true
 	}
-	kind, repository, _ := legacyNodeID(id)
-	return repository, kind == "Repository" && repository > 0
+	repository, _ := legacyNodeID(id)
+	return repository, repository > 0
 }
 
 // currentRepositoryIDOfNodeID is the repository id a node id of today's form holds
@@ -866,6 +864,12 @@ func currentRepositoryIDOfNodeID(id string) (int64, bool) {
 	if err != nil || len(raw) == 0 {
 		return 0, false
 	}
+	return repositoryIDInCurrentNode(kind, raw)
+}
+
+// repositoryIDInCurrentNode reads the repository from a non-empty decoded current node id
+// whose type is repository-scoped.
+func repositoryIDInCurrentNode(kind string, raw []byte) (int64, bool) {
 	var count int
 	switch {
 	case raw[0] == 0x93:

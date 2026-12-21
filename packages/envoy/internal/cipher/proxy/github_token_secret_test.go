@@ -260,7 +260,7 @@ func TestAStoredTokenRefusalDoesNotQuoteLegacyIDs(t *testing.T) {
 	rr := tokenGrantRig(t)
 	held := rr.holder(routedPublic, "")
 	const unread = "MDQ6.VXNl.cjEyMw==UNREAD_CANARY"
-	const readable = "MDEwOlJlcG9zaXRvcnkzMDM=READABLE_CANARY"
+	const readable = "MDEwOlJlcG9zaXRvcnkzMDM=READABLECANARY"
 	repository := proxyrulestest.GitHubRepositoryNodeID(303)
 	for _, row := range []struct{ name, request, raw, marker, reason, field string }{
 		{"unread input variable", graphQL(`mutation($r:ID!,$a:ID!){createIssue(input:{repositoryId:$r,title:"x",assigneeIds:[$a]}){issue{url}}}`,
@@ -270,7 +270,7 @@ func TestAStoredTokenRefusalDoesNotQuoteLegacyIDs(t *testing.T) {
 		{"unexpected root literal", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"x"}){issue{url}} "`+unread+`"}`,
 			`{"r":"`+repository+`"}`), unread, "UNREAD_CANARY", "does not read", "mutation's root"},
 		{"readable branch update target", graphQL(`mutation($id:ID!){updatePullRequestBranch(input:{pullRequestId:$id}){clientMutationId}}`,
-			`{"id":"`+readable+`"}`), readable, "READABLE_CANARY", "head repository", "target"},
+			`{"id":"`+readable+`"}`), readable, "READABLECANARY", "head repository", "target"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
@@ -317,6 +317,46 @@ func TestStoredTokenClassifiesGraphQLStringsOnce(t *testing.T) {
 	request.variables["text"] = text
 	if added := allocs(request) - without; added > count {
 		t.Errorf("%g additional allocations for %d strings; want at most one per string", added, count)
+	}
+}
+
+// TestEarlierLegacyIDForms still classifies the positive spellings from the GitHub reviews.
+func TestEarlierLegacyIDForms(t *testing.T) {
+	request := parseGitHubGraphQL([]byte(graphQL(`mutation($r:ID!,$id:ID!){createIssue(input:{repositoryId:$r,parentIssueId:$id,title:"x"}){issue{url}}}`,
+		`{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`","id":""}`)))
+	for _, encoded := range []string{
+		"MDU6SXNzdWUxOQ", "MDU6.SXNz.dWUxOQ==", "MDU6SXNz dWUxOQ==",
+		" MDU6SXNzdWUxOQ==", "MDU6SXNzdWUxOQ==!!", "MDU6SXNzdWUxOQA",
+		"=MDU6SXNzdWUxOQ==", "MDU6=SXNzdWUxOQ==", "MDU6S=XNzdWUxOQ==", "M=DU6SXNzdWUxOQ",
+		"MDU6SXNzdWU5AB",
+	} {
+		request.variables["id"] = encoded
+		if why, _ := graphQLStoredTokenRefusal(request); !strings.Contains(why, "does not read") {
+			t.Errorf("base64 spelling %q should still be treated as an unread legacy id", encoded)
+		}
+	}
+	for _, decoded := range []string{
+		"05:Issue9", "5:Issue9", "+05:Issue9", " 05:Issue9", "0_5:Issue9", "+5:Issue9", "5 :Issue9",
+		"05:Issue9x", "05:Issue9 ", "05:Issue 9", "05:Issue+9", "05:Issue9_8", "05:Issue9.0",
+		"05:Issue9;x", "05:Issue9xyz", "05:Issue\t9", "4:User1 ", "04:User1x",
+		// A GraphQL type can also contain digits; a digit in its name is not free text.
+		"09:ProjectV29",
+	} {
+		request.variables["id"] = base64.StdEncoding.EncodeToString([]byte(decoded))
+		if why, _ := graphQLStoredTokenRefusal(request); !strings.Contains(why, "does not read") {
+			t.Errorf("decoded spelling %q should still be treated as an unread legacy id", decoded)
+		}
+	}
+	for _, decoded := range []string{"10:Repository303", "010:Repository303x", "010:Repository +3_0_3"} {
+		id := base64.StdEncoding.EncodeToString([]byte(decoded))
+		if repo, ok := repositoryIDOfNodeID(id); !ok || repo != 303 {
+			t.Errorf("decoded spelling %q should still name repository 303", decoded)
+		}
+		request.variables["id"] = id
+		why, write := graphQLStoredTokenRefusal(request)
+		if why != "" || !slices.Equal(write.others, []string{id}) {
+			t.Errorf("decoded spelling %q should be held for repository verification", decoded)
+		}
 	}
 }
 

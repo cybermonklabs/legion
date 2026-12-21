@@ -16,6 +16,6 @@ index fd387499899..2311b457cb9 100644
 +	if _, err := base64.StdEncoding.DecodeString(id); err != nil {
 +		return 0, false
 +	}
- 	kind, repository, _ := legacyNodeID(id)
- 	return repository, kind == "Repository" && repository > 0
+ 	repository, _ := legacyNodeID(id)
+ 	return repository, repository > 0
  }

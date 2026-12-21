@@ -2648,18 +2648,16 @@ reads a node id by the object it names and ignores the repository id written in 
 asks GitHub under the token, in one read that writes its own `owner_lookup` line, where the write
 lands: the repository of each target and of every other node id the request holds (a
 `parentIssueId`, `labelIds`, a `milestoneId`, an `inReplyTo`), and for a branch update the pull
-request's head repository. Every string of the request that has a node id's form is read so,
-text a comment's body quotes among them: a comment that quotes the id of an object outside
-`serves` is refused too, which errs on the side of refusing. A legacy id is read as GitHub reads
-it: decoded as Ruby's `unpack("m")` decodes, which drops every byte outside base64's alphabet and
-a `=` where a group of four holds its first or second character, and stops at one where it holds
-its third or fourth; then read as `<length>:<type><id>`, the length and the id each as Ruby's
-`String#to_i` reads a number (spaces, a sign and underscores included). Any decoded text with a
-number before a `:` counts as a node id under a stored token, so a string GitHub might read as one
-is refused rather than sent. A target GitHub shows the token none of, or any of these in a
-repository the `serves` does not cover, is refused. A GraphQL body the broker does not read is
-refused, since it cannot tell a read from a write. Each is
-`403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none of
+request's head repository. The proxy checks strings in the variables and document, including
+comment or title text with a node ID's form. For legacy IDs, it decodes base64 as Ruby's
+`unpack("m")` does and reads the numbers in `<length>:<type><id>` as `String#to_i` does.
+The declared byte length must select a type name that starts with an uppercase letter
+and contains only letters and digits, followed by a positive ID. A number before a colon
+alone does not make Markdown or other text an ID. A node GitHub does not show the token,
+or one in a repository the token does not serve, is refused. A GraphQL body the broker
+cannot read is refused because it cannot tell a read from a write. The response and
+refusal log give the reason and the part of the request involved, not its node ID value.
+Each is `403 GITHUB_REPOSITORY_NOT_SERVED`. An installation token needs none of
 this: GitHub refuses it on another installation's repository. The App's chooser still reads a node
 id's repository from the id itself, so a forged id sends a call under the wrong installation,
 whose token GitHub then refuses. The profile's `allow` holds either as it holds every call.

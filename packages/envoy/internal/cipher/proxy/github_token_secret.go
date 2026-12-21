@@ -10,6 +10,7 @@
 package proxy
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -25,8 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// storedTokenScope and storedGraphQLScope are what a stored token secret's refusal says the
-// broker sends it for, before the part of the call it refused.
+// The scope explains what the broker sends under the token, after the specific reason for refusal.
 const (
 	storedTokenScope   = "is a stored token, which the broker sends on a write (a method but GET and HEAD) only where its path names a repository it serves, /repos/OWNER/REPO/… or git's /OWNER/REPO on github.com, its body names no account (organization, owner or new_owner) whose every repository it does not serve, and a fork or generated repository whose body names none lands in an account it serves whole"
 	storedGraphQLScope = "is a stored token, which the broker sends on a GraphQL mutation only where the document is that one operation, each of its root fields is a mutation of one repository's object (the repository, an issue, a pull request, or a comment or review of one) named by a node id, and GitHub, asked under the token, reads each such id, every other node id its input holds and a branch update's head repository inside what it serves"
@@ -154,7 +154,7 @@ func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, 
 // storedRefusal is the 403 GITHUB_REPOSITORY_NOT_SERVED of a call the stored token secret's rule
 // refuses: the secret, what the broker sends it for (scope), and why.
 func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
-	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, secret.Name + " " + scope + "; " + why}
+	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, why + "; " + secret.Name + " " + scope}
 }
 
 // restWriteLanding is why a REST write on GitHub's API host is refused for its path and body, and
@@ -265,16 +265,23 @@ func graphQLStoredTokenRefusal(graphql githubGraphQL) (string, storedWrite) {
 	if why != "" {
 		return why, storedWrite{}
 	}
-	if id, unread := unreadNodeID(graphql); unread {
-		return "it holds the node id " + strconv.Quote(id) + ", whose repository the broker does not read", storedWrite{}
-	}
 	write := storedWrite{targets: targets, heads: heads}
+	unread := false
 	visitGraphQLStrings(graphql, func(text string) bool {
-		if nodeIDForm(text) && !slices.Contains(write.targets, text) && !slices.Contains(write.others, text) {
+		node, repository := storedNodeID(text)
+		if node && repository == 0 {
+			unread = true
+			return false
+		}
+		if node && len(write.targets)+len(write.others) <= maxNodeRepositories &&
+			!slices.Contains(write.targets, text) && !slices.Contains(write.others, text) {
 			write.others = append(write.others, text)
 		}
 		return true
 	})
+	if unread {
+		return "its GraphQL input contains a node id whose repository the broker does not read", storedWrite{}
+	}
 	if len(write.targets)+len(write.others) > maxNodeRepositories {
 		return "its mutation holds more than " + strconv.Itoa(maxNodeRepositories) + " node ids, more than the broker asks GitHub about for one call", storedWrite{}
 	}
@@ -317,7 +324,7 @@ func graphQLMutationTargets(graphql githubGraphQL) (targets, heads []string, why
 		case token.kind == 'o' && strings.HasPrefix(token.text, "..."):
 			return nil, nil, "its mutation's root holds a fragment, whose fields the broker does not read as root fields"
 		case token.kind != 'n':
-			return nil, nil, "its mutation's root holds " + strconv.Quote(token.text) + ", which the broker does not read"
+			return nil, nil, "its mutation's root holds a value the broker does not read as a field"
 		}
 		field := tokens[i].text
 		i++
@@ -462,22 +469,22 @@ func storedLandingRefusal(ctx context.Context, owners repositoryOwners, secret r
 		node, shown := read.nodes[id]
 		switch {
 		case !shown:
-			return storedRefusal(secret, scope, "GitHub shows its token no node "+strconv.Quote(id))
+			return storedRefusal(secret, scope, "GitHub shows its token no node for a mutation target")
 		case !storedTargetTypes[node.typename]:
-			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" as a "+node.typename+", which no mutation the broker sends it on targets")
+			return storedRefusal(secret, scope, "GitHub reads a mutation target as a "+node.typename+", which no mutation the broker sends it on targets")
 		case !served(node.repository):
-			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" as an object of "+node.repository+", which it does not serve")
+			return storedRefusal(secret, scope, "GitHub reads a mutation target as an object of "+node.repository+", which it does not serve")
 		case slices.Contains(write.heads, id) && !served(node.head):
-			return storedRefusal(secret, scope, "the branch update of the pull request "+strconv.Quote(id)+" lands in its head repository, "+cmp.Or(node.head, "which GitHub shows its token none of")+", which it does not serve")
+			return storedRefusal(secret, scope, "the branch update target lands in its head repository, "+cmp.Or(node.head, "which GitHub shows its token none of")+", which it does not serve")
 		}
 	}
 	for _, id := range write.others {
 		node, shown := read.nodes[id]
 		switch {
 		case !shown:
-			return storedRefusal(secret, scope, "GitHub shows its token no node "+strconv.Quote(id)+" its input names")
+			return storedRefusal(secret, scope, "GitHub shows its token no node for an id in the write's input")
 		case !served(node.repository):
-			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" its input names as an object of "+cmp.Or(node.repository, "no repository")+", which it does not serve")
+			return storedRefusal(secret, scope, "GitHub reads an id in the write's input as an object of "+cmp.Or(node.repository, "no repository")+", which it does not serve")
 		}
 	}
 	return nil
@@ -551,60 +558,61 @@ func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
 	return ""
 }
 
-// unreadNodeID is the first string of the request (visitGraphQLStrings) that is a GitHub node id
-// (nodeIDForm) whose repository the broker does not read (repositoryIDOfNodeID): a project's, a
-// team's, a user's, an organization's, one of the legacy form but a repository's. Such an id
-// reaches whatever it names under a stored token.
-func unreadNodeID(graphql githubGraphQL) (string, bool) {
-	var unread string
-	visitGraphQLStrings(graphql, func(text string) bool {
-		if _, read := repositoryIDOfNodeID(text); nodeIDForm(text) && !read {
-			unread = text
-			return false
-		}
-		return true
-	})
-	return unread, unread != ""
-}
-
-// currentNodeID is today's form of a GitHub node id: a type of capital letters, "_" and URL-safe
-// base64. The legacy form is the standard base64 of "<length>:<Type><id>" (legacyNodeID).
+// currentNodeID is today's spelling of a GitHub node id: an uppercase type prefix and
+// unpadded URL-safe base64. A packed array is needed too.
 var currentNodeID = regexp.MustCompile(`^[A-Z][A-Z0-9]*_[A-Za-z0-9_-]+$`)
 
-// nodeIDForm reports whether text is a GitHub node id of either form: one of today's whose packed
-// part is a MessagePack array, or a legacy one as GitHub reads it (legacyNodeID). Both are tried,
-// so a legacy id that also has today's form is read as either.
-func nodeIDForm(text string) bool {
-	if currentNodeID.MatchString(text) {
-		_, packed, _ := strings.Cut(text, "_")
-		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
-		if err == nil && len(raw) > 0 && raw[0]&0xf0 == 0x90 {
-			return true
+// storedNodeID classifies text once for the stored-token check. A node whose repository
+// cannot be read is refused; non-node text is left alone.
+func storedNodeID(text string) (node bool, repository int64) {
+	if kind, packed, current := strings.Cut(text, "_"); current {
+		node = currentNodeID.MatchString(text)
+		repoType := kind == "R" || repositoryScopedNodeTypes[kind]
+		if node || repoType {
+			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
+			node = node && err == nil && len(raw) > 0 && raw[0]&0xf0 == 0x90
+			if repoType && err == nil && len(raw) > 0 {
+				repository, _ = repositoryIDInCurrentNode(kind, raw)
+			}
+			if node && repository > 0 {
+				return node, repository
+			}
 		}
 	}
-	_, _, legacy := legacyNodeID(text)
-	return legacy
+	// The loose legacy decoder can also read a string that resembles a current id.
+	legacyRepo, legacy := legacyNodeID(text)
+	return node || legacy, cmp.Or(repository, legacyRepo)
 }
 
-// legacyNodeID reads text as GitHub reads a legacy node id (2026-12-21 probes of node(id:)): its
-// decoded text (legacyNodeIDText) is "<length>:<type><id>", the text before the first ":" read as
-// Ruby's String#to_i reads a number (rubyToI) being the length of the type after it, and what
-// follows the type, read so too, the id. So the base64 of "5:Issue9", " 5:Issue9", "+5:Issue9",
-// "05:Issue 9" and "05:Issue9xyz" each name issue 9. legacy is true wherever the decoded text holds
-// a ":" with a number before it, whatever follows: a string GitHub might read as an id is read as
-// one, which under a stored token only adds refusals. kind is "" where no type of that length
-// follows.
-func legacyNodeID(text string) (kind string, id int64, legacy bool) {
-	length, rest, found := strings.Cut(legacyNodeIDText(text), ":")
-	size, sized := rubyToI(length)
-	if !found || !sized {
-		return "", 0, false
+// legacyNodeID recognizes base64 of "<length>:<type><id>", not arbitrary text with a
+// number before a colon. A type starts with an uppercase letter and may contain digits
+// (ProjectV2). The byte length selects the whole type; only Repository names a repository.
+func legacyNodeID(text string) (repository int64, node bool) {
+	length, rest, found := bytes.Cut(legacyNodeIDText(text), []byte(":"))
+	if !found {
+		return 0, false
 	}
-	if size <= 0 || size > int64(len(rest)) {
-		return "", 0, true
+	size, sized := rubyToI(string(length))
+	if !sized || size <= 0 || size >= int64(len(rest)) {
+		return 0, false
 	}
-	id, _ = rubyToI(rest[size:])
-	return rest[:size], id, true
+	kind := rest[:size]
+	if kind[0] < 'A' || kind[0] > 'Z' {
+		return 0, false
+	}
+	for _, c := range kind[1:] {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return 0, false
+		}
+	}
+	id, read := rubyToI(string(rest[size:]))
+	if !read || id <= 0 {
+		return 0, false
+	}
+	if bytes.Equal(kind, []byte("Repository")) {
+		return id, true
+	}
+	return 0, true
 }
 
 // legacyNodeIDText is text decoded as GitHub decodes a legacy node id, as Ruby's unpack("m")
@@ -614,9 +622,9 @@ func legacyNodeID(text string) (kind string, id int64, legacy bool) {
 // decoded to the whole bytes it holds. So an id written with dots or spaces, with a "=" before
 // it or after its fourth or fifth character, with junk after its padding or with no padding is
 // read as GitHub reads it.
-func legacyNodeIDText(text string) string {
+func legacyNodeIDText(text string) []byte {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	decoded := make([]byte, 0, len(text)*3/4)
+	var decoded []byte
 	var group [4]byte
 	held := 0
 	for i := range len(text) {
@@ -629,6 +637,13 @@ func legacyNodeIDText(text string) string {
 		}
 		group[held] = byte(value)
 		if held++; held == 4 {
+			if decoded == nil {
+				first := group[0]<<2 | group[1]>>4
+				if !(first >= '0' && first <= '9' || strings.IndexByte(" \t\n\v\f\r+-", first) >= 0) {
+					return nil
+				}
+				decoded = make([]byte, 0, len(text)*3/4)
+			}
 			decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2, group[2]<<6|group[3])
 			held = 0
 		}
@@ -639,7 +654,7 @@ func legacyNodeIDText(text string) string {
 	case 3:
 		decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2)
 	}
-	return string(decoded)
+	return decoded
 }
 
 // rubyToI is s read as Ruby's String#to_i reads a number, as GitHub reads a legacy node id's

@@ -11,16 +11,16 @@ body: |-
   adds refusals) lands in the token owner's own account, which it must serve whole. A GraphQL
   mutation must be its document's one operation, each root field a mutation of one repository's
   object named by a node id (gh's writes; a fragment at the root, or any other field, is
-  refused), and hold no node id whose repository the broker does not read, a legacy id read as
-  GitHub reads it (Ruby's `unpack("m")`, then its length and id by `String#to_i`; any decoded text
-  with a number before a `:` counts as one). GitHub, asked under the token in one read, must
+  refused), and hold no node id whose repository the broker does not read. In a legacy id,
+  the decoded byte length must select a type name followed by a positive id; a number and
+  colon alone do not make ordinary text an id. GitHub, asked under the token in one read, must
   place inside what it serves each mutation target, every other node id the request holds (a
   comment's quoted text among them), the head repository of a branch update
   (`updatePullRequestBranch`, or REST's `PUT /repos/OWNER/REPO/pulls/N/update-branch`, whose `N`
   must be digits alone, since GitHub reads `2abc` and `2%2Fx` as 2), and the issue a REST sub-issue
   route's `sub_issue_id` names (a `replace_parent` is refused), since GitHub reads a node id by the
   object it names, not the repository id written in it; a GraphQL body the broker does not read is
-  refused. Each is 403 `GITHUB_REPOSITORY_NOT_SERVED`.
+  refused. Each is 403 `GITHUB_REPOSITORY_NOT_SERVED`, without quoting node id values.
   Only the variables a GraphQL document names name an account. An allow row of `POST` may name
   `"operation": "query"`: a request such rows alone admit goes out only when its body is a GraphQL
   document of one operation, a query, and is
