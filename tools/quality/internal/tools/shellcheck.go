@@ -17,18 +17,16 @@ import (
 
 // ShellCheckImage is the copy of the actionlint image that .github/ci-images.yaml pins, which
 // holds ShellCheck 0.11.0 for linux/amd64 and linux/arm64. The report runs it when docker is on
-// PATH.
+// PATH, so CI runs the release that the error gate, //.github/scripts:shellcheck_tree, runs from
+// the shellcheck row of .github/ci-tools.yaml.
 const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 
 // shellcheckVersion is the version ShellCheckImage holds, which `shellcheck --version` must print.
-// The error gate, //.github/scripts:shellcheck_changed, holds its declared ShellCheck (the
-// release .github/ci-tools.yaml's shellcheck row pins) to this line too, so CI runs one ShellCheck
-// release in the report and in the gate.
 const shellcheckVersion = "0.11.0"
 
 // The limits of ShellCheck's container. ShellCheck runs on one core. One process holds the
 // memory of every file it read, so the container runs one process for each file, as the error
-// gate (.github/scripts/shellcheck-changed.sh) does; the largest shell files here still take
+// gate (bazel/shellcheck.bzl, one action a file) does; the largest shell files here still take
 // gigabytes each, so the cap holds the largest file and stops one that would take the runner's
 // memory, as a FAILED row that says why.
 const (
