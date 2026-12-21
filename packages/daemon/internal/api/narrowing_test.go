@@ -678,11 +678,12 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
 		// Below assignmentsContract the plan's band finds no assignment left, below
 		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
-		// reading left, and below whyAndLineFieldsContract declaredWaitLineContract's band finds no
-		// `waitingOn` left, so none of the three writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-3+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's and the line member's declared wait's, the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-3, want)
+		// reading left, below whyAndLineFieldsContract declaredWaitLineContract's band finds no
+		// `waitingOn` left, and below dispatchCredentialContract liveLaunchesCompleteContract's band
+		// finds no `dispatchCredential` left, so none of the four writes one (narrowingsExpected).
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-4+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's, the line member's declared wait's and the Dispatch credential's completeness, the retired entries' own, the hold reason's and the caches source's: %v",
+				len(want), len(stateNarrowings())-4, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {

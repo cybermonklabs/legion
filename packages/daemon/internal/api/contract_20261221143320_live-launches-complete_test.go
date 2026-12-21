@@ -6,21 +6,12 @@ import (
 )
 
 // The live-launches-complete entry's rows of this package's test tables (entryTestRows): a state
-// body whose Dispatch credential carries `liveLaunchesComplete`, and that key carried into
-// narrowingState, so the entry's band finds it there and writes its own line.
+// body whose Dispatch credential carries `liveLaunchesComplete`. narrowingState needs no carry:
+// the state golden it starts from already carries the key, so the entry's band writes its line.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  liveLaunchesCompleteContract,
 		states: func(*testing.T) []State { return []State{liveLaunchesCompleteState()} },
-		carry: func(state State) State {
-			if state.DispatchCredential != nil {
-				credential := *state.DispatchCredential
-				complete := true
-				credential.LiveLaunchesComplete = &complete
-				state.DispatchCredential = &credential
-			}
-			return state
-		},
 	})
 }
 
