@@ -64,16 +64,10 @@ func addGoalLifecycleRoutes(event model.Event, stored goalHolder, d *destination
 		}
 	case "goal.moved":
 		from, to := payloadGoalHolder(payload, "from"), payloadGoalHolder(payload, "to")
-		if from.kind != "session" || from.session == "" {
-			break
+		if to.kind == "session" && to.session != "" {
+			d.addSession(to.session, label, to.session)
 		}
-		switch to.kind {
-		case "session":
-			if to.session != "" {
-				d.addSession(to.session, label, to.session)
-				d.addSession(from.session, label, from.session)
-			}
-		case "architect_role":
+		if from.kind == "session" && from.session != "" {
 			d.addSession(from.session, label, from.session)
 		}
 	case "goal.ended", "goal.stopped":

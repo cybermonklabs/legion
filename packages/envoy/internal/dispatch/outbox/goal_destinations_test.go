@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
@@ -138,6 +139,35 @@ func TestGoalMoveToArchitectSendsOnlyToFormerDirectSession(t *testing.T) {
 	}
 	if envelope.SourceEventID != fmt.Sprint(event.ID) || !reflect.DeepEqual(payload, want) {
 		t.Fatalf("event %s carried %v, want event %d with %v", envelope.SourceEventID, payload, event.ID, want)
+	}
+}
+
+func TestGoalMoveFromArchitectSendsOnlyToNewDirectSession(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue, role = "TT-1", "legion-tt-tt-1-architect"
+	const newSession, newTopic = "new-direct", "notifications.agent.new-direct"
+	seedIssue(t, rig.database, issue, new("session:ordinary-route"))
+	rig.claim(t, role, "former-architect", session.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, "notifications.role.>")
+	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new(newSession), nil)
+	event := appendEvent(t, rig.database, rig.broker, goalDeliveryEvent(issue, "goal.moved", firstGoalID, map[string]any{
+		"from": map[string]any{"kind": "architect_role", "session_id": "former-architect"},
+		"to":   map[string]any{"kind": "session", "session_id": newSession},
+	}))
+	holding(t, rig.deps()).scan(t.Context(), unfenced{})
+
+	requireGoalDestinations(t, rig.database, event, newTopic)
+	for topic, want := range map[string]uint64{
+		newTopic:                         1,
+		"notifications.agent.>":          1,
+		"notifications.role.>":           0,
+		"notifications.dispatch.issue.>": 0,
+		contracts.LegacyDispatchIssueSubject(issue, "goal.moved"): 0,
+	} {
+		if got := storedCopies(t, rig.client, topic); got != want {
+			t.Errorf("%s stored %d copies, want %d", topic, got, want)
+		}
 	}
 }
 

@@ -583,6 +583,36 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       });
       expect(await eventRows(promoted, "goal.ended")).toEqual([]);
       expect(await eventRows(promoted, "goal.stopped")).toEqual([]);
+
+      await asPerson("PATCH", `/api/v1/issues/${promoted}`, { labels: [] });
+      expect(await nextClient.getIssueItems(promoted)).toMatchObject({ legion_managed: false });
+      expect(printed<IssueGoal>(await start(promoted, NEXT)).goal).toEqual(previous);
+      await until(
+        "the move back to a direct session settles",
+        async () => (await eventRows(promoted, "goal.moved")).at(1)?.settled === true
+      );
+      const moves = await eventRows(promoted, "goal.moved");
+      expect(moves).toHaveLength(2);
+      const returned = moves[1];
+      if (!returned) throw new Error("The move back did not record an event.");
+      expect(returned.payload).toMatchObject({
+        goal_id: previous.goal_id,
+        from: architectGoal.holder,
+        to: previous.holder,
+      });
+      expect(returned.destinations).toEqual([legacyAgentSubject(NEXT)]);
+      await until("the move back reaches the named session", () =>
+        delivered.some(
+          ({ event, subject }) => event === returned.id && subject === deliverSubject(NEXT)
+        )
+      );
+      expect(
+        [
+          ...new Set(
+            delivered.filter(({ event }) => event === returned.id).map(({ subject }) => subject)
+          ),
+        ].sort()
+      ).toEqual([legacyAgentSubject(NEXT), deliverSubject(NEXT)].sort());
     } finally {
       subscription.unsubscribe();
     }
