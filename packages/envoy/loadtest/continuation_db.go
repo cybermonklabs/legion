@@ -76,11 +76,23 @@ const (
 		 group by statement
 		 order by statement`
 	// continuationVacuumStatement vacuums and analyzes the two continuation tables before each try
-	// of measureWindow, so autovacuum and autoanalyze have nothing pending on them during the
-	// window (the window's own request inserts nothing). A table's owner may vacuum it with no
-	// privilege beyond ownership, and Exec runs it outside any transaction block (VACUUM refuses
-	// one).
+	// of measureWindow, so the window starts on tables that no dead row or stale statistics of the
+	// earlier phases weigh on (the window's own request inserts nothing). A table's owner may
+	// vacuum it with no privilege beyond ownership, and Exec runs it outside any transaction block
+	// (VACUUM refuses one).
 	continuationVacuumStatement = `vacuum (analyze) issue_continuations, issue_continuation_keys`
+	// continuationTablesAutovacuumOffStatement turns autovacuum off on the two continuation tables,
+	// and on their TOAST tables, for the span of measureWindow: the maintenance pass that opens a
+	// window deletes the expired continuations' keys after the vacuum, tens of thousands of rows
+	// at a time, and the autovacuum or autoanalyze those deletes start can end inside the window,
+	// which then measures nothing. The tables' owner may alter them; each ALTER waits for the
+	// table's lock, which a running autovacuum gives up to it.
+	continuationTablesAutovacuumOffStatement = `alter table issue_continuations set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
+		alter table issue_continuation_keys set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+	// continuationTablesAutovacuumResetStatement puts autovacuum back on the two continuation
+	// tables as their migration leaves them, which sets neither parameter, once measureWindow ends.
+	continuationTablesAutovacuumResetStatement = `alter table issue_continuations reset (autovacuum_enabled, toast.autovacuum_enabled);
+		alter table issue_continuation_keys reset (autovacuum_enabled, toast.autovacuum_enabled)`
 	// continuationIssuesPagesStatement reads the pages of the issues table's heap and those of
 	// them the visibility map marks all-visible, as pg_class holds them (relpages and
 	// relallvisible, which the last vacuum or analyze of the table set). Every role reads pg_class.
@@ -140,6 +152,7 @@ type costDatabase interface {
 	sizes(ctx context.Context, sent int) (continuationSizes, error)
 	largest(ctx context.Context) (continuationSize, error)
 	vacuum(ctx context.Context) error
+	tablesAutovacuum(ctx context.Context, enabled bool) error
 	boundary(ctx context.Context) (int64, error)
 	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
 	issuesPages(ctx context.Context) (relationVisibility, error)
@@ -182,8 +195,7 @@ func (d continuationDB) issueListTimes(ctx context.Context, at string) (issueLis
 	return reading, nil
 }
 
-// vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so
-// autovacuum and autoanalyze have nothing pending on the two tables during a measurement window.
+// vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner.
 // continuationDB opens no transaction on conn, and passing QueryExecModeSimpleProtocol sends the
 // single statement on Postgres's simple query protocol outside any transaction block.
 func (d continuationDB) vacuum(ctx context.Context) error {
@@ -191,6 +203,18 @@ func (d continuationDB) vacuum(ctx context.Context) error {
 		return fmt.Errorf("vacuum (analyze) %s, %s: %w", headerTable, keysTable, err)
 	}
 	return nil
+}
+
+// tablesAutovacuum runs continuationTablesAutovacuumResetStatement where enabled, else
+// continuationTablesAutovacuumOffStatement, on the simple query protocol, which runs its two
+// statements in one implicit transaction.
+func (d continuationDB) tablesAutovacuum(ctx context.Context, enabled bool) error {
+	statement := continuationTablesAutovacuumOffStatement
+	if enabled {
+		statement = continuationTablesAutovacuumResetStatement
+	}
+	_, err := d.conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
+	return err
 }
 
 // issuesPages reads continuationIssuesPagesStatement: the pages of issues and those of them

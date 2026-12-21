@@ -336,17 +336,34 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 }
 
 // measureWindow measures the reads of the server's own executions of one request of target, sent
-// as name (measure-second-<list> or measure-last-<list>), outside every timed sample: at the start
-// of each try, before waiting for a maintenance pass to end, it vacuums and analyzes
-// issue_continuations and issue_continuation_keys on the run's own database connection (outside any
-// transaction block), so autovacuum and autoanalyze have nothing pending on the two tables and
-// their counts are settled before the window opens; then right after a maintenance pass has ended
-// (the boundary of its duty_passes row moved), a settled reading of the counters, the one request,
-// and a settled reading after it. A failure of the vacuum ends the run as a harness failure naming
-// it. A window that did not settle, or that counterWindow.measure says to measure again (a vacuum
-// or an analyze ending in it still among them), is measured again, at most continuationTries times;
-// every reading goes to table-counters.tsv.
-func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (pageRead, []string, error) {
+// as name (measure-second-<list> or measure-last-<list>), outside every timed sample, with
+// autovacuum off on issue_continuations and issue_continuation_keys from before its first try to
+// after its last (tablesAutovacuum, continuationTablesAutovacuumOffStatement says why), and back on
+// as the migration leaves it at its end, whatever its tries answered. A failure to turn it off or
+// back on ends the run as a harness failure naming it.
+func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
+	if err := r.db.tablesAutovacuum(ctx, false); err != nil {
+		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
+	}
+	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
+	defer func() {
+		if resetErr := r.db.tablesAutovacuum(context.WithoutCancel(ctx), true); resetErr != nil && err == nil {
+			read, err = pageRead{}, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr)
+		}
+	}()
+	return r.measureTries(ctx, name, target)
+}
+
+// measureTries is measureWindow's tries: at the start of each, before waiting for a maintenance
+// pass to end, it vacuums and analyzes issue_continuations and issue_continuation_keys on the
+// run's own database connection (outside any transaction block), so their counts are settled
+// before the window opens; then right after a maintenance pass has ended (the boundary of its
+// duty_passes row moved), a settled reading of the counters, the one request, and a settled
+// reading after it. A failure of the vacuum ends the run as a harness failure naming it. A window
+// that did not settle, or that counterWindow.measure says to measure again (a vacuum or an analyze
+// ending in it still among them), is measured again, at most continuationTries times; every
+// reading goes to table-counters.tsv.
+func (r *continuationCost) measureTries(ctx context.Context, name, target string) (pageRead, []string, error) {
 	var again []string
 	for try := 1; try <= continuationTries; try++ {
 		if err := r.db.vacuum(ctx); err != nil {

@@ -868,7 +868,8 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 // and moves it on every second read (one poll after the start read of a try). counters answers
 // the phase's reading of the try's scripted window (with opened as its boundary_us, so the window
 // opens cleanly) twice in a row, so settle settles on its second read. Where vacuumErr is set,
-// vacuum fails with it. issuesPages and autovacuum answer the entries of pages and autovacuums in
+// vacuum fails with it; where resetErr is, tablesAutovacuum fails with it when it puts autovacuum
+// back on. issuesPages and autovacuum answer the entries of pages and autovacuums in
 // turn, the last again once they run out. execIssues answers dirtied rows for the dirty statement,
 // and fails a statement that has an entry in execErrs with it. wal records its label and answers
 // walBytes, which grows by fakeWALStep on each read. sizes answers an empty reading.
@@ -880,6 +881,7 @@ type fakeWindowDB struct {
 	size            continuationSize
 	windows         []counterWindow
 	vacuumErr       error
+	resetErr        error
 	boundaryValue   int64
 	boundaryReads   int
 	pages           []relationVisibility
@@ -923,6 +925,15 @@ func (f *fakeWindowDB) sizes(_ context.Context, sent int) (continuationSizes, er
 func (f *fakeWindowDB) vacuum(context.Context) error {
 	f.record("vacuum")
 	return f.vacuumErr
+}
+
+func (f *fakeWindowDB) tablesAutovacuum(_ context.Context, enabled bool) error {
+	if enabled {
+		f.record("tables-autovacuum:on")
+		return f.resetErr
+	}
+	f.record("tables-autovacuum:off")
+	return nil
 }
 
 func (f *fakeWindowDB) boundary(context.Context) (int64, error) {
@@ -994,12 +1005,15 @@ func (f *fakeWindowDB) filterValues(context.Context) (continuationFilterValues, 
 }
 
 // TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt holds measureWindow over a
-// fake database and a fake server: at the start of each try and before waiting for a maintenance
-// pass's boundary or reading the baseline counters, the run vacuums and analyzes the two
-// continuation tables once; a try whose window still sees a vacuum of either table end is measured
-// again, keeping the guard, and the next clean try answers its page read while table-counters.tsv
-// keeps every try's readings; and a vacuum failure ends the window at once as a harness failure
-// (not errContinuationVerdict) naming the vacuum, before any boundary read or request.
+// fake database and a fake server: it turns autovacuum off on the two continuation tables before
+// its first try and back on after its last; at the start of each try and before waiting for a
+// maintenance pass's boundary or reading the baseline counters, the run vacuums and analyzes the
+// two continuation tables once; a try whose window still sees a vacuum of either table end is
+// measured again, keeping the guard, and the next clean try answers its page read while
+// table-counters.tsv keeps every try's readings; a vacuum failure ends the window at once as a
+// harness failure (not errContinuationVerdict) naming the vacuum, before any boundary read or
+// request, and still puts autovacuum back on; and a window that measured its request but could
+// not put autovacuum back on is a harness failure naming that.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
 // compile.
@@ -1041,6 +1055,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		t.Errorf("measureWindow repeated for %v, want try 1 refused for a vacuum of %s", again, keysTable)
 	}
 	wantCalls := []string{
+		"tables-autovacuum:off",
 		"vacuum", "boundary", "boundary",
 		"counters:1:before:1", "counters:1:before:2",
 		"request:" + continuationAgent + "measure-last-project",
@@ -1049,6 +1064,7 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 		"counters:2:before:1", "counters:2:before:2",
 		"request:" + continuationAgent + "measure-last-project",
 		"counters:2:after:1", "counters:2:after:2",
+		"tables-autovacuum:on",
 	}
 	if !slices.Equal(calls, wantCalls) {
 		t.Errorf("the window ran %v, want %v", calls, wantCalls)
@@ -1078,8 +1094,25 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "vacuum") || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("a failing vacuum ended measureWindow with %v, want a harness failure (no verdict) naming the vacuum and its cause", err)
 	}
-	if !slices.Equal(failCalls, []string{"vacuum"}) {
-		t.Errorf("after a failing vacuum the window ran %v, want nothing after vacuum", failCalls)
+	if !slices.Equal(failCalls, []string{"tables-autovacuum:off", "vacuum", "tables-autovacuum:on"}) {
+		t.Errorf("after a failing vacuum the window ran %v, want nothing after vacuum but autovacuum put back on", failCalls)
+	}
+
+	var resetCalls []string
+	resetCost := &continuationCost{
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"),
+		db: &fakeWindowDB{
+			calls:         &resetCalls,
+			windows:       []counterWindow{fixtures["second"]},
+			resetErr:      errors.New("lock timeout"),
+			boundaryValue: 1_796_361_240_000_000,
+		},
+		sleep: func(time.Duration) {},
+		out:   t.TempDir(),
+	}
+	read, _, err = resetCost.measureWindow(context.Background(), "measure-last-project", "/api/v2/projects/P01/issues?limit=250&page_token=tok")
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "autovacuum back on") || !strings.Contains(err.Error(), "lock timeout") || read != (pageRead{}) {
+		t.Errorf("a window that could not put autovacuum back on answered %+v and %v, want no read and a harness failure naming the reset and its cause", read, err)
 	}
 }
 
