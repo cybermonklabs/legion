@@ -331,10 +331,6 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 
 func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
 	ctx := r.Context()
-	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
-		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
-		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
-	})
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -494,6 +490,10 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
+		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
+	})
 	appended, err := s.appendEvent(ctx, tx, event)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

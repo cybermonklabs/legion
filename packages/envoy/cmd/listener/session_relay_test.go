@@ -1195,7 +1195,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	// The stand-in still answers connection probes. The test answers data frames itself.
 	standIn := startSessionStandIn(t, relay.url, sessionID, nil)
 	relay.register(t, sessionID, deliveryModes(map[string]any{
-		"delivery": map[string]any{"consumer": true, "epoch": "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e"},
+		"delivery": map[string]any{"consumer": true, "epoch": "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"},
 	}))
 	relay.relays.setOwned(true)
 	blocker, _ := relay.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -1356,7 +1356,7 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	sessionID := "ses_retired_receipt_" + id.New()
-	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const otherKey = "4a9e7c2e-677f-4244-ac4d-077c607e7ecf"
 	client := rig.harness.client
@@ -1389,9 +1389,10 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	target := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
 	answered := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
 	expired := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c")
+	answeredAfterPause := storeSend("6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4d")
 	rig.relays.setOwned(true)
-	frames := standIn.receive(t, 4)
-	requireFrames(t, frames, blocker, target.item, answered.item, expired.item)
+	frames := standIn.receive(t, 5)
+	requireFrames(t, frames, blocker, target.item, answered.item, expired.item, answeredAfterPause.item)
 	for _, frame := range frames[1:] {
 		if frame.msg.Header.Get(relayHeaderFirstHandling) != epoch {
 			t.Fatalf("Send at sequence %d did not offer first handling for the registered epoch", frame.seq)
@@ -1411,18 +1412,20 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	})
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
 	expireReceiptWait(t, fake)
-	resume := fake.Now().Add(relayPauseFirst)
+	retiredAt := fake.Now()
+	backoff := relayPauseFirst
+	resume := retiredAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay to retire the later frames on pause", resume)
-	requireRelayStillPaused(t, fake, resume, standIn)
-	readConsumer := func() *jetstream.ConsumerInfo {
-		t.Helper()
-		info, err := rig.consumers.Info(ctx, sessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return info
+	for fake.Now().Sub(retiredAt) <= time.Minute {
+		fake.Set(resume)
+		requireFrames(t, standIn.receive(t, 1), blocker)
+		expireReceiptWait(t, fake)
+		backoff = min(backoff*2, relayPauseMax)
+		resume = fake.Now().Add(backoff)
+		fake.AwaitArmedAt(t, "the relay to continue its pause", resume)
 	}
-	before := readConsumer()
+	requireRelayStillPaused(t, fake, resume, standIn)
+	before := rig.sessionConsumer(t, sessionID)
 	reject := func(replySubject string) {
 		t.Helper()
 		standIn.reply(relayedFrame{msg: &natsgo.Msg{Reply: replySubject}}, relayFirstHandlingPrefix+otherKey)
@@ -1432,6 +1435,8 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	reject(replyPrefix + "ses_other." + targetToken)
 	reject(replyPrefix + sessionID + ".ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	reject(frames[2].msg.Reply)
+	standIn.reply(frames[4], relayReplyDone)
+	reject(frames[4].msg.Reply)
 	standIn.reply(frames[1], relayFirstHandlingPrefix+claimKey)
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	at, event, err := client.DirectSendReceivedAt(lookup, sessionID, target.message, 1, claimKey, targetToken)
@@ -1440,15 +1445,15 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 		t.Fatalf("first handling proof missing for the exact retired publication at sequence %d: event %q, error %v", target.seq, event, err)
 	}
 	requireRelayStillPaused(t, fake, resume, standIn)
-	after := readConsumer()
+	after := rig.sessionConsumer(t, sessionID)
 	requireSameConsumer(t, "the retired token's first handling", before, after)
 	if before.AckFloor.Stream != after.AckFloor.Stream || before.AckFloor.Consumer != after.AckFloor.Consumer ||
 		before.NumAckPending != after.NumAckPending {
 		t.Fatalf("first handling on the retired token changed the consumer's pending acknowledgements or ack floor")
 	}
 
-	// The same pause can outlast an ack wait. The original unanswered token is now too old.
-	fake.Advance(bus.SessionConsumerAckWait + time.Nanosecond)
+	// The next probe goes out after a consumer ack wait plus the maximum pause backoff.
+	fake.Set(resume)
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, blocker)
 	reject(frames[3].msg.Reply)
@@ -1465,14 +1470,14 @@ func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
 	}
 	standIn.reply(replacement, relayFirstHandlingPrefix+otherKey)
 	standIn.reply(replacement, relayReplyDone)
-	awaitAckState(t, rig.consumers, sessionID, 2, target.seq)
+	awaitAckState(t, rig.consumers, sessionID, 3, target.seq)
 	if !rig.relays.lines.wait(ctx) {
 		t.Fatal("the relay's receipt writes did not finish")
 	}
 	if wrongAt, _, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, tokenOf(frames[3])); err != nil || !wrongAt.IsZero() {
 		t.Fatalf("the Send at sequence %d accepted another frame's token from the same session: %v", target.seq, err)
 	}
-	for _, item := range []send{answered, expired} {
+	for _, item := range []send{answered, expired, answeredAfterPause} {
 		subject := fmt.Sprintf("%shandled.%s.%s.1.%s.%d.%s", bus.DirectSendReceiptPrefix, sessionID, item.message, streamID, item.seq, item.item.EventID)
 		if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("Send at sequence %d should have no first handling record, got %v", item.seq, err)

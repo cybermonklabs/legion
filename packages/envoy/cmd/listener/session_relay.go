@@ -43,9 +43,9 @@ const (
 	// relayHeaderDelivered is how many times the consumer has delivered the message, 1 the first.
 	relayHeaderDelivered = "Envoy-Delivered"
 	// relayHeaderStoredAt is when the stream stored the message, RFC 3339 with nanoseconds, UTC.
-	relayHeaderStoredAt = "Envoy-Stored-At"
-	relayHeaderFirstHandling  = bus.FirstHandlingHeader
-	relayFirstHandlingPrefix  = "first:v1:"
+	relayHeaderStoredAt        = "Envoy-Stored-At"
+	relayHeaderFirstHandling   = bus.FirstHandlingHeader
+	relayFirstHandlingPrefix   = "first:v1:"
 	directSendProofWriteBudget = 500 * time.Millisecond
 	// relayHeaderGap is "true" on the first frame after a restart of the consumer that started below
 	// the stream's first sequence: messages the session had not taken are gone. An edge listener
@@ -522,7 +522,7 @@ type sessionRelays struct {
 	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
 	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
 	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery),
-	// and refusals with each run's returned (relayRun.returned).
+	// retired receipts, and refusals with each run's returned (relayRun.returned).
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -535,6 +535,7 @@ type sessionRelays struct {
 	frames          map[string]*relayFrame
 	refusedLoggedAt time.Time
 	refusedHeld     int
+	retiredReceipts relayRetiredReceipts
 	// refusals holds, by session, each stored message of the session's consumer that the session
 	// refused, by a nak or a refusal's class, and of which no frame has been answered done since
 	// (relayRefused). A redelivery is another frame with another token, so the stored message is
@@ -551,15 +552,9 @@ type sessionRelays struct {
 	// refused messages still awaiting an ack, of sessions this listener relays, and at most
 	// relayRefusalsMax of each.
 	refusals map[string]map[relayRefusal]relayRefused
-	// lines counts the measurement lines onReply writes off its own goroutine (the refused frame's
-	// end and the refusal summary): the callback carries every session's receipts on the relay's
-	// connection, one at a time, so a log write that stalls must hold up none of them. A stop waits
-	// for them. onReply counts each line (Add) inside the critical section of framesMu in which it
-	// decides to write it, before it releases the lock, so no line is decided and yet uncounted
-	// once the lock is free: a stop's wait that reads the count after a reply's decision counts its
-	// line. A reply whose decision comes after the stop's read is one heard after the stop, which
-	// no wait can cover. No test can stop onReply between its unlock and a later Add, which is why
-	// the Add is inside the lock rather than after it.
+	// lines counts measurement lines and first-handling writes that onReply starts off the
+	// shared reply callback. Add each write under framesMu, where the callback decides to
+	// start it, so a stop cannot miss a write that the callback already decided to start.
 	lines inflight
 	// runStarts numbers the runs start makes (relayRun.startID). Only the loop reads or writes it.
 	runStarts uint64
@@ -1333,8 +1328,8 @@ type relayFrame struct {
 	// streamID and streamSeq name the stored message the frame carries (publishFrame). A redelivery
 	// of it is another frame with another token, so the message's refusals are kept by these
 	// (sessionRelays.refusals).
-	streamID  string
-	streamSeq uint64
+	streamID    string
+	streamSeq   uint64
 	directSend  bus.DirectSendAttempt
 	publication bus.DirectSendPublication
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
@@ -1356,6 +1351,93 @@ type relayFrame struct {
 	probed     bool
 	probeReply string
 	nakUntil   time.Time
+}
+
+// The old token may still be in the host's queue while the relay waits to rewind and resend.
+// Allow one consumer ack wait plus the longest pause backoff for that in-flight reply. The
+// listener keeps at most one full consumer window of retired tokens across all its sessions.
+const (
+	relayRetiredReceiptGrace = bus.SessionConsumerAckWait + relayPauseMax
+	relayRetiredReceiptCap   = bus.SessionConsumerMaxAckPending
+)
+
+// A receipt always names a publication, never a consumer position. The run ID keeps a
+// replacement run's receipts separate from the one that retired the token.
+type relayReceiptPublication struct {
+	runID       uint64
+	attempt     bus.DirectSendAttempt
+	publication bus.DirectSendPublication
+}
+
+func (f *relayFrame) receiptPublication() relayReceiptPublication {
+	return relayReceiptPublication{runID: f.run.startID, attempt: f.directSend, publication: f.publication}
+}
+
+type relayRetiredReceipt struct {
+	token           string
+	key             relayReceiptPublication
+	expires         time.Time
+	canceled, ended <-chan struct{}
+}
+
+type relayReceiptState struct {
+	tokens   int
+	answered bool
+}
+
+// relayRetiredReceipts holds no ackers or frames. Its ring evicts the oldest insertion in
+// constant time. Tokens for the same publication share its first-reply decision, including
+// with live frames sent after a rewind. All access is under framesMu.
+type relayRetiredReceipts struct {
+	slots        []relayRetiredReceipt
+	next         int
+	byToken      map[string]int
+	publications map[relayReceiptPublication]relayReceiptState
+}
+
+func (r *relayRetiredReceipts) add(receipt relayRetiredReceipt) {
+	if r.publications[receipt.key].answered {
+		return
+	}
+	if r.byToken == nil {
+		r.slots = make([]relayRetiredReceipt, 0, relayRetiredReceiptCap)
+		r.byToken = make(map[string]int, relayRetiredReceiptCap)
+		r.publications = make(map[relayReceiptPublication]relayReceiptState, relayRetiredReceiptCap)
+	}
+	slot := len(r.slots)
+	if slot < relayRetiredReceiptCap {
+		r.slots = append(r.slots, receipt)
+	} else {
+		slot = r.next
+		old := r.slots[slot]
+		delete(r.byToken, old.token)
+		state := r.publications[old.key]
+		if state.tokens == 1 {
+			delete(r.publications, old.key)
+		} else {
+			state.tokens--
+			r.publications[old.key] = state
+		}
+		r.slots[slot] = receipt
+		r.next = (slot + 1) % relayRetiredReceiptCap
+	}
+	r.byToken[receipt.token] = slot
+	state := r.publications[receipt.key]
+	state.tokens++
+	r.publications[receipt.key] = state
+}
+
+// answer lets the first reply decide whether the publication can record its first handling.
+// A live frame with no retired token still uses its own first-reply check.
+func (r *relayRetiredReceipts) answer(key relayReceiptPublication) bool {
+	if state, ok := r.publications[key]; ok {
+		if state.answered {
+			return false
+		}
+		state.answered = true
+		r.publications[key] = state
+	}
+	return true
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -2270,7 +2352,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 
 // rememberProbe orders the pause transition with replies. A reply that already answered the
 // selected frame leaves the normal loop running; one after the transition wakes the pause.
-func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
+func (m *sessionRelays) rememberProbe(ctx context.Context, run *relayRun, sent uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if len(run.unanswered) == 0 {
@@ -2280,10 +2362,20 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 	if frame.answered || frame.sentMark != sent {
 		return false
 	}
+	var expires time.Time
 	for token, held := range run.outstanding {
 		if held != frame {
 			delete(m.frames, token)
 			delete(run.outstanding, token)
+			if !held.answered && held.publication.Epoch != "" {
+				if expires.IsZero() {
+					expires = m.clk().Now().Add(relayRetiredReceiptGrace)
+				}
+				m.retiredReceipts.add(relayRetiredReceipt{
+					token: token, key: held.receiptPublication(), expires: expires,
+					canceled: ctx.Done(), ended: run.done,
+				})
+			}
 		}
 	}
 	run.unanswered = nil
@@ -2720,7 +2812,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				if m.rememberProbe(run, sent) {
+				if m.rememberProbe(ctx, run, sent) {
 					return relayPaused
 				}
 				continue
@@ -3371,6 +3463,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	m.framesMu.Lock()
 	frame := m.frames[token]
 	if frame == nil {
+		if !isClass && !isSummary {
+			m.answerRetiredReceiptLocked(sessionID, token, requestKey, firstHandling)
+		}
 		m.framesMu.Unlock()
 		return
 	}
@@ -3414,21 +3509,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	if firstHandling && !frame.answered && frame.publication.Epoch != "" {
-		// Capture receipt before the received transition can wake a paused relay and retire
-		// this token. The shared NATS callback must not wait for JetStream.
-		at := time.Now()
-		key, publication := frame.directSend, frame.publication
-		m.lines.Add()
-		go func() {
-			defer m.lines.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
-			defer cancel()
-			if err := m.cfg.client.RecordDirectSendHandling(ctx, key, publication, requestKey, token, at); err != nil &&
-				!errors.Is(err, bus.ErrCursorMoved) {
-				m.logger.Warn("session relay could not record first handling", slog.String("session_id", sessionID), slog.String("event_id", publication.EventID))
-			}
-		}()
+	if !frame.answered && frame.publication.Epoch != "" {
+		first := m.retiredReceipts.answer(frame.receiptPublication())
+		if first && firstHandling {
+			m.recordFirstHandlingLocked(frame.directSend, frame.publication, requestKey, token)
+		}
 	}
 	frame.answered = true
 	// takenLine is set when the done takes a message the session naked, whose line is then written.
@@ -3508,6 +3593,46 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
 		}()
 	}
+}
+
+// An exact reply to a retired token may settle only its eligibility for a first-handling
+// record. It cannot answer an old or current consumer, change its ack floor, or wake a pause.
+func (m *sessionRelays) answerRetiredReceiptLocked(sessionID, token, requestKey string, firstHandling bool) {
+	slot, ok := m.retiredReceipts.byToken[token]
+	if !ok {
+		return
+	}
+	receipt := &m.retiredReceipts.slots[slot]
+	if receipt.key.attempt.Session != sessionID || !m.owned.Load() || !m.clk().Now().Before(receipt.expires) {
+		return
+	}
+	select {
+	case <-receipt.canceled:
+		return
+	case <-receipt.ended:
+		return
+	default:
+	}
+	first := m.retiredReceipts.answer(receipt.key)
+	if first && firstHandling {
+		m.recordFirstHandlingLocked(receipt.key.attempt, receipt.key.publication, requestKey, token)
+	}
+}
+
+// Capture the time and count the write under framesMu. The shared NATS callback never
+// waits for JetStream, and the receipt uses wall time, not the relay's scheduling clock.
+func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication, requestKey, token string) {
+	at := time.Now()
+	m.lines.Add()
+	go func() {
+		defer m.lines.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
+		defer cancel()
+		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
+			!errors.Is(err, bus.ErrCursorMoved) {
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+		}
+	}()
 }
 
 func relayFirstHandling(data []byte) (string, bool) {

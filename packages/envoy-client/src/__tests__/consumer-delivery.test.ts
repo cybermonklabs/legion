@@ -280,6 +280,10 @@ test("a live host can claim its unhandled Send after reconnecting", () => {
   };
   delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch, delivered: 2 }));
   expect(repliesTo(replies, reply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+  delivery.beginEpoch();
+  const replay = `_INBOX.already-handled.${token}`;
+  delivery.receive(relay({ seq: 1, reply: replay, firstHandlingEpoch, delivered: 3 }));
+  expect(repliesTo(replies, replay)).toEqual(["received", "done"]);
 });
 
 test("a legacy frame and the replay of its card cannot claim first handling", () => {
@@ -293,12 +297,7 @@ test("a legacy frame and the replay of its card cannot claim first handling", ()
   const epoch = delivery.epoch().id;
   delivery.receive(relay({ seq: 1, reply: `_INBOX.first.${token}` }));
   delivery.receive(relay({ seq: 1, reply: `_INBOX.replay.${token}`, firstHandlingEpoch: epoch }));
-  expect(replies.map(([, body]) => body)).toEqual([
-    "received",
-    "done",
-    "received",
-    "done",
-  ]);
+  expect(replies.map(([, body]) => body)).toEqual(["received", "done", "received", "done"]);
 });
 
 test("a new host for the same session cannot claim the old host's enrolled Send", () => {

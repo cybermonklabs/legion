@@ -670,7 +670,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         settle(entry, "nak", refusal);
       },
       release: () => release(entry),
-      claimFirstHandling: () => {
+    };
+    if (entry.firstPending !== undefined) {
+      handle.claimFirstHandling = () => {
         const reply = entry.firstPending;
         if (entry.settled || reply === undefined) {
           return undefined;
@@ -679,8 +681,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         const key = crypto.randomUUID();
         send(reply, `first:v1:${key}`);
         return { token: reply.slice(reply.lastIndexOf(".") + 1), key };
-      },
-    };
+      };
+    }
     blocking = entry;
     let result: void | Promise<void>;
     try {
