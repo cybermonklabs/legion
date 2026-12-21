@@ -92,7 +92,7 @@ func asMergeGroup(n *NativeEvidence) {
 
 // assertVerdict fails t unless v is green where reason is empty, and otherwise red giving reason;
 // alone, it is the only reason.
-func assertVerdict(t *testing.T, v Verdict, reason string, alone bool) {
+func assertVerdict(t *testing.T, v GroupVerdict, reason string, alone bool) {
 	t.Helper()
 	switch {
 	case reason == "" && !v.Green:
@@ -247,14 +247,15 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 }
 
 // A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
-// reads every check ID and every target of both sides.
+// reads every check ID and every target of both sides, each GitHub target with its status and its
+// input key from its leg's result rows.
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 	for _, run := range []string{greenStaging, redGroup, greenBrowser} {
 		t.Run(run, func(t *testing.T) {
 			n := load(t, run)
 			c := CompareGroup(n, runnerFromNative(n))
 			if !c.Agree {
-				t.Fatalf("disagreements:\n%s", strings.Join(c.Disagreements(), "\n"))
+				t.Fatalf("disagreements:\n%s\nunknown:\n%s", strings.Join(c.Disagreements(), "\n"), strings.Join(c.Unknown, "\n"))
 			}
 			ids := map[string]bool{}
 			for _, check := range RequiredChecks {
@@ -267,8 +268,8 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 				t.Fatalf("only %d target rows: the comparison read too little of the run", len(c.Targets))
 			}
 			for _, row := range c.Targets {
-				if row.Native == nil || row.Native.Arch == "" || row.Native.Status == "" || row.Native.Key != "" {
-					t.Fatalf("target row %+v: want a native result with its architecture and status, and no key (the GitHub legs keep no execution log)", row)
+				if row.Native == nil || row.Native.Arch == "" || row.Native.Status == "" || !wholeKey.MatchString(row.Native.Key) {
+					t.Fatalf("target row %+v: want a native result with its architecture, status and the one key its leg's rows hold", row)
 				}
 			}
 			if run == redGroup {

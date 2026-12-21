@@ -7,6 +7,7 @@ go_library(
         "compare.go",
         "evidence.go",
         "expression.go",
+        "fetch.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/runner",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -18,9 +19,12 @@ go_library(
 
 # INFRA-6469's plan task t-re-inventory names the two tests: the inventory, which reads ci.yaml at
 # ../../../../../../.github/workflows/ci.yaml (its path from this package in the checkout and in the
-# runfiles), and the comparator over the captured runs of testdata/native/.
+# runfiles), and the comparator over the captured runs of testdata/native/, with their result rows
+# and their fetch from a fake GitHub.
 # gazelle:exclude checks_inventory_test.go
 # gazelle:exclude compare_test.go
+# gazelle:exclude fetch_test.go
+# gazelle:exclude rows_test.go
 # keep
 go_test(
     name = "checks_inventory_test",
@@ -33,7 +37,16 @@ go_test(
 # keep
 go_test(
     name = "compare_test",
-    srcs = ["compare_test.go"],
+    srcs = [
+        "compare_test.go",
+        "fetch_test.go",
+        "rows_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":runner"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/githubtest",
+    ],
 )

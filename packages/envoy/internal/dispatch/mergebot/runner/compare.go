@@ -9,22 +9,26 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// Verdict is a group run's verdict and the reasons it is not green.
-type Verdict struct {
+// GroupVerdict is a group run's verdict and the reasons it is not green.
+type GroupVerdict struct {
 	Green   bool
 	Reasons []string
 }
 
 // Comparison is a runner run held against a GitHub group run of the same staging.
 type Comparison struct {
-	Native Verdict
+	Native GroupVerdict
 	Runner string
 	// Checks has one row for each RequiredChecks ID, in the table's order.
 	Checks []CheckComparison
 	// Targets has one row for each (label, architecture) of either side, the check labels
 	// (DockerCanary, PostgresContract) left to their check rows.
 	Targets []TargetComparison
-	// Agree says every check row and every target row agrees.
+	// Unknown names what keeps the comparison from being judged, one line each: each GitHub leg
+	// with build events that kept no result rows, then each target row a side holds no input key
+	// of. Missing evidence never agrees.
+	Unknown []string
+	// Agree says every check row and every target row agrees, and nothing is unknown.
 	Agree bool
 }
 
@@ -39,13 +43,16 @@ type CheckComparison struct {
 }
 
 // TargetComparison is one target's result on each side; nil where that side has none. Keys are
-// kept as each side recorded them and never compared across the routes.
+// kept as each side recorded them and never compared across the routes. Unknown says why a row
+// with a result on each side cannot be judged: a side holds no input key of the target, so no
+// flaky-test exception at its inputs can be read. Such a row does not agree.
 type TargetComparison struct {
-	Label  string
-	Arch   string
-	Native *TargetResult
-	Runner *TargetResult
-	Agree  bool
+	Label   string
+	Arch    string
+	Native  *TargetResult
+	Runner  *TargetResult
+	Unknown string
+	Agree   bool
 }
 
 // CompareGroup holds the runner's evidence against GitHub's for one staging: for each required
@@ -73,6 +80,11 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 		c.Agree = c.Agree && row.Agree
 		c.Checks = append(c.Checks, row)
 	}
+	for _, leg := range native.Legs {
+		if leg.Keys == nil && len(leg.Summaries) > 0 {
+			c.Unknown = append(c.Unknown, fmt.Sprintf("GitHub's %s (%s) kept no result rows", leg.Job, leg.Leg))
+		}
+	}
 	nativeTargets, runnerTargets := byTarget(NativeTargets(native)), byTarget(runner.Targets)
 	var keys []string
 	for key := range nativeTargets {
@@ -87,14 +99,26 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 	for _, key := range keys {
 		n, r := nativeTargets[key], runnerTargets[key]
 		label, arch, _ := strings.Cut(key, "\x00")
-		row := TargetComparison{Label: label, Arch: arch, Native: n, Runner: r, Agree: n != nil && r != nil && n.Status == r.Status}
+		row := TargetComparison{Label: label, Arch: arch, Native: n, Runner: r}
+		switch {
+		case n == nil || r == nil:
+		case n.Key == "":
+			row.Unknown = "GitHub holds no input key of it"
+		case r.Key == "":
+			row.Unknown = "the runner holds no input key of it"
+		}
+		if row.Unknown != "" {
+			c.Unknown = append(c.Unknown, fmt.Sprintf("target %s on %s: %s", label, arch, row.Unknown))
+		}
+		row.Agree = n != nil && r != nil && n.Status == r.Status && row.Unknown == ""
 		c.Agree = c.Agree && row.Agree
 		c.Targets = append(c.Targets, row)
 	}
 	return c
 }
 
-// Disagreements names each row that does not agree, one line each.
+// Disagreements names each row that does not agree, one line each; a row that cannot be judged is
+// in Unknown instead.
 func (c Comparison) Disagreements() []string {
 	var out []string
 	for _, row := range c.Checks {
@@ -103,7 +127,7 @@ func (c Comparison) Disagreements() []string {
 		}
 	}
 	for _, row := range c.Targets {
-		if row.Agree {
+		if row.Agree || row.Unknown != "" {
 			continue
 		}
 		status := func(t *TargetResult) string {
@@ -126,6 +150,8 @@ func owedRunner(id string) func(RunnerEvidence) Outcome {
 	return nil
 }
 
+// byTarget is each (label, architecture)'s results together: the first status that did not pass,
+// cached where each was, and every key (TargetResult.Key), none where one result has none.
 func byTarget(results []TargetResult) map[string]*TargetResult {
 	out := map[string]*TargetResult{}
 	for _, r := range results {
@@ -143,18 +169,35 @@ func byTarget(results []TargetResult) map[string]*TargetResult {
 			prior.Status = r.Status
 		}
 		prior.Cached = prior.Cached && r.Cached
+		prior.Key = joinKeys(prior.Key, r.Key)
 	}
 	return out
 }
 
+// joinKeys is the keys of a and b (each TargetResult.Key) as one Key: empty where either is.
+func joinKeys(a, b string) string {
+	if a == "" || b == "" {
+		return ""
+	}
+	keys := strings.Fields(a)
+	for _, k := range strings.Fields(b) {
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, " ")
+}
+
 // NativeTargets is each test result of a GitHub run's legs, from each leg's build events: its
-// summary status, and cached where no result of it executed. The GitHub legs record no key.
+// summary status, cached where no result of it executed, and its key from the leg's result rows,
+// empty where the leg kept no row of it or a row of it holds no whole key.
 func NativeTargets(n NativeEvidence) []TargetResult {
 	var out []TargetResult
 	for _, leg := range n.Legs {
 		for _, label := range slices.Sorted(maps.Keys(leg.Summaries)) {
 			executed, known := leg.Executed[label]
-			out = append(out, TargetResult{Label: label, Arch: ArchOf(leg.Job), Status: leg.Summaries[label], Cached: known && !executed})
+			out = append(out, TargetResult{Label: label, Arch: ArchOf(leg.Job), Status: leg.Summaries[label], Key: leg.Keys[label], Cached: known && !executed})
 		}
 	}
 	return out
@@ -316,8 +359,8 @@ func (n NativeEvidence) stagingPush() bool {
 // recorded conclusion alone: a leg whose owed check failed or left no result (the canary of a
 // docker leg, its verdict step, the graph checks) is failed, and an admitted job's failed checks
 // then fail nothing, while a check that left no result fails it still.
-func NativeVerdict(n NativeEvidence) Verdict {
-	var v Verdict
+func NativeVerdict(n NativeEvidence) GroupVerdict {
+	var v GroupVerdict
 	jobs, order := n.nativeJobs()
 	staging := n.stagingPush()
 	targets := cievidence.ConclusionSkipped

@@ -135,8 +135,10 @@ type TargetResult struct {
 	Label  string
 	Arch   string
 	Status string
-	// Key is the route's complete input key of the target's test action. The GitHub legs keep no
-	// execution log in their artifacts, so a native result's Key is empty; keys are compared only
+	// Key is the route's complete input key of the target's test action. A target whose shards or
+	// runs are test actions of their own holds each action's distinct key, sorted and joined by a
+	// space. It is empty where an action of the target has no whole key, such as a result the
+	// client's local action cache served, so the comparison is incomplete. Keys are compared only
 	// within one route (the plan's Global Constraints).
 	Key    string
 	Cached bool
@@ -192,7 +194,7 @@ type NativeStep struct {
 	Conclusion string
 }
 
-// NativeLeg is one leg's bazel-bep artifact, as the target rows read it.
+// NativeLeg is one leg's bazel-bep artifact, as the target rows read it, with its result rows.
 type NativeLeg struct {
 	Job, Leg string
 	// Summaries is each target's overall status in the ordinary run's build events.
@@ -200,6 +202,9 @@ type NativeLeg struct {
 	// Executed is each label of test-results.jsonl and whether any of its results executed (not
 	// served by a cache).
 	Executed map[string]bool
+	// Keys is each target's input key (TargetResult.Key) in the leg's ci-rows artifact, from the
+	// result rows of its ordinary run; nil where the leg kept no rows.
+	Keys map[string]string
 }
 
 // LoadNative reads one run's trimmed evidence under dir (testdata/native/README.md's layout). It
@@ -289,12 +294,75 @@ func LoadNative(dir string) (NativeEvidence, error) {
 		if err != nil {
 			return n, err
 		}
+		rows := filepath.Join(dir, "ci-rows-"+leg.Job+"-"+leg.Leg, "rows.jsonl")
+		if leg.Keys, err = readRowKeys(rows, n.RunID); err != nil && !os.IsNotExist(err) {
+			return n, err
+		}
 		n.Legs = append(n.Legs, leg)
 	}
 	return n, nil
 }
 
 var legArtifact = regexp.MustCompile(`^bazel-bep-(test-[a-z0-9_]+)-([0-9]+)$`)
+
+// wholeKey is a whole input key as the result rows write one: lower-case hex SHA-256.
+var wholeKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// readRowKeys reads a leg's result rows (rows.jsonl of its ci-rows artifact, one row for each Bazel
+// test result, as tools/bazelci/cmd/ci-test-results report writes them) into each target's
+// TargetResult.Key, over the rows of the leg's ordinary run: the daily pair's fresh run is another
+// invocation. It refuses a row of another run than run.
+func readRowKeys(path string, run int64) (map[string]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string][]string{}
+	unkeyed := map[string]bool{}
+	for i, line := range bytes.Split(b, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var r struct {
+			Run struct {
+				ID int64 `json:"id"`
+			} `json:"run"`
+			Invocation struct {
+				Run string `json:"run"`
+			} `json:"invocation"`
+			Result struct {
+				Label string `json:"label"`
+			} `json:"result"`
+			Key string `json:"input_key"`
+		}
+		if err := json.Unmarshal(line, &r); err != nil || r.Result.Label == "" {
+			return nil, fmt.Errorf("%s:%d names no result label", path, i+1)
+		}
+		if r.Run.ID != run {
+			return nil, fmt.Errorf("%s:%d is a row of run %d, not of run %d", path, i+1, r.Run.ID, run)
+		}
+		if r.Invocation.Run != "ordinary" {
+			continue
+		}
+		label := canonicalLabel(r.Result.Label)
+		if !wholeKey.MatchString(r.Key) {
+			unkeyed[label] = true
+		} else if !slices.Contains(keys[label], r.Key) {
+			keys[label] = append(keys[label], r.Key)
+		}
+	}
+	out := map[string]string{}
+	for label := range unkeyed {
+		out[label] = ""
+	}
+	for label, list := range keys {
+		if !unkeyed[label] {
+			slices.Sort(list)
+			out[label] = strings.Join(list, " ")
+		}
+	}
+	return out, nil
+}
 
 func loadLeg(dir string) (*NativeLeg, error) {
 	m := legArtifact.FindStringSubmatch(filepath.Base(dir))
