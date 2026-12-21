@@ -383,8 +383,9 @@
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
 #       it: step 0 drains the work the copy left owed in each loop step 1 drains, one read of each
 #       live document the compaction sweep owes through Dispatch (one deleted or with no document
-#       row is counted apart, as step 1 counts it, and left to the server's hourly sweep), each loop
-#       beginning within its step 1 bound and then within twice the time its first minute of
+#       row is counted apart, and so is one whose read answers 410, or 404 in a project the agent
+#       token does not see, as step 1 counts them, each left to the server's hourly sweep), each
+#       loop beginning within its step 1 bound and then within twice the time its first minute of
 #       draining's rate gives its work, then waits for the embedding queue to come down to N
 #       pending rows (above 1000), and reads each loop's count B
 #       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's

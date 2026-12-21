@@ -499,6 +499,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",

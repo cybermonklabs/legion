@@ -216,9 +216,10 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "compaction sweep", unit: "documents", tables: []string{"doc_compaction_owed"},
 		count: `select count(*) from doc_compaction_owed`,
 		class: classPhase, why: "step 1 reads each live owed document once, which queues its room on the reading process " +
-			"(docs/persistence.go:107-110), and counts apart one deleted or with no document row, which only the hourly sweep " +
-			"compacts; step 3's edits owe each edited document a compaction (docs/append_writes.go:315-318), and step 4's stop " +
-			"of every api and rooms pod leaves each pod's queued rooms owed",
+			"(docs/persistence.go:107-110), and counts apart one deleted or with no document row, and one whose read answers 410 " +
+			"or 404 in a project the reader does not see, which only the hourly sweep compacts; step 3's edits owe each edited " +
+			"document a compaction (docs/append_writes.go:315-318), and step 4's stop of every api and rooms pod leaves each pod's " +
+			"queued rooms owed",
 	},
 	{
 		name: "edit notices", unit: "notices", tables: []string{"document_edit_notices"},
@@ -407,7 +408,7 @@ func runBackground(args []string) error {
 	embedWait := fs.Duration("embed-wait", 30*time.Minute, "with -embed-pending: the most it waits for the queue to come down to its target")
 	dispatchURL := fs.String("url", "", "with -phase drain, and with -phase before for its setup wait: the copy's Dispatch, through which each live document the compaction sweep owes is read")
 	var token, tokenFile string
-	fs.StringVar(&tokenFile, "token-file", "", "with -url: file holding the copy's Dispatch agent token, with which each owed document is read")
+	fs.StringVar(&tokenFile, "token-file", "", "with -url: file holding the copy's Dispatch agent token, with which each owed document is read and each of their projects asked whether it sees it")
 	apiPods := fs.Int("api-pods", 0, "with -phase before -url: how many api pods take the setup wait's reads, which the file records beside each loop's rate")
 	out := fs.String("out", "", "where the file is written, <step>/background-<phase>.json (required)")
 	fs.Usage = func() {
@@ -420,17 +421,21 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "each loop -phase drain drains, reading each live document the compaction sweep owes through Dispatch, each loop")
 		_, _ = fmt.Fprintln(fs.Output(), "beginning to drain within its -phase drain bound, then within twice the time the rate of its first minute")
 		_, _ = fmt.Fprintln(fs.Output(), "of draining gives its work, or that bound where it is longer, and records it as \"setup\":{\"api_pods\",")
-		_, _ = fmt.Fprintln(fs.Output(), `"drained":[{"loop","unit","owed_at_start","read","read_failed","refused","owed_deleted","owed_no_row","mark",`)
-		_, _ = fmt.Fprintln(fs.Output(), `"drain_start_seconds","after_minute","rate_per_second","bound_seconds","waited_seconds","left"}]};`)
-		_, _ = fmt.Fprintln(fs.Output(), "-phase before -embed-pending then waits for the embedding queue to come down to its target. -phase drain")
-		_, _ = fmt.Fprintln(fs.Output(), "drains each loop the pre-window phase feeds, each by the server's own path within its bound, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","drained":[{"loop","how","bound_seconds","waited_seconds","owed_at_start","left","read",`)
-		_, _ = fmt.Fprintln(fs.Output(), `"read_failed","refused","owed_deleted","owed_no_row","mark","written_during"}]};`)
+		_, _ = fmt.Fprintln(fs.Output(), `"drained":[{"loop","unit","owed_at_start","read","read_failed","refused","owed_deleted","owed_no_row","set_apart_count",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"set_apart":[{"id","answer","project"}],"mark","drain_start_seconds","after_minute","rate_per_second","bound_seconds",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"waited_seconds","left"}]}; -phase before -embed-pending then waits for the embedding queue to come down to its`)
+		_, _ = fmt.Fprintln(fs.Output(), "target. -phase drain drains each loop the pre-window phase feeds, each by the server's own path within its bound,")
+		_, _ = fmt.Fprintln(fs.Output(), `and writes {"phase","multiple","at","drained":[{"loop","how","bound_seconds","waited_seconds","owed_at_start","left",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"read","read_failed","refused","owed_deleted","owed_no_row","set_apart_count","set_apart","mark","written_during"}]};`)
 		_, _ = fmt.Fprintln(fs.Output(), "a loop that work outside the phase keeps writing to drains the rows at or below the mark it read at the start.")
 		_, _ = fmt.Fprintln(fs.Output(), "Both drains of the compaction sweep count and read only its live documents: an owed document deleted, or with")
 		_, _ = fmt.Fprintln(fs.Output(), "no document row, queues nothing when read, so each drain counts those apart at its start (owed_deleted,")
-		_, _ = fmt.Fprintf(fs.Output(), "owed_no_row) and leaves them to the server's hourly sweep; refused names the first %d reads Dispatch refused.\n", refusedKept)
-		_, _ = fmt.Fprintln(fs.Output(), "It exits non-zero naming each loop that still owed work at its bound, with the reads Dispatch refused.")
+		_, _ = fmt.Fprintln(fs.Output(), "owed_no_row) and leaves them to the server's hourly sweep. Each drain first asks the copy's Dispatch, with the")
+		_, _ = fmt.Fprintln(fs.Output(), "-token-file token, whether it sees each project of those documents ("+phaseProjectProbe+"), and stops when")
+		_, _ = fmt.Fprintln(fs.Output(), "it cannot tell; a read Dispatch answers 410, or 404 for a document of a project the token does not see, sets its")
+		_, _ = fmt.Fprintf(fs.Output(), "document apart too (set_apart_count, and the first %d in set_apart), counted no more by the drain; refused names\n", refusedKept)
+		_, _ = fmt.Fprintf(fs.Output(), "the first %d reads Dispatch refused otherwise, a 404 in a project the token sees among them. It exits non-zero\n", refusedKept)
+		_, _ = fmt.Fprintln(fs.Output(), "naming each loop that still owed work at its bound, with the reads Dispatch refused.")
 		_, _ = fmt.Fprintln(fs.Output(), "Loops: "+backgroundLoopNames()+". Drained by -phase drain: "+strings.Join(phaseLoops(), ", ")+".")
 		fs.PrintDefaults()
 	}
@@ -507,18 +512,18 @@ func runBackground(args []string) error {
 	var drainErr error
 	switch *phase {
 	case backgroundPhaseDrain:
-		read := httpDocumentReader(&http.Client{Timeout: time.Minute}, *dispatchURL, token)
+		client := &http.Client{Timeout: time.Minute}
 		file = backgroundFile{Phase: *phase, Multiple: *multiple, At: time.Now().UTC()}
-		file.Drained, drainErr = drainPhaseLoops(ctx, conn, js, phaseDrains, phaseDrainPoll, read, sleepFor)
+		file.Drained, drainErr = drainPhaseLoops(ctx, conn, js, phaseDrains, phaseDrainPoll, httpDocumentReader(client, *dispatchURL, token), httpProjectsSeen(client, *dispatchURL, token), sleepFor)
 		if file.Drained == nil {
 			return drainErr
 		}
 	default:
 		var setup *backgroundSetup
 		if *dispatchURL != "" {
-			read := httpDocumentReader(&http.Client{Timeout: time.Minute}, *dispatchURL, token)
+			client := &http.Client{Timeout: time.Minute}
 			setup = &backgroundSetup{APIPods: *apiPods}
-			if setup.Drained, err = drainSetupDebts(ctx, conn, js, phaseDrains, read, phaseDrainPoll, time.Now, sleepFor); err != nil {
+			if setup.Drained, err = drainSetupDebts(ctx, conn, js, phaseDrains, httpDocumentReader(client, *dispatchURL, token), httpProjectsSeen(client, *dispatchURL, token), phaseDrainPoll, time.Now, sleepFor); err != nil {
 				return err
 			}
 			for _, d := range setup.Drained {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -261,7 +262,7 @@ func setupOf(before *backgroundFile) *backgroundSetup {
 
 // renderSetupMarkdown gives step 0's setup wait: each loop it found owing work or setting owed
 // documents apart, with what it owed, the documents read, its rate, the time it took and its bound,
-// the owed documents it set apart and the reads Dispatch refused.
+// the owed documents it set apart at its start and by their reads, and the reads Dispatch refused.
 func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	switch {
 	case s == nil:
@@ -288,6 +289,9 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 		if apart := setApartText(d.OwedDeleted, d.OwedNoRow); apart != "" {
 			line += " " + apart + "."
 		}
+		if byReads := setApartReadsText(d.SetApartCount, d.SetApart); byReads != "" {
+			line += " " + byReads + "."
+		}
 		if d.ReadFailed > 0 {
 			line += " Of its reads, " + refusals(d.ReadFailed, d.Refused) + "."
 		}
@@ -303,6 +307,27 @@ func setApartText(deleted, noRow *int64) string {
 		return ""
 	}
 	return fmt.Sprintf("%d owed documents were set apart as deleted and %d as having no document row, left to the hourly sweep", *deleted, *noRow)
+}
+
+// setApartReadsText names the owed documents a drain's reads set apart, each by id, answer and
+// project, "" where they set none apart.
+func setApartReadsText(count int, kept []setApartRead) string {
+	if count == 0 {
+		return ""
+	}
+	named := make([]string, len(kept))
+	for i, s := range kept {
+		if s.Answer == http.StatusNotFound {
+			named[i] = fmt.Sprintf("%s (404 in project %s, which the reader does not see)", s.ID, s.Project)
+		} else {
+			named[i] = fmt.Sprintf("%s (%d in project %s: deleted)", s.ID, s.Answer, s.Project)
+		}
+	}
+	first := ""
+	if count > len(kept) {
+		first = fmt.Sprintf(", the first %d", len(kept))
+	}
+	return fmt.Sprintf("%d owed documents were set apart by their reads, left to the hourly sweep%s: %s", count, first, strings.Join(named, ", "))
 }
 
 // renderPrewindowMarkdown appends the pre-window phase to the Background work section: M, T and the
@@ -365,6 +390,9 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 			}
 			if apart := setApartText(d.OwedDeleted, d.OwedNoRow); apart != "" {
 				fmt.Fprintf(b, "\n%s at step 1's start: %s.\n", d.Loop, apart)
+			}
+			if byReads := setApartReadsText(d.SetApartCount, d.SetApart); byReads != "" {
+				fmt.Fprintf(b, "\n%s at step 1: %s.\n", d.Loop, byReads)
 			}
 			if d.ReadFailed > 0 {
 				fmt.Fprintf(b, "\n%s at step 1: of its reads, %s.\n", d.Loop, refusals(d.ReadFailed, d.Refused))

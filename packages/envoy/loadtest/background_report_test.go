@@ -64,7 +64,8 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	deletedAtSetup, noRowAtSetup := int64(2), int64(0)
 	before.Setup = &backgroundSetup{APIPods: 3, Drained: []backgroundDebt{
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 2270, Read: 2270, ReadFailed: 1, Refused: []string{"00000000-0000-4000-a000-000000000007: answered 503"},
-			OwedDeleted: &deletedAtSetup, OwedNoRow: &noRowAtSetup, DrainStartSeconds: 125, AfterMinute: 2110, RatePerSecond: 2.7, BoundSeconds: 1808, WaitedSeconds: 980},
+			OwedDeleted: &deletedAtSetup, OwedNoRow: &noRowAtSetup, SetApartCount: 1, SetApart: []setApartRead{{ID: "00000000-0000-4000-a000-00000000000a", Answer: 404, Project: "SEED"}},
+			DrainStartSeconds: 125, AfterMinute: 2110, RatePerSecond: 2.7, BoundSeconds: 1808, WaitedSeconds: 980},
 		{Loop: "search coverage counts", Unit: "delta rows", OwedAtStart: 40, Mark: &setupMark, AfterMinute: 0, RatePerSecond: 4, BoundSeconds: 120, WaitedSeconds: 10},
 	}}
 	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
@@ -72,12 +73,16 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	deletedAtDrain, noRowAtDrain := int64(0), int64(3)
 	refusedAtDrain := make([]string, 0, 10)
 	for i := range 10 {
-		refusedAtDrain = append(refusedAtDrain, fmt.Sprintf("00000000-0000-4000-a000-0000000001%02d: answered 404", i))
+		refusedAtDrain = append(refusedAtDrain, fmt.Sprintf("00000000-0000-4000-a000-0000000001%02d: answered 404 in project CMP, which the reader sees", i))
+	}
+	setApartAtDrain := []setApartRead{{ID: "00000000-0000-4000-a000-000000000201", Answer: 410, Project: "CMP"}}
+	for i := range 9 {
+		setApartAtDrain = append(setApartAtDrain, setApartRead{ID: fmt.Sprintf("00000000-0000-4000-a000-0000000002%02d", 10+i), Answer: 404, Project: "SEED"})
 	}
 	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
 		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
 			{Loop: "compaction sweep", How: "one read of each live owed document", BoundSeconds: 300, WaitedSeconds: 140, OwedAtStart: 40, Read: 40, ReadFailed: 12,
-				Refused: refusedAtDrain, OwedDeleted: &deletedAtDrain, OwedNoRow: &noRowAtDrain},
+				Refused: refusedAtDrain, OwedDeleted: &deletedAtDrain, OwedNoRow: &noRowAtDrain, SetApartCount: 12, SetApart: setApartAtDrain},
 			{Loop: "search coverage counts", How: "a fold takes every delta row", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
 	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
 	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), loops(backgroundPhaseStart, 1, 1650, 200))
@@ -115,12 +120,13 @@ func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
 
 // TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops: the Background work section of a run
 // whose phase ran gives M, T and the phase's rate from its writes, step 0's setup wait on the
-// compaction debt, with the owed documents it set apart and the reads Dispatch refused, its target
-// and the embedding queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R,
-// start and base with start over base, step 1's drains with a marked drain's mark and the
-// compaction sweep's documents set apart and reads refused, each pod's stop after the phase's last
-// write (the sender's, which came after the writes' arrivals ended), both senders' rates and
-// sources, and the readings of events committed before the window.
+// compaction debt, with the owed documents it set apart, those its reads set apart with their
+// answers and projects, and the reads Dispatch refused, its target and the embedding queue at steps
+// 0 and 5, the stub embedder's answer time, each loop's B, R, start and base with start over base,
+// step 1's drains with a marked drain's mark and the compaction sweep's documents set apart and
+// reads refused, each pod's stop after the phase's last write (the sender's, which came after the
+// writes' arrivals ended), both senders' rates and sources, and the readings of events committed
+// before the window.
 func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	step, ws, start := prewindowStep(t)
 	procs, window := prewindowProcs(ws)
@@ -140,12 +146,16 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"Multiple 10. T 10m: step 3's writes ran 600 s, 9000 writes (every copy counted), 15.00 a second.",
 		"Step 0's setup wait drained the work the copy or the setup left owed, on 3 api pods:",
 		"- compaction sweep: 2270 documents owed at its start (2270 read through Dispatch, 1 refused), began draining after 125 s, 2110 left a minute later, 2.70 a second, 0 after 980 s of its 1808 s bound. " +
-			"2 owed documents were set apart as deleted and 0 as having no document row, left to the hourly sweep. Of its reads, 1 refused: 00000000-0000-4000-a000-000000000007: answered 503.",
+			"2 owed documents were set apart as deleted and 0 as having no document row, left to the hourly sweep. " +
+			"1 owed documents were set apart by their reads, left to the hourly sweep: 00000000-0000-4000-a000-00000000000a (404 in project SEED, which the reader does not see). " +
+			"Of its reads, 1 refused: 00000000-0000-4000-a000-000000000007: answered 503.",
 		"- search coverage counts: 40 delta rows owed at its start, at or below id 4900, began draining after 0 s, 0 left a minute later, 4.00 a second, 0 after 10 s of its 120 s bound.",
 		"search coverage counts drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
 		"| compaction sweep | 40 | 0 | 140 s | 300 s | one read of each live owed document |",
 		"compaction sweep at step 1's start: 0 owed documents were set apart as deleted and 3 as having no document row, left to the hourly sweep.",
-		"compaction sweep at step 1: of its reads, 12 refused, the first 10: 00000000-0000-4000-a000-000000000100: answered 404, 00000000-0000-4000-a000-000000000101: answered 404,",
+		"compaction sweep at step 1: 12 owed documents were set apart by their reads, left to the hourly sweep, the first 10: 00000000-0000-4000-a000-000000000201 (410 in project CMP: deleted), " +
+			"00000000-0000-4000-a000-000000000210 (404 in project SEED, which the reader does not see),",
+		"compaction sweep at step 1: of its reads, 12 refused, the first 10: 00000000-0000-4000-a000-000000000100: answered 404 in project CMP, which the reader sees, 00000000-0000-4000-a000-000000000101:",
 		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
 		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",
@@ -169,6 +179,9 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	}
 	if n := strings.Count(got, "set apart as deleted"); n != 2 {
 		t.Errorf("the Background work section sets owed documents apart %d times, want twice, the compaction sweep's at steps 0 and 1:\n%s", n, got)
+	}
+	if n := strings.Count(got, "set apart by their reads"); n != 2 {
+		t.Errorf("the Background work section gives the documents set apart by their reads %d times, want twice, the compaction sweep's at steps 0 and 1:\n%s", n, got)
 	}
 }
 

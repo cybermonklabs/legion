@@ -50,8 +50,9 @@ const phaseDocumentRead = "/api/v1/artifacts/{id}/text"
 // each document the loop owes. A drain with a mark drains only the rows at or below the mark it
 // reads at step 1's start (marked counts them, $1 the mark; since counts the rows past it), for a
 // loop that work outside the phase keeps writing to. A drain with drained counts, in place of the
-// loop's count, only the owed work its path can drain, and apart counts the owed documents it sets
-// apart, as deleted and as having no artifacts row, whose reads queue no compaction.
+// loop's count, only the owed work its path can drain, less the documents $1 names, those its reads
+// set apart; and apart counts the owed documents it sets apart at its start, as deleted and as
+// having no artifacts row, whose reads queue no compaction.
 type phaseDrain struct {
 	how            string
 	bound          time.Duration
@@ -75,8 +76,9 @@ var phaseDrains = map[string]phaseDrain{
 		how: "the publisher, woken at each commit, publishes every event past its cursor (outbox's publisher)"},
 	"compaction sweep": {bound: 5 * time.Minute, readDocuments: true,
 		how: "one read of each live owed document's text (" + phaseDocumentRead + ") queues it on the reading process, whose queue compacts it at its first check, compactTail (2 minutes) on, backing off to a minute; " +
-			"an owed document deleted or with no document row is counted apart and left to the hourly sweep, since Dispatch answers its read 410 or 404, which queues nothing",
-		drained: `select count(*) ` + liveOwedDocuments,
+			"an owed document deleted or with no document row is counted apart and left to the hourly sweep, since Dispatch answers its read 410 or 404, which queues nothing, " +
+			"and so is one whose read Dispatch answers 410, or 404 for a document of a project the reader does not see",
+		drained: `select count(*) ` + liveOwedDocuments + ` and o.artifact_id <> all(coalesce($1::uuid[], '{}'))`,
 		apart: `select count(*) filter (where d.deleted_at is not null), count(*) filter (where a.id is null)
 			from doc_compaction_owed o left join artifacts a on a.id = o.artifact_id left join artifact_deletions d on d.artifact_id = o.artifact_id`},
 	"edit notices": {bound: 2 * time.Minute,
@@ -143,10 +145,24 @@ type backgroundDrained struct {
 	// deleted or has no artifacts row: Dispatch answers a read of either 410 or 404, which queues
 	// no compaction, so the drain counts and reads neither and leaves them to the server's hourly
 	// sweep.
-	OwedDeleted   *int64 `json:"owed_deleted,omitempty"`
-	OwedNoRow     *int64 `json:"owed_no_row,omitempty"`
-	Mark          *int64 `json:"mark,omitempty"`
-	WrittenDuring *int64 `json:"written_during,omitempty"`
+	OwedDeleted *int64 `json:"owed_deleted,omitempty"`
+	OwedNoRow   *int64 `json:"owed_no_row,omitempty"`
+	// SetApartCount is the live owed documents the drain's reads set apart, and SetApart the first
+	// refusedKept of them: a read Dispatch answered 410, or 404 for a document of a project the
+	// reader's credential does not see, queues no compaction, so the drain counts none of them
+	// from then on and leaves them to the hourly sweep.
+	SetApartCount int            `json:"set_apart_count,omitempty"`
+	SetApart      []setApartRead `json:"set_apart,omitempty"`
+	Mark          *int64         `json:"mark,omitempty"`
+	WrittenDuring *int64         `json:"written_during,omitempty"`
+}
+
+// setApartRead is one owed document a drain's read set apart: its id, the status Dispatch
+// answered its read with, and its project, "" for a document of none.
+type setApartRead struct {
+	ID      string `json:"id"`
+	Answer  int    `json:"answer"`
+	Project string `json:"project"`
 }
 
 // backgroundSetup is step 0's setup wait: the api pods that took its document reads, and each
@@ -158,25 +174,28 @@ type backgroundSetup struct {
 
 // backgroundDebt is one loop's owed work in step 0's setup wait: its unit, what it owed at the
 // wait's start (below its mark for a drain with one), for the compaction sweep the documents read
-// through Dispatch, the reads refused and the owed documents set apart (as backgroundDrained's), the
-// seconds until it began draining, what was left a minute after and the rate that minute shows, the
-// bound that rate gives the work, and the seconds the wait took and what it left.
+// through Dispatch, the reads refused and the owed documents set apart at the start and by their
+// reads (as backgroundDrained's), the seconds until it began draining, what was left a minute after
+// and the rate that minute shows, the bound that rate gives the work, and the seconds the wait took
+// and what it left.
 type backgroundDebt struct {
-	Loop              string   `json:"loop"`
-	Unit              string   `json:"unit"`
-	OwedAtStart       int64    `json:"owed_at_start"`
-	Read              int      `json:"read,omitempty"`
-	ReadFailed        int      `json:"read_failed,omitempty"`
-	Refused           []string `json:"refused,omitempty"`
-	OwedDeleted       *int64   `json:"owed_deleted,omitempty"`
-	OwedNoRow         *int64   `json:"owed_no_row,omitempty"`
-	Mark              *int64   `json:"mark,omitempty"`
-	DrainStartSeconds float64  `json:"drain_start_seconds"`
-	AfterMinute       int64    `json:"after_minute"`
-	RatePerSecond     float64  `json:"rate_per_second"`
-	BoundSeconds      float64  `json:"bound_seconds"`
-	WaitedSeconds     float64  `json:"waited_seconds"`
-	Left              int64    `json:"left"`
+	Loop              string         `json:"loop"`
+	Unit              string         `json:"unit"`
+	OwedAtStart       int64          `json:"owed_at_start"`
+	Read              int            `json:"read,omitempty"`
+	ReadFailed        int            `json:"read_failed,omitempty"`
+	Refused           []string       `json:"refused,omitempty"`
+	OwedDeleted       *int64         `json:"owed_deleted,omitempty"`
+	OwedNoRow         *int64         `json:"owed_no_row,omitempty"`
+	SetApartCount     int            `json:"set_apart_count,omitempty"`
+	SetApart          []setApartRead `json:"set_apart,omitempty"`
+	Mark              *int64         `json:"mark,omitempty"`
+	DrainStartSeconds float64        `json:"drain_start_seconds"`
+	AfterMinute       int64          `json:"after_minute"`
+	RatePerSecond     float64        `json:"rate_per_second"`
+	BoundSeconds      float64        `json:"bound_seconds"`
+	WaitedSeconds     float64        `json:"waited_seconds"`
+	Left              int64          `json:"left"`
 }
 
 // embeddingQueueLoop is the re-mark loop whose pending and embedded rows each file records beside
@@ -228,28 +247,73 @@ func waitEmbeddingPending(ctx context.Context, conn *pgx.Conn, target, floor int
 	}
 }
 
-// documentReader reads one document by id through the server, answering an error for a read the
-// server did not answer 200.
-type documentReader func(ctx context.Context, id string) error
+// documentReader reads one document by id through the server, answering the status of the
+// server's answer, or an error for a read that got none.
+type documentReader func(ctx context.Context, id string) (int, error)
 
 // httpDocumentReader reads each document's live text at dispatch with the agent token.
 func httpDocumentReader(client *http.Client, dispatch, token string) documentReader {
-	return func(ctx context.Context, id string) error {
+	return func(ctx context.Context, id string) (int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(dispatch, "/")+strings.Replace(phaseDocumentRead, "{id}", url.PathEscape(id), 1), nil)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := client.Do(req)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("answered %d", resp.StatusCode)
+		return resp.StatusCode, nil
+	}
+}
+
+// projectsSeen answers, of projects, which the reader's credential sees by the copy's Dispatch's
+// own rule.
+type projectsSeen func(ctx context.Context, projects []string) (map[string]bool, error)
+
+// phaseProjectProbe is the read whose answer says whether the reader's credential sees a project:
+// 200, or 404 projectNotFoundCode for a project it does not see, the answer of one that does not
+// exist (internal/dispatch/api's getProjectController). The copy's API lists no caller's projects,
+// so each project is asked.
+const phaseProjectProbe = "/api/v2/projects/{key}/controller"
+
+// projectNotFoundCode is the code Dispatch answers a project its caller does not see with
+// (apicode.ProjectNotFound).
+const projectNotFoundCode = "PROJECT_NOT_FOUND"
+
+// httpProjectsSeen asks dispatch, with the reader's token, whether it sees each project. Any
+// answer but 200 and 404 projectNotFoundCode leaves the projects unknown and is an error, so a
+// route the build does not serve sets no document apart.
+func httpProjectsSeen(client *http.Client, dispatch, token string) projectsSeen {
+	return func(ctx context.Context, projects []string) (map[string]bool, error) {
+		seen := make(map[string]bool, len(projects))
+		for _, project := range projects {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(dispatch, "/")+strings.Replace(phaseProjectProbe, "{key}", url.PathEscape(project), 1), nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := client.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			_ = resp.Body.Close()
+			if err != nil {
+				return nil, fmt.Errorf("GET %s: %w", req.URL.Path, err)
+			}
+			switch code := errorCode(body); {
+			case resp.StatusCode == http.StatusOK:
+				seen[project] = true
+			case resp.StatusCode == http.StatusNotFound && code == projectNotFoundCode:
+				seen[project] = false
+			default:
+				return nil, fmt.Errorf("GET %s answered %s", req.URL.Path, strings.TrimSpace(fmt.Sprintf("%d %s", resp.StatusCode, code)))
+			}
 		}
-		return nil
+		return seen, nil
 	}
 }
 
@@ -294,16 +358,16 @@ func (l phaseLoop) startMark(ctx context.Context, conn *pgx.Conn) (*int64, error
 }
 
 // owed counts l's owed work: its rows at or below mark where mark is set, else the work its drain
-// counts where the drain has its own count, else the loop's count, in the copy's database or on its
-// NATS.
-func (l phaseLoop) owed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, mark *int64) (int64, error) {
+// counts where the drain has its own count, less the documents of apart, else the loop's count, in
+// the copy's database or on its NATS.
+func (l phaseLoop) owed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, mark *int64, apart []string) (int64, error) {
 	var n int64
 	var err error
 	switch {
 	case mark != nil:
 		err = conn.QueryRow(ctx, l.drain.marked, *mark).Scan(&n)
 	case l.drain.drained != "":
-		err = conn.QueryRow(ctx, l.drain.drained).Scan(&n)
+		err = conn.QueryRow(ctx, l.drain.drained, apart).Scan(&n)
 	case l.def.count != "":
 		err = conn.QueryRow(ctx, l.def.count).Scan(&n)
 	case js == nil:
@@ -330,17 +394,33 @@ func (l phaseLoop) setApart(ctx context.Context, conn *pgx.Conn) (deleted, noRow
 	return &d, &n, nil
 }
 
+// readOwed reads each live document l owes once through Dispatch (readDocuments), after one read
+// of whether the reader sees each project those documents belong to, which says what a 404 means.
+func (l phaseLoop) readOwed(ctx context.Context, conn *pgx.Conn, read documentReader, seen projectsSeen) (documentReads, error) {
+	docs, err := owedDocuments(ctx, conn, l.def)
+	if err != nil {
+		return documentReads{}, err
+	}
+	visible, err := seen(ctx, projectsOf(docs))
+	if err != nil {
+		return documentReads{}, fmt.Errorf("%s: read which projects the reader sees: %w", l.def.name, err)
+	}
+	return readDocuments(ctx, docs, visible, read), nil
+}
+
 // drainPhaseLoops is step 1: for each phase loop of backgroundLoops, its drain of drains
 // (phaseDrains), the compaction sweep's live documents read first, then every loop's count read
 // back each poll until it is 0 or its bound has passed; a drain with a mark counts only its rows at
 // or below the mark it read at the start, and the compaction sweep's only its live documents, those
-// it sets apart counted at the start. It answers each loop's drain and an error naming every loop
-// that still owed work at its bound, with the reads Dispatch refused, or that has no drain, or whose
-// count does not measure.
-func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, drains map[string]phaseDrain, poll time.Duration, read documentReader, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
+// it sets apart at the start counted and those its reads set apart recorded, and neither counted
+// from then on. It answers each loop's drain and an error naming every loop that still owed work at
+// its bound, with the reads Dispatch refused, or that has no drain, or whose count does not measure,
+// or whose reads could not learn which projects the reader sees.
+func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, drains map[string]phaseDrain, poll time.Duration, read documentReader, seen projectsSeen, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
 	type waiting struct {
 		phaseLoop
 		result *backgroundDrained
+		apart  []string
 	}
 	phase, err := drainedLoops(drains, "step 1")
 	if err != nil {
@@ -351,11 +431,12 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		loops = append(loops, waiting{phaseLoop: l, result: &backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds()}})
 	}
 	start := time.Now()
-	for _, w := range loops {
+	for i := range loops {
+		w := &loops[i]
 		if w.result.Mark, err = w.startMark(ctx, conn); err != nil {
 			return nil, err
 		}
-		n, err := w.owed(ctx, conn, js, w.result.Mark)
+		n, err := w.owed(ctx, conn, js, w.result.Mark, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -366,11 +447,13 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		if !w.drain.readDocuments || n == 0 {
 			continue
 		}
-		ids, err := owedDocuments(ctx, conn, w.def)
+		reads, err := w.readOwed(ctx, conn, read, seen)
 		if err != nil {
 			return nil, err
 		}
-		w.result.Read, w.result.ReadFailed, w.result.Refused = readDocuments(ctx, ids, read)
+		w.apart = reads.apart
+		w.result.Read, w.result.ReadFailed, w.result.Refused = reads.done, reads.failed, reads.refused
+		w.result.SetApartCount, w.result.SetApart = len(reads.apart), reads.setApart
 	}
 	for {
 		pending := 0
@@ -378,7 +461,7 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			if w.result.Left == 0 || time.Since(start) > w.drain.bound {
 				continue
 			}
-			n, err := w.owed(ctx, conn, js, w.result.Mark)
+			n, err := w.owed(ctx, conn, js, w.result.Mark, w.apart)
 			if err != nil {
 				return nil, err
 			}
@@ -416,18 +499,41 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	return out, nil
 }
 
-// owedDocuments are the ids of the live documents def owes a compaction, the ones a read through
-// Dispatch queues.
-func owedDocuments(ctx context.Context, conn *pgx.Conn, def backgroundLoopDef) ([]string, error) {
-	rows, err := conn.Query(ctx, `select o.artifact_id::text `+liveOwedDocuments+` order by o.artifact_id`)
+// owedDocument is one live document the compaction sweep owes, with its project, "" for a
+// document of none.
+type owedDocument struct {
+	id, project string
+}
+
+// owedDocuments are the live documents def owes a compaction, the ones a read through Dispatch
+// queues, each with its project as the server reads it (internal/dispatch/api's
+// documentProjectsByID).
+func owedDocuments(ctx context.Context, conn *pgx.Conn, def backgroundLoopDef) ([]owedDocument, error) {
+	rows, err := conn.Query(ctx, `select o.artifact_id::text, coalesce(a.project_key, '') `+liveOwedDocuments+` order by o.artifact_id`)
 	if err != nil {
 		return nil, fmt.Errorf("%s: list its owed documents: %w", def.name, err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	docs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedDocument, error) {
+		var d owedDocument
+		err := row.Scan(&d.id, &d.project)
+		return d, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%s: list its owed documents: %w", def.name, err)
 	}
-	return ids, nil
+	return docs, nil
+}
+
+// projectsOf are the projects docs belong to, each once, in order.
+func projectsOf(docs []owedDocument) []string {
+	var projects []string
+	for _, d := range docs {
+		if d.project != "" {
+			projects = append(projects, d.project)
+		}
+	}
+	slices.Sort(projects)
+	return slices.Compact(projects)
 }
 
 // setupDebtMinute is how long step 0's setup wait reads each loop's draining before it takes the
@@ -443,20 +549,21 @@ const setupDebtMargin = 2
 // copy or the setup left: every loop step 1 drains (drains) that owes work at the wait's start,
 // below the mark it reads then for a drain with one, the compaction sweep's live documents each
 // read once through Dispatch as step 1 reads them, then every such loop's count read back each poll
-// until it is 0. A loop begins draining after a delay of its own (a read document is compacted
-// compactTail after its read, a periodic loop at its next pass), which its step 1 bound covers.
-// The minute from the last poll before its count first fell gives its rate, and its bound is that
-// delay and setupDebtMargin times the time the rate gives the work then owed, or its step 1 bound
-// where that is longer. It answers each loop it found owing work or setting owed documents apart,
-// and an error naming each one that did not begin draining within its step 1 bound or was not at 0
-// by its bound, with its numbers and the reads Dispatch refused.
-func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, drains map[string]phaseDrain, read documentReader, poll time.Duration, now func() time.Time, sleep func(context.Context, time.Duration) bool) ([]backgroundDebt, error) {
+// until it is 0, less the documents those reads set apart. A loop begins draining after a delay of
+// its own (a read document is compacted compactTail after its read, a periodic loop at its next
+// pass), which its step 1 bound covers. The minute from the last poll before its count first fell
+// gives its rate, and its bound is that delay and setupDebtMargin times the time the rate gives the
+// work then owed, or its step 1 bound where that is longer. It answers each loop it found owing
+// work or setting owed documents apart, and an error naming each one that did not begin draining
+// within its step 1 bound or was not at 0 by its bound, with its numbers and the reads Dispatch
+// refused, or whose reads could not learn which projects the reader sees.
+func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, drains map[string]phaseDrain, read documentReader, seen projectsSeen, poll time.Duration, now func() time.Time, sleep func(context.Context, time.Duration) bool) ([]backgroundDebt, error) {
 	loops, err := drainedLoops(drains, "step 0's setup wait")
 	if err != nil {
 		return nil, err
 	}
 	// quietAt and quietLeft are the last poll before the loop's count first fell, and its count
-	// then; draining says the count has fallen.
+	// then; draining says the count has fallen; apart is the documents its reads set apart.
 	type owing struct {
 		phaseLoop
 		debt      *backgroundDebt
@@ -464,6 +571,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		draining  bool
 		quietAt   time.Duration
 		quietLeft int64
+		apart     []string
 	}
 	var debts []*owing
 	for _, l := range loops {
@@ -471,7 +579,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		if err != nil {
 			return nil, err
 		}
-		n, err := l.owed(ctx, conn, js, mark)
+		n, err := l.owed(ctx, conn, js, mark, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -499,11 +607,15 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		if !o.drain.readDocuments || o.debt.OwedAtStart == 0 {
 			continue
 		}
-		ids, err := owedDocuments(ctx, conn, o.def)
+		reads, err := o.readOwed(ctx, conn, read, seen)
 		if err != nil {
 			return nil, err
 		}
-		o.debt.Read, o.debt.ReadFailed, o.debt.Refused = readDocuments(ctx, ids, read)
+		o.apart = reads.apart
+		o.debt.Read, o.debt.ReadFailed, o.debt.Refused = reads.done, reads.failed, reads.refused
+		o.debt.SetApartCount, o.debt.SetApart = len(reads.apart), reads.setApart
+		// The documents set apart leave the count at its next read; that is no draining.
+		o.quietLeft -= int64(len(reads.apart))
 	}
 	var left []string
 	for {
@@ -513,7 +625,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 				continue
 			}
 			d := o.debt
-			n, err := o.owed(ctx, conn, js, d.Mark)
+			n, err := o.owed(ctx, conn, js, d.Mark, o.apart)
 			if err != nil {
 				return answer(), err
 			}
@@ -569,38 +681,70 @@ func setupBoundWhy(d backgroundDebt, drain phaseDrain) string {
 		drain.bound, d.DrainStartSeconds, setupDebtMargin, d.RatePerSecond, d.Unit)
 }
 
-// refusedKept is how many of a drain's refused reads its record names: enough to show what Dispatch
-// answered, with no list of every id when it refuses them all.
+// refusedKept is how many of a drain's refused reads, and of the documents its reads set apart,
+// its record names: enough to show what Dispatch answered, with no list of every id when it
+// answers them all alike.
 const refusedKept = 10
 
-// readDocuments reads each document of ids once, phaseDrainReaders at a time, and answers the
-// reads made, those refused and the first refusedKept of those, each "<id>: <its error>".
-func readDocuments(ctx context.Context, ids []string, read documentReader) (done, failed int, refused []string) {
+// documentReads is what a drain's reads of its owed documents gave: the reads made; those refused
+// and the first refusedKept of them, each "<id>: <its answer or error>"; and the documents set
+// apart, every id and the first refusedKept by id, answer and project.
+type documentReads struct {
+	done, failed int
+	refused      []string
+	apart        []string
+	setApart     []setApartRead
+}
+
+// readDocuments reads each document of docs once, phaseDrainReaders at a time. A read Dispatch
+// answers 410, or 404 for a document of a project seen says the reader does not see, sets the
+// document apart, since that answer queues no compaction and is no fault of the copy's; any other
+// answer but 200, a 404 in a project the reader sees among them, is refused, and keeps the drain
+// owing.
+func readDocuments(ctx context.Context, docs []owedDocument, seen map[string]bool, read documentReader) documentReads {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	next := make(chan string)
-	for range min(phaseDrainReaders, len(ids)) {
+	var r documentReads
+	next := make(chan owedDocument)
+	for range min(phaseDrainReaders, len(docs)) {
 		wg.Go(func() {
-			for id := range next {
-				err := read(ctx, id)
+			for doc := range next {
+				status, err := read(ctx, doc.id)
+				visible, known := seen[doc.project]
 				mu.Lock()
-				done++
-				if err != nil {
-					failed++
-					if len(refused) < refusedKept {
-						refused = append(refused, id+": "+err.Error())
+				r.done++
+				switch {
+				case err != nil:
+					r.refuse(doc.id + ": " + err.Error())
+				case status == http.StatusOK:
+				case status == http.StatusGone || (status == http.StatusNotFound && known && !visible):
+					r.apart = append(r.apart, doc.id)
+					if len(r.setApart) < refusedKept {
+						r.setApart = append(r.setApart, setApartRead{ID: doc.id, Answer: status, Project: doc.project})
 					}
+				case status == http.StatusNotFound && known:
+					r.refuse(fmt.Sprintf("%s: answered 404 in project %s, which the reader sees", doc.id, doc.project))
+				default:
+					r.refuse(fmt.Sprintf("%s: answered %d", doc.id, status))
 				}
 				mu.Unlock()
 			}
 		})
 	}
-	for _, id := range ids {
-		next <- id
+	for _, doc := range docs {
+		next <- doc
 	}
 	close(next)
 	wg.Wait()
-	return done, failed, refused
+	return r
+}
+
+// refuse counts one refused read and keeps it while fewer than refusedKept are kept.
+func (r *documentReads) refuse(refusal string) {
+	r.failed++
+	if len(r.refused) < refusedKept {
+		r.refused = append(r.refused, refusal)
+	}
 }
 
 // refusals says how many of a drain's reads Dispatch refused, and each it kept by id and answer.
@@ -623,22 +767,23 @@ func refusedReads(failed int, refused []string) string {
 // logLine is the runner log's line of a loop the setup wait drained on apiPods api pods.
 func (d backgroundDebt) logLine(apiPods int) string {
 	return fmt.Sprintf("setup wait: %s: %d %s owed at the start, %d read (%d refused), %d left after the first minute (%.2f a second on %d api pods), 0 after %.0f s of its %.0f s bound%s",
-		d.Loop, d.OwedAtStart, d.Unit, d.Read, d.ReadFailed, d.AfterMinute, d.RatePerSecond, apiPods, d.WaitedSeconds, d.BoundSeconds, apartClause(d.OwedDeleted, d.OwedNoRow))
+		d.Loop, d.OwedAtStart, d.Unit, d.Read, d.ReadFailed, d.AfterMinute, d.RatePerSecond, apiPods, d.WaitedSeconds, d.BoundSeconds, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
 }
 
 // logLine is the runner log's line of a step 1 drain.
 func (d backgroundDrained) logLine() string {
 	return fmt.Sprintf("%s: %d owed at the drain's start, %d left after %.0f s of its %.0f s bound (%s)%s",
-		d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow))
+		d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
 }
 
-// apartClause gives a log line the owed documents its drain set apart, "" for a drain that sets
-// none apart, so the runner log alone says why the compaction sweep finished with rows owed.
-func apartClause(deleted, noRow *int64) string {
+// apartClause gives a log line the owed documents its drain set apart, at its start and by its
+// reads, "" for a drain that sets none apart, so the runner log alone says why the compaction
+// sweep finished with rows owed.
+func apartClause(deleted, noRow *int64, byReads int) string {
 	if deleted == nil || noRow == nil {
 		return ""
 	}
-	return fmt.Sprintf("; set apart for the hourly sweep: %d deleted, %d with no document row", *deleted, *noRow)
+	return fmt.Sprintf("; set apart for the hourly sweep: %d deleted, %d with no document row, %d by a read (410, or 404 hidden from the reader)", *deleted, *noRow, byReads)
 }
 
 // phaseLoops are the names of the loops step 1 drains, in backgroundLoops' order.
