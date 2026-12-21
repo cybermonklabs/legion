@@ -12,6 +12,7 @@
 packages/daemon/docker/**   quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
 bazel/**                    quality-class=config
+packages/envoy/internal/dispatch/api/no_database_tests/* quality-class=config
 
 # Files by kind.
 *.go           quality-class=go

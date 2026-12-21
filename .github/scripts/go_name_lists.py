@@ -492,8 +492,7 @@ def named(pattern: str, have: set) -> list:
     """(alternative, the tests of `have` it names) for each alternative of a `-test.run`,
     `-test.skip` or `-test.bench`: an anchored list names each test whole; another pattern
     (`^TestXidWindow`) is go test's own unanchored match. A name alone (PLAIN_NAME) is looked up in
-    `have`: running its regular expression over every test of the package was 32 M matches for the
-    five packages whose test_groups.bzl lists thousands of names, 12 s per pass over them."""
+    `have`: running its regular expression over every test of the package is slow."""
     listed = alternatives(pattern)
     if listed == [pattern]:
         return [(pattern, matched(pattern, have))]
