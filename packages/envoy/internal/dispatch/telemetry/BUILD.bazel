@@ -100,10 +100,10 @@ CONTAINER_PARTS = {
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
+        "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestIssueCIWaitMarksStaleOpenUnknown",
         "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
         "TestIssueCIWaitUnionsManyJobs",
-        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
     ],
     "telemetry_containers_10_test": [
         "TestIssueCIWaitUnsplitOverlap",
@@ -114,12 +114,10 @@ CONTAINER_PARTS = {
     "telemetry_containers_11_test": [
         "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
         "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
+        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
     ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
-    ],
-    "telemetry_containers_9_test": [
-        "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
     ],
 }
 
