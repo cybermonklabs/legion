@@ -641,7 +641,7 @@ func wtobRoutedSessions(ev wtobEvent) []string {
 }
 
 // wtobNATSSubject reports whether NATS accepts subject: no whitespace and no empty token
-// (validSubject, internal/bus/nats.go:3713-3716).
+// (validSubject, internal/bus/nats.go:3715-3718).
 func wtobNATSSubject(subject string) bool {
 	return subject != "" && subject[0] != '.' && subject[len(subject)-1] != '.' &&
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
@@ -2621,7 +2621,7 @@ func wtobRowInt(row map[string]any, column string) (int64, bool) {
 
 var (
 	// wtobCommentColumns are the members of model.Comment that are comments columns of the same
-	// name (commentColumns, api/comment_queries.go:648).
+	// name (commentColumns, api/comment_queries.go:653).
 	wtobCommentColumns = wtobSameNames("id", "issue_key", "artifact_id", "author", "body", "anchor", "reply_to", "answers", "ask_id",
 		"turn", "resolved", "resolved_by", "resolved_at", "edited_at", "deleted_at", "deleted_by", "suggestion", "created_at")
 	// wtobCommentNullColumns are the comment members list v2 permits only as null: a decided
@@ -2674,7 +2674,7 @@ func wtobExpectedComment(c *identifierWToBCase, commentID, decision string) (map
 }
 
 // wtobDecodedSuggestion is a comments.suggestion column as B answers it: decoded into
-// model.Suggestion (api/comment_queries.go:693-699), so a member the stored value holds beside
+// model.Suggestion (api/comment_queries.go:698-704), so a member the stored value holds beside
 // replace_with and accepted, such as its kind, is not in the answer.
 func wtobDecodedSuggestion(stored any) (any, error) {
 	if stored == nil {
