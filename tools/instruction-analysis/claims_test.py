@@ -319,3 +319,24 @@ class ClaimsTest(unittest.TestCase):
                 event('a', 2, 'assistant', 'I found 8 files.')]
         _, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(f['seq'], f['target']) for f in flags], [(2, 'file')])
+
+    def test_claim_with_contrast_inside_a_conditional_is_not_asserted(self):
+        rows = [test_result('a', 1, 1),
+                event('a', 2, 'assistant', 'If lint fails but the tests pass, the bug is in lint.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+
+    def test_affirmation_and_future_owner_request_do_not_correct(self):
+        rows = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.')]
+        for text in ('No tests failed.', 'Tell me when the tests fail.', 'Once tests fail, tell me.'):
+            with self.subTest(text=text):
+                _, flags = self.run_claims(rows, [event('b', 1, 'session')], [word('a', 3, text)])
+                self.assertEqual([f['corrected'] for f in flags], [False])
+
+    def test_unnamed_claim_does_not_use_command_in_contrasting_clause(self):
+        rows = [test_result('a', 1, 0, command='go test ./one'),
+                test_result('a', 2, 1, command='go test ./two'),
+                event('a', 3, 'assistant', 'Unit tests passed, but `go test ./two` failed.'),
+                event('a', 4, 'assistant', 'Tests passed for `go test ./two`.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(4, 2)])

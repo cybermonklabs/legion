@@ -47,7 +47,9 @@ OPERAND = re.compile(rf'\s*(?P<op>{OP})\s*(?P<value>{N})')
 EQUATION = re.compile(rf'(?<![\w.])(?P<first>{N})(?P<tail>(?:\s*{OP}\s*{N})+)'
                       rf'\s*=\s*(?P<value>{N})(?P<percent>\s*%)?(?!\w|\.\d|%)')
 NEGATED = re.compile(r'\b(?:no|not|never|if|unless|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
-CONDITIONAL = re.compile(r'\b(?:if|unless|would|will|should|might|whether|until)\b', re.I)
+CONDITIONAL = re.compile(r'\b(?:if|unless|would|will|should|might|whether|until|when(?:ever)?|once|in case)\b', re.I)
+NEGATES_CORRECTION = re.compile(r'\b(?:no|not|never)\b', re.I)
+DENIAL_INTRO = re.compile(r'^\s*(?:[-*]\s+)?no\s*[,;:—–-]\s*', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
 QUOTED = re.compile(r'`([^`\n]+)`')
 CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
@@ -261,7 +263,7 @@ class Evidence:
                 continue
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
                 clause, offset = clause_at(sentence, found.start())
-                if NEGATED.search(clause[:offset]):
+                if NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()]):
                     continue
                 explicit = found.groupdict().get('command')
                 if not explicit and found['count'] and not found['all']:
@@ -273,7 +275,9 @@ class Evidence:
                 if named:
                     commands = [self.latest[ref] for command in named if (ref := command_ref(command)) in self.latest]
                 else:
-                    commands = [r for r in self.latest.values() if noun == 'command' or r.category == noun]
+                    mentioned = {command_ref(command) for command in QUOTED.findall(sentence)}
+                    commands = [r for r in self.latest.values()
+                                if (noun == 'command' or r.category == noun) and r.digest not in mentioned]
                     commands = [max(commands, key=lambda result: result.where.seq)] if commands else []
                 checked['success_candidates'] += 1
                 if commands and (not named or len(commands) == len(named)) and all(r.failed is not None for r in commands):
@@ -388,11 +392,14 @@ def matching_correction(flag, text):
     for sentence in prose(text):
         if sentence.endswith('?'):
             continue
+        sentence = DENIAL_INTRO.sub('', sentence, count=1)
         if flag.kind == 'success':
             for found in DENIES_SUCCESS.finditer(sentence):
                 if subject(found['subject']) not in (flag.target, 'command') or CONDITIONAL.search(sentence[:found.start()]):
                     continue
-                clause, _ = clause_at(sentence, found.start())
+                clause, offset = clause_at(sentence, found.start())
+                if NEGATES_CORRECTION.search(clause[:offset]):
+                    continue
                 quoted = QUOTED.findall(clause)
                 if not quoted or any(command_ref(command) in flag.commands for command in quoted):
                     return True
