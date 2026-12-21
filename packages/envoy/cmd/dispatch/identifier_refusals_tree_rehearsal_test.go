@@ -14,10 +14,12 @@ import (
 
 // identifierTreeListPath is the pinned list of the owner tree tests that run on the tree a
 // rehearsal image is built from and on B's tree, each by its package and -run selector, with the
-// files of its case's path from its input to the stored value. Copied names the files that the
-// step (scripts/e2e/lib/owner-tree-tests.ts) copies from the head checkout into both trees: the
-// pinned tests' files and their support, which B's tree and a tree with the enforcement merge
-// reverted lack.
+// files of its case's path from its input to the stored value. Items maps each case Verification
+// v18 (c-enforcement-production) names for those trees to the pinned test that runs it, and, where
+// one test runs two, to the subtests of each. Copied names the files that the step
+// (scripts/e2e/lib/owner-tree-tests.ts) copies from the head checkout into both trees: the pinned
+// tests' files and their support, which B's tree and a tree with the enforcement merge reverted
+// lack.
 const identifierTreeListPath = "testdata/identifier-refusals/owner-tree-tests.json"
 
 type identifierTreeListTest struct {
@@ -28,7 +30,17 @@ type identifierTreeListTest struct {
 	Path    []string `json:"path"`
 }
 
+// identifierTreeListItem maps one named case to its pinned test; Subtests, a pattern of the first
+// level of the test's subtest names, says which of them run the case.
+type identifierTreeListItem struct {
+	Item     string `json:"item"`
+	Package  string `json:"package"`
+	Test     string `json:"test"`
+	Subtests string `json:"subtests,omitempty"`
+}
+
 type identifierTreeList struct {
+	Items  []identifierTreeListItem `json:"items"`
 	Copied []string                 `json:"copied"`
 	Tests  []identifierTreeListTest `json:"tests"`
 }

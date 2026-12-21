@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   changeFirstStatus,
   convertFirstLoneCR,
+  itemProblems,
+  type ListItem,
   type ListTest,
   testOutcome,
   testProblems,
@@ -70,6 +72,25 @@ describe("a pinned test's run", () => {
     );
     expect(problems[1]).toContain("ran no subtest its selector");
     expect(problems[2]).toContain("left no dump");
+  });
+});
+
+describe("a case of the list's items", () => {
+  const items: ListItem[] = [
+    {
+      item: "the outside-merge refusal's merge commit id",
+      package: entry.package,
+      test: entry.test,
+      subtests: "^merged_outside_the_landing,",
+    },
+    { item: "another case", package: entry.package, test: entry.test, subtests: "^merged_inside$" },
+    { item: "a case of another test", package: entry.package, test: "TestOther", subtests: "^x$" },
+  ];
+
+  test("whose subtests ended in the run passes, and one none of whose subtests ended fails naming it", () => {
+    expect(itemProblems("B's tree", items, entry, ran)).toEqual([
+      `the case "another case" ran no subtest of ${entry.test} matching ^merged_inside$ on B's tree`,
+    ]);
   });
 });
 
