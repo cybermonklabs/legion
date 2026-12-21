@@ -84,8 +84,8 @@ type ActionsPullRequestHead struct {
 	RepositoryID int64
 }
 
-// ActionsRunPullRequestHead reads the head of the named attempt, which may belong to a fork.
-func (c *Client) ActionsRunPullRequestHead(ctx context.Context, token, owner, repo string, run, attempt int64) (ActionsPullRequestHead, error) {
+// ActionsRunPullRequestHead reads the head of an attempt of the expected workflow, including forks.
+func (c *Client) ActionsRunPullRequestHead(ctx context.Context, token, owner, repo, expectedWorkflow string, run, attempt int64) (ActionsPullRequestHead, error) {
 	if c == nil {
 		return ActionsPullRequestHead{}, ErrNoAppKey
 	}
@@ -109,7 +109,7 @@ func (c *Client) ActionsRunPullRequestHead(ctx context.Context, token, owner, re
 	}
 	workflow, _, _ := strings.Cut(answer.Path, "@")
 	if answer.ID != run || answer.RunAttempt != attempt || answer.Event != "pull_request" ||
-		workflow != ".github/workflows/ci.yaml" || !commitSHA.MatchString(answer.HeadSHA) || answer.HeadRepo.ID <= 0 {
+		workflow != expectedWorkflow || !commitSHA.MatchString(answer.HeadSHA) || answer.HeadRepo.ID <= 0 {
 		return ActionsPullRequestHead{}, fmt.Errorf("GitHub did not confirm the head of CI pull request run %d attempt %d", run, attempt)
 	}
 	return ActionsPullRequestHead{Commit: answer.HeadSHA, RepositoryID: answer.HeadRepo.ID}, nil

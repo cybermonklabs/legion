@@ -301,7 +301,7 @@ func (s *server) verifyActionsRun(ctx context.Context, project string, token mod
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
 	}
 	run.SHA = checkRun.HeadSHA
-	return verifiedRun{reader: reader, run: run, checkRun: checkRun, testedTree: token.SHA}, nil
+	return verifiedRun{reader: reader, run: run, checkRun: checkRun, testedTree: token.SHA, repositoryID: recorded.ID}, nil
 }
 
 func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -72,7 +74,7 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[ciTargetReportBody](r)
-	if err := validCITargetReport(input, v2BodyBytes(r)); err != nil {
+	if err := validCITargetReport(input, v2BodyMembers(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -88,8 +90,8 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 	s.writeCIReport(w, r, id, err)
 }
 
-func validCITargetReport(input ciTargetReportBody, body []byte) error {
-	if len(undeclaredMembers(&input, body)) > 0 {
+func validCITargetReport(input ciTargetReportBody, members map[string]json.RawMessage) error {
+	if hasUndeclaredReportMember[ciTargetReportBody](members) {
 		return errorf(apicode.ResultInput, "target reports take observations only, not caller-selected identity")
 	}
 	if !resultCommitSHA.MatchString(input.Commit) || strings.TrimSpace(input.Unit) == "" || input.Configuration == nil || strings.TrimSpace(input.Invocation) == "" {
@@ -106,7 +108,7 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[ciSelectionReportBody](r)
-	if err := validCISelectionReport(input, v2BodyBytes(r)); err != nil {
+	if err := validCISelectionReport(input, v2BodyMembers(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -156,8 +158,8 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	s.writeCIReport(w, r, id, err)
 }
 
-func validCISelectionReport(input ciSelectionReportBody, body []byte) error {
-	if len(undeclaredMembers(&input, body)) > 0 {
+func validCISelectionReport(input ciSelectionReportBody, members map[string]json.RawMessage) error {
+	if hasUndeclaredReportMember[ciSelectionReportBody](members) {
 		return errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
 	}
 	if !resultCommitSHA.MatchString(input.Commit) || !resultCommitSHA.MatchString(input.Base) || !resultCommitSHA.MatchString(input.TestedTree) || input.Configuration == nil {
@@ -174,6 +176,16 @@ func validCISelectionReport(input ciSelectionReportBody, body []byte) error {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
 	return nil
+}
+
+func hasUndeclaredReportMember[T any](members map[string]json.RawMessage) bool {
+	declared := membersDeclaredBy(reflect.TypeFor[T]())
+	for member := range members {
+		if !declaresMember(declared, member) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) writeCIReport(w http.ResponseWriter, r *http.Request, id string, err error) {

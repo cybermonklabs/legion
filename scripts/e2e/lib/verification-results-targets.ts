@@ -13,18 +13,84 @@ const targetRows = [
   ["target-row-9-missing-named-case", "no_result", "PASSED", "executed"],
   ["target-row-10-external-reuse", "no_result", "PASSED", "reused-remote"],
 ] as const;
+type ExpectedSelectionState = "not_selected" | "no_result";
+type SelectionSend =
+  | { fault: "none"; refusal: null }
+  | { fault: "wrong-sender" | "wrong-producer"; refusal: "CHECK_NOT_THIS_JOBS" }
+  | { fault: "wrong-run" | "wrong-attempt"; refusal: "CHECK_RUN_NOT_THE_RUNS" };
+
 const selectionRows = [
-  "target-row-not-selected-reads-not-due",
-  "target-row-6-selected-without-report",
-  "relay-row-1-targets-snapshot-stored",
-  "relay-row-2-another-job-of-ci-yaml-refused",
-  "relay-row-3-another-run-or-attempt-refused",
-  "relay-row-4-another-named-job-refused",
+  {
+    name: "target-row-not-selected-reads-not-due",
+    selected: false,
+    state: "not_selected",
+    sends: [{ fault: "none", refusal: null }],
+  },
+  {
+    name: "target-row-6-selected-without-report",
+    selected: true,
+    state: "no_result",
+    sends: [{ fault: "none", refusal: null }],
+  },
+  {
+    name: "relay-row-1-targets-snapshot-stored",
+    selected: false,
+    state: "not_selected",
+    verifyProducer: true,
+    sends: [{ fault: "none", refusal: null }],
+  },
+  {
+    name: "relay-row-2-another-job-of-ci-yaml-refused",
+    selected: false,
+    state: "no_result",
+    sends: [{ fault: "wrong-sender", refusal: "CHECK_NOT_THIS_JOBS" }],
+  },
+  {
+    name: "relay-row-3-another-run-or-attempt-refused",
+    selected: false,
+    state: "no_result",
+    sends: [
+      { fault: "wrong-run", refusal: "CHECK_RUN_NOT_THE_RUNS" },
+      { fault: "wrong-attempt", refusal: "CHECK_RUN_NOT_THE_RUNS" },
+    ],
+  },
+  {
+    name: "relay-row-4-another-named-job-refused",
+    selected: false,
+    state: "no_result",
+    sends: [{ fault: "wrong-producer", refusal: "CHECK_NOT_THIS_JOBS" }],
+  },
+] as const satisfies readonly {
+  name: string;
+  selected: boolean;
+  state: ExpectedSelectionState;
+  verifyProducer?: boolean;
+  sends: readonly [SelectionSend, ...SelectionSend[]];
+}[];
+export const targetCaseNames = [
+  ...targetRows.map(([name]) => name),
+  ...selectionRows.map(({ name }) => name),
 ] as const;
-export const targetCaseNames = [...targetRows.map(([name]) => name), ...selectionRows] as const;
 
 type Case = (typeof targetCaseNames)[number];
 type Sender = Omit<ActionsRun, "repository" | "workflow" | "jobWorkflowRef" | "baseRef" | "forged">;
+
+function selectionActors(fault: SelectionSend["fault"], relay: Sender, producer: Sender) {
+  switch (fault) {
+    case "none":
+      return { relay, producer };
+    case "wrong-sender":
+      return { relay: { ...relay, checkRunName: "lint" }, producer };
+    case "wrong-run":
+      return { relay, producer: { ...producer, runId: relay.runId + 1000 } };
+    case "wrong-attempt":
+      return { relay, producer: { ...producer, checkRunId: producer.checkRunId + 1, runAttempt: 2 } };
+    case "wrong-producer":
+      return { relay, producer: { ...producer, checkRunName: "lint" } };
+    default:
+      throw new Error(`Unknown selection case fault: ${fault}`);
+  }
+}
 interface Proof {
   dispatchUrl: string;
   githubUrl: string;
@@ -286,7 +352,8 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
       return undefined;
     });
   }
-  for (const name of selectionRows) {
+  for (const row of selectionRows) {
+    const { name, selected, state } = row;
     await proof.runCase(name, async () => {
       const n = ++sequence;
       const head = n.toString(16).padStart(40, "0");
@@ -304,35 +371,11 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         checkRunName: "selection-report",
       };
       const producer: Sender = { ...relay, checkRunId: n * 10 + 1, checkRunName: "targets" };
-      const selected = name === "target-row-6-selected-without-report";
       const before = await proof.sql(
         "select count(*) from ci_selection_reports where project_key='TGT'"
       );
-      const sends = name.startsWith("relay-row-2-")
-        ? [{ relay: { ...relay, checkRunName: "lint" }, producer, refusal: "CHECK_NOT_THIS_JOBS" }]
-        : name.startsWith("relay-row-3-")
-          ? [
-              {
-                relay,
-                producer: { ...producer, runId: n + 1000 },
-                refusal: "CHECK_RUN_NOT_THE_RUNS",
-              },
-              {
-                relay,
-                producer: { ...producer, runAttempt: 2 },
-                refusal: "CHECK_RUN_NOT_THE_RUNS",
-              },
-            ]
-          : name.startsWith("relay-row-4-")
-            ? [
-                {
-                  relay,
-                  producer: { ...producer, checkRunName: "lint" },
-                  refusal: "CHECK_NOT_THIS_JOBS",
-                },
-              ]
-            : [{ relay, producer, refusal: "" }];
-      for (const send of sends) {
+      for (const { fault, refusal } of row.sends) {
+        const send = selectionActors(fault, relay, producer);
         await seedRun(proof, send.producer);
         const file = join(mkdtempSync(join(proof.work, "snapshot-")), "selection.json");
         writeFileSync(
@@ -356,11 +399,9 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
           ])
         );
         const result = await runAction(proof, send.relay, { selection: file });
-        if (send.refusal) {
-          if (result.code === 0 || !result.log.includes(send.refusal))
-            throw new Error(
-              `${name}: the relay should be refused with ${send.refusal}: ${result.log}`
-            );
+        if (refusal !== null) {
+          if (result.code === 0 || !result.log.includes(refusal))
+            throw new Error(`${name}: the relay should be refused with ${refusal}: ${result.log}`);
           checkEqual(
             await proof.sql("select count(*) from ci_selection_reports where project_key='TGT'"),
             before,
@@ -369,7 +410,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
         } else {
           checkEqual(result.code, 0, result.log);
           console.log(`   selection ${result.stored()} at ${head}`);
-          if (name === "relay-row-1-targets-snapshot-stored") {
+          if ("verifyProducer" in row && row.verifyProducer) {
             const attribution = await proof.sql(
               `select concat_ws(':',header->>'producer_job',header->>'producer_check_run_id')
                from ci_selection_reports where project_key='TGT' and commit_sha='${head}'`
@@ -378,8 +419,7 @@ export async function runTargetProcessProof(proof: Proof): Promise<void> {
           }
         }
       }
-      const want = sends[0]?.refusal || selected ? "no_result" : "not_selected";
-      checkEqual((await proof.check(issue)).ci?.state, want, `${name} derived target state`);
+      checkEqual((await proof.check(issue)).ci?.state, state, `${name} derived target state`);
       return undefined;
     });
   }

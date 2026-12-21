@@ -21,10 +21,11 @@ const (
 )
 
 type verifiedRun struct {
-	reader     *specresults.Repository
-	run        oauthwire.Run
-	checkRun   githubapp.CheckRun
-	testedTree string
+	reader       *specresults.Repository
+	run          oauthwire.Run
+	checkRun     githubapp.CheckRun
+	repositoryID int64
+	testedTree   string
 }
 
 func (v verifiedRun) header(job string) citarget.Header {
@@ -88,7 +89,7 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 		return citarget.Header{}, verifiedRun{}, err
 	}
 	if token.EventName == "pull_request" {
-		head, err := s.specReads.ActionsPullRequestHead(ctx, v.reader, token.ID, token.Attempt)
+		head, err := s.specReads.ActionsPullRequestHead(ctx, v.reader, v.repositoryID, actionsResultWorkflow, token.ID, token.Attempt)
 		if err != nil {
 			return citarget.Header{}, verifiedRun{}, githubReadRefusal(err,
 				"the verified workflow attempt", "which identifies the pull request's head repository",
@@ -117,7 +118,7 @@ func (s *server) verifyCISelectionProducer(ctx context.Context, v verifiedRun, s
 			"this token's job is %q of %s; only ci.yaml's verified %s job sends a selection snapshot",
 			sender, run.Workflow, selectionRelayJob)
 	}
-	job, err := s.specReads.ActionsJob(ctx, v.reader, id)
+	job, err := s.specReads.ActionsJob(ctx, v.reader, v.repositoryID, id)
 	var other *githubapp.CheckRunNotTheJobsError
 	switch {
 	case errors.As(err, &other):
