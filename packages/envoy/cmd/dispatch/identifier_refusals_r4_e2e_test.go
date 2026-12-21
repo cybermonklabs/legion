@@ -888,15 +888,17 @@ func TestIdentifierR4SetupAnswersPairByIdentity(t *testing.T) {
 	}
 	for _, id := range slices.Sorted(maps.Keys(pairs)) {
 		sides := pairs[id]
-		if len(sides) != 2 || string(sides["B"].Body) != string(sides["H"].Body) {
-			t.Errorf("%s paired B's %s with H's %s", id, sides["B"].Body, sides["H"].Body)
+		if len(sides) != 2 || string(sides["B"].answer.Body) != string(sides["H"].answer.Body) {
+			t.Errorf("%s paired B's %s with H's %s", id, sides["B"].answer.Body, sides["H"].answer.Body)
 		}
 	}
 }
 
 // r4NativeRegisterSession registers sid through stack's listener, failing t by the step's name
 // where the listener answers other than 200, and records the answer whole for its case's comparison
-// of setup answers (r4NativeRecordHelper).
+// of setup answers (r4NativeRecordHelper), with what the answer names of its own side: its
+// listener's machine id and its stream's identity and the starts that stream allowed
+// (r4NotRemovableRegistration).
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
 	body := map[string]any{
@@ -911,10 +913,16 @@ func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid strin
 	for k, v := range overrides {
 		body[k] = v
 	}
+	_, before := r4NotRemovableStreamOf(t, stack)
 	start := time.Now().UTC()
 	ans := r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
+	answered := r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, "")
+	stream, after := r4NotRemovableStreamOf(t, stack)
 	step := "register session " + sid
-	r4NativeRecordHelper(t, stack, step, r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, ""))
+	r4NativeRecordHelper(t, stack, step, answered, &r4NotRemovableRegistration{
+		obs: r4Observation{Window: answered.Window}, machine: "idref-" + strings.ToLower(stack.Role), stream: stream,
+		starts: [2]int64{int64(before) + 1, int64(after) + 1},
+	})
 	if err := r4NativeSetupStatus(stack.Role, step, ans.status, http.StatusOK); err != nil {
 		t.Fatal(err)
 	}
@@ -922,11 +930,12 @@ func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid strin
 }
 
 // r4NativeHelperAnswer is one answer a shared setup helper got (r4NativeRecordHelper): the test it
-// ran in, the step it took there, which names its stack's role past its side and what it made, and
-// the side whose stack answered.
+// ran in, the step it took there, which names its stack's role past its side and what it made, the
+// side whose stack answered, and for a registration what that answer names of its own side.
 type r4NativeHelperAnswer struct {
 	test, step, side string
 	answer           identifierObservedAnswer
+	registration     *r4NotRemovableRegistration
 }
 
 var (
@@ -935,13 +944,14 @@ var (
 )
 
 // r4NativeRecordHelper records answer, of step taken on stack in t, for the comparison of its case's
-// setup answers when the case ends (r4NativeCompareHelperAnswers).
-func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string, answer identifierObservedAnswer) {
+// setup answers when the case ends (r4NativeCompareHelperAnswers); registration is nil but for a
+// listener registration.
+func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string, answer identifierObservedAnswer, registration *r4NotRemovableRegistration) {
 	side, role, _ := strings.Cut(stack.Role, "-")
 	r4NativeHelperMu.Lock()
 	defer r4NativeHelperMu.Unlock()
 	r4NativeHelperAnswers = append(r4NativeHelperAnswers, r4NativeHelperAnswer{
-		test: t.Name(), step: strings.TrimSpace(role + " " + step), side: side, answer: answer,
+		test: t.Name(), step: strings.TrimSpace(role + " " + step), side: side, answer: answer, registration: registration,
 	})
 }
 
@@ -949,8 +959,8 @@ func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string,
 // below it. An identity is the path below test with each segment that names a side left out, the
 // step, and the step's ordinal among that side's answers of one path and step: two callers pair by
 // what they are, whatever order each side ran them in.
-func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string]map[string]identifierObservedAnswer {
-	out := map[string]map[string]identifierObservedAnswer{}
+func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string]map[string]r4NativeHelperAnswer {
+	out := map[string]map[string]r4NativeHelperAnswer{}
 	ordinals := map[string]int{}
 	for _, entry := range entries {
 		below, ok := strings.CutPrefix(entry.test, test)
@@ -967,17 +977,18 @@ func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string
 		ordinals[entry.side+"\x00"+id]++
 		id = fmt.Sprintf("%s #%d", id, ordinals[entry.side+"\x00"+id])
 		if out[id] == nil {
-			out[id] = map[string]identifierObservedAnswer{}
+			out[id] = map[string]r4NativeHelperAnswer{}
 		}
-		out[id][entry.side] = entry.answer
+		out[id][entry.side] = entry
 	}
 	return out
 }
 
 // r4NativeCompareHelperAnswers compares, as t, a case or a family, ends, each answer a shared setup
 // helper got in it with the other sides' answers of the same identity (r4NativeHelperPairs), as
-// the case's own answers compare under h's mode, each value an answer's own window or clock gives it
-// bound (r4NativeBindAnswerValues), and forgets those answers.
+// the case's own answers compare under h's mode: a registration's under what it names of its own
+// side (r4NotRemovableRegistrationConfig), and each value an answer's own window or clock gives it
+// bound (r4NativeBindAnswerValues). It forgets those answers.
 func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
 	r4NativeHelperMu.Lock()
@@ -994,12 +1005,26 @@ func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 	pairs := r4NativeHelperPairs(t.Name(), mine)
 	for _, id := range slices.Sorted(maps.Keys(pairs)) {
 		sides := pairs[id]
+		name := "setup"
+		for _, entry := range sides {
+			if entry.registration != nil {
+				name = "register"
+			}
+		}
 		observed := func(side string) *r4Observation {
-			answer, ok := sides[side]
+			entry, ok := sides[side]
 			if !ok {
 				return nil
 			}
-			return &r4Observation{Role: side, Answers: map[string]identifierObservedAnswer{"setup": answer}}
+			return &r4Observation{Role: side, Answers: map[string]identifierObservedAnswer{name: entry.answer}}
+		}
+		config := func(l, r *r4Observation) r4ComparisonConfig {
+			var cfg r4ComparisonConfig
+			if lr, rr := sides[l.Role].registration, sides[r.Role].registration; lr != nil && rr != nil {
+				cfg = r4NotRemovableRegistrationConfig(t, *lr, *rr)
+			}
+			r4NativeBindAnswerValues(&cfg, *l, *r)
+			return cfg
 		}
 		w, b, head := observed("W"), observed("B"), observed("H")
 		left := cmp.Or(b, w)
@@ -1008,12 +1033,11 @@ func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 			r4NativeHeadUncompared(t, caseID, "the step ran on no pair of sides the run compares")
 			continue
 		}
-		var wToB, bToH r4ComparisonConfig
+		var wToB r4ComparisonConfig
 		if w != nil && b != nil {
-			r4NativeBindAnswerValues(&wToB, *w, *b)
+			wToB = config(w, b)
 		}
-		r4NativeBindAnswerValues(&bToH, *left, *head)
-		r4NativeAssertHead(t, r4ExpectsRaw(h), caseID, w, b, *head, wToB, bToH)
+		r4NativeAssertHead(t, r4ExpectsRaw(h), caseID, w, b, *head, wToB, config(left, head))
 	}
 }
 
@@ -1083,7 +1107,7 @@ func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string)
 		Credential: credPersonalPerson,
 		UserAgent:  stack.nextUserAgent("r4-create-issue-" + stack.Role),
 	})
-	r4NativeRecordHelper(t, stack, step, observed)
+	r4NativeRecordHelper(t, stack, step, observed, nil)
 	var out struct {
 		Key string `json:"key"`
 	}
