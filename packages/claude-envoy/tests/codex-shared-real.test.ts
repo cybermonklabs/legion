@@ -2554,20 +2554,25 @@ describe("the Envoy plugin on the real Codex binary", () => {
       restartRowGuard(teardownBound)
       const failures: unknown[] = []
       // Each step waits by name until the guard's deadline. A step that fails or gives up is kept,
-      // and the steps after it still run.
+      // and the steps after it still run. A failed step's message carries its cause's, so the first
+      // line of its error says what failed, as a give-up's names what it waited for.
       const step = async (what: string, run: () => unknown): Promise<void> => {
         const ran = (async () => run())().then(
           () => undefined,
-          (cause: unknown) => new Error(`${what} failed`, { cause }),
+          (cause: unknown) =>
+            new Error(`${what} failed: ${cause instanceof Error ? cause.message : String(cause)}`, {
+              cause,
+            }),
         )
         try {
           const failed = await settled(what, ran)
           if (failed !== undefined) failures.push(failed)
         } catch (gaveUp) {
-          // A drop inside the step waits until this same deadline and gives up after this wait
-          // does, so the backends it waits on are named here.
+          // A drop inside the step waits until this same deadline, and its own failure, which
+          // names the backends it waits on, reaches the step only once its connection has closed;
+          // until then dropsWaiting names them.
           const drops = dropsWaiting()
-          const message = gaveUp instanceof Error ? gaveUp.message : String(gaveUp)
+          const message = (gaveUp as Error).message
           failures.push(
             drops.length === 0
               ? gaveUp

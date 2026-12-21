@@ -124,14 +124,18 @@ interface Backend {
 /** PostgreSQL's 55006, object_in_use. */
 const OBJECT_IN_USE = "55006";
 
-/** Each drop that waits now for backends to leave, by database, with them as its wait last read. */
+/**
+ * Each drop that waits for backends to leave, by database, with them as its wait last read. A drop
+ * whose wait gave up stays until its connection has closed.
+ */
 const waitingDrops = new Map<string, readonly Backend[]>();
 
 /**
- * One line for each drop of an owned database that waits now for backends to leave, naming each
- * backend as the drop's wait last read it. A wait around a drop ends at the same deadline as the
- * drop's own wait and gives up first, before the drop's failure names them, so such a wait names
- * them from here (codex-shared-real.test.ts's teardown steps).
+ * One line for each drop of an owned database that waits for backends to leave, naming each
+ * backend as the drop's wait last read it. A drop whose wait gave up keeps its line until its
+ * connection has closed, which is when its own failure, naming the same backends, moves on. A wait
+ * around the drop that ends at the same deadline and gives up in between names them from here
+ * (codex-shared-real.test.ts's teardown steps).
  */
 export function dropsWaiting(): string[] {
   return [...waitingDrops].map(
@@ -148,7 +152,8 @@ export function dropsWaiting(): string[] {
  * once the named backends are gone, and a second 55006 fails naming the backends attached then.
  * The wait is `until` of `./wait`, which ends at the row's guard under `bun test` and at
  * LEGION_PROOF_DEADLINE_MS outside it; past that, the drop fails naming each backend still there
- * with its pid and state, and while it runs `dropsWaiting` names them. The Go tests' `testdb.Drop`
+ * with its pid and state; while it waits, and until its connection has closed after a wait that
+ * gave up, `dropsWaiting` names them. The Go tests' `testdb.Drop`
  * (packages/daemon/internal/testpg/testdb/testdb.go) names its holders the same way.
  */
 async function dropOwned(server: string, name: string): Promise<void> {
@@ -175,9 +180,8 @@ async function dropOwned(server: string, name: string): Promise<void> {
           `still attached: ${described(attached)}`,
         { cause: gaveUp }
       );
-    } finally {
-      waitingDrops.delete(name);
     }
+    waitingDrops.delete(name);
     const refusedAgain = await inUseRefusal(admin, statement);
     if (refusedAgain === undefined) return;
     throw new Error(
@@ -186,7 +190,11 @@ async function dropOwned(server: string, name: string): Promise<void> {
       { cause: refusedAgain }
     );
   } finally {
-    await admin.close();
+    try {
+      await admin.close();
+    } finally {
+      waitingDrops.delete(name);
+    }
   }
 }
 

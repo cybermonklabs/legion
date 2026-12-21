@@ -323,33 +323,35 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
-    throw await failureAfterStop(
-      error,
-      stop,
-      "Stopping the Dispatch stack failed after its start failed"
-    );
+    throw await failureAfterStop(error, stop);
   }
 }
 
+const STOP_FAILED = "Stopping the Dispatch stack failed after its start failed";
+
 /**
- * Runs `stop` after `failure`, a stack's start's own failure, and answers the error the start
+ * Runs `stop` after `failure`, the stack's start's own failure, and answers the error the start
  * throws: `failure` itself when the stop succeeds, else an `AggregateError` whose `cause` and
- * first error are `failure` and whose second, `stopFailed`, has the stop's error as its `cause`.
- * Bun prints an AggregateError's errors in order and not its own message, so the start's own
- * failure prints first and the stop's behind it, never in its place (`ownDatabase` of
- * `@legion/test-fixtures/postgres` reports a failed creation whose drop failed in the same form).
+ * first error are `failure` and whose second, `Stopping the Dispatch stack failed after its start
+ * failed`, has the stop's error as its `cause`. Bun prints an AggregateError's errors in order and
+ * not its own message, so the start's own failure prints first and the stop's behind it, never in
+ * its place (`ownDatabase` of `@legion/test-fixtures/postgres` reports a failed creation whose drop
+ * failed in the same form).
  */
 export async function failureAfterStop(
   failure: unknown,
-  stop: () => Promise<void>,
-  stopFailed: string
+  stop: () => Promise<void>
 ): Promise<unknown> {
   try {
     await stop();
   } catch (stopError) {
-    return new AggregateError([failure, new Error(stopFailed, { cause: stopError })], stopFailed, {
-      cause: failure,
-    });
+    return new AggregateError(
+      [failure, new Error(STOP_FAILED, { cause: stopError })],
+      STOP_FAILED,
+      {
+        cause: failure,
+      }
+    );
   }
   return failure;
 }
