@@ -232,6 +232,8 @@ type reportJobFixture struct {
 	name, head               string
 }
 
+type reportAttemptKey struct{ run, attempt int64 }
+
 // specGitHubRepositoryID and specGitHubOwnerID are the ids GitHub names for
 // cybermonklabs/legion and its owner, the repository_id and repository_owner_id of the probe's
 // claims, which specGitHub answers for every repository.
@@ -260,7 +262,7 @@ type specGitHub struct {
 	reportJobs              map[int64]reportJobFixture
 	reportHeadRepositoryID  int64
 	reportAttemptHead       string
-	reportOtherAttemptHeads map[int64]string
+	reportOtherAttemptHeads map[reportAttemptKey]string
 	reportAttemptStatus     int
 	reportJobStatus         int
 	reportAttemptEvent      string
@@ -361,8 +363,8 @@ func (g *specGitHub) serve(t *testing.T) string {
 		}
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		attempt, _ := strconv.ParseInt(r.PathValue("attempt"), 10, 64)
-		otherHead, known := g.reportOtherAttemptHeads[id]
-		if (id != reportProbeRunID && !known) || attempt != 1 {
+		otherHead, known := g.reportOtherAttemptHeads[reportAttemptKey{id, attempt}]
+		if (id != reportProbeRunID || attempt != 1) && !known {
 			http.NotFound(w, r)
 			return
 		}

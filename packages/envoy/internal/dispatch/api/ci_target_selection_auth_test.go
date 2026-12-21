@@ -370,7 +370,7 @@ func TestPullRequestReportCacheKeepsRunsSeparate(t *testing.T) {
 	const otherRun = reportProbeRunID + 1
 	const otherCheck = actionsOwnCheckRun + 7
 	rig.github.mu.Lock()
-	rig.github.reportOtherAttemptHeads = map[int64]string{otherRun: actionsOtherCommit}
+	rig.github.reportOtherAttemptHeads = map[reportAttemptKey]string{{otherRun, 1}: actionsOtherCommit}
 	rig.github.checkRuns[otherCheck] = specCheckRunAnswer{name: "go-checks", headSHA: actionsOtherCommit}
 	rig.github.mu.Unlock()
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
@@ -380,6 +380,28 @@ func TestPullRequestReportCacheKeepsRunsSeparate(t *testing.T) {
 	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsOtherCommit), token))
 	for _, id := range []int64{reportProbeRunID, otherRun} {
 		requireReportReadCount(t, rig.github, "/repos/"+actionsRepository+"/actions/runs/"+strconv.FormatInt(id, 10)+"/attempts/1", 1)
+	}
+}
+
+func TestPullRequestReportCacheKeepsAttemptsSeparate(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	const secondCheck = actionsOwnCheckRun + 7
+	rig.github.mu.Lock()
+	rig.github.reportOtherAttemptHeads = map[reportAttemptKey]string{{reportProbeRunID, 2}: actionsOtherCommit}
+	rig.github.checkRuns[secondCheck] = specCheckRunAnswer{name: "go-checks", headSHA: actionsOtherCommit}
+	rig.github.mu.Unlock()
+	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+		claims["run_attempt"] = "2"
+		claims["check_run_id"] = strconv.FormatInt(secondCheck, 10)
+	})
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsOtherCommit), token))
+	path := "/repos/" + actionsRepository + "/actions/runs/" + strconv.FormatInt(reportProbeRunID, 10)
+	requireReportReadCount(t, rig.github, path+"/attempts/1", 1)
+	requireReportReadCount(t, rig.github, path+"/attempts/2", 1)
+	if n := countRows(t, rig.database, `select count(*) from ci_target_reports where run_id=$1`, reportProbeRunID); n != 2 {
+		t.Fatalf("stored %d reports, want one per attempt", n)
 	}
 }
 
