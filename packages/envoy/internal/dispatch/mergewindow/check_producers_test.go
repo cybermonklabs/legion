@@ -155,3 +155,41 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 		})
 	}
 }
+
+// The first App always passes. The second App still decides whether both
+// rules pass, and strict readiness does not count a neutral run.
+func TestAPinnedCheckRequiresEveryApp(t *testing.T) {
+	t.Parallel()
+	const actions, other = 15368, 5341240
+	checks := []string{"lint"}
+	apps := map[string][]int64{"lint": {actions, other}}
+	for _, tc := range []struct {
+		name       string
+		other      mergewindow.CheckRun
+		wantWindow bool
+		wantStrict bool
+	}{
+		{name: "one of two required Apps", other: mergewindow.CheckRun{}},
+		{name: "both required Apps passed", other: mergewindow.CheckRun{Name: "lint", App: other, Conclusion: "success"}, wantWindow: true, wantStrict: true},
+		{name: "second App failed", other: mergewindow.CheckRun{Name: "lint", App: other, Conclusion: "failure", Failed: true}},
+		{name: "second App was neutral", other: mergewindow.CheckRun{Name: "lint", App: other, Conclusion: "neutral"}, wantWindow: true},
+		{name: "a different App passed instead", other: mergewindow.CheckRun{Name: "lint", App: 3, Conclusion: "success"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := pull(1, issueAt("ACME", 1))
+			pr.Mergeable = mergewindow.MergeableYes
+			pr.CheckRuns = []mergewindow.CheckRun{{Name: "lint", App: actions, Conclusion: "success"}}
+			if tc.other.App != 0 {
+				pr.CheckRuns = append(pr.CheckRuns, tc.other)
+			}
+			got := mergewindow.ReadyWithChecks(pr, checks, checks, apps, mergewindow.ApprovalCheck{})
+			if got.Ready != tc.wantWindow || (!tc.wantWindow && got.Failed != "lint") {
+				t.Errorf("window readiness = %+v, want ready=%t (lint decides)", got, tc.wantWindow)
+			}
+			name, failed := mergewindow.FirstUnsuccessfulCheck(pr, checks, apps)
+			if failed == tc.wantStrict || (failed && name != "lint") {
+				t.Errorf("strict check = %q, failed=%t, want ready=%t (lint decides)", name, failed, tc.wantStrict)
+			}
+		})
+	}
+}

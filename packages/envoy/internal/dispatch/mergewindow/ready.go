@@ -99,9 +99,9 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
 	checkMode := approval.CheckMode(rules)
-	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	var approvalCheck ApprovalCheck
 	if checkMode {
-		approvalCheck = approval.Name
+		approvalCheck = approval
 	}
 	var approved Readiness
 	if slices.Contains(pr.Unread, UnreadReviewRules) {
@@ -266,32 +266,32 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
 // check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. A check that apps (BranchRules.CheckApps) pins to an App
-// stands as the run of that App stands (pinnedRun), a skipped or a neutral one passing as GitHub
-// passes it, and has no run from that App where none posted one: a commit status, and a run of
-// another App, never pass it. The window's check, by either name, and the bot's check
-// never hold readiness.
-// Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
-// checkApproval reads that check by its App, while the CI record keys runs by name alone.
+// holds nothing, also while it runs. For a pinned check, each named App must have a passing run.
+// The window accepts skipped or neutral runs as GitHub does. A same-name commit status or a run
+// from an App not named by the rules cannot satisfy a pin. The window's own checks and the bot's
+// own check never hold readiness. The approval check's configured App is judged by checkApproval,
+// not by the CI record. Any other pins on the approval check's name still apply.
 // It answers two empty strings when each required check passed.
-func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck string) (string, string) {
+func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) (string, string) {
 	for _, name := range required {
 		var stands string
-		run, found, pinned := pinnedRun(pr, name, apps)
-		class := cievidence.Conclusion(run.Conclusion).Class()
 		switch {
-		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
+		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName:
 			continue
-		case pinned && !found:
-			stands = "has no run from " + appsText(apps[name])
-		case pinned && run.Failed:
-			stands = "failed"
-		case pinned && class == cievidence.ClassNotCompleted:
-			stands = "is still running"
-		case pinned && (class == cievidence.ClassPass || class == cievidence.ClassNoResult):
+		case len(apps[name]) != 0:
+			for _, app := range apps[name] {
+				if name == approvalCheck.Name && app == approvalCheck.AppID {
+					continue
+				}
+				if stands = pinnedCheckRefusal(pr.CheckRuns, name, app); stands != "" {
+					break
+				}
+			}
+			if stands == "" {
+				continue
+			}
+		case approvalCheck.Name != "" && name == approvalCheck.Name:
 			continue
-		case pinned:
-			stands = "has no passing run"
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
 		case slices.Contains(pr.PassedChecks, name):
@@ -306,17 +306,23 @@ func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]
 	return "", ""
 }
 
-// appsText names the Apps a rule takes a check from as a refusal names them: "App 15368", or
-// "Apps 15368, 5341240".
-func appsText(apps []int64) string {
-	if len(apps) == 1 {
-		return fmt.Sprintf("App %d", apps[0])
+// pinnedCheckRefusal reports the first unsatisfied condition of one exact check producer.
+func pinnedCheckRefusal(runs []CheckRun, name string, app int64) string {
+	run, found := checkRunOfApp(runs, name, app)
+	if !found {
+		return fmt.Sprintf("has no run from App %d", app)
 	}
-	ids := make([]string, len(apps))
-	for k, id := range apps {
-		ids[k] = fmt.Sprint(id)
+	if run.Failed {
+		return "failed"
 	}
-	return "Apps " + strings.Join(ids, ", ")
+	switch cievidence.Conclusion(run.Conclusion).Class() {
+	case cievidence.ClassNotCompleted:
+		return "is still running"
+	case cievidence.ClassPass, cievidence.ClassNoResult:
+		return ""
+	default:
+		return "has no passing run"
+	}
 }
 
 // settledNotReady is whether pr stays not ready whatever the fact its readiness r names unread
@@ -330,7 +336,7 @@ func appsText(apps []int64) string {
 // which is what the window's own strict readiness answers. The window lets such a pull request
 // hold nothing (window.unread); its own readiness, and so its own verdict, still names the fact r
 // names.
-func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[string][]int64, approvalCheck string, strict bool) bool {
+func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[string][]int64, approvalCheck ApprovalCheck, strict bool) bool {
 	switch r.Fact {
 	case UnreadState, UnreadReviews, UnreadApprovalCheck, UnreadReviewRules, UnreadCodeOwners,
 		RuleApprovals, RuleCodeOwners, RuleLastPushApproval, RuleThreadResolution, RuleRequiredReviewers:
