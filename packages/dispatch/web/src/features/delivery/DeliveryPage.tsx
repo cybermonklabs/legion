@@ -966,7 +966,12 @@ export function DeliveryPage(): ReactNode {
           />
 
           {drawn ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row">
+            // Never shorter than the chart it holds. From `xl` the section scrolls the page, and
+            // the end room the foot's floats give it (`hooks/useFootInset.ts`) lands after its
+            // last child's box, this one. A box that shrank below the chart's `min-h-[28rem]`
+            // would leave the chart overflowing it, below that room, under a float at the end of
+            // the scroll.
+            <div className="flex flex-1 flex-col gap-4 xl:flex-row">
               <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col xl:h-auto xl:flex-1">
                 {state.view.mode === "timeline" ? (
                   <Timeline

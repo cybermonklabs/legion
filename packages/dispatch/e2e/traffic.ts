@@ -282,6 +282,7 @@ export function watchTableChunk(page: Page) {
       expect(requests, "requests for the table chunk").toHaveLength(1);
       const [request] = requests;
       if (request === undefined) throw new Error("The table chunk was not requested");
+      // The caller has seen the lazy table render, so the click and completed resource timings are final.
       const { click, start } = await page.evaluate(
         (url) => ({
           click: performance.getEntriesByName("activate-list", "mark")[0]?.startTime,
