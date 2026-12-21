@@ -24,7 +24,9 @@ import (
 // claim serves) and runs no step at the phase the task stands in, the completion is of a phase the
 // role no longer works. The released daemon (legion-v30.25.4) refuses it 409 HANDOFF_NOT_CURRENT_PHASE
 // at the route (its EntryFence), before the fact, so nothing is recorded and the completion's key is
-// left for the task's own turn. The head matches it. With no newer run of the role, the completion
+// left for the task's own turn. The head matches it. Elsewhere the core's worker check reads the
+// role's newest run, as main's does (#11248): where another claim runs it, the completion is refused
+// 409 HANDOFF_NOT_THE_STEPS_WORKER, its key unspent. With no newer run of the role, the completion
 // is taken on the task's own run, as the core fix decides.
 
 // lrRow is the phases row of role on key at (task, place), and whether the record holds one.
@@ -99,8 +101,8 @@ func lrSeed(t *testing.T, h *harness, key string, put func(ctx context.Context, 
 // line, and t stands at its implementer step 1 in state tState. Where mTesterRuns, m runs its own
 // tester step 2 under own, the tester's own claim, open at entry 2: the tester's newer run of
 // another task the plan still holds. It returns second's live claim in its turn of t's test,
-// serving entry 1.
-func lrRemovedTester(t *testing.T, h *harness, key string, mTesterRuns bool, tState record.TaskState) (second, own claim.Token, c liveClaim) {
+// serving entry served.
+func lrRemovedTester(t *testing.T, h *harness, key string, mTesterRuns bool, tState record.TaskState, served int64) (second, own claim.Token, c liveClaim) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -157,7 +159,7 @@ func lrRemovedTester(t *testing.T, h *harness, key string, mTesterRuns bool, tSt
 		}
 		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "t"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, tState)
 	})
-	return second, own, lrClaim(t, h, key, claim.RoleTester, second, phase.Testing, 1)
+	return second, own, lrClaim(t, h, key, claim.RoleTester, second, phase.Testing, served)
 }
 
 // lrNewerTesterRun starts m's tester step 2 under own at entry 2, open, with its phases row.
@@ -205,7 +207,7 @@ func TestANumberedAgentsLateReportOfARemovedStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			const key = "LEGION-231"
-			_, _, c := lrRemovedTester(t, h, key, tc.mTesterRuns, record.TaskRunning)
+			_, _, c := lrRemovedTester(t, h, key, tc.mTesterRuns, record.TaskRunning, 1)
 			before := lrWritten(t, h)
 
 			resp := h.complete(lrLatePass(t, c))
@@ -248,19 +250,22 @@ func TestANumberedAgentsLateReportOfARemovedStep(t *testing.T) {
 // the completion's key and the finished-task refusal, so neither answer changes.
 //   - A retry of tester-2's accepted late pass, sent after the tester's newer run of another task
 //     (m's) started, is answered as already received (HANDOFF_ALREADY_RECORDED), as every retry of an
-//     accepted completion is, writing no second handoff record.
+//     accepted completion is: the accepted pass writes its one handoff record, the retry none.
 //   - tester-2's late pass of t after t is done, the tester running m's step at a higher entry, is
 //     refused in the finished task's words, not as a completion of a phase the tester left.
 func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
 	t.Run("a retry of the accepted late pass after the role's newer run started", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		const key = "LEGION-233"
-		_, own, c := lrRemovedTester(t, h, key, false, record.TaskRunning)
+		_, own, c := lrRemovedTester(t, h, key, false, record.TaskRunning, 1)
 		request := lrLatePass(t, c)
+		before := lrWritten(t, h)
 		if resp := h.complete(request); resp.Code != http.StatusOK {
 			t.Fatalf("the late pass answered %d, want 200; body %s", resp.Code, resp.Body.String())
 		}
-		written := lrWritten(t, h)
+		if got := lrWritten(t, h) - before; got != 1 {
+			t.Fatalf("the accepted late pass wrote %d handoff records to Dispatch, want its one", got)
+		}
 		lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
 			return lrNewerTesterRun(ctx, t, tx, key, own, time.Now().UTC().Truncate(time.Microsecond))
 		})
@@ -273,21 +278,22 @@ func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
 		if !strings.Contains(resp.Body.String(), "was already received; this call changed nothing") {
 			t.Errorf("the retry's words = %s, want the already-received words", resp.Body.String())
 		}
-		if got := lrWritten(t, h); got != written {
-			t.Errorf("the retry left %d handoff records written, want %d: it writes none of its own", got, written)
+		if got := lrWritten(t, h) - before; got != 1 {
+			t.Errorf("the late pass and its retry wrote %d handoff records to Dispatch, want the pass's one: the retry writes none of its own", got)
 		}
 	})
 	t.Run("a late pass of a finished task", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		const key = "LEGION-234"
-		_, _, c := lrRemovedTester(t, h, key, true, record.TaskDone)
+		_, _, c := lrRemovedTester(t, h, key, true, record.TaskDone, 1)
 		before := lrWritten(t, h)
 
 		resp := h.complete(lrLatePass(t, c))
 
 		want := "task t of " + key + " is done, so the tester runs no phase of it; this completion changed nothing"
-		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), want) {
-			t.Fatalf("the late pass answered %d, %s; want 409 in the finished task's words %q", resp.Code, resp.Body.String(), want)
+		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), `"code":"HANDOFF_NOT_CURRENT_PHASE"`) ||
+			!strings.Contains(resp.Body.String(), want) {
+			t.Fatalf("the late pass answered %d, %s; want 409 HANDOFF_NOT_CURRENT_PHASE in the finished task's words %q", resp.Code, resp.Body.String(), want)
 		}
 		if keys := completionKeys(t, h, key); len(keys) != 0 {
 			t.Errorf("completion keys = %q, want none", keys)
@@ -303,12 +309,13 @@ func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
 // at its tester step with its reviewer joined to it (tester+reviewer, which stand at testing), the
 // reviewer's own claim running m's review open at entry 2. reviewer-2, still in its turn of t's review,
 // sends t's late review through the route: a completion of reviewing while t stands at testing. The
-// reviewer's newest run is m's, of another task the plan holds, under another claim, so the route
-// refuses it 409 HANDOFF_NOT_THE_STEPS_WORKER before anything is recorded or written to Dispatch,
-// whether the claim serves entry 1 or entry 0 (where the release's entry comparison reads no
-// difference); the core, reading t's own run, would take it on t's own place-0 row. #11248 alone
-// refuses it with the same words, reading m's run. The control: m runs no reviewer, and the report is
-// taken on t's own row, its one handoff record written, at either served entry.
+// reviewer runs a step at testing (m's join), so the route's late-run fence leaves the completion to
+// the workflow core, whether the claim serves entry 1 or entry 0, and the route writes its handoff
+// record to Dispatch first, as main's does. The core reads it on t's own run (ownRunOn), and its
+// worker check reads the reviewer's newest run, m's, under another claim, as main's does (#11248):
+// it refuses the completion 409 HANDOFF_NOT_THE_STEPS_WORKER, its key unspent and t's own row
+// untouched. The control: m runs no reviewer, and the report is taken on t's own row, its one
+// handoff record written, at either served entry.
 func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -420,18 +427,98 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 				string(second) + " is a claim of the reviewer of " + key + ", and " + string(own) +
 					" works its step: only that claim's completion reports the step; this completion changed nothing"} {
 				if !strings.Contains(body, want) {
-					t.Errorf("the refusal = %s, want it to say %q (#11248's worker refusal)", body, want)
+					t.Errorf("the refusal = %s, want it to say %q (#11248's worker refusal, the core's)", body, want)
 				}
 			}
 			if heldT0 && t0.Completed() {
-				t.Errorf("t's own row = %+v, want nothing recorded: the refusal records nothing", t0)
+				t.Errorf("t's own row = %+v, want it untouched: the core's refusal records nothing", t0)
 			}
 			if len(keys) != 0 {
 				t.Errorf("completion keys = %q, want none: the refusal leaves the key unspent", keys)
 			}
-			if written != 0 {
-				t.Errorf("the refused review wrote %d handoff records to Dispatch, want none", written)
+			if written != 1 {
+				t.Errorf("the refused review wrote %d handoff records to Dispatch, want main's one: the route writes it before the core refuses", written)
 			}
 		})
+	}
+}
+
+// TestAnArchitectsLateReportOfARemovedAcceptanceStep: t's line held the owner's acceptance (step 2,
+// the key owner's, which the issue's architect works). The architect's acceptance run, with no
+// run entry, ended; a plan version took the step off t's line, t runs again at its implementer
+// step, and the architect's own row moved on to entry 2. The architect's claim, still in its turn of
+// t's acceptance (served entry 1), sends a completion: of accepting while t stands in implementing,
+// at an entry other than the architect's now. Main's workflow core refuses every completion of the
+// architect 409 ACCEPTANCE_IS_SIGN_OFF and spends its key, before it reads a place or an entry (its
+// rule 4); the route gives main's answer, not the late-run fence's HANDOFF_NOT_CURRENT_PHASE.
+func TestAnArchitectsLateReportOfARemovedAcceptanceStep(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	const key = "LEGION-237"
+	own, err := claim.NewToken(testProject, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "t", PlanVersion: 1, BlockText: "Task t.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+		}, []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "t", Position: 2, Role: "acceptance", Type: "review", AgentKey: "owner"},
+		})
+	})
+	seedIssueAt(t, h, key, phase.Accepting)
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Hour)
+	lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		openRuns, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range openRuns {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "t"), place, record.RunStart{
+			Claim: own, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "t", Step: place.Position, Kind: place.Kind, Agent: string(own), Generation: 1, StartedAt: &at}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		// The plan version: t's acceptance leaves its line, and t runs again at its implementer step.
+		if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "t"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	})
+	c := lrClaim(t, h, key, claim.RoleArchitect, own, phase.Accepting, 1)
+	lrSeed(t, h, key, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleArchitect, Claim: own, Entry: 2,
+			EntryTask: "Accept the next task."})
+	})
+	before := lrWritten(t, h)
+
+	resp := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "t is accepted"})
+
+	body := resp.Body.String()
+	want := "the architect accepts " + key + " with sign_off, not handoff_complete; this completion changed nothing"
+	if resp.Code != http.StatusConflict || !strings.Contains(body, `"code":"ACCEPTANCE_IS_SIGN_OFF"`) || !strings.Contains(body, want) {
+		t.Fatalf("the architect's late completion answered %d, %s; want main's 409 ACCEPTANCE_IS_SIGN_OFF, %q", resp.Code, body, want)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 1 {
+		t.Errorf("completion keys = %q, want the one key the core's refusal spends", keys)
+	}
+	if got := lrWritten(t, h) - before; got != 0 {
+		t.Errorf("the architect's completion wrote %d handoff records to Dispatch, want none: it carries no report", got)
 	}
 }
