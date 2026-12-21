@@ -95,6 +95,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 table's row schema, decoder and fuzz seeds that the tests of text and of every UTF-16 counter share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -249,6 +254,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/text/units16cases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.

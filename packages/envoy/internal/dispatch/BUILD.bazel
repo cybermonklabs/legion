@@ -161,6 +161,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/text/fencecases:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",
         "//packages/envoy/internal/dispatch/text/nuljson:all_files",
+        "//packages/envoy/internal/dispatch/text/units16cases:all_files",
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
         "//packages/envoy/internal/dispatch/texttrees:all_files",
         "//packages/envoy/internal/dispatch/textversions:all_files",
