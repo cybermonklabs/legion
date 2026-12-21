@@ -377,7 +377,7 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
 touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts" \
-  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts"
+  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts" "$root/pkg/check.sh" "$root/pkg/step.sh"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 wrap_graph > "$work/wrap.jsonl"
 
@@ -414,11 +414,15 @@ check "a with_tools_test that wraps the Bun runner holds the Bun files its args 
   "$(has "$list" "bun${tab}pkg/held.test.ts${tab}test-arm64/arm64${tab}//pkg:docker_bun_test")"
 check "a with_tools_test given a deadline that wraps harness.sh holds its harness" \
   "$(has "$list" "harness${tab}pkg/tool.test.sh${tab}test-arm64/arm64${tab}//pkg:tool_harness_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh")"
+check "a with_tools_test that wraps checkout.sh on a script holds that script" \
+  "$(has "$list" "harness${tab}pkg/check.sh${tab}test-arm64/arm64${tab}//pkg:tool_checkout_test")"
+check "a with_tools_test that wraps checkout.sh on a step holds the script the step runs" \
+  "$(has "$list" "harness${tab}pkg/step.sh${tab}test-arm64/arm64${tab}//pkg:tool_step_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh\|checkout.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "eleven Go and harness tests, and two Bun files, in all" \
-  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 11/2)"
+check "thirteen Go and harness tests, and two Bun files, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 13/2)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no

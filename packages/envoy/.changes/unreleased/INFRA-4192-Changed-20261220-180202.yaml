@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The broker no longer supports GitHub profiles whose repositories are selected by project
+  membership. Profiles with an explicit repository list continue to enforce that list; profiles
+  without one reach their installations. The project-repositories endpoint remains for edge listeners.
+time: 2026-12-20T18:02:02Z
+custom:
+  Issue: INFRA-4192

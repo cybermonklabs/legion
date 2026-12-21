@@ -212,7 +212,7 @@ func (v *issueVolume) cacheObjectLines(t *testing.T) ([]string, int64) {
 // and the signature of each signed download the double received.
 func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr string) {
 	t.Helper()
-	secrets := []string{cmdCacheToken, "ghs_test", "X-Goog-"}
+	secrets := []string{cmdCacheToken, provisionToken, "X-Goog-"}
 	for _, request := range cache.double.Requests() {
 		if request.Route == fakegcs.RouteDownload {
 			secrets = append(secrets, request.URL.RawQuery, request.URL.Query().Get("X-Goog-Signature"))

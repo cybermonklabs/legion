@@ -311,9 +311,64 @@ def wrapper_contract_tests():
         "-test.run",
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
+    memory_cap_contract()
     docker_contract()
     shared_contract()
     inherited_tool_contract()
+
+_SAMPLER = "$(rlocationpath //bazel/tools:race_memory.py)"
+
+def memory_cap_contract():
+    """race_memory_limit_kb (bazel/go/defs.bzl): a capped service owner with a deadline, a part of
+    it with its own cap, a part with none, and a capped target with no services. Each capped test
+    runs its inner under race_memory.py through with-tools.sh, with the cap in its env, and the
+    part with no cap runs its inner alone (TestMemoryCap, TestNoMemoryCap)."""
+    go_test(
+        name = "capped_service_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestMemoryCap$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        deadline = 65,
+        race_memory_limit_kb = 8388608,
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    go_test_part(
+        name = "capped_part_test",
+        of = "capped_service_test",
+        args = ["-test.run", "^TestMemoryCap$$"],
+        race_memory_limit_kb = 8388608,
+    )
+    go_test_part(
+        name = "uncapped_part_test",
+        of = "capped_service_test",
+        args = ["-test.run", "^TestNoMemoryCap$$"],
+    )
+    go_test(
+        name = "capped_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestMemoryCap$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        race_memory_limit_kb = 8388608,
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    for name in ["capped_service_test", "capped_part_test"]:
+        run = native.existing_rule(name + "_run")
+        _require(run["env"].get("RACE_MEM_LIMIT_KB") == "8388608", name + " runs without its cap, got %r" % (run["env"],))
+        _require(run["env"].get("LEGION_RACE_MEMORY") == _SAMPLER, name + " runs no sampler, got %r" % (run["env"],))
+        _require(run["env"].get("SERVICE_TEST_TOOLS") == "$(rlocationpath //bazel/tools:with-tools.sh)", name + " skips with-tools.sh, which runs the sampler")
+        _require(any([str(label).endswith("//bazel/tools:race_memory.py") for label in run["data"]]), name + " does not hold the sampler in data, so it is in no key of it")
+        _require("RACE_MEM_LIMIT_KB" not in native.existing_rule(name + "_service")["env"], name + " gives its cap to svcinit and its test both, which rules_itest refuses")
+        _require(native.existing_rule(name)["kind"] == "timed_service_test", name + " lost its outer deadline")
+    uncapped = native.existing_rule("uncapped_part_test_run")
+    for variable in ["RACE_MEM_LIMIT_KB", "LEGION_RACE_MEMORY", "SERVICE_TEST_TOOLS"]:
+        _require(variable not in uncapped["env"], "uncapped_part_test took %s from its base" % variable)
+    capped = native.existing_rule("capped_test")
+    _require(capped["kind"] == "sh_test" and str(capped["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "capped_test lost its outer deadline")
+    _require(capped["args"][1] == "$(rootpath //bazel/tools:with-tools.sh)", "capped_test does not run with-tools.sh under its deadline, got %r" % (capped["args"],))
+    _require(capped["env"].get("RACE_MEM_LIMIT_KB") == "8388608" and capped["env"].get("LEGION_RACE_MEMORY") == _SAMPLER, "capped_test runs without its cap, got %r" % (capped["env"],))
+    _require(capped["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :capped_test_inner)", "capped_test samples something other than its inner")
 
 # The image the requires-docker fixtures start, and a loader they do not name.
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"

@@ -27,10 +27,10 @@
  * task state, and leaves the document, its Yjs fragment and its Markdown as they are. It marks a
  * hidden comment as selected while a node or text selection covers it, and no element under an
  * empty caret, a selection elsewhere or a selection of a comment it draws. The rows that type
- * through the browser's keyboard and an input method, Enter and Backspace among the keys, compare
- * the tree and selection after every step with pinned main's, and read the hidden comment's mark
- * after every compared step, ArrowRight, Shift+ArrowRight and ArrowLeft among them
- * (`packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts`).
+ * through the browser's keyboard and an input method, Enter and Backspace among the keys, hold
+ * each comment's drawing to the predicate read off the editor's own tree after every step, and
+ * read the hidden comment's mark after every step, ArrowRight, Shift+ArrowRight and ArrowLeft
+ * among them (`packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts`).
  */
 
 import { expect, test } from "bun:test";

@@ -22,18 +22,19 @@
  * no route or a manifest with no HTML entry chunk is UNKNOWN. `--init` prints the JSON of every
  * line at its count plus 20,000 bytes and writes nothing.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { ROUTES, type RouteEntry } from "../src/route-data";
 import {
-  closure,
   type ManifestChunk,
   mapSources,
   readManifest,
   repoPath,
+  routeClosures,
   routePageChunks,
   WEB_DIR,
+  writtenScripts,
 } from "./route-chunks";
 
 const ENTRY = "entry";
@@ -83,20 +84,19 @@ export function routeCounts(
     };
   }
   const sum = (keys: string[]) => keys.reduce((total, key) => total + bytesOf(key), 0);
-  const loaded = new Set(staticKeys);
+  const closures = routeClosures(manifest, staticKeys, pages);
   const lined = new Set(staticKeys);
   const counted = new Map<string, number>();
   const breaks: string[] = [];
   for (const { id, module } of routes) {
-    const page = pages.get(id);
+    const keys = closures.get(id);
     if (id === ENTRY || id === OTHER) {
       breaks.push(`route ${id}: the id names a line of its own, so the route has no line`);
-    } else if (page === undefined) {
+    } else if (keys === undefined) {
       breaks.push(
         `route ${id}: no chunk that the HTML entry chunk reaches holds src/${module} by its source map`
       );
     } else {
-      const keys = closure(manifest, [page], (entry) => entry.imports, loaded);
       for (const key of keys) lined.add(key);
       counted.set(id, sum(keys));
     }
@@ -180,14 +180,7 @@ function main(outDir: string, init: boolean): number {
     if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
     return entry.file;
   };
-  const written = new Map(
-    readdirSync(join(outDir, "assets"), { recursive: true, encoding: "utf8" })
-      .filter((name) => name.endsWith(".js"))
-      .map((name) => {
-        const file = `assets/${name.split(sep).join("/")}`;
-        return [file, statSync(join(outDir, file)).size] as const;
-      })
-  );
+  const written = writtenScripts(outDir);
   const { counts, entryKeys, breaks } = routeCounts(
     manifest,
     ROUTES,

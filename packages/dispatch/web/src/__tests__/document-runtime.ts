@@ -200,6 +200,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       viewProps: { nodeViews: {} },
     };
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
+    // The fake draws the whole document as its root's own text, so the root is the element whose
+    // text the real editor's first text block mark names (`firstTextTimingPlugin`).
+    if (options.firstTextTiming !== undefined) {
+      root.setAttribute("elementtiming", options.firstTextTiming);
+      options.onFirstText?.((root.textContent ?? "").trim() !== "");
+    }
     const handle = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {
         editor.remoteMarks.push(metadata);

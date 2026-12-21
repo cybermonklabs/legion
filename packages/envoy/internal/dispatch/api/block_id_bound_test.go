@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -244,8 +246,10 @@ func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
 	}
 
 	requireStoredWithoutLongIDNode(t, handler, database, issue.PrimaryArtifactID, long, "A note.", "Other paragraph.")
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }
 
@@ -490,7 +494,9 @@ func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 	if !counted {
 		t.Fatalf("blocks = %.400v, want the long-id callout counting one comment and one ask", blocks)
 	}
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }

@@ -190,18 +190,16 @@ func decodeError(t *testing.T, answer []byte) errorBody {
 	return body
 }
 
-// forgedPageToken is the token a page would carry for printed, minted from a session's own cookie
-// as plan D6 defines it (HMAC-SHA256 under the raw session secret over "approve-page", the expiry
-// and the sorted record ids): what a person holding their own session cookie can compute for any
-// record, whether or not any page of theirs printed it.
-func forgedPageToken(t *testing.T, cookie string, expires int64, printed ...string) string {
+// forgedPageToken signs v2 record=digest lines under the person's own cookie.
+// A valid MAC still gives a person no right to decide somebody else's record.
+func forgedPageToken(t *testing.T, cookie string, expires int64, scopes ...string) string {
 	t.Helper()
 	secret, err := base64.RawURLEncoding.DecodeString(cookie)
 	if err != nil {
 		t.Fatalf("the session cookie is not base64url: %v", err)
 	}
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("approve-page\n" + strconv.FormatInt(expires, 10) + "\n" + strings.Join(slices.Sorted(slices.Values(printed)), "\n")))
+	mac.Write([]byte("approve-page/v2\n" + strconv.FormatInt(expires, 10) + "\n" + strings.Join(scopes, "\n")))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -437,7 +435,8 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		expires := time.Now().Add(time.Hour).Unix()
 		forged := url.Values{
 			"decision": {"approve"}, "record": {recordB}, "printed": {recordB},
-			"token": {forgedPageToken(t, b.Cookie(t, sessionCookieName), expires, recordB)}, "expires": {strconv.FormatInt(expires, 10)},
+			"token": {forgedPageToken(t, b.Cookie(t, sessionCookieName), expires, recordB+"="+strings.Repeat("0", 64))}, "expires": {strconv.FormatInt(expires, 10)},
+			"scope_digest": {recordB + "=" + strings.Repeat("0", 64)},
 		}
 		// The token is good for carol's session, so the form passes the page's own checks and the
 		// refusal is the decision's: ada's record is not carol's to decide.

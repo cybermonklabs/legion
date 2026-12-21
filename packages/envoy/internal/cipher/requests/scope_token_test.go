@@ -178,7 +178,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 	app := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, f.store, scopeProfiles),
+		Policy:     policytest.BoundProfiled(t, f.store, st, scopeProfiles),
 		Secrets:    f.store,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
@@ -470,6 +470,30 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	}
 }
 
+// onScopeClock sets clk as f's clock and gives f a policy of the fixture's profiles on the same
+// clock, with a chain verifier that reads it, as cmd/cipherd gives the machine and its Current one
+// clock: a release's age bound (requests.PolicyAgeLimit) reads the policy's full validation on clk.
+// The new policy's first load finds the fixture's revision unchanged and only validates it, at
+// clk's time.
+func (f *scopeFixture) onScopeClock(t *testing.T, clk *clocktest.Fake) {
+	t.Helper()
+	f.Clock = clk
+	loader := policytest.Loader(f.store)
+	loader.Profiles = policytest.Profiles(t, scopeProfiles)
+	f.Policy = policytest.Bound(t, loader, f.Store, clk)
+	f.Chain = requests.NewChainVerifier(f.Store, checkAudience, time.Minute, f.Policy)
+}
+
+// revalidate has f's policy load again on its clock, as the broker's background reload does, so a
+// release after a move of the clock past requests.PolicyAgeLimit rests on a validation younger
+// than that bound.
+func (f *scopeFixture) revalidate(t *testing.T) {
+	t.Helper()
+	if err := f.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh: %v", err)
+	}
+}
+
 // TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while at
 // least five minutes of it are left, the margin within which the proxy reads a grant again, and
 // minted again once less is left, once for all the grants whose releases want it then: five
@@ -482,7 +506,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
 	clock := clocktest.New(time.Now())
-	f.Clock = clock
+	f.onScopeClock(t, clock)
 	grants := make([]string, 5)
 	for i := range grants {
 		grants[i], _ = f.grant(t, "GITHUB_READ", scopeTarget)
@@ -497,6 +521,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 
 	clock.Set(ends.Add(-5*time.Minute - time.Second))
+	f.revalidate(t)
 	if token := f.token(t, grants[1], "GITHUB_READ"); token != first || f.mints() != 1 {
 		t.Fatalf("a release five minutes and a second before the token ends was served another token, or minted (%d mints); want the scope's token", f.mints())
 	}
