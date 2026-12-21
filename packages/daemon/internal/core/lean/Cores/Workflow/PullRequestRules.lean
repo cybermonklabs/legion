@@ -362,7 +362,9 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
     | none => rfl
     | some ti =>
       simp only []
-      generalize s.tasks.getD ti default = T
+      generalize hT : s.tasks.getD ti default = T
+      have hget : s.tasks[ti]?.getD default = T := by
+        simpa only [List.getD_eq_getElem?_getD] using hT
       by_cases hM : StandsOnMain T
       · have hM' : (onMain T && stepsPassed T) = true := by
           simp only [Bool.and_eq_true]; exact hM
@@ -371,7 +373,10 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
       have hM' : (onMain T && stepsPassed T) = false := by
         cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
       simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
-      simp only [CaseRules.standing_rule, CaseRules.rolePlace_rule, CaseRules.entryRun_rule]
+      unfold releaseImplementation
+      dsimp only [Id.run, pure, bind]
+      simp only [List.getD_eq_getElem?_getD, hget, CaseRules.standing_rule, CaseRules.rolePlace_rule,
+        CaseRules.entryRun_rule]
       rw [rowAt_eq]
       unfold implementerRow
       cases hr : s.rows.find?
@@ -407,7 +412,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
             by_cases hS : SettledAt p.pullRequest w.commit
             · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
               rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
-              simp only [hS', ↓reduceIte]
+              try simp only [hS', ↓reduceIte]
               by_cases hl : s.lingers = false ∧ stepsPassed T = false
               · have hl' : (!s.lingers && !stepsPassed T) = true := by
                   rw [hl.1, hl.2]; rfl
@@ -456,7 +461,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (
                 p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
               Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
             rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
-            simp only [hS', Bool.false_eq_true, ↓reduceIte]
+            try simp only [hS', Bool.false_eq_true, ↓reduceIte]
             by_cases hh : w.commit = p.pullRequest.head
             · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
               rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
