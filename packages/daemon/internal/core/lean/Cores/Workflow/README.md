@@ -241,10 +241,10 @@ such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 A plan the loader gives, for any event but the delivery of an owe, of an issue whose merge is still ahead has one sink
 (`OneSink`, [Progress.lean](Progress.lean)): of a state in which a task runs at a place of its line that is no merge
 (`MergeAhead`), exactly one task is needed by no task (`sinks`). It rests on three things, none a count of stored rows.
-Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`) since Legion first recorded task needs
-(legion-v26.9.0), and every writer of a plan stores exactly a version intake took, or the one task of the default steps.
-A plan stored before that release records no needs among two or more tasks, so each of them is a sink, and `CarryPlan`
-copies such rows into the next generation: the daemon holds such an issue while its change has not merged and no one
+Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a plan stores
+exactly a version intake took, or the one task of the default steps, so no writer of this release stores a plan of two
+or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink, and `CarryPlan`
+copies rows into the next generation: the daemon holds such an issue while its change has not merged and no one
 sink takes its merge (`record.HoldPlanSinks`, `record.NeedsUnrecorded`, `record.ChangeUnmerged`,
 `record.MergingTaskOf`), at merging included. The load refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`),
 and so do the boot, the first step and a re-admission's carry (`workflow/plan_sinks.go`), until its architect registers

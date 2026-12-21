@@ -125,17 +125,18 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 		noticesOf(t, pool, key, "held"))
 }
 
-// A plan of two tasks with no needs recorded, as Legion stored plans before it recorded task needs
-// (record.NeedsUnrecorded), holds its issue where its state is loaded, and the workflow core steps
-// none of its work. Before the hold, the pass of b's implementation, b's last step, moved b on
-// through the core's move past its last step, as no task of such a plan merges: on a run of the
-// earlier rule b ended done, and the issue with it, with no merge and no linger; on a run of task
-// attestation b ended passed beside a, each waiting for a merge's gate that no task holds, with
-// nothing left to move either. Now the completion is refused PLAN_SINKS_HELD, unspent, b stands
-// running at its step, the issue is held for the plan from implementing, its architect is told the
-// version once, and the log holds one line of the hold's beginning and one line for each refused
-// call: the same completion sent three times writes three lines of refusal, one line of the hold
-// and one notice, and a boot after them writes no line of either.
+// A plan of two tasks with every stored needs array empty (record.NeedsUnrecorded), which no writer
+// of this release stores, written to its rows directly, holds its issue where its state is loaded,
+// and the workflow core steps none of its work. Before the hold, the pass of b's implementation,
+// b's last step, moved b on through the core's move past its last step, as no task of such a plan
+// merges: on a run of the earlier rule b ended done, and the issue with it, with no merge and no
+// linger; on a run of task attestation b ended passed beside a, each waiting for a merge's gate
+// that no task holds, with nothing left to move either. Now the completion is refused
+// PLAN_SINKS_HELD, unspent, b stands running at its step, the issue is held for the plan from
+// implementing, its architect is told the version once, and the log holds one line of the hold's
+// beginning and one line for each refused call: the same completion sent three times writes three
+// lines of refusal, one line of the hold and one notice, and a boot after them writes no line of
+// either.
 //
 // Its control, TestAPlanOfOneSinkStillMoves, passes the same completion on a plan whose b needs a.
 func TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded(t *testing.T) {
@@ -708,11 +709,11 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 // task_branch row's answer), which starts d's step as a GitHub review or merge that moves a task
 // does, through the same hand-off (giveStarts). Before, the core's refusal of that start failed the
 // whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
-// carried. The held plan is waitingSteps' with every needs array emptied, as Legion stored plans
-// before it recorded task needs (record.NeedsUnrecorded), and d's join names no needs, as such a
-// plan's join does; the version that ends the hold keeps every started task with no needs and
-// gives z, never started, the needs of the four others. The control is waitingSteps' own plan,
-// whose needs are recorded, z needing m, y and d: its join end starts d's tester at once.
+// carried. The held plan is waitingSteps' with every needs array emptied (record.NeedsUnrecorded),
+// and d's join names no needs, as such a plan's join does; the version that ends the hold keeps
+// every started task with no needs and gives z, never started, the needs of the four others. The
+// control is waitingSteps' own plan, whose needs are recorded, z needing m, y and d: its join end
+// starts d's tester at once.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
 	joined := func(root record.Issue, needs ...string) intake.TaskJoined {
@@ -974,14 +975,14 @@ func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 	return branch
 }
 
-// The boot holds only a plan whose needs were never recorded (record.NeedsUnrecorded): two or more
-// tasks, no needs among them, as Legion stored plans before it recorded task needs
-// (legion-v26.9.0). A plan whose needs are recorded is never held, whatever number of its tasks no
-// task needs: the red case is a plan of a done, b at its merge needing a, and c at its merge, so b
-// and c are two tasks that no task needs, which intake refuses today (plan.Supported) and the work
-// that makes several such tasks legal will store; seedTasks writes it to its rows directly. Before,
-// the boot held it for its two such tasks. A plan of one task is not held either. The held
-// control is a plan of a and b at their merges with no needs.
+// The boot holds only a plan of two or more tasks with every stored needs array empty
+// (record.NeedsUnrecorded), which no writer of this release stores. A plan whose needs are
+// recorded is never held, whatever number of its tasks no task needs: the red case is a plan of a
+// done, b at its merge needing a, and c at its merge, so b and c are two tasks that no task needs,
+// which intake refuses today (plan.Supported) and the work that makes several such tasks legal
+// will store; seedTasks writes it to its rows directly. Before, the boot held it for its two such
+// tasks. A plan of one task is not held either. The held control is a plan of a and b at their
+// merges with no needs.
 func TestTheBootHoldsOnlyAPlanWhoseNeedsWereNeverRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   An issue whose change has not merged, and whose plan of its generation has two or more tasks and
   no needs recorded for any of them, is now held instead of run (contract entry 20261220062702,
-  plan-sinks-hold). That is the shape of a plan whose needs were never recorded: Legion stored
-  plans before it recorded task needs (legion-v26.9.0), and no intake has taken such a plan since.
+  plan-sinks-hold). No writer of this release stores such a plan, since intake holds a plan of two
+  or more tasks to one task that no task needs, so this release holds it.
   Every task of it is needed by no task, and this release merges only the one such task: before
   this, such an issue ended done with no merge, or, on a plan that attests, each task stood passed
   with nothing left to move it. A plan whose needs are recorded is not held, whatever number of its
@@ -27,7 +27,9 @@ body: |-
   architect's retry of a held task of such a plan, an operator's restart of any of its roles, and
   every other agent call that moves its work or records an act of it (a move back, a sign-off, a
   retro report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
-  wait) are refused `409 PLAN_SINKS_HELD` with the same words, one log line each. A GitHub,
+  wait) are refused `409 PLAN_SINKS_HELD` with the same words, one log line each; a sign-off or an
+  architect's move back that names no task while two or more tasks run is first answered
+  `409 TASK_REQUIRED`, as on any issue. A GitHub,
   Dispatch or daemon fact whose move would start a step of such an issue is applied, and the start
   waits for the version that ends the hold, which starts each task it leaves at a step with no run.
   A caller below the entry's contract is served the held issue with no `holdReason`.

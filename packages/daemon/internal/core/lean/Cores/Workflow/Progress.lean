@@ -308,9 +308,9 @@ instance (s : State) : Decidable (MergeAhead s) :=
 
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
 the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
-stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`) since Legion first
-recorded task needs (legion-v26.9.0), and every writer of a plan stores exactly a version intake took, or the one task of
-the default steps. A plan stored before that release records no needs among two or more tasks, so each is a sink: the
+stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
+plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
 load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
 (`record.SinksHold`, `record.NeedsUnrecorded`, `corerun/workflowcore/load.go`; the boot, the first step and a
 re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`

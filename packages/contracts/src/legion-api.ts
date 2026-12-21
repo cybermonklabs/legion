@@ -1321,9 +1321,9 @@ const legionIssue = z.object({
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
    * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
-   * not merged and its plan's needs were never recorded (two or more tasks, no needs among them,
-   * and no one of them at its merge with every other done), until its architect registers a
-   * version that records them. A caller whose contract (the one it states,
+   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
+   * of them at its merge with every other done), which no writer of this release stores, until
+   * its architect registers a version that records them. A caller whose contract (the one it states,
    * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
    * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
    * beside it is the phase

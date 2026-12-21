@@ -37,8 +37,8 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose change has not merged (record.ChangeMerged) and whose plan's needs were never
-// recorded (record.SinksHold: two or more tasks and no needs among them, record.NeedsUnrecorded,
+// An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
+// with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
 // and not one of them standing at its merge with every other done) is held for it, at merging
 // included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
 // no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of

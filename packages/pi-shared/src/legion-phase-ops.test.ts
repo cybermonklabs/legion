@@ -443,7 +443,7 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
 });
 
-// The daemon refuses a completion of an issue held for its plan's tasks that no task needs
+// The daemon refuses a completion of an issue held for its plan's unrecorded needs
 // PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
 // (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
 // golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code

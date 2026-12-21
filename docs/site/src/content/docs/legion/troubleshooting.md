@@ -2494,11 +2494,12 @@ These arrive as messages on the Dispatch issue:
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
 - **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
-  plan-sinks`.** The issue's plan has two or more tasks and records no needs for any of them: a
-  plan whose needs were never recorded, as Legion stored plans before it recorded task needs
-  (legion-v26.9.0). Every task of such a plan is needed by no task, and this release takes an
-  issue's merge only from the one such task, so no task of it would merge. A plan whose needs are
-  recorded is not held, whatever number of its tasks no task needs. Until the issue's change
+  plan-sinks`.** The issue's plan has two or more tasks and records no needs for any of them. No
+  writer of this release stores such a plan, since intake holds a plan of two or more tasks to one
+  task that no task needs, so this release holds it. Every task of such a plan is needed by no
+  task, and this release takes an issue's merge only from the one such task, so no task of it
+  would merge. A plan whose needs are recorded is not held, whatever number of its tasks no task
+  needs. Until the issue's change
   merges, the daemon holds it (at its boot, when it loads the issue, and when a first step or a
   re-admission carries the plan) and steps none of its work. It logs `workflow: this release holds
   an issue whose plan of two or more tasks records no needs` once when the hold begins, naming the
@@ -2525,8 +2526,11 @@ These arrive as messages on the Dispatch issue:
   nothing and that sending it again changes nothing while the hold stands (a worker to keep its
   work and wait, the architect to register the version first; only a completion is told to send
   itself again), and logs `workflow: a call of an agent on an issue held for its plan's unrecorded
-  needs is refused` once for each call. A person's todo on such a root is taken and keeps the
-  hold. A GitHub, Dispatch or daemon fact whose move would start a step of the held issue (a
+  needs is refused` once for each call. A sign-off or an architect's move back that names no task,
+  while two or more tasks of the plan run, is first answered 409 `TASK_REQUIRED`, which writes
+  nothing, as on any issue; the same call naming its task is then refused `PLAN_SINKS_HELD`. A
+  person's todo on such a root is taken and keeps the hold. A GitHub, Dispatch or daemon fact
+  whose move would start a step of the held issue (a
   merge, a review, a join's end) is applied, and the start waits: the daemon logs `workflow: a
   start of an issue held for its plan's unrecorded needs waits for the version that ends the
   hold`, and the version that ends the hold starts each task it leaves standing at a step with no

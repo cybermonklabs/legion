@@ -403,8 +403,8 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope). A plan the first step settled whose needs were never recorded (two
-// or more tasks, no needs among them), its generation's own or one carried from an earlier
+// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
+// needs, its generation's own or one carried from an earlier
 // generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
 // architect registers ends the hold.
 //

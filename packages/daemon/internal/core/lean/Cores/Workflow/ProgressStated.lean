@@ -239,8 +239,8 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
 /-- A step at `phase` of `role`. -/
 def sinkStep (phase role : String) : LineStep := { (default : LineStep) with phase, role }
 
-/-- Two tasks no task needs, as a plan stored before Legion recorded task needs gives them: `a` runs at its implementing
-step, so the issue's merge is still ahead, and `b` is done. The load refuses such a state
+/-- Two tasks no task needs, as rows of two tasks with every stored needs array empty give them: `a` runs at its
+implementing step, so the issue's merge is still ahead, and `b` is done. The load refuses such a state
 (`TestTheLoaderRefusesAPlanOfTwoSinks`, `corerun/workflowcore/merge_contract_test.go`). -/
 def twoSinksBeforeMerge : State := { (default : State) with
   tasks := [
