@@ -770,34 +770,49 @@ func nameKindFault(s Secret) (reason, detail string) {
 }
 
 // SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
-// and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
-// policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
-// readers, in the load's order: its name against the access words' shape (wordNameFault); its
-// owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
-// namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
-// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
-// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
-// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
-// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
-// answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
-// which the load refuses for it and this does not report, takes no namespace rule; and it writes
-// no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
-// owner of no other form is read as a service, which is no person. storeSource is not "": a typed
-// secret's Source holds it after its type, and Secret.Type reads none from a Source with no store
-// source. `envoy-broker profiles check` reads a store's names and tags through it, so a source it
-// holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold it to.
-func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
+// and whose store tags are tags, as far as Cipher's proxy, the name rules and the registered
+// services read it, read as the policy load reads it under p (Loader.storedSecret, Loader.secret),
+// through the load's own readers, in the load's order: its name against the access words' shape
+// (wordNameFault); its owner tag, where it has one, as the load classifies it and holds it to
+// services (ownerKindOf), then to its name's namespace under p's (namespaceFault); its max-grant,
+// default-grant and type tags, the type with the old kind tag beside it, frozen into its Source
+// (grantAndType); its github-owners tag where its type needs one (readGitHubOwners); its requesters
+// tag, each service entry held to services (readRequesters); and its proxy-narrowed and proxy tags
+// against p's kinds (proxyTags), which give it its kind, its way and its fingerprint, and hold its
+// name to that kind (nameKindFault). It answers the reason and detail the load refuses the secret
+// for by one of those, and "" for none. It reads no other tag, so a secret it answers no reason
+// for may still be refused for its tier or the rest, and one with no owner tag, which the load
+// refuses for it and this does not report, takes no namespace rule; and it writes no line where
+// the load writes LegacyTypeTagMessage. services is the deployment's registered list where the
+// caller holds it; where it does not (Registered.Known false), an owner or requesters entry of a
+// service's form is read by its shape alone, and the answer names each such service it did not
+// judge (Secret.ServicesNamed). storeSource is not "": a typed secret's Source holds it after its
+// type, and Secret.Type reads none from a Source with no store source. `envoy-broker profiles
+// check` reads a store's names and tags through it, so a source it holds a profile to (ProxyFaults,
+// NamespaceFault) is the Secret the load would hold it to.
+func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string, services Registered) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
 	}
 	s := Secret{Name: name, Source: storeSource}
 	if owner, tagged := tags[TagOwner]; tagged {
-		s.Owner, s.ownership = owner, ownershipOf(owner)
+		var reason string
+		if s.ownership, reason = ownerKindOf(owner, services); reason != "" {
+			return Secret{}, reason, ""
+		}
+		s.Owner = owner
 		if reason, detail := namespaceFault(name, s.Owner, s.ownership, p.namespaces); reason != "" {
 			return Secret{}, reason, detail
 		}
 	}
-	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
+	secretType, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) })
+	if reason != "" {
+		return Secret{}, reason, ""
+	}
+	if reason := readGitHubOwners(&s, secretType, tags); reason != "" {
+		return Secret{}, reason, ""
+	}
+	if reason := readRequesters(&s, tags, services); reason != "" {
 		return Secret{}, reason, ""
 	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
@@ -864,11 +879,9 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 	return ""
 }
 
-// ownershipOf is the kind of owner the owner tag owner names: shared, a group (ValidGroupOwner), a
-// person (ValidPersonOwner), and else a service. The load registers its services
-// (Configuration.RegisteredServices) and refuses an owner of no form that none of them is
-// (ReasonOwnerTagMalformed), so the one it leaves a service is a registered one; SecretOfTags
-// lists none, so for the check an owner of no other form is a service, which is no person.
+// ownershipOf is the kind of owner the owner tag owner names by its form: shared, a group
+// (ValidGroupOwner), a person (ValidPersonOwner), and else a service. Which services an owner may
+// name is ownerKindOf's rule.
 func ownershipOf(owner string) ownerKind {
 	switch {
 	case owner == OwnerShared:
@@ -879,6 +892,68 @@ func ownershipOf(owner string) ownerKind {
 		return ownerPerson
 	}
 	return ownerService
+}
+
+// Registered is the registered services a reader of a secret's tags holds an owner tag and a
+// requesters entry naming a service to: the deployment's (Configuration.RegisteredServices) where
+// Known, as the load always holds them. A reader that holds no list, `envoy-broker profiles check`
+// given no configuration, leaves Known false: it reads a service by its form alone, as
+// `agent-secrets` reads a requesters tag (ParseRequesterShapes), and names each service it did not
+// judge (Secret.ServicesNamed).
+type Registered struct {
+	Services []string
+	Known    bool
+}
+
+// ownerKindOf is the kind of owner the owner tag owner names (ownershipOf), and
+// ReasonOwnerTagMalformed for a service that services, where known, does not register, "" for
+// none: the one owner rule, the load's (Loader.storedSecret) and SecretOfTags'.
+func ownerKindOf(owner string, services Registered) (ownerKind, string) {
+	kind := ownershipOf(owner)
+	if kind == ownerService && services.Known && !slices.Contains(services.Services, owner) {
+		return kind, ReasonOwnerTagMalformed
+	}
+	return kind, ""
+}
+
+// readGitHubOwners reads into s the github-owners tag of tags for a secret of secretType ("" for
+// none) by the github-owners rule (GitHubOwnersFor), and answers ReasonGitHubOwnersMissing or
+// ReasonGitHubOwnersMalformed where a type that needs the tag has none or a malformed one, "" for
+// none: the one reading of the tag, the load's (Loader.storedSecret) and SecretOfTags'.
+func readGitHubOwners(s *Secret, secretType string, tags map[string]string) string {
+	owners, err := GitHubOwnersFor(secretType, tags[TagGitHubOwners])
+	switch {
+	case errors.Is(err, ErrGitHubOwnersMissing):
+		return ReasonGitHubOwnersMissing
+	case err != nil:
+		return ReasonGitHubOwnersMalformed
+	}
+	s.GitHubOwners = owners
+	return ""
+}
+
+// readRequesters reads into s the requesters tag of tags, and answers ReasonRequestersMalformed
+// for a list the requesters rule refuses, "" for none or no tag: the one reading of the tag, the
+// load's (Loader.storedSecret) and SecretOfTags'. The project tags' rollback guard and the kinds'
+// are no requesters (RequestersRollbackGuard, KindsRollbackGuard): SplitGuards takes each out
+// before the list is read, and a tag that held only guards is no list. Each service entry is held
+// to services where known (ParseRequesters), and else to a service name's form alone
+// (ParseRequesterShapes).
+func readRequesters(s *Secret, tags map[string]string, services Registered) string {
+	raw, tagged := tags[TagRequesters]
+	if !tagged {
+		return ""
+	}
+	rest, project, kinds := SplitGuards(raw)
+	if (project || kinds) && rest == "" {
+		return ""
+	}
+	requesters, err := parseRequesters(rest, services.Services, services.Known)
+	if err != nil {
+		return ReasonRequestersMalformed
+	}
+	s.Requesters = requesters
+	return ""
 }
 
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
@@ -902,8 +977,10 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
 		return Secret{}, ReasonOwnerTagMissing, "", nil
 	}
-	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Configuration.RegisteredServices, s.Owner) {
-		return Secret{}, ReasonOwnerTagMalformed, "", nil
+	registered := Registered{Services: l.Configuration.RegisteredServices, Known: true}
+	var reason string
+	if s.ownership, reason = ownerKindOf(s.Owner, registered); reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
 		return Secret{}, reason, detail, nil
@@ -928,12 +1005,8 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if reason != "" {
 		return Secret{}, reason, "", nil
 	}
-	if secretType != "" {
-		if s.GitHubOwners, err = GitHubOwnersFor(secretType, ls.Tags[TagGitHubOwners]); errors.Is(err, ErrGitHubOwnersMissing) {
-			return Secret{}, ReasonGitHubOwnersMissing, "", nil
-		} else if err != nil {
-			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
-		}
+	if reason := readGitHubOwners(&s, secretType, ls.Tags); reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
 	// back off the Source grantAndType froze it into. The admin and scopes tags are
@@ -941,15 +1014,8 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	// alike, and so is the guidance tag, whose length they weigh, beside the judge tag it goes
 	// with. A type whose own rules demand a list is refused for a missing one, so TagRules runs
 	// whether the tags are there or not.
-	// The project tags' rollback guard and the kinds' are no requesters (RequestersRollbackGuard,
-	// KindsRollbackGuard): SplitGuards takes each out before the list is read, and a tag that held
-	// only guards is no list.
-	if raw, tagged := ls.Tags[TagRequesters]; tagged {
-		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
-			if s.Requesters, err = ParseRequesters(rest, l.Configuration.RegisteredServices); err != nil {
-				return Secret{}, ReasonRequestersMalformed, "", nil
-			}
-		}
+	if reason := readRequesters(&s, ls.Tags, registered); reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	if raw, tagged := ls.Tags[TagAdmin]; tagged {
 		if raw != AdminTrue {

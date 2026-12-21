@@ -866,6 +866,18 @@ func (secret Secret) GitHubOwnerLogins() []string {
 	return strings.Fields(secret.GitHubOwners)
 }
 
+// ServicesNamed is each service secret names, sorted and each once: its owner where that is a
+// service (ownershipOf), and each service entry of its requesters (SplitRequesters). A reader of
+// its tags that held no registered list (Registered.Known false) held none of them to one.
+func (secret Secret) ServicesNamed() []string {
+	_, named, _ := SplitRequesters(secret.Requesters)
+	if secret.ownership == ownerService {
+		named = append(named, secret.Owner)
+	}
+	slices.Sort(named)
+	return slices.Compact(named)
+}
+
 // ScopeURLs is Scopes as the list of whole Google OAuth scope URLs the minter asks Google for,
 // each name under googleScopePrefix, and nil when it is "" — a secret that names none, for which
 // the minter chooses its own default rather than reading an empty list as no scope at all.

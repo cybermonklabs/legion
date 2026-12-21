@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `envoy-broker profiles check --secrets-json` holds a source's `github-owners` tag and the
+  registered services as the broker does, through the load's own readers: a source released as
+  GitHub installation tokens with no `github-owners` tag or a malformed one, a profile whose
+  `github.accounts` names an account the tag does not, and a profile of such a source with no
+  `github` block are refused in the load's words. Given `--config` too, it reads the registered
+  services from that descriptor and refuses a profile whose `requesters` names a service the
+  deployment does not register, in the boot's words, and a secret whose `owner` or `requesters`
+  tag names one, in the load's. Without `--config` it prints one line for each secret and profile
+  that names a service, saying its tie to the registered services was not checked. A run without
+  `--secrets-json` is unchanged.
+time: 2026-12-21T23:09:03Z
+custom:
+  Issue: INFRA-3570

@@ -122,10 +122,24 @@ tag names (`name-kind-mismatch`), and a profile in a namespace its source's owne
 For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
 profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
 namespace fault after it, where the load names the narrowed rule alone.
+With `--secrets-json` it holds a source's `github-owners` tag as the load does, with the load's own
+reader: a source released as GitHub installation tokens with no such tag (`github-owners-missing`)
+or a malformed one (`github-owners-malformed`), and each profile of it in the load's words; and a
+profile whose `github.accounts` names an account the tag does not, or with no `github` block on such
+a source (`profile-block-mismatch`).
+Given `--config` too, it holds each service a secret or a profile names to the registered services
+of the descriptor `--config` names, the configuration the file is deployed with, as the boot and
+the load hold them: a profile whose `requesters` names a service the deployment does not register
+is refused in the boot's words, since the broker would not start; a secret whose `owner` tag
+(`owner-tag-malformed`) or `requesters` tag (`requesters-malformed`) names one in the load's.
+Without `--config` it reads such a service by its form alone and prints, for each secret and then
+each profile that names one, `profiles check: secret "<name>" names the service <service>; its tie
+to the registered services was not checked (no --config)`, and exits as it would without those
+lines. Without `--secrets-json` it holds no name to the registered services.
 It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
-nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
-`owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
-stands in it, exits 1 with `--against` and names that secret. It reads the
+nor a group as a service, and takes no namespace rule for a secret with no `owner` tag; so a
+change that removes a namespace, while a secret of a non-person owner still stands in it, exits 1
+with `--against` and names that secret. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags

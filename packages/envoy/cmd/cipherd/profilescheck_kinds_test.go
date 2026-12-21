@@ -18,9 +18,11 @@
 //     of the file in force, which writes none and so is generation 0, as a changed file must be.
 //   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
 //     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
-//     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
-//     a max-grant within that kind's max_grant, which the policy load requires. Its ids write
-//     123456789012 for the store's project number and example for the company's name.
+//     five narrowed ones tagged proxy-narrowed=true, each source of a name behind a kind given a
+//     max-grant within that kind's max_grant, and each github-app source given the github-owners
+//     its profiles' accounts take, which the policy load requires. Its ids write 123456789012 for
+//     the store's project number and example for the company's name. GITHUB_WRITE names the
+//     service legion-daemon, which a deployment of the file registers (configFlags).
 //
 // The helpers are this file's, and runCheck and profilesFile, which a build of the subcommand from
 // before kinds also has, so this file runs against that build and shows what it cannot do.
@@ -621,7 +623,7 @@ func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := c.file(t)
-			code, stdout, stderr := runCheck(t, append([]string{path, "--against", kindsFixture, "--secrets-json", tagsFixture}, configFlags(t)...)...)
+			code, stdout, stderr := runCheck(t, append([]string{path, "--against", kindsFixture, "--secrets-json", tagsFixture}, configFlags(t, "legion-daemon")...)...)
 			if code != c.code {
 				t.Fatalf("%s = exit %d with stderr %q, want %d", c.name, code, stderr, c.code)
 			}

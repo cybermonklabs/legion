@@ -172,12 +172,14 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 }
 
 // configDescriptor is one descriptor file profiles check's --config or --against-config names, as
-// readDescriptorFile read it and recomputed its digest: its version, its digest and its canonical
-// inputs, each member by name (policy.Configuration.Inputs at its version).
+// readDescriptorFile read it and recomputed its digest: its version, its digest, its canonical
+// inputs, each member by name (policy.Configuration.Inputs at its version), and the registered
+// services those inputs hold (policy.Configuration.RegisteredServices), which every version holds.
 type configDescriptor struct {
-	version int
-	digest  string
-	inputs  map[string]jsontext.Value
+	version  int
+	digest   string
+	inputs   map[string]jsontext.Value
+	services []string
 }
 
 // descriptorMembers are the members of the line policy-config descriptor prints, each of which a
@@ -238,6 +240,7 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if d.inputs, err = configuration.Inputs(version); err != nil {
 		return configDescriptor{}, fmt.Errorf("%s: %w", path, err)
 	}
+	d.services = configuration.RegisteredServices
 	canonical, err := policy.CanonicalJSON(d.inputs)
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return configDescriptor{}, fmt.Errorf("%s: inputs is not the canonical inputs of descriptor_version %d, each member once, with its type, as %s prints them", path, version, policyDescriptorName)

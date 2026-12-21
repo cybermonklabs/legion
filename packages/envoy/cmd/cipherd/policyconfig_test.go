@@ -150,12 +150,25 @@ func descriptorFile(t *testing.T, bin string, values map[string]string) string {
 // configFlags are --config and --against-config, both naming one descriptor of fixtureSettings,
 // the line policy-config descriptor prints for them (descriptorLine): one configuration on both
 // sides of a comparison, for a function test of profiles check whose generation alone orders the
-// change, and whose file at an equal generation is then compared rather than UNKNOWN.
-func configFlags(t *testing.T) []string {
+// change, and whose file at an equal generation is then compared rather than UNKNOWN. Each of
+// services is a registered service of that configuration, BROKER_SERVICES binding it to an account
+// of its own, so the descriptor's registered_services holds exactly them.
+func configFlags(t *testing.T, services ...string) []string {
 	t.Helper()
-	inputs, err := config.LoadPolicyInputs(func(name string) string { return fixtureSettings[name] })
+	settings := fixtureSettings
+	if len(services) > 0 {
+		entries := make([]string, len(services))
+		for i, service := range services {
+			entries[i] = service + "=system:serviceaccount:fixture:" + service
+		}
+		settings = withSettings(map[string]string{"BROKER_SERVICES": strings.Join(entries, " ")})
+	}
+	inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := inputs.Configuration.RegisteredServices; !slices.Equal(got, slices.Sorted(slices.Values(services))) {
+		t.Fatalf("the descriptor of BROKER_SERVICES registering %q registers %q", services, got)
 	}
 	line, err := descriptorLine(inputs)
 	if err != nil {

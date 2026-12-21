@@ -69,7 +69,8 @@ const removedAirlockCheckCommand = "airlock-check"
 // Cipher's proxy,
 // so there is no second reader or copy of its rules. What this agrees to is exactly what the boot
 // agrees to but for the reads it has no setting for: each requester service against the deployment's
-// registered services (readProfiles), each dpop block's host against the private destinations
+// registered services (readProfiles), which it checks only when --secrets-json gives it the store's
+// tags and --config the registered services, each dpop block's host against the private destinations
 // (config.ProxyMintedRules), which it checks only when --private-upstream gives it the destinations,
 // each destination's address against the broker's cluster ranges, which it checks only when
 // --cluster-ranges gives it them too, and the source tags, which it reads only with --secrets-json.
@@ -124,6 +125,15 @@ const removedAirlockCheckCommand = "airlock-check"
 // a kind, to nothing, since its kind is its source's tag: such a profile gets an UNKNOWN line, and
 // a run that refuses nothing exits 3 (exitUnknown) after the whole report, never 0.
 //
+// With --secrets-json and --config, each service a secret or a profile names is held to the
+// registered services of the configuration the file is deployed with, the descriptor --config
+// names: first the boot's own read of the file's requesters (policy.Profiles.CheckRequesters),
+// which exits 1 in the boot's words, then the load's owner and requesters rules (proxyFaults). With
+// --secrets-json and no --config, each secret and then each profile that names a service gets one
+// line naming the services, whose tie to the registered services was not checked; the run exits as
+// it would without those lines, as for the private destinations. Without --secrets-json, no name is
+// held to the registered services.
+//
 // A usage error is exit 2 and the usage line, and so is a --private-upstream value that is not one
 // BROKER_PROXY_PRIVATE_UPSTREAM takes - one its parser refuses, or a destination whose address the
 // boot refuses - and a --cluster-ranges value its parser refuses, each with the refusal, which
@@ -171,10 +181,10 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, profilesCheckUsage) }
 	against := flags.String("against", "", "the profiles file in force now, the one the report is made against")
-	secretsJSON := flags.String("secrets-json", "", "the agent secrets, their annotations and the expireTime of one scheduled for deletion, as gcloud secrets list --format='json(name,annotations,expireTime)' prints them: the policy load's rules read each secret's owner, type (or the older kind), max-grant, default-grant, proxy-narrowed and proxy tags, and a secret with an expireTime is not read, as the load's list leaves it out")
+	secretsJSON := flags.String("secrets-json", "", "the agent secrets, their annotations and the expireTime of one scheduled for deletion, as gcloud secrets list --format='json(name,annotations,expireTime)' prints them: the policy load's rules read each secret's owner, type (or the older kind), max-grant, default-grant, github-owners, requesters, proxy-narrowed and proxy tags, and a secret with an expireTime is not read, as the load's list leaves it out")
 	upstreamFlag := flags.String(privateUpstreamFlag, "", "the <host>=<url> entries the broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, against which the dpop blocks' hosts and each destination's address are checked")
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
-	newConfig := flags.String(configFlag, "", "the line `policy-config descriptor` prints for the configuration the file is deployed with, computed with the image that deploys it")
+	newConfig := flags.String(configFlag, "", "the line `policy-config descriptor` prints for the configuration the file is deployed with, computed with the image that deploys it, whose registered services a --secrets-json run holds each service a secret or a profile names to")
 	oldConfig := flags.String(againstConfigFlag, "", "the line `policy-config descriptor` prints for the configuration in force beside the --against file, computed with the image that runs it")
 	path, ok := oneFileArg(flags, args)
 	if !ok {
@@ -284,23 +294,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	refused, unknown := proxyFaults(now, tags)
-	if len(refused) > 0 {
-		for _, fault := range refused {
-			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
-		}
-		return 1
-	}
-	var old policy.Profiles
-	oldName := "an empty profiles file, so every kind and profile reads as added"
 	var newDescriptor, oldDescriptor *configDescriptor
-	if compared {
-		if old, err = readProfilesFile(againstPath, policy.DecodeProfiles); err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
-			return 1
-		}
-		oldName = againstPath
-	}
 	if configured {
 		for _, d := range []struct {
 			flag, path string
@@ -313,6 +307,33 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			}
 			*d.into = &read
 		}
+	}
+	// A run with the store's tags holds each service a secret or a profile names to the registered
+	// services of the configuration the file is deployed with, as the boot and the load hold them:
+	// first the boot's own read of the file's requesters (readProfiles), which refuses its start.
+	var services policy.Registered
+	if tags != nil && newDescriptor != nil {
+		services = policy.Registered{Services: newDescriptor.services, Known: true}
+		if err := now.CheckRequesters(services.Services); err != nil {
+			fmt.Fprintf(stderr, "%s: %s: %v\n", profilesCheckName, path, err)
+			return 1
+		}
+	}
+	refused, unknown, unchecked := proxyFaults(now, tags, services)
+	if len(refused) > 0 {
+		for _, fault := range refused {
+			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
+		}
+		return 1
+	}
+	var old policy.Profiles
+	oldName := "an empty profiles file, so every kind and profile reads as added"
+	if compared {
+		if old, err = readProfilesFile(againstPath, policy.DecodeProfiles); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
+			return 1
+		}
+		oldName = againstPath
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
@@ -328,6 +349,9 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	for _, addr := range unjudged {
 		fmt.Fprintf(stdout, "%s: BROKER_PROXY_PRIVATE_UPSTREAM names %s, an address outside the private ranges, which a broker takes as a destination only inside its BROKER_AIRLOCK_CLUSTER_RANGES; it was not judged against the cluster ranges (no --%s)\n",
 			profilesCheckName, addr, clusterRangesFlag)
+	}
+	for _, line := range unchecked {
+		fmt.Fprintf(stdout, "%s: %s; its tie to the registered services was not checked (no --%s)\n", profilesCheckName, line, configFlag)
 	}
 	for _, line := range unknown {
 		fmt.Fprintf(stdout, "%s: UNKNOWN: %s\n", profilesCheckName, line)

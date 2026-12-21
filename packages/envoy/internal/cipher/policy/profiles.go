@@ -889,9 +889,10 @@ func blockKindName(name string) string {
 
 // CheckRequesters reads each profile's requesters against the deployment's registered services
 // (ParseRequesters), as the loader reads a requesters tag. ParseProfiles holds a requester to its
-// shape alone, since `profiles check` runs where no services setting is; the boot, which holds
+// shape alone, since a file is parsed where no services setting may be; the boot, which holds
 // that setting, calls this too, so a profile naming a service the deployment does not register
-// refuses the start rather than serving the profile to nobody of that name.
+// refuses the start rather than serving the profile to nobody of that name, and so does
+// `envoy-broker profiles check` given the store's tags and the deployment's configuration.
 func (p Profiles) CheckRequesters(services []string) error {
 	for i, profile := range p.list {
 		if profile.Requesters == nil {

@@ -105,44 +105,58 @@ func readStoreTags(path string) (*storeTags, error) {
 
 // proxyFaults is every refusal the policy load makes, for a fault of the file's kinds and profiles
 // or of the store's tags, of a name the file and the store put behind Cipher's proxy or hold to
-// the name, namespace and word rules: one text per fault, `<subject>: <reason>: <detail>` in the
-// load's words, the subject a stored secret (`secret "<name>"`) or a profile (`profile
-// "<name>"`). It holds each listed secret's tags, and its name, to the load's rules for them as
-// the load reads them (Profiles.SecretOfTags): a name of an access word's shape, the namespace of
-// a dotted name against the secret's owner tag and the file's namespaces, and the file's kinds,
-// to which the first label of its name is held too; each secret they tag proxy-narrowed to the
-// narrowed rule (Profiles.NarrowedFaults), and then each profile, in the file's order. A profile is
-// held first to its name alone, as the load holds it before it reads the profile's source
-// (policy.ProfileNameFault): a name of an access word's shape, or the own name of a listed dotted
-// github-app secret, is refused in the load's words and reported alone, whatever its source or
-// kind, a dpop profile too. Any other profile is held to the load's rules for it under its source
-// as those tags read it: a profile whose source the list does not hold, or holds and the load
-// refuses, is refused in the load's words for that state (Profiles.SourceMissingFault): the
-// source's refusal, a profile, which is never the source of another, or absent. A source waiting
-// for its value is a state the list cannot show, since it names no version: such a source reads as
-// a served one. Past that, a profile is held to the narrowed rule, which the load refuses it for
-// first, and its fault is reported; then to the namespace rule (Profiles.NamespaceFault), and its
-// fault is reported after the narrowed rule's, so a profile both rules refuse is reported with
-// both, the narrowed rule's first, where the load names the narrowed rule alone; then, for a
-// profile the namespace rule does not refuse, to the load's rules for its blocks and its proxy
+// the name, namespace, word, github-owners and registered-service rules: one text per fault,
+// `<subject>: <reason>: <detail>` in the load's words, the subject a stored secret (`secret
+// "<name>"`) or a profile (`profile "<name>"`). It holds each listed secret's tags, and its name,
+// to the load's rules for them as the load reads them (Profiles.SecretOfTags): a name of an access
+// word's shape, the owner tag against services and then the namespace of a dotted name against
+// that owner and the file's namespaces, the github-owners tag of a type that needs one, the
+// requesters tag against services, and the file's kinds, to which the first label of its name is
+// held too; each secret they tag proxy-narrowed to the narrowed rule (Profiles.NarrowedFaults), and
+// then each profile, in the file's order. A profile is held first to its name alone, as the load
+// holds it before it reads the profile's source (policy.ProfileNameFault): a name of an access
+// word's shape, or the own name of a listed dotted github-app secret, is refused in the load's
+// words and reported alone, whatever its source or kind, a dpop profile too. Any other profile is
+// held to the load's rules for it under its source as those tags read it: a profile whose source
+// the list does not hold, or holds and the load refuses, is refused in the load's words for that
+// state (Profiles.SourceMissingFault): the source's refusal, a profile, which is never the source
+// of another, or absent. A source waiting for its value is a state the list cannot show, since it
+// names no version: such a source reads as a served one. Past that, a profile is held to the
+// narrowed rule, which the load refuses it for first, and its fault is reported; then to the
+// namespace rule (Profiles.NamespaceFault), and its fault is reported after the narrowed rule's,
+// so a profile both rules refuse is reported with both, the narrowed rule's first, where the load
+// names the narrowed rule alone; then, for a profile the namespace rule does not refuse, to the
+// load's rules for its blocks, its source's github-owners among them, and its proxy
 // (Profiles.ProxyFaults), each fault, so a profile the namespace rule refuses is reported with
-// none of them. A dpop profile is the
-// boot's to hold (config.MintedEntryRules): the load serves no secret through it, so this holds it
-// to its name alone.
+// none of them. A dpop profile is the boot's to hold (config.MintedEntryRules): the load serves no
+// secret through it, so this holds it to its name alone.
+//
+// services is the deployment's registered services where the run was given its configuration
+// (--config), and else not known: then the tags read each owner and requesters entry of a
+// service's form by its form alone, and unchecked answers, for each listed secret and then each
+// profile that names a service, in that order, one text naming the services it names, whose tie
+// to the registered services was not checked. With services known, a profile's requesters are the
+// boot's to hold to them (Profiles.CheckRequesters), before this.
 //
 // With no tags read (tags nil), it holds a profile with a proxy string to every fault the file
 // decides of it, and answers, as unknown, one text for each profile with none in a file that
 // declares a kind, whose kind only its source's tag gives, and which it therefore holds to nothing.
 // In a file that declares no kind no tag can name one: a tag naming none refuses its secret, a
 // fault of the store this reads only with the tags. With no tags no secret is listed, so a
-// profile is refused for its name only where it has an access word's shape.
-func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []string) {
+// profile is refused for its name only where it has an access word's shape, and no service is
+// unchecked: a run without the tags holds no name to the registered services.
+func proxyFaults(now policy.Profiles, tags *storeTags, services policy.Registered) (refused, unknown, unchecked []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
 			text += ": " + f.Detail
 		}
 		refused = append(refused, text)
+	}
+	notChecked := func(subject, name string, named []string) {
+		if tags != nil && !services.Known && len(named) > 0 {
+			unchecked = append(unchecked, fmt.Sprintf("%s %q names %s", subject, name, servicesWords(named)))
+		}
 	}
 	// sources is each listed secret as the load reads its tags; refusedReason and refusedDetail
 	// the refusal the load gives each listed secret it refuses; and narrowed each profile the
@@ -151,13 +165,14 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 	refusedReason, refusedDetail := map[string]string{}, map[string]string{}
 	if tags != nil {
 		for _, name := range slices.Sorted(maps.Keys(tags.secrets)) {
-			secret, reason, detail := now.SecretOfTags(name, tags.sources[name], tags.secrets[name])
+			secret, reason, detail := now.SecretOfTags(name, tags.sources[name], tags.secrets[name], services)
 			if reason != "" {
 				fault("secret", name, policy.ProfileFault{Reason: reason, Detail: detail})
 				refusedReason[name], refusedDetail[name] = reason, detail
 				continue
 			}
 			sources[name] = secret
+			notChecked("secret", name, secret.ServicesNamed())
 			if !secret.ProxyNarrowed {
 				continue
 			}
@@ -167,6 +182,10 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 			}
 			maps.Copy(narrowed, ofProfiles)
 		}
+	}
+	for _, name := range now.Names() {
+		_, named, _ := policy.SplitRequesters(strings.Join(now.Lookup(name).Requesters, " "))
+		notChecked("profile", name, named)
 	}
 	for _, name := range now.Names() {
 		if f := policy.ProfileNameFault(name, sources); f.Reason != "" {
@@ -203,5 +222,14 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 			fault("profile", name, f)
 		}
 	}
-	return refused, unknown
+	return refused, unknown, unchecked
+}
+
+// servicesWords names services, one or more service names, as a line names them: "the service
+// a", "the services a, b".
+func servicesWords(services []string) string {
+	if len(services) == 1 {
+		return "the service " + services[0]
+	}
+	return "the services " + strings.Join(services, ", ")
 }

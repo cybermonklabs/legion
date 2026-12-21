@@ -519,8 +519,10 @@ func ProfileKind(p *Profile, sourceTag string) string {
 // string, whose kind is its source's tag, is held to no kind at all. The faults:
 //
 //   - its github or google block does not fit its source's type, or its github block has the
-//     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
-//     checks before its rules at the proxy (blockMismatch);
+//     value app on a source that is not a github-app (ReasonProfileBlockMismatch); or else its
+//     github block names an account its source's github-owners does not, or it has no github block
+//     on a source released as GitHub installation tokens (ReasonProfileBlockMismatch): which the
+//     load checks before its rules at the proxy (blockMismatch);
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
@@ -558,6 +560,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		tag = source.Proxy
 		sourceType = source.Type()
 		if why := blockTypeMismatch(profile, sourceType); why != "" {
+			fault(ReasonProfileBlockMismatch, why)
+		} else if why := gitHubOwnersMismatch(profile, *source); why != "" {
 			fault(ReasonProfileBlockMismatch, why)
 		}
 	}
@@ -731,24 +735,15 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 // blockMismatch says how profile's github or google block does not fit source, and is "" when
 // it fits: a github block is the block of a source released as GitHub installation tokens
 // (ServesGitHubTokens), which must have one, and whose value app is a github-app source's alone
-// (blockTypeMismatch), on accounts the source's github-owners names; a google block is a
-// google-service-account source's, on scopes the source's scopes tag names, so a profile narrows
-// the account's scopes and never widens them.
+// (blockTypeMismatch), on accounts the source's github-owners names (gitHubOwnersMismatch); a
+// google block is a google-service-account source's, on scopes the source's scopes tag names, so a
+// profile narrows the account's scopes and never widens them.
 func blockMismatch(profile *Profile, source Secret) string {
-	sourceType := source.Type()
-	if why := blockTypeMismatch(profile, sourceType); why != "" {
+	if why := blockTypeMismatch(profile, source.Type()); why != "" {
 		return why
 	}
-	switch {
-	case profile.GitHub != nil:
-		owners := source.GitHubOwnerLogins()
-		for _, account := range profile.GitHub.Accounts {
-			if !slices.Contains(owners, account) {
-				return fmt.Sprintf("github.accounts names %s, which the source's github-owners (%s) does not", account, source.GitHubOwners)
-			}
-		}
-	case ServesGitHubTokens(sourceType):
-		return "no github block on a " + sourceType + " source"
+	if why := gitHubOwnersMismatch(profile, source); why != "" {
+		return why
 	}
 	if profile.Google == nil {
 		return ""
@@ -761,6 +756,25 @@ func blockMismatch(profile *Profile, source Secret) string {
 		if !slices.Contains(scopes, scope) {
 			return fmt.Sprintf("google.scopes names %s, which the source's scopes (%s) does not", scope, source.Scopes)
 		}
+	}
+	return ""
+}
+
+// gitHubOwnersMismatch says how profile, whose blocks fit source's type (blockTypeMismatch), does
+// not fit source's github-owners, and is "" when it does: its github block names an account the
+// github-owners does not, or it has none on a source released as GitHub installation tokens. The
+// load holds a profile to it in blockMismatch, and `envoy-broker profiles check` in ProxyFaults.
+func gitHubOwnersMismatch(profile *Profile, source Secret) string {
+	switch {
+	case profile.GitHub != nil:
+		owners := source.GitHubOwnerLogins()
+		for _, account := range profile.GitHub.Accounts {
+			if !slices.Contains(owners, account) {
+				return fmt.Sprintf("github.accounts names %s, which the source's github-owners (%s) does not", account, source.GitHubOwners)
+			}
+		}
+	case ServesGitHubTokens(source.Type()):
+		return "no github block on a " + source.Type() + " source"
 	}
 	return ""
 }

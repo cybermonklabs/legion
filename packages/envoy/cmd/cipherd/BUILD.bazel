@@ -222,6 +222,7 @@ go_test(
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",
         "profilescheck_project_test.go",
+        "profilescheck_services_test.go",
         "profilescheck_test.go",
         "project_access_client_test.go",
         "project_profile_test.go",

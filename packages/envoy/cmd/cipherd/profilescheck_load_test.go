@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"os"
@@ -112,7 +113,16 @@ type loadRow struct {
 // force gives the check its file at generation 1, the change of that file, which writes none.
 func (r loadRow) holds(t *testing.T) {
 	t.Helper()
-	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file).Get()
+	r.holdsUnder(t, nil)
+}
+
+// holdsUnder is holds in a deployment that registers services: the load runs with them, and the
+// check, given the configuration that registers them (configFlags) beside the file in force, the
+// row's own against or else its file, reads them from that descriptor. nil is holds itself, a
+// deployment the check is given no configuration of.
+func (r loadRow) holdsUnder(t *testing.T, services []string) {
+	t.Helper()
+	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file, services...).Get()
 	var key, subject string
 	switch {
 	case r.reason == "":
@@ -131,8 +141,15 @@ func (r loadRow) holds(t *testing.T) {
 	}
 
 	args := []string{profilesFile(t, r.file), "--secrets-json", gcloudList(t, r.store)}
-	if r.against != "" {
-		args = []string{profilesFile(t, atGeneration(t, r.file, 1)), "--secrets-json", gcloudList(t, r.store), "--against", profilesFile(t, r.against)}
+	against := r.against
+	if services != nil {
+		against = cmp.Or(against, r.file)
+	}
+	if against != "" {
+		args = []string{profilesFile(t, atGeneration(t, r.file, 1)), "--secrets-json", gcloudList(t, r.store), "--against", profilesFile(t, against)}
+	}
+	if services != nil {
+		args = append(args, configFlags(t, services...)...)
 	}
 	code, stdout, stderr := runCheck(t, args...)
 	if r.reason == "" {
@@ -144,7 +161,12 @@ func (r loadRow) holds(t *testing.T) {
 	if code != 1 || stdout != "" {
 		t.Fatalf("the check = exit %d with stdout %q; want exit 1 and no report, as the load refuses %s", code, stdout, subject)
 	}
-	want := subject + ": " + refusal.Reason + ": " + refusal.Detail + "\n"
+	// A refusal with no detail is written with none, as the check's fault text writes it.
+	want := subject + ": " + refusal.Reason
+	if refusal.Detail != "" {
+		want += ": " + refusal.Detail
+	}
+	want += "\n"
 	if !strings.Contains(stderr, want) {
 		t.Fatalf("the check does not refuse %s with the load's reason and detail: no %q in %q", subject, want, stderr)
 	}
