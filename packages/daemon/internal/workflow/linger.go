@@ -377,7 +377,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
 	// leave) and may close the ones above it on the way. The same departure may be the last one an
 	// ancestor held before its retro waited for, a parent whose last step is not the owner's
-	// acceptance (record.HoldForChildren): the fact's settle starts its retro (releaseHeldParents),
+	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
+	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
 	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
 	// request of its set holds in merging waits for that pull request, which no departure moves
 	// (closeMerged).
@@ -1003,11 +1004,12 @@ func InWorkflow(issue record.Issue) bool {
 // of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
 // worker of each open production check of a member whose work does not run again. Each keeps its
 // turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
-// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
-// last open check (checkClosed). Of the claims it spares, the root's own are told that the phase
-// work of a turn they are in stops (tellKeptTurns, with by, who moved the root): each retro's agent
-// as a retro's agent, and each checking worker as the checking worker; a member's issue did not
-// close, so its claims are told nothing.
+// claim. The retro's report or bound stops its agent and writes it (finishRetroAfterClose), and the
+// close of the issue's last open check stops its worker and writes it (checkClosed). Of the claims
+// it spares, the root's own are told that the phase work of a turn they are in stops
+// (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
+// checking worker as the checking worker; a member's issue did not close, so its claims are told
+// nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)

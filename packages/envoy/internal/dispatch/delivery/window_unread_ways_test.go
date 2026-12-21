@@ -560,13 +560,7 @@ var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadRevi
 
 func windowReadinessOf(t *testing.T, r *WindowReconcile, number int) mergewindow.Readiness {
 	t.Helper()
-	pr := windowPullRequest(windowFactsOf(t, r, number))
-	for i := range pr.Approvals {
-		if pr.Approvals[i].Commit == pr.Head {
-			pr.Approvals[i].Proof.Ready = true
-		}
-	}
-	return mergewindow.Ready(pr, nil, mergewindow.ApprovalCheck{})
+	return mergewindow.Ready(windowPullRequest(windowFactsOf(t, r, number)), nil, mergewindow.ApprovalCheck{})
 }
 
 func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string) *string {

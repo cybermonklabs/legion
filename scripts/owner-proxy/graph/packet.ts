@@ -74,7 +74,7 @@ export function knownIssueKeys(
 }
 
 /** The issue read without its reference lists, which can run to thousands of lines. */
-export function issueText(text: string): string {
+function issueText(text: string): string {
   const kept: string[] = [];
   let skipping = false;
   for (const line of text.split("\n")) {
