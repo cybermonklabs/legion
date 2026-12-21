@@ -20,7 +20,7 @@ import {
 import {
   installedSchema,
   setTaskPullRequestCreatableSince,
-  shippedTaskPullRequestCreatableSince,
+  shippedTaskPullRequest,
 } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
@@ -526,16 +526,12 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     const schema = await installedSchema();
     return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
   };
-  const staged = {
-    kind: "string",
-    since: 20,
-    creatable_since: shippedTaskPullRequestCreatableSince(),
-  };
+  const shipped = shippedTaskPullRequest();
   await expect
     .poll(pullRequestAttribute, {
       message: "Dispatch serves the staged plan task pull request attribute",
     })
-    .toMatchObject(staged);
+    .toMatchObject(shipped);
 
   await createProject({ key: "FORM", name: "Task forms" });
   const title = "Preserve the task's pull request";
@@ -547,13 +543,15 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     "utf8"
   );
   const issue = await (async () => {
-    await setTaskPullRequestCreatableSince(20);
+    await setTaskPullRequestCreatableSince(shipped.since);
     try {
-      await expect.poll(pullRequestAttribute).toMatchObject({ ...staged, creatable_since: 20 });
+      await expect
+        .poll(pullRequestAttribute)
+        .toMatchObject({ ...shipped, creatable_since: shipped.since });
       return await createIssue({ project: "FORM", title, spec: markdown });
     } finally {
-      await setTaskPullRequestCreatableSince(staged.creatable_since);
-      await expect.poll(pullRequestAttribute).toMatchObject(staged);
+      await setTaskPullRequestCreatableSince(shipped.creatable_since);
+      await expect.poll(pullRequestAttribute).toMatchObject(shipped);
     }
   })();
   const id = issue.primary_artifact_id;

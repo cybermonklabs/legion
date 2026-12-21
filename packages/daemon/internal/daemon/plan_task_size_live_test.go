@@ -193,7 +193,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, at its own version over the
-		// raised store. It cannot create size, so it writes each size it reads in the form a
+		// migrated store. It cannot create size, so it writes each size it reads in the form a
 		// version-16 build stored (sizeUnitForm), which every build reads, and every read gives the
 		// same JSON number.
 		if !d.stop() {

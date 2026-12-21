@@ -36,6 +36,7 @@ const (
 	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
 	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
 	schemaVersion19Migration = 20261220103500
+	schemaVersion20Migration = 20261221075102
 	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
@@ -45,6 +46,8 @@ const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"
 
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
 
+// removeTaskPullRequestSchema leaves the store with schema 19's versions, positions and tuples,
+// and no pull_request or attests nodes, so the earlier process can boot at 19.
 func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -180,16 +183,12 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	}
 }
 
-// schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
-// but restores just the schema nodes to 15 before either server starts. It
-// deletes the nodes and tuples of the task metadata, issue and check branches
-// migrations, the size move's tuple and the version tuples of the raise to 19.
-// An element these migrations add has a since above 15, which a manifest of
-// version 15 refuses. It then reruns versionFifteenTypeMigration and
-// askWaitsOnPersonMigration, which write back the version 15 attributes of the
-// nodes those migrations moved. That models processes that have not installed a
-// committed type migration yet; neither process's boot reruns a migration
-// already recorded in the ledger.
+// schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
+// It removes the tuples and added nodes of the task metadata, issue, check branches, size
+// creatability, schema 19 and pull-request migrations, restores plan_task's attribute positions,
+// and replays versionFifteenTypeMigration and askWaitsOnPersonMigration.
+// It leaves the migration ledger at this build's version so neither server reapplies a recorded
+// migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -691,6 +690,9 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	})
 }
 
+// TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests models the roll from schema 19
+// to 20. One process stays at 19 while its Postgres schema notification is held; the other boots
+// at 20. Each process sees the other's edits to the same plan, and neither may introduce pull_request.
 func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -712,7 +714,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 
 	hold.hold()
 	defer hold.release()
-	migration, err := store.MigrationText(20261221075102)
+	migration, err := store.MigrationText(schemaVersion20Migration)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,13 +24,15 @@ export const MAIN = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
 /** The schema of testdata/task-form-live-main.json. */
 export const MAIN_FILE_SCHEMA = "pmdoc/task-form-live-main/v1";
 
+const RAW_CAPTURE = "task-form-live-main.json: pinned-main captures without live-policy derivation";
+
 /** The one alignment rule applied to the live and paste expectations, not to the raw capture. */
 export const LIVE_ALIGNMENT_POLICY = {
   rule: 'table_cell/table_header alignment null -> "none"; preserve explicit left/center/right and every other field',
   implementation: "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
   pull_request: "https://github.com/cybermonklabs/legion/pull/8501",
   commit: "48cd1b3b8b52de45347581d332d277f31ba66537",
-  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
+  raw_capture: RAW_CAPTURE,
 } as const;
 
 // The block schema of the pinned MAIN editor that wrote the raw capture.
@@ -38,7 +40,11 @@ const MAIN_BLOCK_SCHEMA_VERSION = 15;
 
 interface LiveSchemaDefaults {
   readonly byType: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly names: string;
+  readonly policy: {
+    readonly rule: string;
+    readonly implementation: string;
+    readonly raw_capture: string;
+  };
 }
 
 /** Derive the attributes the current schema may add as null to MAIN's captured trees. */
@@ -54,7 +60,14 @@ export function liveSchemaDefaults(schema: BlockSchema): LiveSchemaDefaults {
   const names = [...byType]
     .map(([node, attributes]) => `${node} ${[...attributes].join("/")}`)
     .join(" and ");
-  return { byType, names };
+  return {
+    byType,
+    policy: {
+      rule: `${names} absent -> null; preserve every other attribute, text, mark and node`,
+      implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
+      raw_capture: RAW_CAPTURE,
+    },
+  };
 }
 
 /**
@@ -215,7 +228,7 @@ function assertLiveDerivation(
 ): void {
   const refuse = (path: string, before: unknown, after: unknown): never => {
     throw new Error(
-      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent ${defaults.names} -> null and table_cell/table_header alignment null -> "none" are permitted`
+      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; allowed changes: ${defaults.policy.rule}; ${LIVE_ALIGNMENT_POLICY.rule}`
     );
   };
   const compare = (before: unknown, after: unknown, path: string): void => {

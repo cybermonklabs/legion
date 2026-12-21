@@ -42,7 +42,7 @@ A daemon package without it would fail the driver at its first daemon read of a 
 ## Builds
 
 Build outside the shared issue pod.
-Keep the source manifest unchanged. Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read. Both builds use the checkout's migrations.
+Keep the source manifest unchanged. Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read: a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`). Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
@@ -79,6 +79,7 @@ To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATC
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
 It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
 The driver then stops that process and starts the candidate on the same migrated database. It verifies that the candidate serves schema 19. Each build installs the store's schema up to the version that build can read. The driver does not change the store's schema rows.
+No creation bypass, test-only production setting or mutation control is part of the driver.
 
 ## Observations
 
@@ -129,7 +130,7 @@ Each attempt must be refused 400 with a code, naming `size`.
 A replacement and a creation, and an edit giving `0` or `10001`, counts a document can hold, must say the size must be a whole number of minutes from 1 to 10000.
 An edit giving any other, a JSON string or a negative or fractional JSON number, gives a value no document can hold, which the check of each tree the edit writes refuses first: that refusal must say the size must be a non-negative safe whole number of minutes.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
-The ordinary build then reads every version the candidate stored, at its own version over the raised store.
+The ordinary build then reads every version the candidate stored, at its own version over the migrated store.
 It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
 
 `c-size-plan` creates a separate plan with `size="45"`, registers version 1, opens its gate and holds the implementer working without completing it.

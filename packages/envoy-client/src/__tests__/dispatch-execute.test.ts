@@ -3943,12 +3943,11 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints check commands as strings alongside reference attributes", async () => {
+  test("a check's run that quotes a reference prints as written", async () => {
     const task =
       ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
-    // declares it a string, so the listing reads it as text: only what the schema declares
-    // block[] is a pointer.
+    // declares it a string, so the listing reads it as text.
     const check =
       ':::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispatch read --ref dispatch://DSP-8/spec#b-r1"}\nThe spec is read.\n:::';
     const markdown = `${task}\n\n${check}`;
@@ -7697,6 +7696,10 @@ describe("executeDispatchTool", () => {
               { name: "run", value: "bun test web/src/features/issue" },
               { name: "when", value: "before_merge" },
               { name: "negative_control", value: "Draw the asks unsorted and watch this fail." },
+              { name: "ci_check", value: "##[group]legion" },
+              { name: "program", value: "\u001b[2Jcleared" },
+              { name: "ci_repo", value: '"x"' },
+              { name: "branches", value: "main\vrelease" },
             ],
           },
         ]
@@ -7712,6 +7715,10 @@ describe("executeDispatchTool", () => {
           "run: bun test web/src/features/issue",
           "when: before_merge",
           "negative_control: Draw the asks unsorted and watch this fail.",
+          'ci_check: "##\\u005bgroup]legion"',
+          'program: "\\u001b[2Jcleared"',
+          'ci_repo: "\\"x\\""',
+          'branches: "main\\u000brelease"',
           "Changed in version: 4",
           "Text:",
           "The issue page draws the open asks, the most urgent first.",

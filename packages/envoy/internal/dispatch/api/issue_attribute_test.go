@@ -24,10 +24,7 @@ const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"di
 // is read off the manifest, so the test holds whatever version this build is.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	// Not parallel: each process installs its build's process-wide manifest.
-	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}.Versions()
-	if !declared {
-		t.Fatal("the manifest declares no plan_task.issue")
-	}
+	versions := taskAttributeVersions(t, "issue")
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restoreWriter, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.CreatableSince))
