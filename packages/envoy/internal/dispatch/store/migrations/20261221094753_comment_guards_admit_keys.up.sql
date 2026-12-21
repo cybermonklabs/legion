@@ -3,7 +3,8 @@ begin
   if tg_op = 'DELETE' then
     raise exception 'a comment list''s watermark is never deleted';
   end if;
-  if (new.seq, new.issue_key, new.artifact_id) is not distinct from (old.seq, old.issue_key, old.artifact_id) then
+  if (new.seq, new.issue_key, new.artifact_id) is not distinct from (old.seq, old.issue_key, old.artifact_id)
+    and (new.project_key, new.owner, new.parties) is distinct from (old.project_key, old.owner, old.parties) then
     return new;
   end if;
   if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
@@ -18,7 +19,8 @@ begin
     raise exception 'a comment''s mark is never deleted';
   end if;
   if (new.seq, new.issue_key, new.artifact_id, new.comment_id)
-    is not distinct from (old.seq, old.issue_key, old.artifact_id, old.comment_id) then
+    is not distinct from (old.seq, old.issue_key, old.artifact_id, old.comment_id)
+    and (new.project_key, new.owner, new.parties) is distinct from (old.project_key, old.owner, old.parties) then
     return new;
   end if;
   if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id

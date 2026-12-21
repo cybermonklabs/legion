@@ -38,7 +38,7 @@ begin
       and w.target_project_key is distinct from public.dispatch_project_of_item(w.suggested_kind, w.suggested_id);
     update public.write_suggestions w
     set project_key = public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id)
-    where w.source_ask_id in (select id from public.asks where artifact_id = document and issue_key is null)
+    where w.source_ask_id = any(ask_ids::uuid[])
       and w.project_key is distinct from public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id);
   end if;
 
