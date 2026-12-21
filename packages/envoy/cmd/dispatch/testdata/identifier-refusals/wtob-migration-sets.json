@@ -393,10 +393,18 @@
      "merge_bot_merges.refused_at",
      "merge_bot_merges.failure_posted_at"
     ]
+   },
+   "20261221015400_backlink_counts.up.sql": {
+    "creates": [
+     "backlink_counts",
+     "backlink_marks",
+     "backlink_pending",
+     "backlink_count_epochs"
+    ]
    }
   }
  },
- "source": "each side's migrations, read with git ls-tree and git show at its commit under packages/envoy/internal/dispatch/store/migrations: each .up.sql file that creates, drops or adds a column to a table named merge_bot_*, merge_window_*, pull_request_window_* or design_gate*, with those statements alone",
+ "source": "each side's migrations, read with git ls-tree and git show at its commit under packages/envoy/internal/dispatch/store/migrations: each .up.sql file that creates, drops or adds a column to a table named merge_bot_*, merge_window_*, pull_request_window_*, design_gate* or backlink_*, schema public named or not, with those statements alone",
  "w": {
   "commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
   "migrations": {
