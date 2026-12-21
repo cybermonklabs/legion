@@ -248,7 +248,8 @@ func PackageDir(t *testing.T, path string) (dir string, ok bool) {
 
 // RequirePackages holds that each of paths, the packages a rule reads, is a package of the module,
 // packages/envoy, whose directory holds a non-test Go file, so a package that was moved or deleted
-// fails the test: a rule that returns for any other package would pass by reading nothing.
+// fails the test: a rule that returns for any other package would pass by reading nothing. Under
+// Bazel a package is there only where the test's data holds its go_files.
 func RequirePackages(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
@@ -258,7 +259,7 @@ func RequirePackages(t *testing.T, paths ...string) {
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Errorf("the rule reads %s, which is no directory of the module: %v", path, err)
+			t.Errorf("the rule reads %s, which is no directory of the module, or whose go_files the test's data does not hold: %v", path, err)
 			continue
 		}
 		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
@@ -272,12 +273,13 @@ func RequirePackages(t *testing.T, paths ...string) {
 // RequireFiles holds that each of paths, the files or directories a census names by their path in
 // the module, packages/envoy, is one of the module, so an entry whose file was moved or deleted
 // fails the test rather than leaving the rule a file it never reads. census names the census, or
-// its entry, in each failure.
+// its entry, in each failure. Under Bazel a file is there only where the test's data holds it: the
+// go_files of its package, in the test's BUILD.bazel.
 func RequireFiles(t *testing.T, census string, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
 		if _, err := os.Stat(FromTest(path)); err != nil {
-			t.Errorf("%s names %s, which is no file of the module: %v", census, path, err)
+			t.Errorf("%s names %s, which is no file of the module, or one the test's data does not hold (its package's go_files): %v", census, path, err)
 		}
 	}
 }
