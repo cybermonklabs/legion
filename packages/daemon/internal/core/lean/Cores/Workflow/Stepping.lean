@@ -870,10 +870,8 @@ def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
   | none => return (default, false)
   | some run => return (run, true)
 
-/-- Go's `ActivePlace`: the place `place` of task `task`'s line is one of `t`'s active places, where `t`'s current runs
-stand: today `t`'s own place on `t`'s own line, the one place a task stands at, and never a place off its line (0). It
-is rule 9a's one reading of where `t` stands (`reportPlaced` reads every place through it, and `runsStep` the place it
-admitted), so a task that stands at several places at once widens this definition alone. -/
+/-- Rule 9a reads the place of the task view that will take the report. For a joined report that is the selected
+member's view (`memberStart`), so another member's run cannot serve in its place. -/
 def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
   task == t.id && decide (1 ≤ place) && place == t.«at»
 
