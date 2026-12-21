@@ -10,11 +10,11 @@ import (
 
 // MadeByDaemon requires proof from the credential that first wrote the run.
 func (s Step) MadeByDaemon() bool {
-	return s.MadeBy.Proven && s.MadeByDaemonSession()
+	return s.MadeBy.Proven && s.madeByDaemonSession()
 }
 
-// MadeByDaemonSession matches the stored maker's daemon session name without checking proof.
-func (s Step) MadeByDaemonSession() bool {
+// madeByDaemonSession matches a stored daemon session name without checking proof.
+func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
@@ -64,7 +64,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 		}
 		if legion {
 			// IssueSteps already orders daemon runs by generation, start and ID.
-			if run.Generation == plan.Generation && run.MadeByDaemonSession() {
+			if run.Generation == plan.Generation && run.madeByDaemonSession() {
 				newest = &run.Step
 			}
 		} else if run.MadeBy.Kind == "user" && (newest == nil || laterAssigneeAcceptance(&run.Step, newest)) {
