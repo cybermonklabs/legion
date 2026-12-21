@@ -89,8 +89,9 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 
 // seedOwnersPlan replaces the plan of key's run at generation, the default plan its seed wrote
 // where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
-// running task of an issue the record holds at generation, not done, is placed by the issue's own
-// phase, as seedIssueAt places it, not by task.Place.
+// running or held task of an issue the record holds at generation, not done, is placed by the
+// issue's own phase, as seedIssueAt places it, not by task.Place, and a held one takes the
+// issue's hold reason there (recordtest.SeedAt).
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
@@ -100,12 +101,13 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 		if err != nil {
 			t.Fatalf("read %s before replacing its plan: %v", key, err)
 		}
-		place := issue != nil && issue.Generation == generation && issue.Phase != phase.Done && task.State == record.TaskRunning
+		place := issue != nil && issue.Generation == generation && issue.Phase != phase.Done &&
+			(task.State == record.TaskRunning || task.State == record.TaskHeld)
 		if err := records.DeletePlan(ctx, tx, key, generation); err != nil {
 			t.Fatalf("replace the seeded default plan of %s: %v", key, err)
 		}
 		if place {
-			tasks[0].State, tasks[0].Place = record.TaskWaiting, record.TaskPlace{}
+			tasks[0].State, tasks[0].Place, tasks[0].HoldReason = record.TaskWaiting, record.TaskPlace{}, ""
 		}
 		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
@@ -446,7 +448,9 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 // gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
 // with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
 // at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
-// that starts. The twin: an issue that ran before the release holds no
+// that starts; its control is a carried orphan held for an escalation, which stays held with its
+// task held where it stood and starts no step, since readmit releases no held task of an orphan
+// and held has no role. The twin: an issue that ran before the release holds no
 // plan its owner gave, and each path goes on as today on the default steps: a new run starts
 // planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
@@ -540,6 +544,25 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		assertPlanUnchanged(t, pool, pathsChild, 1, old)
 		if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the worker starts of the carried orphan = %v, want %v: the step it stood at, and no first step", got, want)
+		}
+	})
+	t.Run("a carried orphan, control: one held for an escalation stays held and starts no step", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+		handover := orphanOfLingeringTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
+		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskHeld, HoldReason: record.HoldEscalated,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		hold = issue(t, pool, pathsChild).Hold
+
+		apply(t, pool, admission, "handover", handover, admission.engine)
+
+		assertCarriedOrphan(t, pool, phase.Held, hold)
+		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the plan of the held orphan at generation 2 = %+v, want its task held where it stood: %+v", got, want)
+		}
+		if got := workerStarts(t, pool, pathsChild); len(got) != 0 {
+			t.Fatalf("the worker starts of the held orphan = %v, want none", got)
 		}
 	})
 
