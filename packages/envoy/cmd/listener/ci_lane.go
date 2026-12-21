@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,12 @@ const ciLaneStartPause = time.Second
 // bucket opens take too: the hub answers so while the stream has no leader, as during a hub
 // server's restart or the stream's election, and a start that ended on it would stop every webhook
 // and session the listener serves.
+//
+// A create that drew no answer from JetStream's meta leader (reconcile.UnansweredCreate) may have
+// been carried out: the next attempt then finds the stream or consumer held and makes nothing, so
+// it would log nothing for it. Such a create is kept, and logged as made, with create_answer_lost,
+// once an attempt that ends with no error finds what it names as its row declares it; kept creates
+// are logged before the attempt's own, so the stream's line comes before its consumers'.
 func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, guard time.Duration, logger *logging.Logger) error {
 	if operatorMade {
 		conn = operatorMadeStreams{conn}
@@ -53,16 +60,34 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 	ctx, cancel := context.WithTimeout(ctx, guard)
 	defer cancel()
 	stream := slog.String("stream", topology.CIEventsStream)
+	made := func(change reconcile.Change, attrs ...slog.Attr) {
+		logger.Info("github ci lane: "+change.String()+" as its topology row declares it", append([]slog.Attr{stream}, attrs...)...)
+	}
+	var kept []reconcile.Change
 	for attempt := 1; ; attempt++ {
 		changes, differences, err := reconcile.CreateOnly(ctx, conn, row)
 		for _, change := range changes {
-			logger.Info("github ci lane: "+change.String()+" as its topology row declares it", stream)
+			kept = slices.DeleteFunc(kept, func(sent reconcile.Change) bool { return sent == change })
+		}
+		if err == nil {
+			for _, sent := range kept {
+				if !slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Stream == sent.Stream && d.Consumer == sent.Consumer }) {
+					made(sent, slog.Bool("create_answer_lost", true))
+				}
+			}
+		}
+		for _, change := range changes {
+			made(change)
 		}
 		if err == nil || ciLaneStartRefused(err) {
 			for _, difference := range differences {
 				logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
 			}
 			return err
+		}
+		var lost *reconcile.UnansweredCreate
+		if errors.As(err, &lost) && !slices.Contains(kept, lost.Change) {
+			kept = append(kept, lost.Change)
 		}
 		logger.Warn("github ci lane: the read or create of the stream failed; it is tried again until the start's hang guard",
 			stream, slog.Int("attempt", attempt), slog.Duration("hang_guard", guard), slog.String("error", err.Error()))

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -303,6 +304,74 @@ func (h *hub) monitor(i int, path string, into any) error {
 	return json.NewDecoder(response.Body).Decode(into)
 }
 
+// metaLeader is the server name of the JetStream meta leader, as member from's /jsz names it.
+func (h *hub) metaLeader(t *testing.T, from int) string {
+	t.Helper()
+	var info struct {
+		Meta struct {
+			Leader string
+		} `json:"meta_cluster"`
+	}
+	require.NoError(t, h.monitor(from, "/jsz", &info))
+	require.NotEmpty(t, info.Meta.Leader, "member n%d's /jsz names no meta leader", from+1)
+	return info.Meta.Leader
+}
+
+// follower is the first member that is not the meta leader member n1 names.
+func (h *hub) follower(t *testing.T) int {
+	t.Helper()
+	leader := h.metaLeader(t, 0)
+	for i := range h.monitors {
+		if fmt.Sprintf("n%d", i+1) != leader {
+			return i
+		}
+	}
+	t.Fatalf("every member is the meta leader %s", leader)
+	return -1
+}
+
+// stop stops member i (SIGSTOP) and returns continueAfter, whose first call continues the member
+// (SIGCONT) once its duration has passed. t's cleanup stops that timer and continues the member
+// itself, waiting for a continue already under way, so neither a continue nor its error comes
+// after t ends. A stopped member sends nothing, its STATSZ included, and answers nothing, but its
+// peers keep its routes: a peer closes a route as stale only at its third ping with no answer, at
+// least 60 s after the route registers (firstPingInterval, routeMaxPingInterval and
+// processPingTimer, server/server.go:57, server/route.go:144 and server/client.go:6230 of v2.15.4).
+func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
+	t.Helper()
+	process := h.members[i].Cmd.Process
+	require.NoError(t, process.Signal(syscall.SIGSTOP))
+	t.Logf("$ kill -STOP <member n%d>", i+1)
+	var continued sync.Once
+	resume := func() {
+		continued.Do(func() {
+			if err := process.Signal(syscall.SIGCONT); err != nil {
+				t.Errorf("continue member n%d: %v", i+1, err)
+				return
+			}
+			t.Logf("$ kill -CONT <member n%d>", i+1)
+		})
+	}
+	var mu sync.Mutex
+	var timer *time.Timer
+	t.Cleanup(func() {
+		mu.Lock()
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+		resume()
+	})
+	return func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer == nil {
+			t.Logf("member n%d continues in %s", i+1, d)
+			timer = time.AfterFunc(d, resume)
+		}
+	}
+}
+
 // route is one route connection of a member's /routez, with the fields this fixture reads.
 // Account names the account nats-server pins the route to, empty for a route of the pool, and
 // Subjects come only with ?subs=1.
@@ -339,7 +408,7 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 // route, and then waits until the leader places a three-copy stream while every route stays as it
 // was. The leader places copies only on members whose JetStream configuration and statistics it
 // holds, which reach it in each member's STATSZ and which /jsz does not show. A member also forgets
-// both when it registers the first route of a peer's pool (internal/topology's IsPeerOffline), as
+// both when it registers the first route of a peer's pool (internal/topology's IsMomentary), as
 // each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
 // STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
 // (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
@@ -472,7 +541,7 @@ const routeSettle = 2 * time.Second
 // routeSet is every member's route connections, each as member, route id and peer, sorted, and
 // whether they are settled: each member routes to both of its peers, and each route started at
 // least routeSettle ago. The first route of a peer's pool that registers again resets the peer's
-// record on its member (internal/topology's IsPeerOffline).
+// record on its member (internal/topology's IsMomentary).
 func (h *hub) routeSet() (string, bool, error) {
 	var set []string
 	for i := range h.monitors {
@@ -512,7 +581,7 @@ func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string
 // the member its reload signal, and returns once each other member holds size pooled routes to it,
 // none of them one it held before. A member whose pool size changes closes each of its pooled
 // routes and dials them again (server/reload.go:3544-3570 of v2.15.4), and each peer registers the
-// first of them anew (internal/topology's IsPeerOffline). Each other member, not only one, so that
+// first of them anew (internal/topology's IsMomentary). Each other member, not only one, so that
 // a request through any member reaches the meta leader and its answer comes back over routes in
 // place. A pooled route is one /routez names with member i's server name and no account, which
 // leaves out the route nats-server pins to the system account beside the pool
@@ -694,12 +763,15 @@ type result struct {
 	elapsed        time.Duration
 }
 
-func runCommand(t *testing.T, path string, args, env []string) result {
+// runCommand runs path with args and env, and hands each whole line of its stderr to stderrLine,
+// where that is not nil, as the program writes it.
+func runCommand(t *testing.T, path string, args, env []string, stderrLine func(string)) result {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), path, args...)
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stdout bytes.Buffer
+	stderr := &lineWriter{line: stderrLine}
+	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	t.Logf("$ %s", cmd.String())
 	start := time.Now()
 	err := cmd.Run()
@@ -713,10 +785,44 @@ func runCommand(t *testing.T, path string, args, env []string) result {
 	return got
 }
 
+// lineWriter keeps what is written to it and hands each whole line, without its newline, to line,
+// where that is not nil. It keeps its bytes in a field rather than embedding a bytes.Buffer: os/exec
+// copies a pipe with io.Copy, which would take an embedded buffer's ReadFrom and never call Write.
+type lineWriter struct {
+	kept    bytes.Buffer
+	line    func(string)
+	partial []byte
+}
+
+func (w *lineWriter) String() string { return w.kept.String() }
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.kept.Write(p)
+	if w.line == nil {
+		return len(p), nil
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		end := bytes.IndexByte(w.partial, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		w.line(string(w.partial[:end]))
+		w.partial = w.partial[end+1:]
+	}
+}
+
 // topology runs every apply/check through the shipped program, with exactly one credential file.
 func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(h.urls, ",")}
+	return h.topologyThrough(t, h.urls, nil, word, id, mode, extra...)
+}
+
+// topologyThrough is topology with --servers naming servers alone, handing each line of the
+// program's stderr to stderrLine, where that is not nil, as the program writes it.
+func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, mode string, extra ...string) result {
+	t.Helper()
+	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
@@ -729,7 +835,7 @@ func (h *hub) topology(t *testing.T, word string, id identity, mode string, extr
 	} else {
 		t.Log("ENVOY_CONSUMER_NAMES is unset")
 	}
-	return runCommand(t, h.bin.infra, append(args, extra...), env)
+	return runCommand(t, h.bin.infra, append(args, extra...), env, stderrLine)
 }
 
 func (got result) want(t *testing.T, exit int, lines ...string) {

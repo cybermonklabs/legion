@@ -376,9 +376,12 @@ const PlacementCode = 10005
 // answered reports whether err holds the hub's own answer refusing a request (*nats.APIError from
 // streamset.Ensure, *reconcile.APIError from Apply) or Apply's refusal of a difference
 // (*reconcile.Refusal), and no request that drew no answer (bus.Unanswered): bus joins an update
-// that drew none with the answer to the read after it exactly when bus.Unanswered holds.
+// that drew none with the answer to the read after it exactly when bus.Unanswered holds. Apply's
+// write answered "temporarily unavailable" (*reconcile.UnansweredWrite) is no answer either: the
+// leader the hub chooses next can still make it.
 func answered(err error) bool {
-	if bus.Unanswered(err) {
+	var unanswered *reconcile.UnansweredWrite
+	if bus.Unanswered(err) || errors.As(err, &unanswered) {
 		return false
 	}
 	var legacy *nats.APIError
