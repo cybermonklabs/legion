@@ -194,11 +194,12 @@ func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes fu
 
 // A gate serves on a fixture server whose INFO names a build the rule passes, and refuses the rest
 // with natsversion.ErrHubNotFixed: a release at or above the minimum by semver that the rule does
-// not refuse, or a patched build listed by version and commit both. A listed patched build checks
-// no service by itself: its general value has it check every service, and a hold the services it
-// names, ahead of the minimum, so a gate of a service neither names is not checked until a minimum
-// is set. Ten planted checks a looser reading would write each take the row named beside it the
-// wrong way, so the rows fail each one.
+// not refuse, or a patched build listed by version and commit both. A cut of a release line
+// announces the version of the release it patches, so only its commit tells it from stock. A
+// listed patched build checks no service by itself: its general value has it check every service,
+// and a hold the services it names, ahead of the minimum, so a gate of a service neither names is
+// not checked until a minimum is set. Eleven planted checks a looser reading would write each take
+// the row named beside it the wrong way, so the rows fail each one.
 func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	t.Parallel()
 	const commitA, commitB = "abc1234", "def5678"
@@ -208,6 +209,8 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	held := natsversion.HubRule{Hold: []natsversion.Service{catchUp, fanOut}, Patched: rule.Patched}
 	heldWithMinimum := natsversion.HubRule{Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
 	allThree := natsversion.HubRule{General: true, Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
+	cut := natsversion.HubBuild{Version: "2.15.4", GitCommit: "c0ffee1"}
+	cutHeld := natsversion.HubRule{Hold: held.Hold, Patched: []natsversion.HubBuild{cut}}
 	rows := []struct {
 		name    string
 		rule    natsversion.HubRule
@@ -236,6 +239,10 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		{"General, a hold and a minimum: fan-out, on 2.15.5, not listed", allThree, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
 		{"General, a hold and a minimum: fan-out, on stock 2.15.4", allThree, fanOut, stock, false},
 		{"General, a hold and a minimum: fan-out, on the listed patched build", allThree, fanOut, patched, true},
+		{"a listed cut of 2.15.4, held: fan-out, on the cut's commit", cutHeld, fanOut, cut, true},
+		{"a listed cut of 2.15.4, held: fan-out, on stock 2.15.4's commit 0045630", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4", GitCommit: "0045630"}, false},
+		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 with no commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4"}, false},
+		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 at another commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4", GitCommit: "1234abc"}, false},
 	}
 	// Each planted check is a passes function and, where the check reads the hold its own way,
 	// which services it checks (nil for the rule's own SetFor).
@@ -251,6 +258,9 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 			return slices.Contains(r.Patched, b) || r.Minimum != "" && b.Version >= r.Minimum && !slices.Contains(r.Refused, b.Version)
 		}, nil},
 		{"a check that ignores git_commit", "2.15.4-envoy.1 at commit B", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool { return p.Version == b.Version })
+		}, nil},
+		{"a check that compares the version alone", "a listed cut of 2.15.4, held: fan-out, on stock 2.15.4's commit 0045630", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool { return p.Version == b.Version })
 		}, nil},
 		{"a check that matches a version prefix", "2.15.4-envoy.10 at commit A, not listed", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
