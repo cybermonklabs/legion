@@ -15,7 +15,7 @@ func RequiredHeadChecks(rules []string) []string {
 		checks = append(checks, "ci-ok")
 	}
 	for _, name := range rules {
-		if isMergeOutputCheck(name) || slices.Contains(checks, name) {
+		if IsMergeOutputCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
@@ -23,7 +23,9 @@ func RequiredHeadChecks(rules []string) []string {
 	return checks
 }
 
-func isMergeOutputCheck(name string) bool {
+// IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
+// Treating these outputs as inputs to the readiness decision would make that decision circular.
+func IsMergeOutputCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 

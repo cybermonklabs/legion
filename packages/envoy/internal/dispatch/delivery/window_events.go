@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -278,7 +278,7 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 
 // windowCheckRunEvents is the journal's rows of a checks settlement: each run that has a
 // conclusion, of a check the repository requires (merge_window_repositories.required_checks) that
-// is not windowOwnCheck, where the settlement's head is the head the pull request's facts hold and
+// is not a merge output, where the settlement's head is the head the pull request's facts hold and
 // its head row is open. A run's row takes GitHub's completed_at as the listener's CI record of the
 // head holds it (windowRunsCompleted). Where the bucket holds no record of the head, or the read
 // fails, Dispatch holds no other copy of that time short of a GitHub call, so the row takes the
@@ -308,7 +308,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	}
 	var runs []uint64
 	for _, run := range settlement.CheckRuns {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !windowOwnCheck(run.Name) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
 			runs = append(runs, run.ID)
 		}
 	}
@@ -325,12 +325,6 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 		journal = append(journal, event)
 	}
 	return journal, err
-}
-
-// windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
-// is a fact of a verdict, and requiring either would make readiness circular.
-func windowOwnCheck(name string) bool {
-	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of

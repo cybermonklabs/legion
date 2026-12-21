@@ -9,6 +9,7 @@ go_library(
         "goal.go",
         "goal_runs.go",
         "main.go",
+        "main_history.go",
         "native_cache.go",
         "private_names.go",
         "record.go",

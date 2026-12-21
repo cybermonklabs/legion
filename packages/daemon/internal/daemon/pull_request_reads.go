@@ -233,6 +233,8 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github gi
 	return fact, err
 }
 
+// readMergeabilityAnswer fills in check evidence when the REST reply lacks it. A merged answer
+// is returned at GitHub's actual head. This read applies no fact and follows no head.
 func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	if pull.Merged || pull.batch != nil {
 		return pull, readAt
@@ -301,17 +303,17 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 		return unread, readAt
 	}
 	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number}, rest.Head.SHA)
-	node, answered := got.answers[pr.Number]
+	answer, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:
 		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
 		return unread, readAt
-	case !answered || (node.HeadRefOid != rest.Head.SHA && node.State != "MERGED"):
+	case !answered || (answer.Head.SHA != rest.Head.SHA && !answer.Merged):
 		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
-			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", node.HeadRefOid, "unanswered", got.unanswered[pr.Number])
+			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", answer.Head.SHA, "unanswered", got.unanswered[pr.Number])
 		return unread, readAt
 	}
-	return node.githubPullRequest(), got.readAt
+	return answer, got.readAt
 }
 
 // answerIncomplete says whether fact, an answer a read applied, is one the readers read again

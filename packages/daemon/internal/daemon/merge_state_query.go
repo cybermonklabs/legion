@@ -120,8 +120,6 @@ type graphQLPull struct {
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
-
-	checks record.HeadChecks
 }
 
 // stateCount is one state of a rollup's contexts and how many of them stand in it.
@@ -138,11 +136,10 @@ type stateCount struct {
 // and its `mergeStateStatus` is the REST
 // `mergeable_state` in capitals (CLEAN, BLOCKED, BEHIND, DIRTY, DRAFT, HAS_HOOKS, UNSTABLE,
 // UNKNOWN). A state outside those reads as unknown, as a REST one does
-// (githubPullRequest.mergeState). The count of review requests and the head's rollup, which no
-// REST field of the pull request carries as such, ride beside it as the batch's own read
-// (batchRead).
-func (p graphQLPull) githubPullRequest() githubPullRequest {
-	read := &batchRead{checks: p.checks}
+// (githubPullRequest.mergeState). The count of review requests and the check evidence computed
+// by the caller ride beside it in batchRead rather than in the REST fields.
+func (p graphQLPull) githubPullRequest(checks record.HeadChecks) githubPullRequest {
+	read := &batchRead{checks: checks}
 	if p.ReviewRequests != nil {
 		count := p.ReviewRequests.TotalCount
 		read.reviews = &count
@@ -239,6 +236,8 @@ type headContextConnection struct {
 
 // readHeadContexts follows a commit ID, not the pull request's moving head. Only an exhaustive
 // read can say that no other check is running; one valid page can show that one still is.
+// GitHub does not give these pages a shared snapshot. A rerun between pages can change a
+// context on a page already read without changing the total count.
 func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repository, head string) (record.HeadChecks, bool, error) {
 	var after string
 	seen, total := 0, -1
@@ -314,7 +313,7 @@ func (w *workflowRuntime) readHeadContexts(ctx context.Context, repo ghrepo.Repo
 // or a mint failure.
 type chunkAnswer struct {
 	github            githubrest.Client
-	answers           map[int]graphQLPull
+	answers           map[int]githubPullRequest
 	unanswered        map[int]string
 	readAt            time.Time
 	unminted          bool
@@ -325,6 +324,7 @@ type chunkAnswer struct {
 
 // runMergeStateQuery mints inside the installation's gate: a rate-limit hold can outlast a
 // token minted while waiting. The token cache makes each mint cheap.
+// A cold mint has the same timeout as a query, so it cannot hold the gate longer than a read.
 func (w *workflowRuntime) runMergeStateQuery(ctx context.Context, repo ghrepo.Repository, read func(context.Context, githubrest.Client) error) (github githubrest.Client, mintFailed bool, err error) {
 	err = w.queryGate(implementScope(repo)).run(ctx, func() error {
 		minting, cancelMint := context.WithTimeout(ctx, issueRead)
@@ -372,7 +372,7 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 	if answer.Repository == nil {
 		return got, fmt.Errorf("read pull requests %v of %s: GitHub answered no repository", numbers, repo)
 	}
-	got.answers = make(map[int]graphQLPull, len(numbers))
+	got.answers = make(map[int]githubPullRequest, len(numbers))
 	got.unanswered = map[int]string{}
 	for _, number := range numbers {
 		alias := pullAlias(number)
@@ -393,15 +393,15 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 			}
 			continue
 		}
-		node.checks = node.headChecksFromCounts()
+		checkState := node.headChecksFromCounts()
 		// Conflict recovery uses the full counts, including checks the review wait leaves out.
-		if node.checks == record.HeadChecksRunning && node.State == "OPEN" &&
+		if checkState == record.HeadChecksRunning && node.State == "OPEN" &&
 			node.MergeStateStatus == "BLOCKED" && node.Mergeable == "MERGEABLE" &&
 			(expectedHead == "" || node.HeadRefOid == expectedHead) {
-			node.checks = record.HeadChecksUnread
+			checkState = record.HeadChecksUnread
 			if !got.contextMintFailed && got.contextRetryAfter == 0 && ctx.Err() == nil {
 				checks, mintFailed, err := w.readHeadContexts(ctx, repo, node.HeadRefOid)
-				node.checks = checks
+				checkState = checks
 				if err != nil {
 					got.contextMintFailed = mintFailed
 					got.contextRetryAfter, _ = githubrest.RetryAfter(err)
@@ -411,7 +411,7 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 				}
 			}
 		}
-		got.answers[number] = *node
+		got.answers[number] = node.githubPullRequest(checkState)
 	}
 	return got, nil
 }

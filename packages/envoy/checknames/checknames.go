@@ -3,15 +3,19 @@ package checknames
 
 const (
 	DispatchVerificationCheck = "Dispatch verification"
-	LegionVerificationCheck   = "Legion verification"
-	LegionVerdictCheck        = "legion-verdict"
-	MergeOrderCheck           = "Legion merge order"
-	MergeWindowCheck          = "merge-window"
-	MergeBotCheck             = "merge-bot"
+	// LegionVerificationCheck carries the design gate when the base ruleset requires this check.
+	// Until then, the merge bot reads the gate's published verdict directly.
+	LegionVerificationCheck = "Legion verification"
+	LegionVerdictCheck      = "legion-verdict"
+	// MergeOrderCheck is the merge window's other check name.
+	MergeOrderCheck  = "Legion merge order"
+	MergeWindowCheck = "merge-window"
+	MergeBotCheck    = "merge-bot"
 )
 
-// DispatchWritten reports whether name is reserved for a check run that Dispatch writes.
-// It compares names exactly and does not identify the GitHub App that posted a check.
+// DispatchWritten reports whether name belongs to the reserved check set for the review round
+// or merge. This includes Legion's verdict name. It matches names exactly and does not identify
+// the GitHub App that posted a run.
 func DispatchWritten(name string) bool {
 	switch name {
 	case DispatchVerificationCheck, LegionVerificationCheck, LegionVerdictCheck, MergeOrderCheck, MergeWindowCheck, MergeBotCheck:

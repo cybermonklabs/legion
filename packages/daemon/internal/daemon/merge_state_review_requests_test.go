@@ -100,7 +100,7 @@ func TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames(t *testing.T) {
 	}
 	nullCount := node("h2", rollupOf("h2", "SUCCESS"))
 	nullCount.ReviewRequests = nil
-	if got := nullCount.githubPullRequest().reviewsRequested(); got != nil {
+	if got := nullCount.githubPullRequest(record.HeadChecksConcluded).reviewsRequested(); got != nil {
 		t.Errorf("a null reviewRequests counts %d, want no count", *got)
 	}
 }
@@ -456,10 +456,10 @@ func TestBatchAndSingleReadsRefineTheExactHeadsRunningContexts(t *testing.T) {
 			if err != nil || len(got.answers) != 2 {
 				t.Fatalf("batch returned %d answers and %v; want two answers and no error", len(got.answers), err)
 			}
-			if checks := got.answers[86].githubPullRequest().batch.checks; checks != tc.want {
+			if checks := got.answers[86].batch.checks; checks != tc.want {
 				t.Errorf("batch read checks = %q; want %q", checks, tc.want)
 			}
-			if checks := got.answers[87].githubPullRequest().batch.checks; checks != record.HeadChecksConcluded {
+			if checks := got.answers[87].batch.checks; checks != record.HeadChecksConcluded {
 				t.Errorf("batch read changed checks for the other head to %q; want concluded", checks)
 			}
 

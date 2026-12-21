@@ -667,14 +667,13 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		if !w.owns(key, r.pull) {
 			continue
 		}
-		node, ok := got.answers[r.pr.Number]
+		answer, ok := got.answers[r.pr.Number]
 		if !ok {
 			w.log.Warn("github: GitHub answered nothing for a pull request owed a merge-state read",
 				"issue", r.pr.Issue, "repo", repo.String(), "pullRequest", r.pr.Number, "error", got.unanswered[r.pr.Number])
 			w.sendBack(ctx, key, r, got.contextRetryAfter, r.owed.alone, false)
 			continue
 		}
-		answer := node.githubPullRequest()
 		if ended, err := w.recordReadEnd(ctx, r.pr, answer, got.readAt); ended {
 			if err != nil {
 				what := "close"

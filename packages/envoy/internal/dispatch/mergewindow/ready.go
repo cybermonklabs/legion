@@ -272,7 +272,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 	for _, name := range required {
 		var stands string
 		switch {
-		case isMergeOutputCheck(name), approvalCheck != "" && name == approvalCheck:
+		case IsMergeOutputCheck(name), approvalCheck != "" && name == approvalCheck:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
