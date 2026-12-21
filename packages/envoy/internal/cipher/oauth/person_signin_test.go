@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The machine a person signs in on in these tests and the fleet its entry lists it for. The
@@ -959,6 +960,8 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 		Origins:   []string{"https://dispatch.example"},
 		Replay:    unusedProofs{},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		// The test reads what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)

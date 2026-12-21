@@ -511,6 +511,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('AppShell | InboxPage | route | <Route path="/credentials/*">', {
     reason: REASONS[12],
   }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/">', { reason: REASONS[12] }),
+  ...answers('ShellRoutes | InboxPage | route | <Route path="/credentials/*">', {
+    reason: REASONS[12],
+  }),
   ...answers("AppShell | InboxDrawer | address prop | open={inboxDrawerOpen}", {
     reason: REASONS[12],
   }),
@@ -559,7 +563,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "InboxBody | - | form | if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave)",
+    "InboxBody | - | form | if (ownLeave || (paneSelection.id !== question && (taken || stepped) && pressMadeIn(noted.pane)))",
     { reason: REASONS[13] }
   ),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
@@ -580,6 +584,12 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("InboxBody | - | form | if (shownQuestion.current === paneSelection.id) return …", {
     reason: REASONS[13],
+  }),
+  // The end of a step's record (`readerStep`) once the column shows a question the step did not
+  // select draws, hides and re-keys no box: it decides only whether the column's hand-off takes a
+  // later selection for the reader's own step (`move`).
+  ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.id)", {
+    reason: REASONS[15],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
   // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.

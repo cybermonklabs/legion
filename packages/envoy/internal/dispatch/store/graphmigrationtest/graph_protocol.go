@@ -14,7 +14,7 @@ import (
 )
 
 // The graph transaction protocol's SQL surface, as Dispatch's migrations
-// 20261217103957_graph_transaction_protocol and 20261217103958_graph_transaction_arrivals create it
+// 20261221013128_graph_transaction_protocol and 20261221013129_graph_transaction_arrivals create it
 // and as the graph migration reader (GraphMigrationRefusals) reads it. A graph-writing migration
 // above them opens a graph transaction with graph_tx_open, may lock the nodes of a document it
 // opened exclusively with graph_tx_lock_nodes, appends tuples only with graph_tx_append_tuples,
@@ -399,10 +399,10 @@ func parseArrayLiteral(text string) ([]string, bool) {
 		default:
 			escaped, trailing := false, 0
 			for i < len(body) && body[i] != ',' {
-				switch c := body[i]; {
-				case c == '{' || c == '}' || c == '"':
+				switch c := body[i]; c {
+				case '{', '}', '"':
 					return nil, false
-				case c == '\\':
+				case '\\':
 					if i+1 == len(body) {
 						return nil, false
 					}

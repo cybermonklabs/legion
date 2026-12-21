@@ -65,10 +65,10 @@ type roleOwners struct{ implementer, reviewer, controller []string }
 // An owner whose lease GitHub refuses is still in the installations the bundle read, and the
 // bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
 // the other way round, a directory for an account the App is not installed on. Neither is
-// named. The runtimes differ in what a container holds: a tmux pane holds its own role's bundle,
-// while a Kubernetes issue pod projects only the directories both its Apps' bundles hold, so an
-// owner the other App is not installed on, or one the other App's mint left out, is in no
-// container of that pod, whichever App the role runs as. The project controller's pod holds the
+// named. The runtimes differ in what is read: a tmux pane holds its own role's bundle, while
+// under Kubernetes a role's owners are read for both Apps of its pod (sandbox.PodAppRoles), as
+// the drift check reads the pod, so an owner the other App is not installed on, or one the other
+// App's mint left out, is not named, whichever App the role runs as. The project controller's pod holds the
 // review App alone and answers alike under both runtimes. The owners an App was read installed on
 // come from the boot's proof of its key first (proveAppKeys, appauth.Installed.RecordProof) and
 // then from its last bundle; until either has read every App the container's directories come
@@ -141,8 +141,8 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 		},
 		{
 			// The review App's installations are read by no bundle and no proof yet, so no role
-			// that runs as it, and no issue pod, which projects what both Apps' bundles hold, has
-			// a read to report: the answer is none for each, never the owners of a repository.
+			// that runs as it, and no role of an issue pod, whose owners are read for both Apps,
+			// has a read to report: the answer is none for each, never the owners of a repository.
 			name:   "the pod's other App has not been read yet",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"),
 			built: []claim.Role{claim.RoleImplementer}, repo: "acme/widgets",

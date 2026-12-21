@@ -696,8 +696,11 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // leaving and no failure of the broker or its store: it is answered as the library answers it,
 // writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
 // held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
-// too slow to answer, which is a failure, and writes its line. An invalid_grant names its cause
-// and whom it refused on its refusal line (noteGrantRefusal).
+// too slow to answer, which is a failure, and writes its line. Every other answer's hint is noted
+// for its refusal line (answer.Recorder.NoteHint): the library answers invalid_request to dozens
+// of malformed or refused requests, a trade the exchange refuses on policy among them, and only
+// the hint says which. An invalid_grant also names its cause and whom it refused on its refusal
+// line (noteGrantRefusal).
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
@@ -705,12 +708,14 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		return
 	}
 	refusal := oauth2.ErrorToRFC6749Error(err)
-	if refusal.CodeField >= http.StatusInternalServerError {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			answer.FromContext(ctx).NoteCallerEnded()
-		} else {
-			slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
-		}
+	switch {
+	case refusal.CodeField < http.StatusInternalServerError:
+		// Spelled as the caller reads it: the library's error_description writes each '"' as "'".
+		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refusal.HintField, `"`, "'"))
+	case errors.Is(ctx.Err(), context.Canceled):
+		answer.FromContext(ctx).NoteCallerEnded()
+	default:
+		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 	}
 	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
 		noteGrantRefusal(ctx, request, err)

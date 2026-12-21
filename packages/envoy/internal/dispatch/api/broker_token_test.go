@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -204,6 +205,13 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
 // liveIssueCreateToken is the broker's answer for a marked project controller's own token:
 // ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
 func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
@@ -345,6 +353,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			// The rig's tests read what the broker answers, not the five-second introspection
+			// bound, and a runner busy enough to stall the whole test binary holds the stub's
+			// answer past it.
+			WaitArm: testwait.BoundArm(t),
 		}
 		for _, option := range options {
 			option(&opts)

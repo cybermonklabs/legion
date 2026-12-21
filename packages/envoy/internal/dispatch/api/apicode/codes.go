@@ -372,20 +372,27 @@ var (
 	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
 	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
 	// InvalidCheckBranches refuses a document write that adds or changes a check's branches
-	// attribute, where the block schema lets it, to an empty list or one with an invalid entry: a
-	// literal Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository
-	// name, the repository's name not ending in .git in any letter case, entries separated by
-	// whitespace. The error names the block and, if present, the invalid name. Until a build serves
-	// block schema version 19, branches' creatable_since, a write that adds branches to a document
-	// that does not already hold it is refused earlier as INVALID_MARKDOWN (an element this build
-	// cannot create yet), and a markdown round trip without new_document is judged as a replacement
-	// over a document that already holds what the text holds.
+	// attribute to an empty list or one with an invalid entry: a literal Git branch name or
+	// <owner>/<repo>:<branch> with a valid GitHub owner and repository name, the repository's
+	// name not ending in .git in any letter case, entries separated by whitespace. The error names
+	// the block and, if present, the invalid name. This build serves block schema version 19 and
+	// creates branches, so a write may add or change it in any document. A build at version 18
+	// reads branches and creates none: there a write that adds branches to a document that does
+	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
+	// create yet). A markdown round trip without new_document is judged as a replacement over a
+	// document that already holds what the text holds.
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
-	// recorded result CI-proved, use a new block ID and delete the old block. Repository scope
-	// needs no ci_check. Edits return this code directly, not [InvalidOp]. Browser writes repair
-	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks).
+	// recorded result CI-proved, use a new block ID and delete the old block. A check's ci_repo
+	// names the repository at whose pull request heads Dispatch reads the check (for a CI-derived
+	// check, the repository whose CI runs ci_check) and needs no ci_check, so it derives no CI
+	// result on its own. Edits return this code directly, not [InvalidOp]. Browser writes repair
+	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks). A write
+	// may not give a block a ci_check naming ci-ok (ci-ok, or ci-ok (<why>), contracts.NamesCIOK)
+	// that the document before the write did not hold on it (docs.ciCheckRuleCIOK); settlement
+	// removes each such ci_check that the document's newest version written before
+	// contracts.CIOKEvidenceEnd did not hold, whoever wrote it.
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -764,7 +771,13 @@ var (
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
+	// to another person or the close of another session's approval request, under a token the
+	// secrets broker minted for a person's pod (model.Credential.PersonPod): the pod's agent acts
+	// for its person, and the decision is that person's own, so nothing is recorded (recordAnswer,
+	// recordDecline, handAskOn, recordResolution).
+	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
@@ -989,6 +1002,13 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
+	// project's state does not take yet: a join of an item while another item's outage is open,
+	// and an end of an item whose join has not opened its issue. The same write lands once the
+	// other has: it is a 503 so the request key is released (storedStatus), and the daemon's
+	// repeat under the key of the effect that raised it runs the write again rather than being
+	// answered this refusal from the key for as long as the key is kept.
+	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

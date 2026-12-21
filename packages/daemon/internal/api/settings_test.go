@@ -98,7 +98,6 @@ var settingsEmitted = map[string]string{
 	"Config.WorkerBackground":                        "worker_background_hours",
 	"Config.PodUpdateMaxOpenRounds":                  "pod_update_max_open_rounds",
 	"Config.PodUpdateRoundsPerMinute":                "pod_update_rounds_per_minute",
-	"Config.ReviewRoundCap":                          "review_round_cap",
 	"Config.ControllerLaunch":                        "controller",
 	"Config.ControllerTurnBound":                     "controller_turn_bound_minutes",
 	"Config.ControllerSessionMaxAge":                 "controller_session_max_age_hours",
@@ -275,7 +274,6 @@ var settingsExcluded = map[string]string{
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a project's switch to one App, which the daemon's boot reads and names in its `legion daemon: github apps` log line and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
-	"Config.ControllerOnlyExchange":      "not shown: controller_only_exchange is read by the daemon's runtime configuration and its supervisor's pod-session registration (supervise.Deps.ControllerOnlyExchange); the controller reads its launch environment, not this API setting",
 	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route every registered session reads (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
@@ -451,7 +449,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
 		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
 		"worker_background_hours",
-		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
+		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
 		"hooks", "roles", "role_types", "models",
@@ -751,8 +749,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if settings.ReviewRoundCap != 3 || settings.WorkerBootTimeoutSeconds != 120 {
-		t.Errorf("review_round_cap %d, worker_boot_timeout_seconds %d; want the defaults 3 and 120", settings.ReviewRoundCap, settings.WorkerBootTimeoutSeconds)
+	if settings.WorkerBootTimeoutSeconds != 120 {
+		t.Errorf("worker_boot_timeout_seconds %d; want the default 120", settings.WorkerBootTimeoutSeconds)
 	}
 	if settings.Runtime.Name != "tmux" || settings.Runtime.Kubernetes != nil {
 		t.Errorf("runtime = %+v, want tmux with no kubernetes block", settings.Runtime)
@@ -783,9 +781,9 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 		t.Errorf("settings carry the DSN: %s", encoded)
 	}
 
-	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"review_round_cap: 5\n"))
-	if set.ReviewRoundCap != 5 {
-		t.Errorf("review_round_cap = %d, want the file's 5", set.ReviewRoundCap)
+	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
+	if set.WorkerBootTimeoutSeconds != 90 {
+		t.Errorf("worker_boot_timeout_seconds = %d, want the file's 90", set.WorkerBootTimeoutSeconds)
 	}
 }
 

@@ -273,7 +273,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
 		}},
 		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })

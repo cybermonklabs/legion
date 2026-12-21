@@ -26,7 +26,7 @@ var graphMigrationArms = []struct {
 	name  string
 	files []string
 }{
-	{"protocol zero schema and arrivals", []string{"20261217103957_graph_transaction_protocol.up.sql", "20261217103958_graph_transaction_arrivals.up.sql"}},
+	{"protocol zero schema and arrivals", []string{"20261221013128_graph_transaction_protocol.up.sql", "20261221013129_graph_transaction_arrivals.up.sql"}},
 }
 
 func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
@@ -92,7 +92,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer reader.Rollback(context.Background())
+			defer func() { _ = reader.Rollback(context.Background()) }()
 			if _, err := reader.Exec(setup, `select 1 from graph_nodes limit 1; select 1 from graph_tuples limit 1`); err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer writer.Rollback(context.Background())
+			defer func() { _ = writer.Rollback(context.Background()) }()
 			if _, err := writer.Exec(setup, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('person','migration-lock-probe','probe','value','legacy',now(),'{}',0)`); err != nil {
 				t.Fatal(err)
 			}

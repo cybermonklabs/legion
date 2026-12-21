@@ -21,14 +21,17 @@ import (
 // historical maps each approved pre-foundation file name to the SHA256 of its whole text; a
 // listed file that the receipt no longer admits (ReceiptAdmits) is refused before its SQL is read.
 // legacy is true only for one of the pinned historical graph writers, whose receipt must still
-// admit it. A file below the foundation with no receipt is read as a file above it, and refused
-// only for a graph or protocol write, which takes a version after foundation; DDL on a graph data
-// table that writes no row is none (graphSchemaForms). Every other graph writer must follow the
-// direct-literal open/append/seal/close protocol after foundation. A later migration cannot
-// hide a writer in executable code, branch around one, compute a protocol argument, modify the
-// marker helper or its schema, read or write the migration file setting elsewhere, or create a
-// view that reads a graph or protocol table or a table that inherits one, through which a write
-// would reach that table under a name the reader does not match.
+// admit it, or for a graph writer main landed above the foundation before the protocol reached
+// main, which its caller pins by name and byte receipt and this reader then admits as it admits a
+// receipted historical writer. A file below the foundation with no receipt is read as a file
+// above it, and refused only for a graph or protocol write, which takes a version after
+// foundation; DDL on a graph data table that writes no row is none (graphSchemaForms). Every
+// other graph writer must follow the direct-literal open/append/seal/close protocol after
+// foundation. A later migration cannot hide a writer in executable code, branch around one,
+// compute a protocol argument, modify the marker helper or its schema, read or write the
+// migration file setting elsewhere, or create a view that reads a graph or protocol table or a
+// table that inherits one, through which a write would reach that table under a name the reader
+// does not match.
 // Above the foundation it protects counter settings, statistics and protocol objects; graph-writing
 // files also forbid transaction controls and exception blocks that could hide rolled-back effects.
 // The reader reads every statement whether or not a database would run it, so it refuses an untaken branch,
@@ -52,7 +55,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	if !parsed {
 		return []string{"migration does not parse; its graph writers cannot be read"}
 	}
-	if receipted && legacy {
+	if receipted && legacy || legacy && !beforeFoundation {
 		return nil
 	}
 	// Exact historical receipts admit schema history, not data or protocol writes. Executable
@@ -547,6 +550,7 @@ var graphDataIndexes = map[string]string{
 	"graph_tuples_once":            "graph_tuples",
 	"graph_tuples_value_once":      "graph_tuples",
 	"graph_tuples_current":         "graph_tuples",
+	"graph_tuples_current_in":      "graph_tuples",
 	"graph_tuples_values":          "graph_tuples",
 	"graph_tuples_as_of_out":       "graph_tuples",
 	"graph_tuples_as_of_in":        "graph_tuples",

@@ -1,0 +1,7 @@
+{
+  "basis": "Two alter table statements, each dropping and adding a check constraint: alter table check_states and alter table check_state_sets are the touches, each taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["check_state_sets", "check_states"],
+  "required": ["check_state_sets", "check_states"],
+  "first": ["check_state_sets", "check_states"]
+}

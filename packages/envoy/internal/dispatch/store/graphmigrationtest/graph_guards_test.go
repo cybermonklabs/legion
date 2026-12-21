@@ -22,14 +22,17 @@ func unlistedWriter(refusals []string, file string) bool {
 		strings.Contains(refusals[0], "); ")
 }
 
-// guardFoundation is the foundation these tests read files against, a file one version below it
-// with no receipt and a file above it.
-const guardFoundation = 20261217103957
+// These synthetic versions exercise both sides of the guard without a real migration cutoff.
+const (
+	guardFoundation = 100
+	guardBeforeFile = "99_guard.up.sql"
+	guardAfterFile  = "101_guard.up.sql"
+)
 
 // guardRefusals reads sql as a file below the foundation with no receipt and as a file above it.
 func guardRefusals(sql string) (below, above []string) {
-	below = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation - 1, Name: "20261217103956_guard.up.sql", SQL: sql}, guardFoundation, false, nil)
-	above = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation + 1000, Name: "20261217104957_guard.up.sql", SQL: sql}, guardFoundation, false, nil)
+	below = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation - 1, Name: guardBeforeFile, SQL: sql}, guardFoundation, false, nil)
+	above = GraphMigrationRefusals(pgmigrate.Migration{Version: guardFoundation + 1, Name: guardAfterFile, SQL: sql}, guardFoundation, false, nil)
 	return below, above
 }
 
@@ -39,10 +42,9 @@ func guardRefusals(sql string) (below, above []string) {
 // is the same DDL alone, which is admitted below the foundation.
 func TestAnUnlistedWritersRefusalNamesOnlyWhatMakesItAGraphWriter(t *testing.T) {
 	t.Parallel()
-	const file = "20261217103956_guard.up.sql"
 	const ddl = "alter table graph_nodes add column owner text;\n"
 	below, _ := guardRefusals(ddl + "insert into graph_nodes (kind, id) values ('person', 'p');")
-	want := []string{unlistedWriterMessage(file, guardFoundation, "statement 2 writes graph_nodes outside the graph transaction protocol")}
+	want := []string{unlistedWriterMessage(guardBeforeFile, guardFoundation, "statement 2 writes graph_nodes outside the graph transaction protocol")}
 	if !slices.Equal(below, want) {
 		t.Fatalf("refusals = %q; want %q", below, want)
 	}
@@ -60,6 +62,7 @@ func TestTheGraphReaderRefusesTheRemovalOfAGraphDataIndex(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ sql, index, table string }{
 		{"drop index graph_tuples_once;", "graph_tuples_once", "graph_tuples"},
+		{"drop index concurrently public.graph_tuples_current_in;", "graph_tuples_current_in", "graph_tuples"},
 		{"drop index concurrently if exists public.graph_nodes_hidden;", "graph_nodes_hidden", "graph_nodes"},
 	} {
 		want := "statement 1: S3: an index of a graph data table may not be removed: " + tc.index + " on " + tc.table
@@ -143,7 +146,7 @@ select graph_tx_append_tuples('{block}'::text[], '{d#b}'::text[], '{text}'::text
 func TestTheGraphReaderRefusesAnIndexOnAProtocolTable(t *testing.T) {
 	t.Parallel()
 	const s3 = "statement 1: S3: graph/protocol table DDL is forbidden: graph_transactions"
-	const unlisted = "unlisted migration 20261217103956_guard.up.sql predates the graph transaction protocol and writes a graph or protocol table (" + s3 + "); protocol-table DDL is forbidden in any version"
+	const unlisted = "unlisted migration " + guardBeforeFile + " predates the graph transaction protocol and writes a graph or protocol table (" + s3 + "); protocol-table DDL is forbidden in any version"
 	below, above := guardRefusals("create index graph_transactions_opened_at on graph_transactions (opened_at);")
 	if !slices.Contains(below, unlisted) || !slices.Contains(above, s3) {
 		t.Errorf("an index on graph_transactions: refusals below=%q above=%q; want %q below and %q above", below, above, unlisted, s3)

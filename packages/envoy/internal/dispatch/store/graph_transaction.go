@@ -12,7 +12,7 @@ import (
 )
 
 // A graph transaction is a transaction of this package that writes the node and tuple store under
-// one identity (graph_tx_open, migration 20261217103957_graph_transaction_protocol): it takes
+// one identity (graph_tx_open, migration 20261221013128_graph_transaction_protocol): it takes
 // every document gate it plans, one at a time in document-id byte order, then every node head
 // it plans in (kind, id) byte order, and records one graph_transactions row. Its commit tail
 // records the transaction on the head of every node it changed, flushes the deferred constraint

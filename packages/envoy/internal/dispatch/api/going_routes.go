@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -229,8 +230,8 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // whose credential the searches read access by. Once the answerer returns, the run logs its one
 // run record (modelrun.Log), aid bar-card, beside Rewrite's and Define's: answered where its end
 // frame was stored, else failed, with when its first words and its end frame were stored on the
-// server's clock and the tokens its model calls used (going.Outcome.Usage). A server with no
-// model configured runs no model, so its runs log none.
+// server's clock and the tokens its model calls used (going.Request.OnUsage), whatever the run
+// ended by. A server with no model configured runs no model, so its runs log none.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -260,15 +261,17 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		}
 		return err
 	}
+	search := s.goingSearch(origin, request.Project, request.Author, caller)
+	if s.deps.GoingFrozenSearch != nil {
+		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
+	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(origin, request.Project, request.Author, caller),
+		Search: search,
 		Bodies: s.goingBodies(request.ID),
-		OnOutcome: func(outcome going.Outcome) error {
-			used := outcome.Usage
+		OnUsage: func(used agentloop.Usage) {
 			record.InputTokens, record.OutputTokens = used.Input, used.Output
 			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
-			return nil
 		},
 	}, emit)
 	modelrun.Log(s.log(), record)
@@ -312,12 +315,17 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		hits := make([]going.Hit, 0, len(found.Results))
-		for _, result := range found.Results {
-			hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
-		}
-		return hits, nil
+		return goingHits(found), nil
 	}
+}
+
+// goingHits is a search answer's hits as the answerer is given them.
+func goingHits(found displaymodel.SearchResponse) []going.Hit {
+	hits := make([]going.Hit, 0, len(found.Results))
+	for _, result := range found.Results {
+		hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+	}
+	return hits
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the

@@ -36,13 +36,12 @@ The `c-no-setting` steps run the releases before this change beside the branch (
 
 - The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
-- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `c508a7cd4444f8ebd6a666c30af3f7dc941b4723`.
+- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `18d523222b3c71b95ad8f762eb41b08d54f19fa0`, a main before the one board order.
   Select an ancestor of `HEAD` that carries the reader's per-project rank route, `project_rank_orders` and the window's stand-down on an unreadable setting.
   The table and stand-down merges are `c5465e6545e442bfd04d3bfad400a558108a42fe` and `e692215cd3652f767e79ae952250439b468c33af`.
   `build-dispatch-build.sh` also refuses a commit older than `legion-envoy-v30.11.0`.
-  Every migration file that commit holds must be at `HEAD` with byte-identical text.
   A migration `HEAD` adds after it, this change's own and `main`'s later ones such as `20261217064910_drop_search_items_bm25_counts`, is a version that release does not hold, and its migration runner leaves that row as it is (`pgmigrate.Reconcile`).
-  A release refuses a database whose recorded migration has different text (`pgmigrate`'s documentation, `packages/envoy/internal/pgmigrate/doc.go`, "Limits of identity checking and the versions command").
+  A release refuses a database that records, for a version, a text the release neither holds nor names (`pgmigrate`'s documentation, `packages/envoy/internal/pgmigrate/doc.go`, "Recording versions and identities" and "Limits of identity checking and the versions command").
   `c-no-setting-new-project-earlier` starts the earlier process after the branch migrates the database.
   `packages/envoy/scripts/build-dispatch-build.sh --commit <it>` builds it, with its web app and `dispatch` command, the directory `c-no-setting-two-builds` hands the two-build test; it runs `bun install` in the archive.
   `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` names a directory the script wrote for that commit, which it then leaves as it is, so a second run builds nothing.

@@ -49,7 +49,6 @@ go_library(
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
@@ -114,6 +113,7 @@ go_test(
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
+        "failing_fact_alone_test.go",
         "first_message_wake_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
@@ -220,6 +220,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
@@ -303,6 +304,7 @@ filegroup(
     srcs = glob(["testdata/dispatch-resolved/*"]),
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 

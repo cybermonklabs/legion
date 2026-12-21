@@ -31,26 +31,25 @@ import (
 // repositories of its work on (specs.appOwners, daemon.RepositoriesClause): the owners that App
 // was last read installed on (appauth.Installed: the last gh bundle of it, or, while none has been
 // built, the boot's proof of its key), which costs the launch no read of its own, less every one
-// no repository of the project's live records is of, and every one the role's container holds no
-// directory for.
+// no repository of the project's live issue records is of, and every one a mint of the pod's Apps
+// left out.
 //
-// An installed owner is not always one the role's container holds a directory for. A bundle names
-// the repositories of its claim, so an owner none of them is of has no directory, and the project's
-// live repositories bound those (repositories.liveRepositories). A mint GitHub answers
+// These are not the role's own directories. A role's bundle names its claim's repositories
+// (appauth.ClaimRepositories), which can hold a linked pull request's repository of an owner no
+// live issue record is of, and need not hold every live issue's repository; this set is read over
+// the project's live repositories (repositories.liveRepositories) instead, so it can name an owner
+// the role holds no directory for, and leave out one it holds. A mint GitHub answers
 // definitively about the owner's installation — not installed there after all, suspended, granted
-// none of the role's permissions, the narrowing refused — leaves that
-// owner's directory out of the bundle (appauth's mintBundle, recorded in left), and so does a
-// login that is no directory's name (appauth's bundleDirs). Under the Kubernetes runtime there
-// is a third way: an issue pod projects only the directories every one of its roles' bundles
-// holds (sandbox's gitHubBundles), and its roles run as two Apps, so an owner the other App is
-// not installed on, or whose directory the other App's mint left out, is in no container of
-// the pod, the implementer's included (sandbox.PodAppRoles). A tmux pane holds its own role's
-// bundle and no other, so there the role's own App is the whole answer. The clause says the
-// role's token reaches the repositories of its work on each owner it names, which is false of any
-// such owner, so it is not named. The rule is asked of the one place that holds it and not written
-// a second time: appauth.AddressingDirs is the directories a bundle of those Apps built now would
-// hold — GitHubDirs' set, which is what the Kubernetes drift check reads a pod against, but read
-// from the boot's proof of an App's key while no bundle of it has been built — and the owners
+// none of the role's permissions, the narrowing refused — leaves that owner out (appauth's
+// mintBundle, recorded in left), and so does a login that is no directory's name (appauth's
+// bundleDirs). Under the Kubernetes runtime the owners are read for both Apps of the role's pod
+// together (sandbox.PodAppRoles), as the drift check reads the pod, so an owner the other App is
+// not installed on, or whose directory the other App's mint left out, is not named either, though
+// each role projects its own bundle (sandbox's gitHubBundles). A tmux pane holds its own role's
+// bundle and no other, so there the role's own App is the whole answer. The rule is asked of the
+// one place that holds it and not written a second time: appauth.AddressingDirs, over the zero
+// repository and the project's live repositories, is GitHubDirs' set for the zero repository, but
+// read from the boot's proof of an App's key while no bundle of it has been built, and the owners
 // kept are the installed ones it names. It names one more directory for each owner a configured
 // rename moved a repository away from, which is no installed owner and so is never one of these.
 //
@@ -262,15 +261,15 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // worker_backends puts on Claude Code that is none of Legion's, the one case where a role of the
 // plan, which runs on Oh My Pi, changes the answer, and it reads it under ctx, the context of the
 // call that asks, so each reader asks this only of a claim the cheap terms of the stale-plugin rule
-// find stale (supervise.StaleRefusesCalls, staleForTheLane). A caller that holds a transaction of
-// the store hands in backends that read through it (stateNoPluginInstall): the pool refuses such a
-// caller a second connection (poolguard.ErrNestedAcquire).
+// find stale (supervise.RelaunchReplacesStalePlugin, staleForTheLane). A caller that holds a
+// transaction of the store hands in backends that read through it (stateNoPluginInstall): the
+// pool refuses such a caller a second connection (poolguard.ErrNestedAcquire).
 //
 // A read of the issue's plan that fails is the error, and the answer beside it says nothing of
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs
 // the error once, or returns it, and decides nothing on it — no call refused, no relaunch posted,
 // no registration charged, no count made — and asks again at its next call or pass
-// (staleForTheLane, supervise.StaleRefusesCalls, supervise's staleRegistration).
+// (staleForTheLane, supervise.RelaunchReplacesStalePlugin, supervise's staleRegistration).
 func noPluginInstall(ctx context.Context, cfg config.Config, backends roleBackend, c supervise.Claim) (bool, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return false, nil
@@ -329,6 +328,21 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
+}
+
+// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
+// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
+// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
+// under it the boot queues no row for the mark, no launch tells of one, no runner of the
+// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
+// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
+// this one rule, as the idle release reads idleRelease, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
 }
 
 // adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)

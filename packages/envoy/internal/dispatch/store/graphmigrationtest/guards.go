@@ -9,7 +9,7 @@ import (
 )
 
 // The graph arrival protocol's named objects beside the protocol tables and the graph_tx_*
-// functions (migration 20261217103958_graph_transaction_arrivals, and the foundation's commit
+// functions (migration 20261221013129_graph_transaction_arrivals, and the foundation's commit
 // position sequence): the arrival functions and triggers, the protocol column each arriving table
 // advertises, and the sequence that allocates commit positions.
 var (

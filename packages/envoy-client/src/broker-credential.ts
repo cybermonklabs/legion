@@ -89,8 +89,8 @@ interface Made {
 interface Held {
   /**
    * The factory's answer, under way or given. A factory that failed is not kept, so the next
-   * call asks it again: a store the person corrected — one of two sign-ins removed, say — is read
-   * with no restart.
+   * call asks it again: a store the person corrected — one of two sign-ins removed, say — or a
+   * sign-in client written into the machine's settings file is read with no restart.
    */
   making: Promise<Made> | undefined;
   /** What `making` answered, once it has. */

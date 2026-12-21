@@ -219,19 +219,21 @@ const (
 //
 // It spares, outside every role, the launcher itself, each process the launcher holds (pidGuard:
 // the test database's script, the leak-check install's run of the check, each cache trimmer
-// sweep's deleter) with its descendants, and the test database's server with its backends, since
-// ending one backend makes the postmaster end and restart every backend, which stops every role's
-// test database at once. In each role it spares the role-init itself, not its
-// descendants; the shim, the oldest direct child of the role-init that is this binary run as
-// `worker-shim` (an orphan the role leaves is adopted by the role-init too); every direct child of
-// the shim but the CodeGraph warm-up (codegraphWarmUp), which is the agent before and after its
-// start wrapper execs it, the secrets renewer and the working copy's adoption, and never an orphan,
-// since a shim under role-init adopts none (only the controller pod's single-role shim reaps
-// orphans, reapingShim, and its classifier tells them from the shim's own, shimOwnChildren); Oh My
-// Pi's helpers but its eval kernel, each reached from the agent through a chain of helpers; and a
-// Claude Code role's `claude` and its MCP server. The warm-up and all it starts may be ended: the
-// shim starts it during the agent's session load (warmCodegraph, internal/shim), its end ends no
-// session, and the next start runs it again or finds the index its last build left.
+// sweep's deleter) with its descendants, but the init of the pod's watchman, which it holds as a
+// server, with the children that init starts itself alone (protectServers), and the test database's
+// server with its backends, since ending one backend makes the postmaster end and restart every
+// backend, which stops every role's test database at once. In each role it spares the role-init
+// itself, not its descendants; the shim, the oldest direct child of the role-init that is this
+// binary run as `worker-shim` (an orphan the role leaves is adopted by the role-init too); every
+// direct child of the shim but the CodeGraph warm-up (codegraphWarmUp), which is the agent before
+// and after its start wrapper execs it, the secrets renewer and the working copy's adoption, and
+// never an orphan, since a shim under role-init adopts none (only the controller pod's single-role
+// shim reaps orphans, reapingShim, and its classifier tells them from the shim's own,
+// shimOwnChildren); Oh My Pi's helpers but its eval kernel, each reached from the agent through a
+// chain of helpers; and a Claude Code role's `claude` and its MCP server. The warm-up and all it
+// starts may be ended: the shim starts it during the agent's session load (warmCodegraph,
+// internal/shim), its end ends no session, and the next start runs it again or finds the index its
+// last build left.
 //
 // It marks each CodeGraph warm-up and every process under it as a set of its own
 // (memoryguard.Class.WarmUp, the warm-up's own pid), each pid once: two warm-ups can
@@ -319,7 +321,7 @@ type runningRole struct {
 // classify is the classifier itself (memoryguard.Classifier).
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
 	c.pids.mu.Lock()
-	held := c.pids.held()
+	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
 	var inits []runningRole
 	for _, m := range c.managers {
@@ -333,14 +335,16 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	protected := map[int]bool{c.launcher: true}
 	session := map[int]bool{}
 	agents := map[int]bool{}
-	// The launcher's own children and the test database, each with every process under it.
-	whole := held
+	// The launcher's own children and the test database, each with every process under it, and
+	// each server of the launcher's with the children it starts itself alone (protectServers).
+	whole := trees
 	for _, p := range t.Children(c.launcher) {
 		if filepath.Base(p.Exe) == "postgres" && c.isTestPG(t, p.PID) {
 			whole = append(whole, p.PID)
 		}
 	}
 	protectTrees(t, whole, protected)
+	protectServers(t, servers, protected)
 
 	// A role-init in the launcher's own PID namespace, a microVM pod's, gives no role by its
 	// namespace: every process of the pod is in it.
@@ -433,6 +437,28 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 	}
 }
 
+// protectServers spares each of servers, a server the launcher holds (pidGuard.servers), and each
+// direct child of it that runs one of serverPrograms, and nothing under those: the pod's watchman's
+// init, watchman and the watchman and jj clients of the init's own steps, and not the command a
+// client's trigger has watchman start, which is that client's work. The executable is what tells
+// the init's own children from the orphans it adopts: in a gVisor pod the init is the first process
+// of its PID namespace, so a process a trigger's command leaves running passes to it as a direct
+// child. An orphan that runs watchman or jj is taken for the init's own: that is the rule's cost.
+func protectServers(t *memoryguard.Table, servers []int, protected map[int]bool) {
+	for _, pid := range servers {
+		protected[pid] = true
+		for _, child := range t.Children(pid) {
+			if serverPrograms[filepath.Base(child.Exe)] {
+				protected[child.PID] = true
+			}
+		}
+	}
+}
+
+// serverPrograms are the executables, by base name, of the children the init of the pod's watchman
+// starts itself (Watchman, primeWatchman): watchman, as the server and as its client, and jj.
+var serverPrograms = map[string]bool{"watchman": true, "jj": true}
+
 // controllerClassifier is the controller pod's memoryguard.Classifier (INFRA-3531): which
 // processes the guard must spare, and whose role each process is. The controller's pod has no
 // role-init: the launcher is PID 1 of the controller's container, and its generation is the shim
@@ -486,7 +512,7 @@ func newControllerClassifier(m *manager, pids *pidGuard) *controllerClassifier {
 // classify is the classifier itself (memoryguard.Classifier).
 func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
 	c.pids.mu.Lock()
-	held := c.pids.held()
+	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
 	shimPID := 0
 	c.manager.mu.Lock()
@@ -497,7 +523,8 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 
 	protected := map[int]bool{c.launcher: true}
 	session := map[int]bool{}
-	protectTrees(t, held, protected)
+	protectTrees(t, trees, protected)
+	protectServers(t, servers, protected)
 	if shim, ok := t.Get(shimPID); ok && isShim(c.exe, shim) {
 		protected[shim.PID] = true
 		session[shim.PID] = true

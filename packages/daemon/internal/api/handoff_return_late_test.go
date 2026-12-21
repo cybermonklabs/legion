@@ -63,10 +63,10 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	ranStep(t, h, root, "a", 3, freshSessionToken(t, root, claim.RoleTester), false)
 	give(3, "implementer", "reviewer")
 	tester := newLiveClaim(t, h, root, claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
+	written := tester.report("test", 1)
 	fail := func(returnTo *int) HandoffCompleteRequest {
 		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "the widget does not render", Verdict: "fail",
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo}
+			Report: written, ReturnTo: returnTo}
 	}
 
 	refusedSaying(t, h.complete(fail(new(1))), http.StatusConflict, "RETURN_REFUSED",

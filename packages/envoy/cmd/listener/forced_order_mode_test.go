@@ -3,13 +3,13 @@
 package main
 
 import (
-	"context"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The steps of the listener's forced-order rows that name the consumer naming mode, swapped for the
@@ -19,7 +19,7 @@ import (
 // copies, over a selection bucket conn makes as the operator's create-bucket does.
 func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *bus.Client {
 	t.Helper()
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	client, err := bus.ConnectOwningStream(urls, bus.WithReplicas(replicas), bus.WithConsumerNames(consumernames.ModeFresh))
@@ -34,7 +34,7 @@ func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replic
 // current.
 func forcedDurableName(t *testing.T, client *bus.Client, durable string) string {
 	t.Helper()
-	record, _, err := client.SelectionStore().Read(context.Background(), consumernames.DurableKey(durable))
+	record, _, err := client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", durable, err)
 	}

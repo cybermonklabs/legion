@@ -1240,7 +1240,10 @@ test("every narrowing that is no column opens from its page's one filter trigger
       ],
       name: "Inbox",
     },
-    { controls: ["Labels", "Needs you", "Unread", "Unclaimed"], name: "project Board" },
+    {
+      controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
+      name: "project Board",
+    },
     { controls: ["Filter by group", "Filter by machine", "Filter by role"], name: "Agents page" },
     { controls: ["Repository", "Session", "Priority", "Component"], name: "Delivery page" },
   ];

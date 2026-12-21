@@ -56,9 +56,9 @@ var graphFixtureExpectations = map[string]struct {
 	operations        []string
 	declaredDocuments int
 }{
-	"20261217190000_direct.up.sql":        {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
-	"20261217190001_zero.up.sql":          {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
-	"20261217190002_document_free.up.sql": {operations: []string{"open", "nodes", "append", "seal", "close"}, declaredDocuments: 0},
+	graphDirectFixture:       {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
+	graphZeroFixture:         {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
+	graphDocumentFreeFixture: {operations: []string{"open", "nodes", "append", "seal", "close"}, declaredDocuments: 0},
 }
 
 const graphMatrixDir = "testdata/graph_matrix"
@@ -141,17 +141,41 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 	return matrix, nil
 }
 
-// graphMatrixRowRequired says whether the migration file needs a matrix row: one at or above the
-// protocol foundation, and each pinned legacy graph writer. Any other file below the foundation
-// may have none, and the observer then holds it to graph safety alone
-// (graphMigrationObservation.check), so a file of another change that predates the foundation
-// and writes no graph table needs no line of this package.
+// These files still require their existing matrix rows after the foundation moved above them.
+// A new non-graph migration below the foundation is not part of this set.
+var preFoundationMatrixRows = []string{
+	"20261217112819_server_process_rank_lock_order.up.sql",
+	"20261217112820_issues_rank_order.up.sql",
+	"20261217112821_issues_project_rank_order.up.sql",
+	"20261217165231_design_gate_changes.up.sql",
+	"20261217165232_merge_window_events.up.sql",
+	"20261217175329_check_states_sha256_heads.up.sql",
+	"20261217230838_core_outage_items.up.sql",
+	"20261217234431_merge_bot_failed_alone_exclusions.up.sql",
+	"20261218043224_graph_edges_block_ref_probe_by_source.up.sql",
+	"20261218084040_merge_bot_consumed_half_reasons.up.sql",
+	"20261218084107_merge_window_repositories_branch_rules.up.sql",
+	"20261218084108_merge_bot_groups_waits.up.sql",
+	"20261218151056_search_condition_words.up.sql",
+	"20261218172425_merge_bot_drop_queue_tables.up.sql",
+	"20261218172426_merge_bot_merges.up.sql",
+	"20261219115016_merge_window_code_owners.up.sql",
+	"20261219225547_window_reconcile_attempts.up.sql",
+	"20261220000107_graph_tuples_current_in.up.sql",
+	"20261220063613_vector_0_8_7.up.sql",
+	"20261220122548_window_file_failures.up.sql",
+}
+
+// graphMatrixRowRequired checks the foundation, pinned writers and pre-foundation files
+// with required rows. An unrowed file is still subject to the graph safety checks.
 func graphMatrixRowRequired(file string) (bool, error) {
 	version, err := strconv.Atoi(strings.SplitN(file, "_", 2)[0])
 	if err != nil {
 		return false, fmt.Errorf("migrations/%s has no numeric version: %w", file, err)
 	}
-	return version >= graphProtocolFoundation || slices.Contains(legacyGraphMigrations, file), nil
+	_, landed := landedBeforeProtocolGraphMigrations[file]
+	return version >= graphProtocolFoundation || slices.Contains(legacyGraphMigrations, file) || landed ||
+		slices.Contains(preFoundationMatrixRows, file), nil
 }
 
 func graphMatrixInventory(set fs.FS, matrix map[string]graphMigrationExpectation) error {
@@ -235,22 +259,26 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 	// The refusal tells the next author what to write: the file that holds the row, a row's
 	// form, and the README section that says how to fill it.
 	refused := maps.Clone(matrix)
-	delete(refused, "20261217190001_zero.up.sql")
+	delete(refused, graphZeroFixture)
 	err = graphMatrixInventory(set, refused)
-	if err == nil || !strings.Contains(err.Error(), "20261217190001_zero.up.sql has no independent matrix row") {
+	if err == nil || !strings.Contains(err.Error(), graphZeroFixture+" has no independent matrix row") {
 		t.Fatalf("missing-matrix control=%v", err)
 	}
-	for _, want := range []string{"internal/dispatch/store/testdata/graph_matrix/20261217190001_zero.json", `{"basis": `, `"A later migration's matrix row"`} {
+	for _, want := range []string{"internal/dispatch/store/testdata/graph_matrix/" + strings.TrimSuffix(graphZeroFixture, ".up.sql") + ".json", `{"basis": `, `"A later migration's matrix row"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing-matrix refusal %q does not name %s", err, want)
 		}
 	}
-	// A pinned legacy writer needs its row though it predates the foundation; any other file
-	// below the foundation needs none.
-	pinned := maps.Clone(matrix)
-	delete(pinned, legacyGraphMigrations[len(legacyGraphMigrations)-1])
-	if err := graphMatrixInventory(set, pinned); err == nil || !strings.Contains(err.Error(), legacyGraphMigrations[len(legacyGraphMigrations)-1]+" has no independent matrix row") {
-		t.Fatalf("pinned-writer control=%v", err)
+	// Pinned writers and the pre-foundation concurrent index still need their rows.
+	for _, name := range append([]string{
+		legacyGraphMigrations[len(legacyGraphMigrations)-1],
+		"20261220000107_graph_tuples_current_in.up.sql",
+	}, slices.Sorted(maps.Keys(landedBeforeProtocolGraphMigrations))...) {
+		pinned := maps.Clone(matrix)
+		delete(pinned, name)
+		if err := graphMatrixInventory(set, pinned); err == nil || !strings.Contains(err.Error(), name+" has no independent matrix row") {
+			t.Fatalf("pre-foundation missing-matrix control for %s: %v", name, err)
+		}
 	}
 	unrowed := fstest.MapFS{"migrations/20261201000000_unrowed.up.sql": &fstest.MapFile{Data: []byte("create table unrowed (id integer);")}}
 	if err := graphMatrixInventory(unrowed, matrix); err != nil {

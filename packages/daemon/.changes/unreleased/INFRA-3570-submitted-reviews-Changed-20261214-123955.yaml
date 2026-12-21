@@ -1,0 +1,35 @@
+kind: Changed
+body: |-
+  The daemon records whose review a review-App review is, so no review footer says it.
+  `POST /legion/v1/reviews/submit` (`grantId`, `event` of `approve`, `request_changes` or
+  `comment`, `body`, optional reviewed `head`, inline `comments` and `pullRequest`) posts the review
+  as the review App on the pull request of the grant's task, a link the task works, or the side
+  pull request an assignment records. A supplied head must match the record (`REVIEW_HEAD_MOVED`).
+  The plugins send the pane's `LEGION_REVIEW_HEAD` for the task's own pull request. For a named
+  `pull_request`, the optional tool input `head` supplies the reviewed commit, not the pane's head.
+  The daemon records the review's id, claim, registered session, head and served entry.
+  It persists the pre-create review IDs and attempt time. Retries check the author, head, event,
+  body and inline findings. Multiple matches are `REVIEW_SUBMISSION_AMBIGUOUS`.
+  An unknown create with no visible match waits two minutes before another create is permitted.
+  This is a best-effort policy. A review invisible past the bound can leave an uncredited duplicate.
+  A 4xx permits an immediate retry. Completed submissions answer without a GitHub read.
+  Kept webhooks restore submission provenance when their pull request is recorded. ReviewSeen
+  prevents an already-deciding review from deciding again.
+  Only the reviewer or a role whose step is of the type review submits this way
+  (`REVIEW_ROLE_FORBIDDEN`). Other refusals are `REVIEW_EVENT_INVALID`, `REVIEW_BODY_REQUIRED`,
+  `REVIEW_COMMENT_INVALID`, `REVIEW_NO_PULL_REQUEST`, `REVIEW_PULL_REQUEST_NOT_ASSIGNED` and
+  `GITHUB_WRITE_FAILED`. The state and `read_record` show the record as `submittedReviews`.
+
+  A review-App review decides a round only when the daemon's record names the reviewer's claim and
+  the head it was posted at is the pull request's current head; one with no record is nobody's and
+  decides nothing. This replaces the Legion footer, the reviewer's session matched against it and
+  the wait while the claim recorded none, the daemon's read of each pull request's list of reviews
+  and its restore of a capped review body. A footered review submitted before this release has no
+  record and decides nothing. The reviewer's task ends with one sentence, ` Last reviewed commit:
+  <sha>.`, and no ` Review entry: <n>.`; the entry the claim served is recorded with the review.
+  The intake handler limit is three `worker_rpc_timeout_seconds` windows, not four, so windows of
+  150 to 200 seconds take the ten-minute floor. One migration adds the table `submitted_reviews`;
+  its way back is in its header. Daemon API contract entry review-submission.
+time: 2026-12-14T12:39:55Z
+custom:
+    Issue: INFRA-3570

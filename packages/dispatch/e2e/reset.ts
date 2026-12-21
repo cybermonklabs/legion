@@ -116,6 +116,12 @@ const tables = [
   // find it: a row a scenario left would refuse the next scenario's create of the same project key
   // with 409 PROJECT_EXISTS.
   "project_rank_orders",
+  // Each project's Legion outage (migration 20261217230838_core_outage_items), keyed by a project
+  // key and an item, which no foreign key reaches, so the closure below does not find it; the
+  // closure takes core_outage_effects, which references it, with it. A row a scenario left would
+  // answer the next scenario's outage join of the same project and item with an issue this reset
+  // deleted, and its open row would refuse that project's next outage.
+  "core_outage_items",
   // The delivery-rank revisions of each issue and each project (migrations
   // 20261212070412_delivery_rank_revisions and 20261212070437_delivery_rank_project_revisions),
   // which triggers write when a rank input changes. No foreign key reaches either, so the closure
@@ -247,9 +253,12 @@ const tables = [
   "merge_window_decisions",
   "merge_window_dispatch_changes",
   "merge_window_events",
+  "merge_window_file_failures",
+  "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
+  "merge_window_reconcile_attempts",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
@@ -267,7 +276,7 @@ const tables = [
   "event_horizon",
   "graph_backfill_horizon",
   // The graph transaction protocol's per-transaction records, heads and horizon (migration
-  // 20261217103957_graph_transaction_protocol): no foreign key reaches them, and only a graph
+  // 20261221013128_graph_transaction_protocol): no foreign key reaches them, and only a graph
   // transaction writes them, which reads its own rows alone. A row a scenario left would hold a
   // head, gate or position for a node or document the next scenario writes again under the same
   // key. graph_horizon is empty until a publish writes it, as event_horizon, above, is kept empty.
@@ -412,7 +421,7 @@ const storeDeletes = [
 // it would pass over every event of the next one below that id. Its pass needs the row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-// The head bootstrap's one row (migration 20261217103957_graph_transaction_protocol) is written back
+// The head bootstrap's one row (migration 20261221013128_graph_transaction_protocol) is written back
 // to the defaults its migration inserted: its boundary and counts name places in the event log
 // this reset restarts, and the protocol's readers need the row, so it is not deleted.
 const rewrites = [
@@ -474,7 +483,7 @@ const kept: Readonly<Record<string, string>> = {
   owner_lock_legacy_mark:
     "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
   graph_legacy_arrivals:
-    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261217103958_graph_transaction_arrivals)",
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261221013129_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:

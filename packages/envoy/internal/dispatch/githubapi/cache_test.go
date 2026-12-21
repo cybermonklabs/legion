@@ -418,8 +418,8 @@ func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
 // The web app reads a commit's check runs, then the workflow runs it joins them to by check suite.
 // A 200 that changes the check runs marks that commit's kept workflow runs stale, so their next
 // read asks GitHub with their ETag rather than answering from before the change, when a new run's
-// check would be keyed as an App's. An unchanged answer (a 304) leaves them fresh, and so does a
-// change of another commit's check runs.
+// check would be keyed without its workflow. An unchanged answer (a 304) leaves them fresh, and so
+// does a change of another commit's check runs.
 func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 	for _, changed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("check runs changed %v", changed), func(t *testing.T) {

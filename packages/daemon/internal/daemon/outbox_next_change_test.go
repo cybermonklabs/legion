@@ -103,7 +103,7 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		}
 	}
 	client := &outboxDispatch{issue: shown, eventLog: []json.RawMessage{}, markedAnswers: []markedAnswer{{landed: true}}}
-	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, payload, time.Now()))
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("run the %q row: %v", kind, err)
@@ -723,7 +723,7 @@ func newNextChangeRig(t *testing.T, answers ...markedAnswer) *nextChangeRig {
 		eventLog: []json.RawMessage{}, markedAnswers: append([]markedAnswer{}, answers...)}
 	logs := &bytes.Buffer{}
 	r := &nextChangeRig{t: t, pool: pool, records: records, client: client, logs: logs,
-		runner: &outbox{pool: pool, records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now},
+		runner: &outbox{pool: pool, records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now},
 		row:    leasedOutboxRow(t, pool, records, mustOutboxRow(t, nextChangeKey, record.NextChangeStatusWrite("todo", "testing"), time.Now()))}
 	client.beforeMarked = func(markedWrite) {
 		r.sent = append(r.sent, r.identity())

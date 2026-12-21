@@ -34,7 +34,8 @@
 #                         the pin; a tracked pin no executed file names is not asked of the tests;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
-#   placed                each test the full route leaves out, beside what runs it, passes;
+#   placed                each test the full route leaves out, beside what runs it, and a test
+#                         tagged ci-excluded with the inners only it holds, passes;
 #   unplaced              each planted test no CI unit runs fails, named with why, and only that
 #                         case fails;
 #   held image            an image that a built image holds in its data passes, and fails once that
@@ -179,6 +180,11 @@ placement_rules() {
     "$(list_attr tags '"manual","ci-service-inner"'),$(one_attr test //pkg:t_test_run)"
   pinned_test //pkg:t_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
   pinned_test //pkg:t_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  # A test whose server no CI configuration starts: by hand only, with the inners only it holds.
+  pinned_test //pkg:e_test service_test '"//pkg:e_test_run","//pkg:e_test_inner"' \
+    "$(list_attr tags '"ci-excluded","manual"'),$(one_attr test //pkg:e_test_run),$(list_attr data '"//pkg:e_test_inner"')"
+  pinned_test //pkg:e_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
+  pinned_test //pkg:e_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
   graph_rule //pkg:rig rig_binaries '["//pkg:rig_binary"]' \
     '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:rig_binary","value":"rig.test"}]}'
   pinned_test //pkg:rig_binary go_test ''

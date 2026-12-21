@@ -19,7 +19,7 @@ func TestDocumentFreeGraphMigrationHasNoGateAndExactEffects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	const file = "20261217190002_document_free.up.sql"
+	const file = graphDocumentFreeFixture
 	observed := observeGraphMigrations(t, ctx, db, graphMigrationSet(t, "testdata/graph_migration", file))
 	o, ok := observed[file]
 	if !ok {
@@ -45,7 +45,7 @@ func TestTheMigrationObserverRefusesAJointFilenameSpoof(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	const file = "20261217190002_document_free.up.sql"
+	const file = graphDocumentFreeFixture
 	set := graphMigrationSet(t, "testdata/graph_migration", file)
 	path := "migrations/" + file
 	set[path].Data = []byte(strings.ReplaceAll(string(set[path].Data), file, "another.up.sql"))
@@ -69,9 +69,9 @@ func TestTheMigrationObserverDetectsAnUnexpectedZeroRowWrite(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `create table graph_observer_unexpected (id integer primary key); create function graph_observer_hidden_write() returns void language sql as $$ update graph_observer_unexpected set id = 1 where false $$`); err != nil {
 		t.Fatal(err)
 	}
-	const file = "20261217195000_observer_control.up.sql"
-	set := graphMigrationSet(t, "testdata/graph_migration", "20261217190001_zero.up.sql")
-	delete(set, "migrations/20261217190001_zero.up.sql")
+	const file = "99990101000010_observer_control.up.sql"
+	set := graphMigrationSet(t, "testdata/graph_migration", graphZeroFixture)
+	delete(set, "migrations/"+graphZeroFixture)
 	set["migrations/"+file] = &fstest.MapFile{Data: []byte(`select graph_observer_hidden_write()`)}
 	observed, err := runObservedGraphMigrationsWith(ctx, db, set, graphObserverOptions{
 		expectations: map[string]graphMigrationExpectation{
@@ -209,7 +209,7 @@ func TestTheDocumentFreeObserverDetectsAnUnconditionalGateLock(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `create or replace function public.graph_tx_open(writer jsonb, documents text[], modes text[], node_kinds text[], node_ids text[]) returns uuid language plpgsql volatile as $control$`+body+`$control$`); err != nil {
 		t.Fatal(err)
 	}
-	const file = "20261217190002_document_free.up.sql"
+	const file = graphDocumentFreeFixture
 	observed := observeGraphMigrations(t, ctx, db, graphMigrationSet(t, "testdata/graph_migration", file))
 	o, ok := observed[file]
 	if !ok || len(o.locked["graph_document_gates"]) == 0 {
@@ -255,7 +255,7 @@ func TestEveryEmbeddedGraphMigrationIsObserved(t *testing.T) {
 	for _, skipped := range []string{
 		graphProtocolFoundationFile,
 		"20261206010103_issues_in_flight.up.sql",
-		"20261217190002_document_free.up.sql",
+		graphDocumentFreeFixture,
 	} {
 		clone := maps.Clone(observed)
 		delete(clone, skipped)
@@ -264,7 +264,7 @@ func TestEveryEmbeddedGraphMigrationIsObserved(t *testing.T) {
 		}
 	}
 	t.Run("runner_skip_visit_control", func(t *testing.T) {
-		const file = "20261217190002_document_free.up.sql"
+		const file = graphDocumentFreeFixture
 		fresh := openTestStore(t)
 		all := graphMigrationSet(t, "testdata/graph_migration", file)
 		subset := fstest.MapFS{"migrations/" + file: all["migrations/"+file]}
@@ -287,7 +287,7 @@ func TestEveryEmbeddedGraphMigrationIsObserved(t *testing.T) {
 func TestGraphMigrationIdentityMatchesTheRunnersFilename(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const file = "20261217190002_document_free.up.sql"
+	const file = graphDocumentFreeFixture
 	t.Run("exact_identity_and_version_row", func(t *testing.T) {
 		db := openTestStore(t)
 		observed := observeGraphMigrations(t, ctx, db, graphMigrationSet(t, "testdata/graph_migration", file))
@@ -317,7 +317,7 @@ func TestGraphMigrationIdentityMatchesTheRunnersFilename(t *testing.T) {
 	})
 	t.Run("fixture_renamed_after_sql_written", func(t *testing.T) {
 		db := openTestStore(t)
-		const renamed = "20261217190099_renamed_after_sql.up.sql"
+		const renamed = "99990101000011_renamed_after_sql.up.sql"
 		data, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -389,8 +389,8 @@ func TestMigrationObserverSharedRecorderAndNonTransactionalControls(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 	const (
-		txIndexFile   = "20261217196001_observer_tx_index.up.sql"
-		concIndexFile = "20261217196002_observer_conc_index.up.sql"
+		txIndexFile   = "99990101000020_observer_tx_index.up.sql"
+		concIndexFile = "99990101000021_observer_conc_index.up.sql"
 	)
 	setupIndexTables := func(t *testing.T, db *Store) (fstest.MapFS, map[string]graphMigrationExpectation) {
 		t.Helper()
@@ -497,7 +497,7 @@ func TestMigrationObserverSharedRecorderAndNonTransactionalControls(t *testing.T
 	})
 	t.Run("missing_matrix_row_refuses_before_running", func(t *testing.T) {
 		db := openTestStore(t)
-		const unlisted = "20261217196099_unlisted_matrix.up.sql"
+		const unlisted = "99990101000099_unlisted_matrix.up.sql"
 		set := migrationsThrough(t, latestVersion)
 		set["migrations/"+unlisted] = &fstest.MapFile{Data: []byte(`select 1;`)}
 		_, err := runObservedGraphMigrations(ctx, db, set)
@@ -546,7 +546,7 @@ func TestMigrationObserverSharedRecorderAndNonTransactionalControls(t *testing.T
 					create trigger observer_side_trig after insert on observer_side_src for each row execute function observer_side_trig()`); err != nil {
 					t.Fatal(err)
 				}
-				const controlFile = "20261217196050_observer_side_control.up.sql"
+				const controlFile = "99990101000022_observer_side_control.up.sql"
 				set := migrationsThrough(t, latestVersion)
 				set["migrations/"+controlFile] = &fstest.MapFile{Data: []byte(arm.sql)}
 				observed, err := runObservedGraphMigrationsWith(ctx, db, set, graphObserverOptions{

@@ -907,7 +907,6 @@ func TestTheGraphReaderReadsExplicitSQLStandardBodies(t *testing.T) {
 func TestTheGraphReaderReadsARowtypeVariablesField(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
-	fill := strings.NewReplacer("{type}", "", "{statement}", "")
 	const body = `create function f() returns void language plpgsql as $$
 declare
   p {type};
@@ -919,7 +918,7 @@ end;
 $$;`
 	for _, version := range []int{foundation - 1, foundation + 1} {
 		for _, rowtype := range []string{"public.fill_state%ROWTYPE", `"public" . "fill_state" % rowtype`} {
-			fill = strings.NewReplacer("{type}", rowtype, "{statement}", "update public.fill_state set kind = p.kind;")
+			fill := strings.NewReplacer("{type}", rowtype, "{statement}", "update public.fill_state set kind = p.kind;")
 			m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: fill.Replace(body)}
 			if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); len(got) != 0 {
 				t.Errorf("version %d, %s: refusals=%q; want none", version, rowtype, got)

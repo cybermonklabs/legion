@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -160,6 +161,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 	m = &Machine{
 		Store:             st,
+		Persons:           &enroll.Service{},
 		Policy:            appCurrent(t, local, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,

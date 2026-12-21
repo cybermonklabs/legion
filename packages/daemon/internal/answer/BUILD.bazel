@@ -52,8 +52,8 @@ go_test(
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
     # its release ships linux-x64 alone (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # .github/ci-notes/ci-job-daemon-go.md, "Why the question pipeline's packages run under the
-    # race detector".
+    # End and Close reach the engine's map of running answers from the daemon's other goroutines,
+    # and an answer's tool calls run on goroutines of their own.
     race = "on",  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the

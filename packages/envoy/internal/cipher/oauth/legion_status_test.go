@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The entries TestTheBrokerGivesLegionStatusToTheDaemonAlone lists beside the fixture's own
@@ -241,6 +242,8 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 		Replay:         unusedProofs{},
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true,
+		// The tests read what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)

@@ -19,7 +19,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
 	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
 	if serverURL == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
+		testdb.SkipOutsideCI(t, "%s is not set", storetest.DatabaseURLEnv)
 	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))

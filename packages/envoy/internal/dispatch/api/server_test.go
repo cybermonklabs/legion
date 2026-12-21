@@ -267,9 +267,15 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// goingFrozenSearch is the card's frozen seeding search (Deps.GoingFrozenSearch); nil, as a
+	// deployment has it, seeds every card from the local search.
+	goingFrozenSearch *GoingFrozenSearch
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
+	// largeFileStorage is DISPATCH_LARGE_FILE_STORAGE, the place the deployment keeps files larger
+	// than an upload may be; empty is the deployment that names none.
+	largeFileStorage string
 	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
 	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
 	// test's own context (t.Context()), which ends before the cleanups that wait those
@@ -298,7 +304,7 @@ type testServerOptions struct {
 	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
-	// (xid_window_test.go) pass a storetest.XidTracer.
+	// (xid_window_test.go) pass an xidwindowtest.XidTracer.
 	tracer pgx.QueryTracer
 	// liveSocketAge is the server's Deps.LiveSocketAge: nil draws each socket's age as
 	// production does.
@@ -680,7 +686,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
+		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
 		TestModels:               options.testModels,

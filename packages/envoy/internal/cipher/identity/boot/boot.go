@@ -148,6 +148,15 @@ func (s Settings) WithShared(shared identity.Shared) Settings {
 	return s
 }
 
+// WithPersonPods is s carrying persons as the broker's decision of whom a person's pod acts for
+// (identity.Shared.PersonPods). cipherd calls it with the decision enrollment reads, just before
+// it opens the providers, so the token exchange of a person's pod and that pod's login and
+// enrollment ask one decision.
+func (s Settings) WithPersonPods(persons identity.PersonPods) Settings {
+	s.shared.PersonPods = persons
+	return s
+}
+
 // ConfigOf is kind's own parsed configuration, as every question of that provider reads it
 // (configOf: the shared fields merged in), and false for a kind this build does not hold or one
 // whose settings were never loaded.
@@ -226,6 +235,29 @@ func (s Settings) PodsServed(setting string) error {
 		}
 	}
 	return fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
+}
+
+// PodAudiences is every audience the pod provider takes a pod's token for
+// (identity.PodAudiencesConfig), nil in a build with no pod provider.
+func (s Settings) PodAudiences() []string {
+	for _, e := range entries {
+		if pods, ok := s.configOf(e.kind).(identity.PodAudiencesConfig); ok {
+			return pods.PodAudiences()
+		}
+	}
+	return nil
+}
+
+// PodEntryIssuers is EntryIssuers for the pod provider's accounts: the issuers of names, a
+// setting's field naming the issuers a pod's token may come from. A build with no pod provider
+// refuses it.
+func (s Settings) PodEntryIssuers(setting, text, names string) ([]string, error) {
+	for _, e := range entries {
+		if e.parsePodAccount != nil {
+			return s.EntryIssuers(identity.Account{Kind: e.kind}, setting, text, names)
+		}
+	}
+	return nil, fmt.Errorf("%s names a pod's issuer, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
 }
 
 // Check is each provider's own rule against what config owns, in rank order. A provider reads

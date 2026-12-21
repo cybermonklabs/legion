@@ -286,7 +286,7 @@ func TestDeclaredHeadsLockPresentAndAbsentRowsAtTheirSortedPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer waiter.Close(ctx)
+	defer func() { _ = waiter.Close(ctx) }()
 	done := make(chan error, 1)
 	go func() {
 		_, err := waiter.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"order"}', '{}'::text[], '{}'::text[], '{person,person,person}'::text[], '{b,a,b}'::text[]); select graph_tx_seal()`)
@@ -324,7 +324,7 @@ func TestGatesAreCreatedAndTakenInByteOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer waiter.Close(ctx)
+			defer func() { _ = waiter.Close(ctx) }()
 			done := make(chan error, 1)
 			go func() {
 				_, err := waiter.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"gates"}', '{b,a}'::text[], '{exclusive,shared}'::text[], '{}'::text[], '{}'::text[]); select graph_tx_seal()`)

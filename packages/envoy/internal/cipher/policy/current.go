@@ -260,9 +260,11 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
 	// load, admitting nobody until then. The groups are those of the stored secrets with the
 	// profiles applied, before any value refusal: a profile's requesters may name a group its
-	// source's do not, and a secret whose value is refused now still names its groups.
+	// source's do not, and a secret whose value is refused now still names its groups. The
+	// loader's roster groups go beside them, since Want reads only the groups it is given.
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
+		names := c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames()
+		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }

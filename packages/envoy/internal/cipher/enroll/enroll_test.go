@@ -1014,16 +1014,16 @@ func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 
 // TestADaemonLoginEndsTheWorkerPodsItEnrolled pins BROKER_SERVICE_ENROLLERS at a revoke: a pod a
 // login enrols under the setting is a pod it ends, since launches is the one lookup Create and
-// sameLauncher both read. On the per-pod schema (newPerPodRig) a replaced daemon pod holds a
-// credential of its own, so its end of a worker pod its predecessor enrolled goes through
-// sameLauncher, and with legion-daemon=legion-worker listed it ends that pod at once. Another
-// service's login, which the setting lists for nothing, enrols no worker pod (ErrPodNotLaunched)
-// and ends none (ErrNotEnrollingCredential), leaving it live. The two negative controls it
+// sameLauncher both read. A replaced daemon pod holds a credential of its own, so its end of a
+// worker pod its predecessor enrolled goes through sameLauncher, and with
+// legion-daemon=legion-worker listed it ends that pod at once. Another service's login, which the
+// setting lists for nothing, enrols no worker pod (ErrPodNotLaunched) and ends none
+// (ErrNotEnrollingCredential), leaving it live. The two negative controls it
 // catches: a launches that reads the setting at an enrolment but not in sameLauncher (the second
 // login's end is refused), and a launches that admits any pair (the other-launcher login enrols
 // the worker pod).
 func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
-	r := newPerPodRig(t)
+	r := newPodRig(t)
 	ctx := context.Background()
 	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}

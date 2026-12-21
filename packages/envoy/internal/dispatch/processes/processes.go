@@ -436,7 +436,7 @@ type Registration struct {
 // ctx ending ends the wait with ctx's error.
 //
 // The insert that writes the row is a graph arrival (migration
-// 20261217103958_graph_transaction_arrivals): it only tries the graph arrival gate, which a
+// 20261221013129_graph_transaction_arrivals): it only tries the graph arrival gate, which a
 // dashboard publish holds through its asset write, and is refused at once with arrivalGateBusy
 // where the gate is held, so a try never waits for the gate under registryLock, which every
 // heartbeat takes. Register waits on that refusal as on a key set's, between tries, within the
@@ -545,7 +545,7 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 }
 
 // arrivalGateBusy is graph_legacy_process_arrival's SQLSTATE where another transaction holds the
-// graph arrival gate (migration 20261217103958_graph_transaction_arrivals). The function only
+// graph arrival gate (migration 20261221013129_graph_transaction_arrivals). The function only
 // tries the gate, so the refusal comes at once.
 const arrivalGateBusy = "GX012"
 

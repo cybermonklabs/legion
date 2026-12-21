@@ -50,9 +50,10 @@ const standbyLogEvery = 30 * time.Second
 // standby can take it. A holder that dies is to be replaced within intakeHoldTTL plus one
 // durableBindInterval of its death. No code holds that bound:
 // TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase
-// (worstPhasePoll). The bound holds only while Postgres answers the take-over's statements. The
-// holder checks that the durable still delivers to it on the same interval it renews
-// (heldDurable.check).
+// (worstPhasePoll), on the standby's hold clock (holdClock), which counts the waits the take-over
+// makes on that clock and not the time Postgres and NATS take to answer its statements. The bound
+// holds only while they answer promptly. The holder checks that the durable still delivers to it on
+// the same interval it renews (heldDurable.check).
 const (
 	intakeHoldTTL    = 15 * time.Second
 	intakeHoldRenew  = 5 * time.Second

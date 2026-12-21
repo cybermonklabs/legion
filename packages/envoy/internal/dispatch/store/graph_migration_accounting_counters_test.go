@@ -96,7 +96,7 @@ func TestTransactionEffectCounterSemanticsOnTheServerUnderTest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer holder.Rollback(context.Background())
+		defer func() { _ = holder.Rollback(context.Background()) }()
 		const open = `select graph_tx_open('{"kind":"service","service":"counter-head-race"}', '{}', '{}', '{person}', '{absent-head-race}')`
 		if _, err := holder.Exec(ctx, open); err != nil {
 			t.Fatal(err)

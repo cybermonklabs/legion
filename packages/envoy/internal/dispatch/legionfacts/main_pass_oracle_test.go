@@ -28,7 +28,7 @@ package legionfacts
 // it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
 // reads as 0), whether it registered a row in server_process_excerpts_owed_by_document, and the
 // graph transaction protocol its build advertises (graph_transaction_protocol, migration
-// 20261217103958; an earlier row reads 0, the column's default). Live reads the protocol into
+// 20261221013129; an earlier row reads 0, the column's default). Live reads the protocol into
 // Process.GraphTransactionProtocol because a later graph publication waits until every live process
 // advertises 1, which only the release whose graph close is active does. The two registrations have
 // tables of their own so their migrations take no lock on server_processes; the protocol is a column
