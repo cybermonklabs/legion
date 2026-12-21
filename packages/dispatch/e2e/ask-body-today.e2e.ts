@@ -1420,12 +1420,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([
-    askRead(data.records.thread),
-    issue,
-    `${issue}/comments`,
-    `${issue}/messages`,
-  ]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1473,6 +1469,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "Inbox drawer") {
         // This drawer opens over Agents, whose groups read the sessions' ask counts.
         if (path === `${api}/me/asks/by-session`) return true;
+        // The comment card reads its seeded thread, not all comments on the issue.
+        if (path === commentThreadRead) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
@@ -1528,6 +1526,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     paths.filter((path) => !allowed(path)),
     `${surface} sent reads absent on main`
   ).toEqual([]);
+  if (surface === "Inbox drawer") {
+    expect(
+      traffic.requests.filter(({ method, path }) => method === "GET" && path === commentThreadRead),
+      "the drawer reads the seeded comment thread exactly once"
+    ).toHaveLength(1);
+  }
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
