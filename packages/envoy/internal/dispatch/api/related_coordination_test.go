@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -74,16 +73,12 @@ func (h relatedHeadStatement) text(t *testing.T) string {
 }
 
 // relatedWalked is what walks answer on q over plain, the arguments of the plain shape of their
-// meaning statement: the rows that statement reads (relatedWalkedArms), every gate open.
+// meaning statement: the rows that statement reads (relatedWalkedArms).
 func relatedWalked(t *testing.T, ctx context.Context, q queryer, walks relatedWalks, plain []any) []byte {
 	t.Helper()
 	var walked []byte
-	var open bool
-	if err := q.QueryRow(ctx, walks.text, walks.arguments(plain)...).Scan(&walked, &open); err != nil {
+	if err := q.QueryRow(ctx, walks.text, walks.arguments(plain)...).Scan(&walked); err != nil {
 		t.Fatalf("run the meaning search's walks: %v", err)
-	}
-	if !open {
-		t.Fatal("a gate of the meaning search's walks was shut")
 	}
 	return walked
 }
@@ -519,116 +514,228 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 	}
 }
 
-// A walk that starts past its gate (relatedMeaningWalk) makes no call of its HNSW index, and the
-// check answers by keywords alone, marked as a meaning search that did not answer. Both of the
-// test's transactions start before the issue walk's gate shuts and wait on Postgres's clock until it
-// has: the first is the test's own, which runs the walks under EXPLAIN ANALYZE with every path but
-// the index's ordered scan off and then through relatedMeaningRead; the second is the check's,
-// whose walks wait on a hold of embeddings (holdMeaningStatements), which no statement of its
-// transaction reads before them.
-func TestARelatedMeaningWalkStartedPastItsGateCallsNoIndexAndAnswersByKeywords(t *testing.T) {
-	t.Parallel()
-	const word = "obsidian"
-	const nearTitle, nearSpec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
-	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(nearTitle, nearSpec): angledVector(0.9, 2), word: queryVector()}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true})
-	srv := onHeldClock(directServer(deps))
-	ctx := context.Background()
-	createSuggestionProject(t, handler, "RGATE")
-	createSearchIssue(t, handler, "RGATE", nearTitle, nearSpec)
-	keyword := createSearchIssue(t, handler, "RGATE", "The "+word+" core samples", "")
-	processAllPending(t, database, embedder)
-	drainSearchItems(t, ctx, database)
-	shut := (relatedTransactionEnd - relatedWalkGateMargin - relatedWalkFirstCalls["meaning_issue"]).Milliseconds()
+// relatedIssueWalk is the check's scoped meaning walks with the issue walk alone (relatedWalks), so
+// no other walk's gate (searchMeaningWalkCalls) ends the statement before the issue walk's.
+func relatedIssueWalk() relatedWalks {
+	arms := searchMeaningUnindexedKinds | 1<<searchAskKind | 1<<searchMessageKind
+	return relatedNumbered(relatedQOpener(relatedMeaningSeen) +
+		searchMeaningArms(relatedMeaningSeen, meaningOneProject, searchSince, arms, searchMeaningWalkOfTheCheck) + `issue_rows as (
+  select 1 from meaning_issue
+)
+select count(*) from issue_rows`)
+}
 
+// beginRelatedWalkRead opens a read transaction on database as the check's meaning search opens
+// its own (searchScanSettings over searchMeaningScan), bounded, so its walks meet their gates, but
+// at a minute, past every gate, with every path but the index's ordered scan off, so a fixture of
+// a few rows walks embeddings_cosine_issue as the check walks it on production's corpus.
+func beginRelatedWalkRead(t *testing.T, ctx context.Context, database *store.Store, settings ...string) pgx.Tx {
+	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		t.Fatalf("begin the walks' transaction: %v", err)
+		t.Fatalf("begin the walk's transaction: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(slices.Clone(searchMeaningScan), `set local enable_seqscan = off`, `set local enable_sort = off`) {
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	for _, setting := range append(slices.Concat(searchScanSettings(searchMeaningScan, time.Minute), []string{`set local enable_seqscan = off`, `set local enable_sort = off`}), settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	testwait.UntilPolling(t, 10*time.Millisecond, "the issue walk's gate to shut in the test's transaction", func() (bool, bool) {
+	return tx
+}
+
+// awaitTransactionAge waits on Postgres's clock until tx is at least ms old.
+func awaitTransactionAge(t *testing.T, ctx context.Context, tx pgx.Tx, ms int64) {
+	t.Helper()
+	testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("the walk's transaction to be %d ms old", ms), func() (bool, bool) {
 		var past bool
-		if err := tx.QueryRow(ctx, `select clock_timestamp() >= transaction_timestamp() + $1::bigint * interval '1 millisecond'`, shut).Scan(&past); err != nil {
+		if err := tx.QueryRow(ctx, `select clock_timestamp() >= transaction_timestamp() + $1::bigint * interval '1 millisecond'`, ms).Scan(&past); err != nil {
 			t.Fatalf("read the transaction's clock: %v", err)
 		}
 		return past, past
 	})
-	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 3}}, TSQuery: "'" + word + "'"}
-	statement := relatedOverPostIndex.meaningScoped
-	meaning := []any{embed.Literal(queryVector()), searchMeaningFloor, embedder.Identity()}
-	plain, err := relatedArguments(ctx, "RGATE", everyProjectViewer, picked, nil, meaning...)
+}
+
+// runRelatedIssueWalk runs walks on tx in a savepoint, rolled back where the walk fails, and
+// answers how many rows embeddings_cosine_issue handed up meanwhile and how the walk ended.
+func runRelatedIssueWalk(t *testing.T, ctx context.Context, tx pgx.Tx, walks relatedWalks, plain []any) (int64, error) {
+	t.Helper()
+	returned := func() int64 {
+		var rows int64
+		if err := tx.QueryRow(ctx, `select pg_stat_get_xact_tuples_returned('embeddings_cosine_issue'::regclass)`).Scan(&rows); err != nil {
+			t.Fatalf("read the rows the issue index handed up: %v", err)
+		}
+		return rows
+	}
+	before := returned()
+	if _, err := tx.Exec(ctx, `savepoint issue_walk`); err != nil {
+		t.Fatalf("open the walk's savepoint: %v", err)
+	}
+	_, walked := tx.Exec(ctx, walks.text, walks.arguments(plain)...)
+	if walked != nil {
+		if _, err := tx.Exec(ctx, `rollback to savepoint issue_walk`); err != nil {
+			t.Fatalf("roll back the walk's savepoint: %v", err)
+		}
+	}
+	return returned() - before, walked
+}
+
+// requireGateEnded fails the test unless err is the statement a walk's gate ended at ms into its
+// transaction (meaning_walk_within): SQLSTATE 57014, as its bound ends one.
+func requireGateEnded(t *testing.T, what string, err error, ms int64) {
+	t.Helper()
+	if !searchStatementEnded(err) || !strings.Contains(err.Error(), fmt.Sprintf("reached its gate %d ms", ms)) {
+		t.Fatalf("%s answered %v; want the statement ended by the gate at %d ms (SQLSTATE 57014)", what, err, ms)
+	}
+}
+
+// relatedGateWord is the word every check of relatedGateFixture picks.
+const relatedGateWord = "obsidian"
+
+// relatedGateFixture is project RGATE with an issue whose vector is near the query and an issue
+// holding relatedGateWord, keyword, so a check of the word finds keyword by keywords alone; a
+// server whose checks run on a held clock (onHeldClock), so no bound of the check's own ends one,
+// and whose log is logged; and the arguments of the check's scoped walks, plain.
+type relatedGateFixture struct {
+	srv      *server
+	database *store.Store
+	keyword  string
+	plain    []any
+	logged   *logBuffer
+	identity string
+}
+
+func newRelatedGateFixture(t *testing.T) relatedGateFixture {
+	t.Helper()
+	const nearTitle, nearSpec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(nearTitle, nearSpec): angledVector(0.9, 2), relatedGateWord: queryVector()}}
+	logged, logger := serverLog()
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true, logger: logger})
+	ctx := context.Background()
+	createSuggestionProject(t, handler, "RGATE")
+	createSearchIssue(t, handler, "RGATE", nearTitle, nearSpec)
+	keyword := createSearchIssue(t, handler, "RGATE", "The "+relatedGateWord+" core samples", "")
+	processAllPending(t, database, embedder)
+	drainSearchItems(t, ctx, database)
+	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: relatedGateWord, IDF: 3}}, TSQuery: "'" + relatedGateWord + "'"}
+	plain, err := relatedArguments(ctx, "RGATE", everyProjectViewer, picked, nil, embed.Literal(queryVector()), searchMeaningFloor, embedder.Identity())
 	if err != nil {
 		t.Fatalf("the walks' arguments: %v", err)
 	}
-	var plan json.RawMessage
-	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement.walks.text, statement.walks.arguments(plain)...).Scan(&plan); err != nil {
-		t.Fatalf("explain the walks: %v", err)
-	}
-	scans, called := 0, 0
-	var count func(nodes []relatedIndexNode)
-	count = func(nodes []relatedIndexNode) {
-		for _, node := range nodes {
-			if node.Index == "embeddings_cosine_issue" {
-				scans++
-				if node.ActualLoops > 0 {
-					called++
-				}
-			}
-			count(node.Plans)
-		}
-	}
-	var root []struct {
-		Plan relatedIndexNode `json:"Plan"`
-	}
-	if err := json.Unmarshal(plan, &root); err != nil || len(root) != 1 {
-		t.Fatalf("read the walks' plan: %v", err)
-	}
-	count([]relatedIndexNode{root[0].Plan})
-	if scans == 0 {
-		t.Fatalf("the walks' plan holds no scan of embeddings_cosine_issue, so the gate decides nothing:\n%s", plan)
-	}
-	if called != 0 {
-		t.Fatalf("the issue walk called embeddings_cosine_issue %d times past its gate; want none", called)
-	}
-	if _, err := relatedMeaningRead(ctx, tx, time.Now().Add(time.Minute), statement, "RGATE", everyProjectViewer, picked, nil, meaning...); !errors.Is(err, errRelatedWalkGateShut) {
-		t.Fatalf("the meaning search past the issue walk's gate answered %v; want errRelatedWalkGateShut", err)
-	}
-	// The walks keep their lock on embeddings until this transaction ends, and the hold below waits
-	// for it.
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("end the walks' transaction: %v", err)
-	}
+	return relatedGateFixture{srv: onHeldClock(directServer(deps)), database: database, keyword: keyword, plain: plain, logged: logged,
+		identity: embedder.Identity()}
+}
 
-	release := holdMeaningStatements(t, database)
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "RGATE", text: word, viewer: fixedRelatedViewer(everyProjectViewer)})
-	testwait.UntilPolling(t, 10*time.Millisecond, "the check's walks to wait on embeddings past the issue walk's gate", func() (bool, bool) {
+// checkPastAWalkGate is what a check of relatedGateWord answers whose meaning walks wait on a hold
+// of embeddings (holdMeaningStatements), which no statement of their transaction reads before
+// them, until that transaction is ms old.
+func (f relatedGateFixture) checkPastAWalkGate(t *testing.T, ms int64) *model.Suggestions {
+	t.Helper()
+	release := holdMeaningStatements(t, f.database)
+	answered := checkOnTheSide(f.srv, t.Context(), relatedInput{project: "RGATE", text: relatedGateWord, viewer: fixedRelatedViewer(everyProjectViewer)})
+	testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("the check's walks to wait on embeddings %d ms into their transaction", ms), func() (bool, bool) {
 		var past bool
-		if err := database.Pool.QueryRow(ctx, `select coalesce(bool_or(clock_timestamp() >= a.xact_start + $1::bigint * interval '1 millisecond'), false)
+		if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(bool_or(clock_timestamp() >= a.xact_start + $1::bigint * interval '1 millisecond'), false)
 			  from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			 where a.datname = current_database() and l.database = (select oid from pg_database where datname = current_database())
-			   and l.relation = 'embeddings'::regclass and not l.granted and a.query like '%meaning_issue_walk_gate as materialized%'`, shut).Scan(&past); err != nil {
+			   and l.relation = 'embeddings'::regclass and not l.granted and a.query like '%meaning_issue_walk_gate as materialized%'`, ms).Scan(&past); err != nil {
 			t.Fatalf("read the waiting walks' transaction start: %v", err)
 		}
 		return past, past
 	})
 	release()
-	suggestions := testwait.Receive(t, "the related check to answer", answered)
+	return testwait.Receive(t, "the related check to answer", answered)
+}
+
+// requireKeywordsOnlyPastTheGate fails the test unless suggestions list the fixture's keyword issue
+// found by keywords alone, marked as a meaning search that did not answer, and the check logged a
+// walk's gate at ms ending its meaning search.
+func (f relatedGateFixture) requireKeywordsOnlyPastTheGate(t *testing.T, suggestions *model.Suggestions, ms int64) {
+	t.Helper()
 	if suggestions.Search != relatedKeywordsOnly || suggestions.SearchNote != relatedKeywordsOnlyNote(relatedReasonMeaningTimeout, relatedMeaningAllowance) ||
-		!slices.Contains(relatedOwnerKeys(suggestions.Related), keyword) {
-		t.Fatalf("suggestions = %+v, want %s found by keywords only, marked as a meaning search that did not answer", suggestions, keyword)
+		!slices.Contains(relatedOwnerKeys(suggestions.Related), f.keyword) {
+		t.Fatalf("suggestions = %+v, want %s found by keywords only, marked as a meaning search that did not answer", suggestions, f.keyword)
+	}
+	if gate := fmt.Sprintf("reached its gate %d ms", ms); !strings.Contains(f.logged.String(), gate) {
+		t.Fatalf("the check logged no %q ending its meaning search:\n%s", gate, f.logged.String())
 	}
 }
 
-// relatedIndexNode is what the walk gate's test reads of an EXPLAIN (ANALYZE) plan's node.
-type relatedIndexNode struct {
-	Index       string             `json:"Index Name"`
-	ActualLoops float64            `json:"Actual Loops"`
-	Plans       []relatedIndexNode `json:"Plans"`
+// A walk whose transaction has passed its first call's gate (searchMeaningWalkCalls) ends its
+// statement before the index's first call, as a statement timeout ends one, and the check answers
+// by keywords alone, marked as a meaning search that did not answer. The test's own transaction
+// waits on Postgres's clock past the issue walk's gate, and the index hands up no row; then a check
+// runs its walks once their transaction is past the gate.
+func TestARelatedMeaningWalkPastItsFirstCallGateCallsNoIndexAndAnswersByKeywords(t *testing.T) {
+	t.Parallel()
+	fixture := newRelatedGateFixture(t)
+	ctx := context.Background()
+	first := searchWalkWithin(searchMeaningWalkCalls["meaning_issue"].first).Milliseconds()
+	walks := relatedIssueWalk()
+
+	tx := beginRelatedWalkRead(t, ctx, fixture.database)
+	var plan string
+	if err := tx.QueryRow(ctx, "explain (format json) "+walks.text, walks.arguments(fixture.plain)...).Scan(&plan); err != nil {
+		t.Fatalf("explain the issue walk: %v", err)
+	}
+	if !strings.Contains(plan, `"embeddings_cosine_issue"`) {
+		t.Fatalf("the issue walk's plan reads no embeddings_cosine_issue, so its gate decides nothing:\n%s", plan)
+	}
+	awaitTransactionAge(t, ctx, tx, first)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, walks, fixture.plain)
+	if returned != 0 {
+		t.Fatalf("the issue walk's index handed up %d rows past its first call's gate; want none", returned)
+	}
+	requireGateEnded(t, "the issue walk past its first call's gate", walked, first)
+	// The walk keeps its lock on embeddings until this transaction ends, and the check's hold waits
+	// for it.
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the walk's transaction: %v", err)
+	}
+
+	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, first), first)
+}
+
+// A walk whose transaction passes the gate of the call that would resume it
+// (searchMeaningWalkCalls) after its first call ends its statement on a row that call handed up, so
+// the index makes no second call, and the check answers by keywords alone, marked as a meaning
+// search that did not answer. The test's transaction reads the index ten rows a call
+// (hnsw.ef_search), past thirty issues of another project nearer the query than the one the walk
+// keeps, and waits on Postgres's clock past the issue walk's resume gate, which comes before its
+// first call's: a resumed call reads more of the graph than a first call. Then a check runs its
+// walks once their transaction is past the resume gate and short of the first call's.
+func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywords(t *testing.T) {
+	t.Parallel()
+	fixture := newRelatedGateFixture(t)
+	ctx := context.Background()
+	const nearer, perCall = 30, 10
+	for i := range nearer {
+		if _, err := fixture.database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
+			values ('issue', $1, '', 'nearer', 'nearer', $2, $3::vector, now(), 'ROTHER')`,
+			fmt.Sprintf("ROTHER-%d", i+1), fixture.identity, embed.Literal(angledVector(0.95, 10+i))); err != nil {
+			t.Fatalf("store a nearer issue of another project: %v", err)
+		}
+	}
+	calls := searchMeaningWalkCalls["meaning_issue"]
+	first, resumed := searchWalkWithin(calls.first).Milliseconds(), searchWalkWithin(calls.resumed).Milliseconds()
+	if resumed >= first {
+		t.Fatalf("the issue walk's resume gate (%d ms) is not before its first call's (%d ms), so no transaction is between them", resumed, first)
+	}
+	tx := beginRelatedWalkRead(t, ctx, fixture.database, fmt.Sprintf("set local hnsw.ef_search = %d", perCall))
+	awaitTransactionAge(t, ctx, tx, resumed)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	if returned > perCall {
+		t.Fatalf("the issue walk's index handed up %d rows past its resume gate; want at most its first call's %d", returned, perCall)
+	}
+	if returned == 0 {
+		t.Fatalf("the issue walk's index handed up no row, so its first call's gate (%d ms) ended it, not its resume gate (%d ms): %v", first, resumed, walked)
+	}
+	requireGateEnded(t, "the issue walk past its resume gate", walked, resumed)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the walk's transaction: %v", err)
+	}
+
+	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, resumed), resumed)
 }
 
 // itemCoordination is the coordination sum of the item kind/id on the lexemes of run, summed in
