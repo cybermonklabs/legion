@@ -1045,7 +1045,7 @@ export function useRenderedMarkdown(
       // The frame the worker is holding is the newest parse a streaming turn can be shown
       // before it pauses, so this element is still given that answer after it has asked for a
       // newer frame (`markdown-engine.ts`).
-      { element, keepAPostedParse: true }
+      { keepAPostedParse: true }
     );
     return cancelRender;
   }, [

@@ -19,13 +19,7 @@
  * shown the parse the worker was holding.
  * Either way the next job waits for that one rather than being posted behind it: a turn
  * streaming into the live view hands the worker one stale frame, never one per frame.
- *
- * Jobs are posted oldest first, except that a job a render waits on whose element the reader can
- * see goes ahead of every other (`element`, `on-screen.ts`): a page that draws many bodies at
- * once, as a replay of an agent's turns does, otherwise leaves the one on the screen to the end.
  */
-
-import { isOnScreen, watchOnScreen } from "./on-screen";
 
 /** Every job carries the key it is queued and cached under. Matching bodies or blocks share a job. */
 export interface WorkerJob {
@@ -49,10 +43,6 @@ export type WorkerReply<Answered> = { ready: true } | ({ id: number } & Answered
  *  the parse, a parse of an abandoned body on the reader's own thread (sjawhar/legion#2519). */
 interface Waiter<Answer> {
   readonly answer: (answer: Answer) => void;
-  /** The element the render paints into, where it named one, watched for the screen until the
-   *  job is posted or the render stops waiting (`unwatch`). */
-  readonly element: Element | undefined;
-  readonly unwatch: () => void;
   kept: boolean;
 }
 
@@ -154,15 +144,12 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
    * still waits on it (`anyoneIsWaiting`), and the places a cancel kept then take that answer
    * too; a job that only kept places wait on is answered by the worker or not at all, so a body
    * the page has moved on from is never worked on here instead.
-   *
-   * `element` is the element the render paints into: while the job waits to be posted, it goes
-   * ahead of older ones whenever the reader can see that element.
    */
   wait(
     key: string,
     make: () => Job,
     waiter: (answer: Answer) => void,
-    { element, keepIfPosted = false }: { element?: Element; keepIfPosted?: boolean } = {}
+    { keepIfPosted = false }: { keepIfPosted?: boolean } = {}
   ): () => void {
     if (this.noWorker) {
       waiter(this.policy.withoutAWorker(make()));
@@ -172,17 +159,7 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     if (entry === undefined && this.inFlight?.job.key === key) {
       entry = this.inFlight;
     }
-    // A job the worker takes at once, or one it holds already, has no order left to keep.
-    const postedAtOnce =
-      entry === undefined
-        ? this.queued.length === 0 && this.inFlight === undefined && this.ready
-        : entry === this.inFlight;
-    const place: Waiter<Answer> = {
-      answer: waiter,
-      element,
-      kept: false,
-      unwatch: element === undefined || postedAtOnce ? () => undefined : watchOnScreen(element),
-    };
+    const place: Waiter<Answer> = { answer: waiter, kept: false };
     if (entry === undefined) {
       this.lastId += 1;
       entry = { id: this.lastId, job: make(), waiters: [place] };
@@ -198,7 +175,6 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
         return;
       }
       cancelled = true;
-      place.unwatch();
       if (keepIfPosted && this.inFlight === waiting) {
         place.kept = true;
         return;
@@ -232,9 +208,10 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
   clear(settleWith?: (job: Job) => Answer): void {
     const held = this.stopWorker();
     this.queued = [];
-    for (const entry of held) {
-      if (settleWith !== undefined) this.settle(entry, settleWith(entry.job));
-      else for (const waiter of entry.waiters) waiter.unwatch();
+    if (settleWith !== undefined) {
+      for (const entry of held) {
+        this.settle(entry, settleWith(entry.job));
+      }
     }
     this.policy.settled?.();
   }
@@ -252,24 +229,20 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     return held === undefined ? [...this.queued] : [held, ...this.queued];
   }
 
-  /** Posts a waiting job, once a worker is ready for one and holds nothing else: the oldest whose
-   *  render's element is on the reader's screen, else the oldest. */
+  /** Posts the oldest waiting job, once a worker is ready for one and holds nothing else. */
   private postNext(): void {
-    if (this.queued.length === 0 || this.inFlight !== undefined || this.noWorker) {
+    const next = this.queued[0];
+    if (next === undefined || this.inFlight !== undefined || this.noWorker) {
       return;
     }
     if (this.worker === undefined) {
-      this.startWorker(this.queued[0].job);
+      this.startWorker(next.job);
       return;
     }
     if (!this.ready) {
       return;
     }
-    const seen = this.queued.findIndex((entry) =>
-      entry.waiters.some((waiter) => waiter.element !== undefined && isOnScreen(waiter.element))
-    );
-    const [next] = this.queued.splice(Math.max(seen, 0), 1);
-    for (const waiter of next.waiters) waiter.unwatch();
+    this.queued.shift();
     this.inFlight = next;
     const limitMs = this.policy.limitMs();
     if (typeof limitMs === "number") {
@@ -365,7 +338,6 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
 
   private settle(entry: Queued<Job, Answer>, answer: Answer): void {
     for (const waiter of [...entry.waiters]) {
-      waiter.unwatch();
       waiter.answer(answer);
     }
   }

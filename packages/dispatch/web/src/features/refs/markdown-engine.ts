@@ -345,9 +345,6 @@ export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
 
 /** What a caller of `renderWithEngine` wants beyond the rendering itself. */
 export interface RenderWithEngineOptions {
-  /** The element the body paints into: a worker parse for one the reader can see is posted ahead
-   *  of older ones (`worker-queue.ts`). */
-  readonly element?: Element;
   /** Keeps the caller's place on a parse the worker has already been posted when the render is
    *  cancelled, so that answer still reaches `render` (`worker-queue.ts`, `keepIfPosted`). Every
    *  element `useRenderedMarkdown` draws asks for it, whatever surface it is on: the streaming
@@ -372,7 +369,7 @@ function renderLoaded(
   softBreaks: SoftBreaks,
   rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
-  { element, keepAPostedParse = false }: RenderWithEngineOptions
+  { keepAPostedParse = false }: RenderWithEngineOptions
 ): () => void {
   if (tree !== undefined) {
     // A stored text is drawn from the tree the server read it into, however long it is: there
@@ -419,7 +416,7 @@ function renderLoaded(
     ({ openMermaidFence, parsed }) => {
       render({ engine, openMermaidFence, parsed, pending: false });
     },
-    { element, keepIfPosted: keepAPostedParse }
+    { keepIfPosted: keepAPostedParse }
   );
 }
 
