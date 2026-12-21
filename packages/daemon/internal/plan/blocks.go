@@ -41,7 +41,7 @@ type Block struct {
 // `parent` whole, in ParentRef. A task block whose parent is an id that no block of blocks holds
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
 // that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
-// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word;
+// need is the id of the task it names, so no plan holds a need of a task as a word;
 // a reference into another issue than document's names none and moves to Task.OutsideIssue.
 // A document with no task block is read as a plan with no task, which Validate refuses. It answers
 // an error only for a block it cannot read at all: a task or a role with no id, one id on two such
@@ -119,8 +119,6 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	return resolveTaskReferences(elementNeeds(p, document), document), nil
 }
 
-// taskOf is one `plan_task` block before Places says where it stands. `needs` and `attests`
-// keep their unresolved words; `parent` and `issue` are kept whole.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
@@ -175,7 +173,7 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 // moved to Task.ElementNeeds in the block's order, each once. A word names an element where it
 // names a block of the plan's document whose id is an element's (idInDocument). A reference to a
 // block of another document or another issue names none, whatever its id. Every other word stays
-// whole in Task.Needs, in its order, for resolveNeeds. Validate refuses each word it moves, since
+// whole in Task.Needs, in its order, for resolveTaskReferences. Validate refuses each word it moves, since
 // Legion does not carry out an element. Each word moved is looked up in a set of the words moved
 // already, so the read takes time linear in the words of a block, where a scan of the moved list
 // for each word would be quadratic.
@@ -207,7 +205,7 @@ func elementNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// resolveNeeds is p with each task's Needs as task ids: each word's id read against document
+// resolveTaskReferences resolves each task's needs and explicit targets: each word's id read against document
 // (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
 // id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
 // document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids

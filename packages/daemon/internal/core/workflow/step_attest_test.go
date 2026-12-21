@@ -39,6 +39,17 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+func TestExplicitAttestationTargetsKeepOnlyKnownNeedsInSelectionOrder(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks = append(s.Tasks, Task{ID: "outside"})
+	s.Tasks[2].Needs = []string{"a", "b", "missing"}
+	s.Tasks[2].AttestationTargets = []string{"b", "outside", "missing", "a"}
+	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("attested inputs = %q, want [b a]", got)
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()

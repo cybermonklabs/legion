@@ -43,7 +43,7 @@ type PlanRegisterResponse struct {
 // the workflow answers as taken, writing no version and only adding its giver (workflow's
 // addGiver), is answered what its first take recorded; a version below it is refused
 // (intake.PlanVersionOld). Added arrived at severalTasksContract, and a caller below it is served
-// none (shaping.go's withoutNeedsOrAdded).
+// none (shaping.go's AnswerPlanRegister case).
 type RegisteredPlan struct {
 	Version int              `json:"version"`
 	Added   *[]string        `json:"added,omitempty"`
@@ -56,7 +56,7 @@ type RegisteredPlan struct {
 // here, never null: it runs the project's default steps, which the workflow reads when the task's
 // work starts, so the answer names none rather than guessing what the project will run then. A
 // task that needs none has [] here, never null; Needs arrived at severalTasksContract, and a
-// caller below it is served none (shaping.go's withoutNeedsOrAdded). Running is the act the task
+// caller below it is served none. Running is the act the task
 // stands at once the version is taken (RunningStep), a list of one entry, and is left out for a
 // task that does not run: one that waits, is stopped or is done. It arrived at
 // runningStepContract.

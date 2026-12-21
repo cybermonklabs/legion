@@ -13,7 +13,7 @@ package api
 // that needs itself or a need that names no task, each for its own reason; the reasons of a plan
 // of more than one task and of a task's need, which said this release does not carry them out yet,
 // are no longer written. A caller below this entry is served each task without `needs` and the
-// plan without `added` (shaping.go's AnswerPlanRegister case, `withoutNeedsOrAdded`), the answer
+// plan without `added` (shaping.go's AnswerPlanRegister case), the answer
 // its reader read before; that reader parses the plan and each task as zod objects, which drop a
 // key they do not name, so a plugin before this entry reads either body. No route, request field
 // or enumerated field moves.

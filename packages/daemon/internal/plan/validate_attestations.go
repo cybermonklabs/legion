@@ -49,6 +49,9 @@ func newAttestationWalk(tasks []Task, implements []bool, direction attestationDi
 				continue
 			}
 			if !implements[j] {
+				if direction == towardAttestedWork {
+					continue
+				}
 				leaf, ok := w.terminals[j]
 				if !ok {
 					leaf = w.addNode(j)
