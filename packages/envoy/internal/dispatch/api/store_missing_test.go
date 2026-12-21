@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // databaseUnavailableReferences names the function of each reference a Go file makes to
@@ -126,7 +127,7 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
 	// The /api/v2 rows are bound by the rules of /api/v2, so they answer it as a problem.
 	const unavailable = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"

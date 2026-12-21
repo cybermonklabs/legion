@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // routePolicyViolations are the refusals this test binary's requests wrote that their route's
@@ -228,7 +229,7 @@ func probeRoute(t *testing.T, row routeRow, name string, handler http.HandlerFun
 	t.Helper()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	row.Versions, row.Pattern, row.Handler = onlyV2, "/probe-"+name, handler
 	routes := mountRow(row)
 	if len(routes) != 1 {

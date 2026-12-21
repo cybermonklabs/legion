@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -134,9 +135,12 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
+			// A public route resolves no caller; the service-token gate in front of every route
+			// answers UNAUTHORIZED there too (decideServiceToken).
 			for _, callerCode := range callerCodes {
-				if _, exists := codes[callerCode.Name()]; exists == public {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
+				want := !public || callerCode == apicode.Unauthorized
+				if _, exists := codes[callerCode.Name()]; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}
 		}

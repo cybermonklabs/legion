@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -356,10 +359,10 @@ func r2SourceAccess(t *testing.T) {
 	}
 	deps.GitHub = client
 	deps.Architecture = architecture.NewImporter(database, client, deps.Events)
-	t.Cleanup(deps.Architecture.Close)
+	testcleanup.Add(t, deps.Architecture.Close)
 	handler := http.NewServeMux()
 	served := register(handler, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	putSource(t, handler, project, repo, branch)
 	failing.Store(true)
 
@@ -425,7 +428,7 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 			r2ListenerOutage(w)
 		})
 		listener := httptest.NewServer(mux)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 		key := createTestIssue(t, handler, "TEST", "Remove a subscription")
 		subscription := "notifications.dispatch.issue." + key + ".>"
@@ -451,7 +454,7 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 			r2ListenerOutage(w)
 		})
 		listener := httptest.NewServer(mux)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		handler := agentsHandler(t, listener.URL)
 		logged := r2Capture(t)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -550,7 +553,7 @@ func r2ListenerReplyRefusals(t *testing.T) {
 		}
 		upstream.serve(w, r)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "Replies to a role and a session", "before")
 	rig := &roleRouteReplies{listener: upstream, handler: handler, database: database, issue: issue.Key}
@@ -606,7 +609,7 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 		current.asked.Store(true)
 		current.answer.serve(w, r)
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
 	declaredMessage := brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code]
 	for _, row := range []struct {
@@ -661,7 +664,15 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 				t.Errorf("broker refusal message = %q, want %q", message, row.message)
 			}
 			body := decodeBody[map[string]any](t, response)
-			if len(body) != 2+len(kept) {
+			// A /api/v2 refusal is a problem: its four members of RFC 9457 come before code and error.
+			header := 0
+			if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
+				header = 4
+				if body["detail"] != body["error"] || body["type"] != dispatchwire.ProblemType(row.code) {
+					t.Errorf("broker refusal %v is no problem of %s whose detail is its error", body, row.code)
+				}
+			}
+			if len(body) != header+2+len(kept) {
 				t.Errorf("broker refusal has extra or missing members: %v; want code, error and %v", body, kept)
 			}
 			for name, value := range kept {
@@ -767,7 +778,7 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 			fmt.Fprintf(w, `{"error":%q}`, r2TokenCanary)
 		})
 		listener := httptest.NewServer(mux)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		logged := r2Capture(t)
 		_, err := dispatchenvoy.New(listener.URL).Role(t.Context(), "reviewer")
 		if err == nil || !strings.Contains(err.Error(), r2TokenCanary) {

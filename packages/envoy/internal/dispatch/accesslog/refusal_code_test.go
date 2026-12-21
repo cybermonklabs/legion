@@ -37,7 +37,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 			t.Fatalf("accesslogtest.Timings(%q) = %v, want all 0", got, read)
 		}
-		carries(t, got, ` status=404 elapsed_ms=`, ` bytes=7 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token search_key=0123456789abcdef search_shape=keyword search_fallback=keyword cut=as_of web_build=build-1 code=NOT_FOUND`)
+		carries(t, got, ` status=404 elapsed_ms=`, ` bytes=7 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token search_key=0123456789abcdef search_shape=keyword search_fallback=keyword cut=as_of web_build=build-1 code=NOT_FOUND`)
 		if !strings.HasSuffix(got, ` code=NOT_FOUND`) {
 			t.Errorf("access-log line %q does not end with its code", got)
 		}

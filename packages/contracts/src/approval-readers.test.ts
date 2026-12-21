@@ -380,6 +380,16 @@ const REVIEW_ANSWER = {
   "application/json": { schema: { $ref: "#/components/schemas/ArtifactReview" } },
 };
 
+/** The v2 document's 201 of a keyed write also states the problem ANSWER_NOT_KEPT answers at that
+ *  status, beside the review. */
+const REVIEW_ANSWERS = {
+  v1: REVIEW_ANSWER,
+  v2: {
+    ...REVIEW_ANSWER,
+    "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } },
+  },
+} as const;
+
 /** How each document closes the review: the v1 document leaves it open, the v2 document closes
  *  it. */
 const REVIEW_CLOSED = { v1: undefined, v2: false } as const;
@@ -394,7 +404,7 @@ function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unkn
     const answer = valueAt(documents[version], ["paths", route, "post", "responses", "201"]);
     const content = valueAt(answer, ["content"]);
     if (answer === undefined) problems.push(`${where}: no answer`);
-    else if (!isDeepStrictEqual(content, REVIEW_ANSWER)) {
+    else if (!isDeepStrictEqual(content, REVIEW_ANSWERS[version])) {
       problems.push(`${where}: answers ${JSON.stringify(content)}`);
     }
   }
@@ -447,6 +457,7 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     ]) as Json;
     schema.$ref = "#/components/schemas/ArtifactReviewRead";
     const readAnswer = {
+      ...REVIEW_ANSWERS.v2,
       "application/json": { schema: { $ref: "#/components/schemas/ArtifactReviewRead" } },
     };
     expect(reviewRouteProblems({ v1: V1, v2: read })).toEqual([
