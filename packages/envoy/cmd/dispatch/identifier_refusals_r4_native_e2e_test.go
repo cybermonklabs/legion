@@ -4358,10 +4358,10 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 // whose jetstream Stream sends none (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132
 // of nats.go@v1.55.0 at W and of nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The
 // listener's watchers are the role claims' (internal/store/kv.go:416 at W, :420 at B), the session
-// registry's (internal/session/registry.go:623 at W, :711 at B), the interest registry's
+// registry's (internal/session/registry.go:623 at W, :756 at B), the interest registry's
 // (store/kv.go:399 at W, :403 at B) and the known session store's (session/known.go:584 at W, :543
 // at B). The notification stream is read by the stream keeper every 30 s
-// (internal/bus/keeper.go:19, :170 and :254 at W, :19, :151 and :372 at B), which a listener that
+// (internal/bus/keeper.go:19, :170 and :254 at W, :19, :156 and :372 at B), which a listener that
 // is no edge runs, since it owns the stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by
 // the read of its subjects every 60 s
 // (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and

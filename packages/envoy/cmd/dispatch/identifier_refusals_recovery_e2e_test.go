@@ -5265,8 +5265,8 @@ const recoveryPruneInterval = time.Minute
 // recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
 // it serves (texttreefill.go:68-71 at H and R). A pass records its period in two rows of
 // duty_passes, the period's own (recoveryFillPeriodKey) and the lease's name's, and a tick finds its
-// period served by either (duty/exclusive.go:171-187, readPeriod, recordPass and passKey, at W, H
-// and R).
+// period served by either (duty/exclusive.go:172-188 at W, :171-187 at H and R; readPeriod,
+// recordPass and passKey).
 const (
 	recoveryFillLease  = "text-tree-fill"
 	recoveryFillPeriod = time.Hour
@@ -5410,8 +5410,8 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 //     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
 //   - the reference excerpt reconciliation and the reference forms drain
 //     (startup_store_loops.go:171 and :211, :195 and :241 at H) work their queues, and the
-//     compaction queue each process starts with its document service (docs/service.go:1253 at R
-//     and :1261 at H, :1196 at W) compacts the documents that process wrote or read
+//     compaction queue each process starts with its document service (docs/service.go:1273 at R
+//     and H, :1196 at W) compacts the documents that process wrote or read
 //     (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no row
 //     above its fold point (compaction.go:303); the hourly compaction sweep
 //     (startup_store_loops.go:175, :200 at H) runs under document-compaction, an idle duty the
@@ -5582,7 +5582,7 @@ func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // recoveryFillPassLine is a line where a W or H process logged a pass of the display tree fill that
-// ran (duty/exclusive.go:431, the same line at W, H and R): the log that holds it, the line, when it
+// ran (duty/exclusive.go:431 at W, :430 at H and R): the log that holds it, the line, when it
 // was logged, and the period the pass served, which its rows of duty_passes record.
 type recoveryFillPassLine struct {
 	Log    string    `json:"log"`
