@@ -87,6 +87,23 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 	if err := database.Pool.QueryRow(ctx, `select prosrc like '%pg_try_advisory_xact_lock%' from pg_proc where proname = 'meaning_vectors_repair_owner'`).Scan(&replaced); err != nil || !replaced {
 		t.Fatalf("this tree's boot replaced the repair's body %t, %v; want 20261215120225's", replaced, err)
 	}
+	// A block index writes the comment's and the message's windows a tick behind their writes, in a
+	// transaction that locks every window row of the item until it commits
+	// (refs.TryLockOwnerWindows): this tree's tick at boot, where the previous build served an
+	// earlier lease period, or the previous build's every docs.BlockIndexReconcileInterval. A
+	// repair's lock of those rows that met such a transaction would answer 55P03 before its window
+	// began, so the windows begin once both items' windows are written.
+	served := time.Now()
+	testwait.Until(t, "a block index to write the comment's and the message's windows", func() (bool, bool) {
+		var written bool
+		if err := database.Pool.QueryRow(ctx, `select
+			exists (select from comment_block_state where comment_id = $1::uuid and windows_owed_at is null)
+			and exists (select from message_block_state where message_id = $2::uuid and windows_owed_at is null)`, comment, message).Scan(&written); err != nil {
+			t.Fatalf("read whether the comment's and the message's windows are written: %v", err)
+		}
+		return written, written
+	})
+	t.Logf("a block index wrote the comment's and the message's windows %s after this tree served", time.Since(served))
 	windows := []repairWindow{
 		{write: "the issue's title PATCH", method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"title":"After the repair"}`, from: "before", to: "first"},
 		{write: "the comment's delete", method: http.MethodDelete, path: "/api/v1/comments/" + comment, from: "first", to: "second"},
