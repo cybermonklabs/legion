@@ -269,7 +269,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// Every statement of the transaction runs under wholeVersionStatementTimeout from its begin, so
 	// the index of its version sets no bound of its own (withWholeVersionBound).
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin"})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
