@@ -1,6 +1,8 @@
 package admit
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,11 +12,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
@@ -311,10 +316,18 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 	t.Run("replacement pull request", func(t *testing.T) {
 		pool, admission, _ := setup(t, false, false)
 		signOffForKeptSlot(t, pool, admission, work)
+		start, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
+		if !marked || !keptDue(t, pool, work, start) {
+			t.Fatalf("retro start %d before replacement = marked %t or not due", start, marked)
+		}
 		pwApplied(t, pool, admission, "github", "replacement", intake.PullRequestOpened{Repo: "acme/widgets", Number: 43,
 			Branch: claim.IssueBranch(work), Base: "main", HeadSHA: "head-43", UpdatedAt: fixedNow.Add(time.Minute)})
 		standsIn(t, pool, work, phase.Retro, "replacement records a PR without moving the task")
 		assertBinding(t, pool, work, nil)
+		if after, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer); after != start || !marked || !keptDue(t, pool, work, after) {
+			t.Fatalf("replacement changed the pending retro: start %d marked %t, want %d on its existing slot", after, marked, start)
+		}
+		assertRowHolders(t, pool, work)
 	})
 	for _, change := range []string{"restart", "steps", "replacement"} {
 		t.Run(change, func(t *testing.T) {
@@ -328,9 +341,13 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 			if change == "restart" {
 				pwApplied(t, pool, admission, "dispatch", "restart", status(work, "todo", 2))
 			} else {
+				var deletion *bindingAtTaskRemoval
 				task := "a"
 				if change == "replacement" {
 					task = "b"
+					deletion = &bindingAtTaskRemoval{Store: record.NewStore(), key: work, task: "a"}
+					admission.engine = workflow.New(deletion, workflow.Config{Project: testProject, Repositories: testRepositories,
+						Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
 				}
 				applyOwnersCall(t, pool, admission, "new-plan", intake.PlanGiven{Issue: work, Generation: 1,
 					GivenBy: architectClaim(t, work), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: 2,
@@ -339,6 +356,9 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 					t.Fatalf("new plan left task %+v", got)
 				}
 				if change == "replacement" {
+					if !deletion.removed {
+						t.Fatal("the plan replacement did not exercise the deletion of task a")
+					}
 					var old int
 					if err := pool.QueryRow(t.Context(), "select count(*) from plan_tasks where issue = $1 and task = 'a'", work).Scan(&old); err != nil || old != 0 {
 						t.Fatalf("removed task a still has %d rows: %v", old, err)
@@ -392,6 +412,19 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 			assertBinding(t, pool, work, nil)
 		})
 	}
+	t.Run("orphan carrying a task retains its approval record", func(t *testing.T) {
+		pool, admission, binding := setup(t, false, true)
+		signOffForKeptSlot(t, pool, admission, work)
+		runStart(t, pool, work)
+		pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
+		pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
+		handover := status(work, "todo", 2)
+		handover.Parent, handover.DaemonActor = pathsRoot, true
+		pwApplied(t, pool, admission, "dispatch", "carry-orphan", handover)
+		assertCarriedOrphan(t, pool, phase.Retro, nil)
+		binding.Tree, binding.Generation = work, 2
+		assertBinding(t, pool, work, &binding)
+	})
 	t.Run("adoption without carrying a task", func(t *testing.T) {
 		pool, admission, binding := setup(t, false, true)
 		pwApplied(t, pool, admission, "dispatch", "close-tree", status(pathsRoot, "done", 2))
@@ -459,4 +492,30 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 		standsIn(t, pool, work, phase.Retro, "clean forward merge keeps the current task")
 		assertBinding(t, pool, work, &binding)
 	})
+}
+
+// The new task's restart can clear obsolete approval by itself. Read immediately
+// after deletion to check that the old task's removal also clears it.
+type bindingAtTaskRemoval struct {
+	record.Store
+	key, task string
+	removed   bool
+}
+
+func (s *bindingAtTaskRemoval) DeleteTasks(ctx context.Context, tx pgx.Tx, key string, generation uint64, tasks []string) error {
+	if err := s.Store.DeleteTasks(ctx, tx, key, generation, tasks); err != nil {
+		return err
+	}
+	if key != s.key || !slices.Contains(tasks, s.task) {
+		return nil
+	}
+	got, err := s.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if got == nil || got.SlotBinding != nil {
+		return fmt.Errorf("%s did not clear the approval for task %s when it was deleted", key, s.task)
+	}
+	s.removed = true
+	return nil
 }

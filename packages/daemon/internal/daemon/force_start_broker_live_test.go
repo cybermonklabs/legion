@@ -80,7 +80,10 @@ func TestForceStartBrokerPublishesTheDurableDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers, err := intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: rigP, AckWait: time.Second * 15, Logger: quietLogger(), PrepareForceStart: w.prepareForceStart})
+	consumers, err := intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
+		Project: rigP, AckWait: time.Second * 15, Logger: quietLogger(), PrepareForceStart: w.prepareForceStart,
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

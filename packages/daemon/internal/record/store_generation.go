@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -70,11 +69,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
-	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
-		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
+	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
 		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
 		and task.issue = member.key and task.generation = member.generation
-		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
+		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
@@ -330,7 +328,7 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 
 // runStatements are the statements that empty the facts one run owns: the last run's reading of a
 // pull request still open and the task of each run's entry, over the issues where selects, and the
-// handoffs, rounds and counts of the phases rows phases selects, and the step each ran, with the
+// handoffs and counts of the phases rows phases selects, and the step each ran, with the
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
@@ -349,8 +347,8 @@ func runStatements(where, phases string) []string {
 		// does conflicting_head, the head the daemon last judged conflicting with its base: like
 		// mergeability beside it, it is GitHub's answer about that head and that base, which a new
 		// generation of the issue's work does not make false. A head that still does not merge
-		// still does not merge, and the count it excuses starts again with the rounds below, so
-		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
+		// still does not merge, and the moves back it excuses are counted again from the clear of
+		// the counts below, so nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
 		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
@@ -391,7 +389,7 @@ func runStatements(where, phases string) []string {
 		// role was given for it (RunEntry.Given): they were the old run's. The generation alone would
 		// not retire them on a member of a re-admitted tree, which keeps its own generation while its
 		// root takes a new one. That the number is never reset is also what keeps a review of the
-		// old entry from moving the reviewer's commit after that run begins: its footer names a
+		// old entry from moving the reviewer's commit after that run begins: the daemon recorded it at a
 		// number the reviewer's run has left (PhaseRow.ReviewedHead), and until then the run holds
 		// no entry's task. The number the run's start raised stays, and so do the moment, the move
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
@@ -401,13 +399,12 @@ func runStatements(where, phases string) []string {
 		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
 		// a resume kept on the entry, with the task it was about, and the step each row ran
 		// (step_task, step_place), a step of the last generation's plan, whose task ids the new
-		// generation's plan need not share. The counts go with the rounds: the new generation counts
-		// its moves back from nothing, and the cap mark goes with them, so the architect is told
-		// again at the new generation's own first crossing of the cap. Every agent's reviewed
+		// generation's plan need not share. The counts go too: the new generation counts its moves
+		// back from nothing. Every agent's reviewed
 		// commit and history go with the step's report: the new generation reads the whole change.
 		// Legacy worker-entry columns are cleared as the release that wrote them cleared them.
-		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
+		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', " +
+			"backward_moves = '{}'::jsonb, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }

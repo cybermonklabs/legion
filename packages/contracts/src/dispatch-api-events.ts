@@ -13,12 +13,14 @@ import type {
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
+  AccessGroupChangedEventPayload,
   ArchitectureSourceUpdatedEventPayload,
   ArchitectureSyncedEventPayload,
   ArchitectureSyncFailedEventPayload,
   DisplayTree,
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
+  ProjectCreatedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
@@ -138,7 +140,10 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
-  | (DispatchEventBase & { readonly type: "project.created"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.created";
+      readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
+    })
   | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
@@ -199,6 +204,12 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  /** A group's write: it names no owner, so `issue_key` is null and `project` empty, and it
+   *  never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
@@ -487,7 +498,8 @@ export type EventType = DispatchEvent["type"];
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
  * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * a rewrite of an already closed ask's resolution, or a version nobody named. That is what such a reader skips on, where `notify` answers only
+ * a rewrite of an already closed ask's resolution, a version nobody named, or a check state its
+ * payload marks `quiet` (`CheckStateChangedEventPayloadSchema`). That is what such a reader skips on, where `notify` answers only
  * whether the event wakes the issue's route, claimant and authors - false for every event an agent
  * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a

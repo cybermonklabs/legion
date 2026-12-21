@@ -453,7 +453,10 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	const project = "ASVI"
 	const reservedNearest, reservedPast = 2, 3
 	statements := &statementCounter{}
-	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, project, "Rig the schooner", "The rigging plan.")
+	// The test reads its searches' answers and statements, not their speed, so the meaning statement's
+	// 9 s share of the bound at a cut is a product bound it does not mean to race: it takes a value
+	// past any run.
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	issue := func(title, spec string) string {
 		return asOfIssue(t, w.handler, map[string]any{"project": project, "title": title, "spec": spec}).Key
 	}

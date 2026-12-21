@@ -112,11 +112,10 @@ func IssueRecordsMark(ctx context.Context) IssueRecordMark {
 // IssueRecordsSince is the key of each issue whose record a write in ctx after mark may have
 // changed, in key order, and whether ctx keeps the writes mark was taken of. An issue's record, as
 // the store reads it (issueColumns), is its row of issues, its hold's row of issue_holds and the
-// rows of its plan (issue_plans, plan_tasks, plan_steps), and each writer of those rows names the
-// issues whose rows it wrote (noteIssueRecords, noteIssueRecordRows), so a read of the issues
-// IssueRecordsSince names, by key, reads every record the writes after mark changed (admit's
-// refreshIssues). It answers false for the zero mark, for a ctx that keeps no writes, and for a
-// ctx that keeps writes other than the ones mark was taken of.
+// rows of its plan (issue_plans, plan_tasks, plan_steps). A declared wait's end also names its
+// issue (EndRunWait) so admission can check whether the permitted run takes its row back in that
+// fact. It answers false for the zero mark, for a ctx that keeps no writes, and for a ctx
+// that keeps writes other than the ones mark was taken of.
 func IssueRecordsSince(ctx context.Context, mark IssueRecordMark) ([]string, bool) {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	if !ok || mark.writes != writes {
@@ -135,12 +134,13 @@ func IssueRecordsSince(ctx context.Context, mark IssueRecordMark) ([]string, boo
 // RecordsWritten says whether a write in ctx matched a row of a record of the project that
 // admission reads, which is what a fact runs the admission pass for (admit's Admission.Apply).
 // That record is an issue's own rows — its issues row in any column, its phase rows, its slot,
-// its pull request, its hand-over fence, and what a clear of its generation empties — the copy of
-// what Dispatch says of an issue and of its claim, a root's asks, a design gate, a plan's
-// rows, and the delivery rank state. Every writer of those rows keeps the mark when its
-// statement matches a row (noteRowsWritten). A statement that matches no row, one a row's own
-// fence refuses among them, keeps nothing. A statement that matches a row and sets a value the
-// row already holds keeps the mark all the same, which costs a pass and decides nothing new. The
+// its pull request, its hand-over fence, the declared wait on a run of it, and what a clear of its
+// generation empties — the copy of what Dispatch says of an issue and of its claim, a root's asks,
+// a design gate, a plan's rows, and the delivery rank state. Every writer of those rows keeps the
+// mark when its statement matches a row (noteRowsWritten). A statement that matches no row, one a
+// row's own fence refuses among them, keeps nothing. A statement that matches a row and sets a
+// value the row already holds keeps the mark all the same, which costs a pass and decides nothing
+// new. The
 // writers of an issue's repository columns that run outside any fact (the one-time backfill and
 // rename passes) keep nothing either. Only the writes of an issue's record, pull request and
 // hand-over fence name the issue among IssuesWritten, which the end of a step's run reads.

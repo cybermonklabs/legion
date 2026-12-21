@@ -37,7 +37,7 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 				runs.unrested = append(runs.unrested, root.Key)
 				pg.OnCommit(ctx, func() { hook = true })
 				return refused
-			})
+			}, nil)
 		})
 		if !errors.Is(err, refused) {
 			t.Fatalf("tentative refusal = %v", err)
@@ -69,7 +69,11 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 	}
 	seedStepsPlan(t, pool, target, 1, "implementer", "reviewer")
 	seedStepsPlan(t, pool, parent, 1, "implementer", "reviewer")
-	seedKeyed(t, pool, waiter, 1, keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedKeyed(t, pool, waiter, 1,
+		keyedTask{id: "h", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "w", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"h", "w"}, state: record.TaskWaiting})
+	coreWait(t, pool, engine, waiter, "w", stepPlace(1), claim.RoleImplementer)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		p := issueOf(t, pool, engine, parent)
 		p.Phase, p.Status, p.DispatchStatus, p.Hold = phase.Held, "retro", "retro", &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
@@ -86,8 +90,13 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 		if err := engine.store.HoldTask(t.Context(), tx, task, record.HoldForChildren); err != nil {
 			return err
 		}
-		since := stepClock
-		return engine.store.SetStepWait(t.Context(), tx, waiter, 1, "w", record.StepWaitAgent, &since)
+		// Free the agent without settling a fact. Its wait is ready but still belongs to the
+		// core, so a settle of the waiter can start it.
+		holder, err := recordtest.TaskOf(t.Context(), tx, engine.store, waiter, 1, "h")
+		if err != nil {
+			return err
+		}
+		return engine.store.MoveTask(t.Context(), tx, holder, stepPlace(1), record.TaskDone)
 	})
 	beforeParent, beforeWaiter := issueOf(t, pool, engine, parent), tasksOf(t, pool, engine, waiter)
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -99,6 +108,15 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 					return err
 				}
 				return engine.StartFirstPhase(ctx, tx, *issue, nil)
+			}, func(ctx context.Context, tx pgx.Tx) error {
+				queued, err := engine.store.InitialStartQueued(ctx, tx, target, 1)
+				if err != nil {
+					return err
+				}
+				if !queued {
+					t.Fatal("the first task and its entry must be queued before the Force start decision")
+				}
+				return nil
 			})
 		}); err != nil {
 			return err
@@ -107,13 +125,21 @@ func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(roleStartsOf(t, pool, target, claim.RoleImplementer)) != 1 {
-		t.Fatal("target's real first task did not start")
+	if starts := roleStartsOf(t, pool, target, claim.RoleImplementer); len(starts) != 1 || starts[0].OwedEffect == 0 {
+		t.Fatalf("target's first task starts = %+v, want one start owed by the workflow core", starts)
 	}
 	if !reflect.DeepEqual(issueOf(t, pool, engine, parent), beforeParent) || len(roleStartsOf(t, pool, parent, claim.RoleImplementer)) != 0 {
 		t.Fatal("target-only settlement started an unrelated held parent's retro")
 	}
 	if !reflect.DeepEqual(tasksOf(t, pool, engine, waiter), beforeWaiter) || len(roleStartsOf(t, pool, waiter, claim.RoleImplementer)) != 0 {
 		t.Fatal("target-only settlement handed an agent to an unrelated waiter")
+	}
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.store.DeleteHandover(ctx, tx, waiter)
+	})
+	assertWaits(t, tasksOf(t, pool, engine, waiter), "w", stepPlace(1), record.StepWaitNone)
+	assertStartOf(t, newestStart(t, pool, waiter, claim.RoleImplementer), "w")
+	if got := issueOf(t, pool, engine, parent); got.Phase != phase.Retro || got.Hold != nil {
+		t.Fatalf("ordinary settlement left the parent at %s with hold %+v, want retro without a hold", got.Phase, got.Hold)
 	}
 }

@@ -274,13 +274,16 @@ func TestV2RouteTour(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				write := route.Method != http.MethodGet
+				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+				sending := tour.request(t, route, request, "")
+				proof, carried := dpopProofOf(t, sending)
 				var before map[string]string
+				var proofsBefore map[dpopProof]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before, proofsBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database)
 				}
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				response := tour.send(t, route, request, "")
+				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
 				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -288,7 +291,10 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertOnlyItsProofSpent(t, step.name()+" with an undeclared key", request, before, databaseFingerprint(t, tour.database))
+					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+						proofsBefore, dpopProofRows(t, tour.database), proof, carried) {
+						t.Errorf("%s with an undeclared key %s", step.name(), problem)
+					}
 				}
 			})
 		}
@@ -348,6 +354,19 @@ func TestV2RouteTour(t *testing.T) {
 						request.As = *missing.As
 					}
 					response := tour.send(t, route, request, "")
+					if route.ProjectScopedCallers {
+						// Every caller of the route is project-scoped, so the project check answers a
+						// key outside the caller's project first: held to one 403 for a key of no
+						// project and an existing key of another, the answer says nothing of which
+						// keys exist.
+						existing := maps.Clone(request.Path)
+						existing[missing.Param] = tour.project(t)
+						request.Path = existing
+						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
+							t.Fatalf("naming {%s}: %s", missing.Param, problem)
+						}
+						return
+					}
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
 							response.Code, response.Body.String(), missing.Code.Name())
@@ -458,42 +477,6 @@ func TestV2RouteTour(t *testing.T) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
-}
-
-// assertOnlyItsProofSpent holds a refused request to the one write it may make. Where request
-// presents a broker token, as tour.request signs one (a token beside its key), the identity layer
-// spends the token's proof when it reads the credential, before any route refuses the request,
-// so that insert is the one write a refused request makes (read_classes.go lists it among the
-// writes a read may make): dpop_proofs then holds exactly one row more than before, the proof the
-// request spent, and every other table is unchanged. Any other request changes no table.
-func assertOnlyItsProofSpent(t *testing.T, name string, request tourRequest, before, after map[string]string) {
-	t.Helper()
-	if request.As.Token == "" || request.As.Broker == nil {
-		assertUnchanged(t, name, before, after)
-		return
-	}
-	if held, now := proofRows(t, before), proofRows(t, after); now != held+1 {
-		t.Errorf("%s left dpop_proofs %d rows, want the %d it held and the one proof it spent", name, now, held)
-	}
-	withoutProofs := func(fingerprint map[string]string) map[string]string {
-		trimmed := maps.Clone(fingerprint)
-		delete(trimmed, "dpop_proofs")
-		return trimmed
-	}
-	assertUnchanged(t, name, withoutProofs(before), withoutProofs(after))
-}
-
-// proofRows is how many rows dpop_proofs holds in fingerprint: the count its digest opens with
-// (databaseFingerprint).
-func proofRows(t *testing.T, fingerprint map[string]string) int {
-	t.Helper()
-	digest := fingerprint["dpop_proofs"]
-	count, _, found := strings.Cut(digest, ":")
-	rows, err := strconv.Atoi(count)
-	if !found || err != nil {
-		t.Fatalf("the fingerprint of dpop_proofs is %q, which opens with no row count", digest)
-	}
-	return rows
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up

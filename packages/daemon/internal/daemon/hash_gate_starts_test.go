@@ -152,6 +152,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{

@@ -165,6 +165,9 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 	if on := blockers.LineWaitsOn(judged.rows, *selected); len(on) != 0 {
 		return refuse("FORCE_START_DISPATCH_BLOCKER", "unfinished dependencies hold this issue: "+strings.Join(on, ", "))
 	}
+	if selected.WaitingOn != "" {
+		return refuse("FORCE_START_NOT_ELIGIBLE", "the worker's declared wait holds this issue")
+	}
 	// The start is the pass's own promotion of this one entry (promoteOne), past capHold alone:
 	// only this target's ceiling and measured signals are bypassed. Every other judgement above is
 	// the ordinary candidate judgement, made under the same fact lock.
@@ -182,6 +185,8 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 			if started.passed != "" {
 				return &forceNoStart{started.refusal}
 			}
+			return nil
+		}, func(ctx context.Context, tx pgx.Tx) error {
 			if selected.Kind != record.LineQueuedRoot && selected.Kind != record.LineFirstPhase {
 				// A returned or answered run's work was queued when it came back; the row and
 				// permit granted above are its whole start.
@@ -195,7 +200,7 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 			if err != nil {
 				return err
 			}
-			if current == nil || current.Phase == phase.Held || !queued {
+			if current == nil || current.Generation != target.Generation || current.Phase == phase.Held || !queued {
 				message := "the initial task did not start; a required role or task prerequisite is unavailable"
 				plan, err := a.store.Plan(ctx, tx, fact.Issue, target.Generation)
 				if err != nil {

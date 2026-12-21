@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The rows of the priority Dispatch resolves: an issue is P0 for
@@ -118,7 +119,7 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 // the clock must stand past the mark the case seeded for a mark the event writes to show.
 func engineAt(at time.Time) *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil)
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
 // levelOf is priority as the state's JSON carries it: its number, or nil for none.

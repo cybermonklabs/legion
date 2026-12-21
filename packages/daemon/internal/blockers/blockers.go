@@ -302,14 +302,9 @@ func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string 
 	return held
 }
 
-// startedIssues is the set of issues among issues the daemon has started, by key: one holding a
-// slot row now, one whose row the daemon has already taken away because it waits
-// (record.Issue.ReleasedForWaitAt), and one that owes its next worker a start
-// (record.LineFacts.Owed). An owed start is written by a transition of a run, or by
-// SendOwedEntry (admit, catch-up, resume, silence), and each of those acts only on an issue that
-// already has a claim or a phases row. The three are one question — has this issue's work begun
-// — asked of the three states a started issue can be in, and the mark is why the second is told
-// at all: a released issue is told from a child at admitted that never started by nothing else.
+// startedIssues includes permitted runs even when they have neither a slot nor a queued start.
+// Without that case, restoring a legacy run's slot could ignore a wait it already has.
+// Slots, releases and owed starts also identify work for the readers used during cutover.
 func startedIssues(issues []record.Issue, slots []record.Slot, facts record.LineFacts) map[string]struct{} {
 	slotted := make(map[string]struct{}, len(slots))
 	for _, slot := range slots {
@@ -319,41 +314,36 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 	for _, issue := range issues {
 		_, holds := slotted[issue.Key]
 		_, owes := facts.Owed[issue.Key]
-		if holds || owes || issue.ReleasedForWaitAt != nil {
+		if holds || owes || issue.ReleasedForWaitAt != nil || record.Continues(issue) {
 			started[issue.Key] = struct{}{}
 		}
 	}
 	return started
 }
 
-// waitsOf is what an issue the daemon has started waits on. Its one caller, startedWaits, asks
-// it only of started issues (startedIssues): an issue holding no admission slot, carrying no mark
-// and owing no start has not begun, and what it waits on is the line's own question, judged by
-// the rule of its kind (LineWaitsOn).
+// waitsOf is what a started issue waits on and gives its row back for. An unstarted
+// candidate's wait is the line's own question (LineWaitsOn).
 //
-// Two waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
+// Three waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
 // counts a blocker the daemon has no row of as not done), and the open children its own first
-// phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once. The
-// second is the same judgement the line holds an unstarted parent by: a started parent waits for
-// its children exactly as one that never started does, and only the slot it holds differs.
-// The first counts under the slot rule the facts carry (record.LineFacts.Rule) only where that
-// rule's link wait gives the slot back (record.SlotRule.LinkWaitGivesBack): a rule whose link wait
-// keeps the slot has its started issue hold its row through that wait, so no release frees it, no
-// mark is written and the line places it in no record.LineWaitingOnIssue entry for it. Under the
-// daemon's own rule both waits give it back.
+// phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once, are
+// its issues (record.StartedWait.Issues). The second is the same judgement the line holds an
+// unstarted parent by: a started parent waits for its children exactly as one that never started
+// does, and only the slot it holds differs. The first counts under the slot rule the facts carry
+// (record.LineFacts.Rule) only where that rule's link wait gives the slot back
+// (record.SlotRule.LinkWaitGivesBack): a rule whose link wait keeps the slot has its started issue
+// hold its row through that wait, so no release frees it, no mark is written and the line places
+// it in no record.LineWaitingOnIssue entry for it. The third is the declared wait that stands on
+// its worker's run (record.LineFacts.DeclaredWaits), which names no issue and is carried as its
+// text (record.StartedWait.WaitingOn), separate from the issue keys.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
-// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say: a root waiting
-// on a person (awaiting_person, answered or not) among them, whose wait gave its row back and whose
-// resume takes it back on its permit. In accepting, retro and merging (record.PastReviewSlotPhase)
-// an issue keeps its row and gives none back for a wait on another issue: its work there writes no
-// more of the change. In either case, admit's releaseSlotsForWaits frees no row and marks no
-// release, and the line places the issue in no entry of record.LineWaitingOnIssue. None of that
-// rests on the order the admission pass runs its releases in.
+// SlotRule.KeepsSlotAt) has no row to give back, including a root waiting on a person:
+// its resume takes the row back on its permit. Work in accepting, retro and merging
+// keeps its row through these waits; an open-child phase hold is judged separately.
 //
-// Two started issues wait on neither, though a rule names them. A tree's own root whose design
-// gate has never opened
-// is its architect writing the design, which is the whole of that tree's work (record.AtWork at
+// A root whose design gate has never opened waits on none of these: its architect
+// is writing the design, which is the whole of that tree's work (record.AtWork at
 // phase.Admitted): releasing it would take the slot of the one issue of the tree that is working.
 // And a root that arrived from another tree carrying the row it held there
 // (record.QueuedRoot) keeps that row: it stands in the line as record.LineQueuedRoot, whose own
@@ -364,25 +354,28 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // Exempt is not read here: that rule is the promotion's, about what a candidate may start in
 // spite of its links, and this one is about what a started issue holds a slot for, so an issue
 // carrying a run gives its row back like any other.
-func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
 	if !facts.KeepsSlot(issue) || record.PastReviewSlotPhase(record.StandsAt(issue)) {
-		return nil
+		return record.StartedWait{}
 	}
 	if issue.Phase == phase.Admitted && record.AtWork(issue, facts.Gates[issue.Tree]) {
-		return nil
+		return record.StartedWait{}
 	}
 	if record.QueuedRoot(issue, facts.Lifecycles[issue.Tree], facts.Gates[issue.Tree]) {
-		return nil
+		return record.StartedWait{}
 	}
-	var waits []string
+	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits = Unfinished(rows, issue.Key)
+		waits.Issues = Unfinished(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
-		if !slices.Contains(waits, child.Key) {
-			waits = append(waits, child.Key)
+		if !slices.Contains(waits.Issues, child.Key) {
+			waits.Issues = append(waits.Issues, child.Key)
 		}
+	}
+	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {
+		waits.WaitingOn = declared.WaitingOn
 	}
 	return waits
 }
@@ -393,13 +386,13 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []
 // gives. started is the caller's own judgement of which issues the daemon has started
 // (startedIssues), taken as a parameter because the caller judges it for the line as well and
 // the two must be one judgement of one read.
-func startedWaits(rows map[string]Row, issues []record.Issue, started map[string]struct{}, facts record.LineFacts) map[string][]string {
-	waits := make(map[string][]string)
+func startedWaits(rows map[string]Row, issues []record.Issue, started map[string]struct{}, facts record.LineFacts) map[string]record.StartedWait {
+	waits := make(map[string]record.StartedWait)
 	for _, issue := range issues {
 		if _, begun := started[issue.Key]; !begun {
 			continue
 		}
-		if what := waitsOf(rows, issue, facts); len(what) > 0 {
+		if what := waitsOf(rows, issue, facts); what.Waits() {
 			waits[issue.Key] = what
 		}
 	}

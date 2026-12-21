@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // pnForwardMerge is the words of the forward-merge request no task of a parent carries: merge the
@@ -105,16 +106,17 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	}
 	admission := quiet(t, cap)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil, workflowtest.Core)
 	return admission
 }
 
 // pnLingering is a workflow engine of the test project under a one-hour linger, as the daemon's
-// engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
+// engine applies a person's Dispatch event to a tree that closed, or a hand-over's to a tree whose
+// linger has ended (workflow's lingerExpired writes the hand-over).
 func pnLingering() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
 // pnArmBackstop arms the backstop an earlier release of key's pod armed for role, due at due.
@@ -584,10 +586,9 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 					Status: "todo", Title: "root", Rank: "A", HandedOver: handed},
 					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
-						Clock: func() time.Time { return fixedNow }}, nil))
-				// The root's first admission must open its tree and queue its tester before the
-				// carried member can take capacity. Its unchanged issue generation does not
-				// retain the permit of the ended tree run.
+						Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
+				// The root opens its tree and queues the tester, but the member has no
+				// permit for this tree run and must wait for its first admission.
 				assertRowHolders(t, pool, root)
 				if got := issue(t, pool, member); got.Generation != 1 || record.Continues(got) || holdsSlot(t, pool, member) {
 					t.Fatalf("the re-admitted member = generation %d, permit %+v on slots %+v; want its first admission still held",
@@ -600,8 +601,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 					t.Fatalf("the tester's start %d is marked %t and due %t, want its task queued but held by the full ceiling",
 						tester, marked, keptDue(t, pool, member, tester))
 				}
-				// Room for a fresh admission, not a continuation inferred from Testing, releases
-				// the original queued task on the same worker once the rank reader answers.
 				spPass(t, pool, newAdmission(t, 2, nil))
 				assertRowHolders(t, pool, root, member)
 				if !record.Continues(issue(t, pool, member)) || !keptDue(t, pool, member, tester) {
@@ -683,13 +682,13 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// The plan record the planner completed with, and the implementer at work on its third
 		// entry after one review round and one move back, its tester's claim beside it.
 		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned", HandoffCommit: "head-41",
-			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour)}
+			HandoffRecord: "plan-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-4 * time.Hour)}
 		seedStandingEntry(t, pool, plan, 1, "Continue LEGION-300. Issue: LEGION-300. Phase: planning.", fixedNow.Add(-5*time.Hour))
 		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 		markGivenEntry(t, pool, implementer, 3)
 		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer, LastHandoff: "implement-1"})
-		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer})
+		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
 			fixedNow.Add(-time.Hour))
 		// The backstop an earlier release of the parent's pod armed for its implementer.
@@ -852,7 +851,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// task holds (record.Store.ReturnCounts), are as they were, so is the entry the implementer
 		// stands on, and the tester's run is on a new entry raised as a move back.
 		if counts, entry := pwCounts(t, pool, spParent), roleEntry(t, pool, spParent, claim.RoleImplementer); counts.Pass != counted.Pass ||
-			counts.Rounds != counted.Rounds || !maps.Equal(counts.BackwardMoves, counted.BackwardMoves) || entry != countedEntry {
+			!maps.Equal(counts.BackwardMoves, counted.BackwardMoves) || entry != countedEntry {
 			t.Fatalf("the task's counts after the return = %+v and the implementer's entry %d, want the entry %d and the counts %+v: the return counts no round and no move back",
 				counts, entry, countedEntry, counted)
 		}
@@ -1236,6 +1235,62 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		})
 	})
 
+	// A pass that brings a parent back judges its line before the fact's settle, where the
+	// workflow core owes the returned start, so that start is not in the line the pass judged; the
+	// return owes exactly one pass, which places it and takes the free slot for it, and the pass
+	// after that owes nothing more.
+	t.Run("a parent a pass brings back owes the pass that gives its returned start a free slot", func(t *testing.T) {
+		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+		pnChildMerged(t, pool, spChild, spParent, 51)
+		before, _, _ := admission.OwedPasses()
+
+		applyUnsettled(t, pool, "controller", "tick-returns", intake.ControllerTick{}, admission.engine, admission)
+		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || holdsSlot(t, pool, spParent) {
+			t.Fatalf("the parent after the tick = phase %s, held start %+v, holding a slot %t; want testing, holding none yet",
+				back.Phase, back.ChildrenWait, holdsSlot(t, pool, spParent))
+		}
+		if owed, paid, _ := admission.OwedPasses(); owed != before+1 || paid != before {
+			t.Fatalf("after the tick that brought %s back, owed %d and paid %d; want owed %d and paid %d: the tick pays what was owed before it, and its return owes one pass",
+				spParent, owed, paid, before+1, before)
+		}
+
+		settleAdmission(t, pool, admission)
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable ||
+			!holdsSlot(t, pool, spParent) {
+			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by the free slot", spParent, starts, pnSlotted(t, pool))
+		}
+
+		settled, _, _ := admission.OwedPasses()
+		applyUnsettled(t, pool, "controller", "tick-after", intake.ControllerTick{}, admission.engine, admission)
+		if owed, paid, _ := admission.OwedPasses(); owed != settled || paid != settled {
+			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its slot, and nothing new waits for one", owed, paid, settled)
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || !starts[0].claimable || !holdsSlot(t, pool, spParent) {
+			t.Fatalf("starts of %s after the next tick = %+v, slots %v; want the tester's one start, released, and the slot kept", spParent, starts, pnSlotted(t, pool))
+		}
+	})
+
+	// The start of a step of an issue that holds its slot waits for nothing, so the settle that
+	// writes it owes no pass: the completion that moves it owes its own one pass and no other.
+	t.Run("a slot holder's start the settle writes owes no pass beyond its fact's own", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := pnAdmission(t, pool, 2)
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+		before, paid, _ := admission.OwedPasses()
+
+		applyUnsettled(t, pool, "api", "implemented-holding", implemented, admission.engine, admission)
+		if got := issue(t, pool, spParent); got.Phase != phase.Testing || !holdsSlot(t, pool, spParent) {
+			t.Fatalf("%s after its implementer's completion = phase %s, holding a slot %t; want testing, holding it", spParent, got.Phase, holdsSlot(t, pool, spParent))
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester {
+			t.Fatalf("starts of %s = %+v, want the tester's one start", spParent, starts)
+		}
+		if owed, nowPaid, _ := admission.OwedPasses(); owed != before+1 || nowPaid != paid {
+			t.Fatalf("after the completion, owed %d and paid %d; want owed %d and paid %d: the completion runs no pass and owes one", owed, nowPaid, before+1, paid)
+		}
+	})
+
 	t.Run("a parent a blocked_by link holds at the return waits on it in the line, behind one whose wait ended earlier, until the link's issue is done", func(t *testing.T) {
 		const (
 			blocker    = "LEGION-900"
@@ -1407,7 +1462,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 					Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
-				named := reviewround.Sentences("", reviewing.Entry)
+				named := reviewround.RoundSentence("")
 				if !strings.HasSuffix(reviewing.Task, named) {
 					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
 				}
@@ -1417,7 +1472,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
-					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.Sentences("", 3)})
+					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.RoundSentence("")})
 				return resumeTaskOf(t, pool, admission.engine, spParent)
 			}},
 		} {
@@ -1437,15 +1492,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				}
 
 				work := pnWorkerStart(t, pool, spParent, claim.RoleReviewer).Task
-				for _, label := range []string{reviewround.CommitLabel + ":", reviewround.EntryLabel + ":"} {
-					if got := strings.Count(work, label); got != 1 {
-						t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, label, got)
-					}
+				if got := strings.Count(work, reviewround.CommitLabel+":"); got != 1 {
+					t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, reviewround.CommitLabel+":", got)
 				}
-				run := entryRun(t, pool, spParent, claim.RoleReviewer)
-				if entry := fmt.Sprintf(" %s: %d.", reviewround.EntryLabel, run.Entry.Entry); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, entry) {
-					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
-						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry, entry)
+				if run := entryRun(t, pool, spParent, claim.RoleReviewer); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, reviewround.RoundSentence("")) {
+					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want the return's entry %d, above the stopped %d, and the task ending with the round's sentence",
+						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry)
 				}
 				if named := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
 					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
@@ -1474,7 +1526,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		// The hand-over row stands only once the root's linger has ended: the linger's expiry writes
+		// it (workflow's lingerExpired).
+		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {

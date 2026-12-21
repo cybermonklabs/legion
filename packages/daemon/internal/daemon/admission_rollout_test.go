@@ -487,7 +487,7 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 	const warning = "setting admission_p0_bound changes nothing:"
 	launcher := releasedDaemon{t: t, baseLegion: current, baseStandin: standin, baseContract: contracts[1], broker: broker,
 		extraConfig: "gates: {design: off}\nadmission_p0_bound: 0\n", warning: warning,
-		documents: filepath.Join(t.TempDir(), "gate-documents.json")}
+		dispatchTokenBroker: true, documents: filepath.Join(t.TempDir(), "gate-documents.json")}
 	if dir := os.Getenv(admissionEvidenceEnv); dir != "" {
 		launcher.daemonLog = evidenceFile(t, filepath.Join(dir, "current-config-daemon.log"))
 	}

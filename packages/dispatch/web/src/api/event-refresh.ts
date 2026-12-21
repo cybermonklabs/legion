@@ -8,6 +8,7 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1297,8 +1298,9 @@ function priorityWriteTargets(
  *   follower's arrival or departure, a hand-on to another person (`ask.asked_of`) and a
  *   Rewrite starting or failing (`ask.rewriting`, `ask.rewrite_failed`), which move no block -
  *   can change the map of its document and of each document whose copied block carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project - its owner, visibility or access list, or a group
+ *   such a list names - can change every map the reader holds, and which document a source's text
+ *   belongs to for that reader.
  * - `delete`: a document's delete (`artifact.removed`) and its restore (`artifact.restored`) move
  *   no block, but turn the map of that document, and of every source whose text belongs to it,
  *   between the map and `410 ARTIFACT_DELETED`, which names no document (`readQuestionMap` in
@@ -1309,6 +1311,7 @@ export const QUESTION_MAP_RULES: Record<
   EventType,
   "none" | "version" | "ask" | "access" | "delete"
 > = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
@@ -1731,7 +1734,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "user_state.updated") {
     // A pin, a read mark, a dismissal or a snooze in another tab or device of this viewer: the
     // state's own read always (its `seq` moved), the pinned list only for a pin. Of these the Inbox
-    // reads only a snooze, its row's `snoozed_until`, from which its Later band, its banner and the
+    // reads only a snooze, its row's `snoozed_until`, from which its Snoozed band, its banner and the
     // Needs-you badge are all counted: every Inbox read, since the event names no ask (every
     // signed-in feed carries it). An event without `changed` predates snooze events.
     if (!isViewer(payloadString(event, "login"), viewer)) {
@@ -1769,10 +1772,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A create, a rename, a move, a description or a delete of a priority, by anybody.
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
-    // What the reader may see of each question map is read again by `questionMapTargets`.
+  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+    // An owner given, a group written, or another change of who may see a project: no read of the
+    // dashboard carries a project's owner, visibility or access list, or a group, yet, so nothing
+    // is refreshed here. What the reader may see of each question map is read again by
+    // `questionMapTargets`.
+    return [];
+  }
+  if (event.type === "github_repository.invalidated") {
+    // An ownerless event that moves no read: the feed drops the snippets of the repositories it
+    // names before it asks for these targets (`useEventFeed` in `event-feed.ts`).
     return [];
   }
   if (event.type === "project.controller_changed") {
@@ -2619,6 +2628,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {

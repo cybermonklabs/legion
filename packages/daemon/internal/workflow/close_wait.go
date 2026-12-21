@@ -1481,8 +1481,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
 // step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
 // the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody and suspends nothing: the linger's own rows already did, and the tree's
-// close retires every member's claims.
+// child. It retires nobody and suspends nothing. The linger's own rows suspended every claim of
+// the member but the ones it spared, and queued the pod's suspension for a member it spared none
+// of (beginLinger). The close of the last check it spared a worker for queues it when that close
+// retires the worker (checkClosed), and so does the end of a retro whose agent it spared
+// (finishRetroAfterClose): a member closes on its checks only once each check has closed. The
+// tree's close retires every member's claims.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func newForceStartAPIRig(t *testing.T, configured bool, options testServerOption
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { fake.Advance(contracts.ForceStartRequestWindow) })
+	testcleanup.Add(t, func() { fake.Advance(contracts.ForceStartRequestWindow) })
 	return &forceStartAPIRig{controllerAPIRig: base, clock: fake, issue: issue}
 }
 
@@ -375,6 +376,26 @@ func TestForceStartPendingReplayReadsTheSameRequestAndLateDecision(t *testing.T)
 
 func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("private issue existence is not disclosed", func(t *testing.T) {
+		rig := newForceStartAPIRig(t, true, testServerOptions{})
+		state := rig.pendingAndDisconnect(t)
+		tag, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = $1`, brokerTestProject)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("make the issue's project private: %s, %v", tag, err)
+		}
+		decision := map[string]any{"state": "started", "generation": 4}
+		const outsider = "outsider@example.com"
+		for _, key := range []string{rig.issue, "NOPE-404"} {
+			path := forceStartRequestPath(key, state.Request.RequestID) + "/state"
+			resp := dispatchRequest(t, rig.handler, http.MethodPut, path, decision, outsider)
+			requireRefused(t, resp, http.StatusNotFound, apicode.IssueNotFound.Name())
+		}
+		if counts := forceStartCounts(t, rig); counts != [3]int{1, 0, 1} {
+			t.Fatalf("the outsider changed durable state: %v", counts)
+		}
+		path := forceStartRequestPath(rig.issue, state.Request.RequestID) + "/state"
+		requireTaken(t, "own daemon of a private project", rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, path, decision), http.StatusOK)
+	})
 	t.Run("own-project daemon only", func(t *testing.T) {
 		rig := newForceStartAPIRig(t, true, testServerOptions{})
 		state := rig.pendingAndDisconnect(t)

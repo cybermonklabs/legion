@@ -629,6 +629,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
+    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -639,8 +640,8 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
       "grant.json",
     ],
-    // An implementing round's completion names the Dispatch handoff record and the pushed tip,
-    // which the legion tool found in the pane; the daemon answers an empty object.
+    // An implementing round's completion carries its handoff report and the pushed tip, which the
+    // legion tool found in the pane; the daemon answers an empty object.
     [
       "handoffComplete",
       "/legion/v1/handoff/complete",
@@ -649,8 +650,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "done",
         verdict: "",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
       "handoff-complete.json",
     ],
@@ -663,8 +663,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "the proof is thin",
         verdict: "fail",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 3,
+        report: '{"head":"abc123"}',
         returnTo: 1,
       },
       "handoff-complete.json",
@@ -829,6 +828,20 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/children/rerun",
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
+    ],
+    // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
+    // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
+    [
+      "reviewAssign",
+      "/legion/v1/reviews/assign",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+      "review-assign.json",
     ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [
@@ -1350,8 +1363,7 @@ test("the registration, the grant and the handoff completion are read whole when
     summary: "done",
     verdict: "",
     commit: "abc123",
-    handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-    handoffVersion: 2,
+    report: '{"head":"abc123"}',
   });
   expect(completion).toEqual(completed as never);
   expect(completion).not.toHaveProperty("mergeQueuePosition");
@@ -3022,3 +3034,35 @@ test("a field the consumer sources read of its own parent is in the declared rea
     });
   expect(undeclared).toEqual([]);
 });
+
+// What fetch rejects with when it got no answer from the daemon, as each runtime a session may run
+// under answers it: Bun 1.4 a TypeError, Bun 1.3 a plain Error whose code for a refused port is
+// `ConnectionRefused`, and for a name that does not resolve `ConnectionRefused` and
+// `FailedToOpenSocket` on alternate lookups (measured on Bun 1.4.4 and 1.3.14). A refusal or an
+// unresolved name reached no daemon; a reset may have reached it. Either way `claims/ready` asks
+// again.
+test.each([
+  ["Bun 1.4, refused", TypeError, "ECONNREFUSED", "refused"],
+  ["Bun 1.3, refused", Error, "ConnectionRefused", "refused"],
+  ["Bun 1.3, a name that did not resolve", Error, "FailedToOpenSocket", "refused"],
+  ["Bun 1.4, a name that did not resolve", TypeError, "ENOTFOUND", "refused"],
+  ["Bun 1.4, reset", TypeError, "ECONNRESET", "dropped"],
+  ["Bun 1.3, reset", Error, "ECONNRESET", "dropped"],
+] as const)(
+  "a fetch that got no answer from the daemon (%s) is read as unreachable and its ready asked again",
+  async (_, Thrown, code, reading) => {
+    const failed = Object.assign(new Thrown("Unable to connect"), { code });
+    expect(daemonUnreachable(failed)).toBe(reading);
+    let attempts = 0;
+    await callReadyWithRetry(
+      "claims/ready",
+      async () => {
+        attempts += 1;
+        if (attempts === 1) throw failed;
+      },
+      { log: () => undefined },
+      async () => undefined
+    );
+    expect(attempts).toBe(2);
+  }
+);

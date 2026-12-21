@@ -227,7 +227,7 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
 			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
 			// none of is judged by the read alone.
-			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore()}
+			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing
 			}

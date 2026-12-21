@@ -342,8 +342,9 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // word that says a tree is closed and a release that acts on it agree. The linger the first word
 // reads is the one still running at the moment the pass read the record (Lingering,
 // LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission clears it, so the broader
-// reading would give every parked tree's member tree_closed and leave tree_parked unreachable.
+// park arms one (workflow's beginLinger) and nothing but a re-admission or a request on the root
+// clears it (admit's readmit and continueChange), so the broader reading would give every parked
+// tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
@@ -353,7 +354,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

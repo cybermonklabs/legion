@@ -364,6 +364,26 @@ func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 	}
 }
 
+func TestTheFallbackRankIsDisplayOnly(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedNoRankRoute(t, pool)
+
+	applyUnsettled(t, pool, "controller", "tick-with-no-rank-route", intake.ControllerTick{}, a)
+
+	assertSlots(t, pool, nil)
+	if got := issue(t, pool, rankFirst); record.Continues(got) || len(startsOf(t, pool, rankFirst)) != 0 {
+		t.Fatalf("%s received a permit or start from the display-only rank", rankFirst)
+	}
+	if entry := spEntry(spLine(t, pool), rankFirst); entry == nil || entry.Kind != record.LineQueuedRoot {
+		t.Fatalf("the display-only line entry = %+v, want %s queued", entry, rankFirst)
+	}
+	seedFixtureRank(t, pool, a)
+	applyUnsettled(t, pool, "controller", "tick-with-ranked-work", intake.ControllerTick{}, a)
+	assertRowHolders(t, pool, rankFirst)
+}
+
 // An answer read before a rank input changed under the fact lock is kept with that change as its
 // unread state, and still ranks the waiting issue onto the free slot; so is one read before an
 // issue joined the line, which waits behind it. An answer that ranks no entry of the line is kept

@@ -16,6 +16,7 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -27,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
+import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -205,7 +207,6 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
@@ -216,7 +217,6 @@ function ConversationReply({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -256,7 +256,7 @@ function ConversationReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
       }
@@ -383,10 +383,12 @@ function MessageByline({
   layout: string;
 }): ReactNode {
   const message = item.root;
+  const firstScreen = useTurnFirstScreen();
   return (
     <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
       <AgentName actor={message.author} className="font-semibold" inline />
-      <span>
+      {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+      <span {...firstScreen}>
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
       </span>
@@ -670,6 +672,14 @@ function CommentDeliveryList({
   );
 }
 
+/** What a comment's card reads of a document of its issue: the document's id, which the comment's
+ *  anchor names, and where the document stands, which the card's link to it is built from
+ *  (`documentItemPath`). A new version of the document moves none of it. */
+export type IssueDocumentAddress = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 export function CommentTurn({
   actionFailure,
   issueArtifacts,
@@ -700,7 +710,7 @@ export function CommentTurn({
   viewerLogin,
 }: {
   actionFailure: CommentActionFailure | undefined;
-  issueArtifacts: ReadonlyMap<string, Artifact>;
+  issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   composerClassName?: string;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */
@@ -884,7 +894,7 @@ export function CommentTurn({
           className={`ml-3 text-sm ${linkText}`}
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
-          View in document
+          {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
       <div className="flex justify-end gap-1">
@@ -936,9 +946,6 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the read of the delivery targets' rows settles (`useTabAgents`).
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
@@ -949,7 +956,6 @@ export function TargetedMessageTurn({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
   return (
@@ -965,9 +971,7 @@ export function TargetedMessageTurn({
           <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
+      capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}

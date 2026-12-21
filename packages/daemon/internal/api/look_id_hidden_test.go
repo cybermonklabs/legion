@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -142,12 +143,11 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Project:              testDispatchProject,
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		ReviewRoundCap:       3,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                func() time.Time { return opened },
 	}
-	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	src := projectedLookState{st: h.store, records: record.NewStore()}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		State:             src,
@@ -711,6 +711,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
 		"POST /legion/v1/reviews/assign":               {notRead: "records an architect's review assignment and answers an empty object or refusal"},
+		"POST /legion/v1/reviews/submit":               {notRead: "posts the review a reviewer submits and returns only the review's id and the head it was posted at"},
 		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
 		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},
 		"POST /legion/v1/defects/report":               {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},

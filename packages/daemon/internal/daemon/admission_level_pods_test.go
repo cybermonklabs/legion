@@ -126,8 +126,6 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 	defer r.d.stop()
 	controller := sandbox.SandboxName(claim.ControllerToken(r.project))
 	admissionWait(t, "the real controller Sandbox", func() bool { return kube.pod(controller) })
-	controllerTemplate, controllerPod, _ := readSandboxPod(controller)
-	controllerMarks := gatewayClassesOf(controllerTemplate, controllerPod)
 
 	// Controllers are unpaced. Exhaust the ordinary burst with a real P3 issue before
 	// queueing the three contenders, so none can launch before their FIFO order is read.
@@ -139,8 +137,6 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 	admissionWait(t, "the ordinary burst consumer's architect launcher and role process", func() bool {
 		return pods.pods.starts(warmupPod) == 1 && pods.agents.role(warmup.Key, string(claim.RoleArchitect)).Registered > 0
 	})
-	warmupTemplate, renderedWarmup, _ := readSandboxPod(warmupPod)
-	issueMarks := gatewayClassesOf(warmupTemplate, renderedWarmup)
 
 	older, lower, urgent := r.file("Older ordinary wake", ""), r.file("Lower level queued wake", ""), r.file("Urgent classification queued wake", "")
 	r.patch(older.Key, map[string]any{"priority": 3})
@@ -195,21 +191,14 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 				t.Fatalf("priority-bearing pod metadata: %s %s=%s", name, key, value)
 			}
 		}
-		marks := gatewayClassesOf(template, pod)
-		if name == controller {
-			for i, mark := range marks {
-				if mark != controllerMarks[i] {
-					t.Fatalf("controller gateway-class mismatch on %s: %s is %+v, want its own captured mark %+v", metadataNames[i], gatewayClassKey, mark, controllerMarks[i])
-				}
-			}
-		} else {
-			if marks[0] != marks[1] {
-				t.Fatalf("issue gateway-class mismatch: %s has %s in Sandbox template labels %+v, rendered pod labels %+v", name, gatewayClassKey, marks[0], marks[1])
-			}
-			for i, mark := range marks {
-				if mark != issueMarks[i] {
-					t.Fatalf("P0-vs-P3 gateway-class mismatch: %s has %s on %s %+v, want P3 issue baseline %+v from %s", name, gatewayClassKey, metadataNames[i], mark, issueMarks[i], warmupPod)
-				}
+		wantMarks := [4]gatewayClassMark{}
+		if name == controller || name == sandbox.SandboxName(r.tokenOf(urgent.Key, claim.RoleArchitect)) {
+			wantMarks[0] = gatewayClassMark{present: true, value: "high"}
+			wantMarks[1] = wantMarks[0]
+		}
+		for i, mark := range gatewayClassesOf(template, pod) {
+			if mark != wantMarks[i] {
+				t.Fatalf("gateway class on %s %s: %s is %+v, want %+v", name, metadataNames[i], gatewayClassKey, mark, wantMarks[i])
 			}
 		}
 		for _, metadata := range []map[string]string{template.Labels, template.Annotations} {
@@ -222,7 +211,7 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 		trace.put("sandbox-rendered", map[string]any{"name": name, "sandbox": object, "pod": pod})
 	}
 	trace.put("ordinary-wake-order", admissionSandboxCreations(kube))
-	fmt.Println("   real Dispatch P3/P0 edits reached ordinary FIFO launches and production Sandbox-rendered pods; controller class retained")
+	fmt.Println("   real Dispatch P3/P0 edits reached ordinary FIFO launches; only P0 and controller pods carried the high gateway class")
 }
 
 func admissionSandboxCreations(kube *issueSandboxAPI) []string {

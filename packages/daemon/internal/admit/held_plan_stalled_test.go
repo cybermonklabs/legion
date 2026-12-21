@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The two holds an owner's plan makes silence no tree (silencedTree). A parent held before its
@@ -30,7 +31,7 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	admission := quiet(t, 4)
 	rule := keepingNoSlotIn(phase.Merging)
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-		Repositories: testRepositories, Steps: admission.engine.GatedSteps(), SlotRule: rule, Clock: func() time.Time { return fixedNow }}, silent())
+		Repositories: testRepositories, Steps: admission.engine.GatedSteps(), SlotRule: rule, Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
 	admission.UseStalledTreeNotice(bound)
 	registerController(t, pool)
 	records := claimStore(t, pool)

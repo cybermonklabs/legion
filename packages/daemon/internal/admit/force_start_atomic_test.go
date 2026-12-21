@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type forceFaultStore struct {
@@ -71,7 +72,8 @@ func TestForceStartRollsBackPermitTaskDecisionAndPublicationOnFailure(t *testing
 				before := issue(t, pool, forceTarget)
 				faulty := forceFaultStore{Store: a.store, fail: fault}
 				a.store = faulty
-				a.engine = workflow.New(faulty, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				a.engine = workflow.New(faulty, workflow.Config{Project: testProject, Repositories: testRepositories,
+					Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 				fact := prepareForce(t, pool, a, d)
 				_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "force-test", "failed", fact, Handlers(a.store, testProject, a.engine, a)...)
 				if err == nil {

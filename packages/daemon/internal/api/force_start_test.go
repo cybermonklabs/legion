@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const apiForceTarget, apiForceOther, apiForceHolder, apiForceRoot = "LEGION-950", "LEGION-949", "LEGION-948", "LEGION-940"
@@ -53,7 +54,7 @@ func newForceStartHarness(t *testing.T, child bool) (*harness, *apiForceDispatch
 	h := newHarness(t)
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
 	admission := admit.New(records, engine, 1, testDispatchProject, quiet)
 	admission.UseForceStart(true)
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {

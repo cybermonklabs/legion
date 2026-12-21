@@ -735,13 +735,14 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
-// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits, blockers.waitsOf),
-// and each open child of it either released by the daemon (record.OpenChild.Released) or of
-// another project than issue's (claim.KeyOfProject). An entry of that kind whose wait has ended
-// waits for a row like any other entry and is no such issue.
+// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits and WaitingOn,
+// blockers.waitsOf), and each open child of it either released by the daemon
+// (record.OpenChild.Released) or of another project than issue's (claim.KeyOfProject). An entry
+// of that kind whose wait has ended waits for a row like any other entry and is no such issue.
 // Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
 // the wait, though a released child it waits on is a member of the tree, whose own work is its
-// own workers'.
+// own workers'. A worker's declared wait is such a wait too: it ends by its own time at the
+// latest, or by the news or new work its worker waits for, and no slot of this project moves it.
 //
 // It is one of the two waits of the daemon's own that silence a member whether or not the
 // project's line can move (everyIssueWaitsByDesign), beside an issue in verifying
@@ -799,7 +800,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 	} else {
 		entry, stands := h.line[issue.Key]
-		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 {
+		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
@@ -857,13 +858,11 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it (capLets, the
-//     ceiling's half the promotion reads too, under the pass's own rule — facts — over the
-//     active count as the promotion counts it, record.SlotRule.CapCounted): it is a run that
-//     continues (record.Continues), which takes its row whatever the count, it takes a row of
-//     a ceiling the active count stands below, or it takes none at all. The promotion this same
-//     pass runs after the measure starts that entry's work. A slot comes free without a worker
-//     where a started issue gives its row back to wait on another issue (releaseSlotsForWaits),
+//     the rule the promotion itself reads per kind) nor on its worker's declared wait
+//     (record.LineEntry.WaitingOn). A run that continues takes its row back regardless
+//     of the count; a new run starts only if the shared rank, ceiling and signals let
+//     it (capLets). A slot can come free without a worker finishing when a started issue
+//     waits on another issue or declares a wait (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. An entry that waits on another issue or
@@ -906,7 +905,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 			// A new run no decision ranks waits for the fresh read (record.RankLine).
 			continue
 		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
+		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}

@@ -1,6 +1,6 @@
 // issue_as_of_candidates_test.go holds the three statements of an issue's read at a cut that
 // build the state of their candidate issues alone (issueChildrenStatementAtCut,
-// issueRowStatementAtCut with issueProgressLateralAtCut, and issueBlocksStatementAtCut) to main's
+// issueRowWithProgressStatementAtCut with issueProgressLateralAtCut, and issueBlocksStatementAtCut) to main's
 // statements at the cut: they answer what main's answered, over a world whose children, links and
 // subtree change between the cuts (ao-same), and the shared blocks they read grow with their
 // candidates, not with the database (ao-bounded).
@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueRowAtCutSelect is issueRowStatementAtCut's text with progress as the lateral that counts
-// the issue's children: issueRowSelect with the other arguments issueRowStatementAtCut passes it.
-// requireTheRowAtCutArguments holds those arguments to issueRowStatementAtCut's.
+// issueRowAtCutSelect is issueRowWithProgressStatementAtCut's text with progress as the lateral that
+// counts the issue's children: issueRowSelect with the other arguments
+// issueRowWithProgressStatementAtCut passes it. requireTheRowAtCutArguments holds those arguments to
+// issueRowWithProgressStatementAtCut's.
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
@@ -42,13 +43,13 @@ func issueRowAtCutSelect(progress string) string {
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
 // requireTheRowAtCutArguments fails t unless issueRowAtCutSelect, given this change's children
-// count, is issueRowStatementAtCut letter for letter, so main's row statement at a cut differs from
+// count, is issueRowWithProgressStatementAtCut letter for letter, so main's row statement at a cut differs from
 // this change's in the children count alone.
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
-	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowStatementAtCut {
-		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowStatementAtCut: " +
-			"the arguments issueRowStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
+	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowWithProgressStatementAtCut {
+		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowWithProgressStatementAtCut: " +
+			"the arguments issueRowWithProgressStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
 	}
 }
 
@@ -78,7 +79,7 @@ func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
 // mainIssueRowStatementAtCut. candidateCutReads are this change's.
 var (
 	mainCutReads      = cutReadForm{children: issueChildrenStatement, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
-	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowStatementAtCut, blocks: issueBlocksStatementAtCut}
+	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut}
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:

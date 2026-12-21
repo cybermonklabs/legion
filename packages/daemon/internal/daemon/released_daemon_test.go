@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -41,6 +43,7 @@ type releasedDaemon struct {
 	seedRepo, seedSHA, broker             string
 	daemonLog                             io.Writer
 	extraConfig                           string
+	dispatchTokenBroker                   bool
 	// warning asks this exact file to pass config check and boot with the same warning.
 	// Only the current-build legacy-key proof sets it; archived launches stay unchanged.
 	warning string
@@ -156,6 +159,10 @@ func (p *releasedDaemon) startBase(r *personHandoverRig) func() {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return `printf '%s\n' ` + shellQuote(release)
 	}
+	broker := ""
+	if p.dispatchTokenBroker {
+		broker = "dispatch_token_broker: true\n"
+	}
 	cfg := rankWriteFile(t, "legion.yaml", fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -165,7 +172,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -174,7 +181,7 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
+`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, broker, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
 	if p.extraConfig != "" {
 		file, err := os.OpenFile(cfg, os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -186,7 +193,14 @@ github_apps:
 			t.Fatalf("append released-daemon configuration: write %v, close %v", writeErr, closeErr)
 		}
 	}
-	env := archivedDaemonEnv(home, r.cfg.StateDir, p.baseLegion, wrapper, proxy, ca)
+	tmuxPath, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxOnlyDir(t, tmuxPath), p.baseLegion, wrapper, proxy, ca)
+	if p.dispatchTokenBroker {
+		env = sharedScratchBroker().withDaemonIdentity(env)
+	}
 	if p.warning != "" {
 		check := exec.CommandContext(t.Context(), p.baseLegion, "config", "check", "--config", cfg)
 		check.Dir, check.Env = home, env
@@ -223,7 +237,7 @@ github_apps:
 				_ = cmd.Process.Kill()
 				<-exited
 			}
-			cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
+			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
 		})
@@ -261,16 +275,27 @@ github_apps:
 }
 
 // archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
-// state's launcher directory first on PATH, then the binary's directory and the existing tool
-// path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of home's own,
+// state's launcher directory first on PATH, then the isolated tmux directory, the binary's
+// directory and the existing tool path, the OMP stand-in's wrapper, the held listen socket as fd 3,
 // every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's certificate
 // authority trusted.
-func archivedDaemonEnv(home, stateDir, legion, wrapper, proxy, ca string) []string {
-	path := strings.Join([]string{workerbin.LauncherDir(stateDir), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca string) []string {
+	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
 		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
+// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
+// test's HOME while keeping the daemon's launcher directory first.
+func tmuxOnlyDir(t *testing.T, program string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the

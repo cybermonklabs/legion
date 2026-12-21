@@ -140,7 +140,6 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 				URL: r.broker.broker.URL, TokenFile: r.broker.registrar,
 				Audience: "legion-broker-pod", ExchangeAudience: "legion-broker-exchange", TokenExpirySeconds: 3600,
 			}
-			d.dispatchCredential = sandbox.DispatchCredential{Broker: true}
 			// This listener keeps the sandbox fixture's loopback API for scripted
 			// roles, but verifies the full daemon's actual broker credential.
 			d.listener.stop()

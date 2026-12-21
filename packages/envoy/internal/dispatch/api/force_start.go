@@ -353,21 +353,22 @@ func (s *server) forceStartPublisher(w http.ResponseWriter, r *http.Request) (is
 		s.writeAuthenticationError(w, r, err)
 		return issueWriter{}, input, false
 	}
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
+	project, private, err := issueProject(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return issueWriter{}, input, false
 	}
-	if project == "" {
+	if project != "" && ownProjectDaemon(writer, project) {
+		return writer, input, true
+	}
+	// The decision route must not reveal a private issue to a caller who cannot publish for it.
+	if project == "" || private {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return issueWriter{}, input, false
 	}
-	if !ownProjectDaemon(writer, project) {
-		writeError(w, r, apicode.RoleHolderForbidden,
-			"only this project's Legion daemon may publish a Force start decision, using its own broker credential holding legion-status")
-		return issueWriter{}, input, false
-	}
-	return writer, input, true
+	writeError(w, r, apicode.RoleHolderForbidden,
+		"only this project's Legion daemon may publish a Force start decision, using its own broker credential holding legion-status")
+	return issueWriter{}, input, false
 }
 
 // gateForceStartPublisher holds a keyed Force start decision PUT (apiRoute.ForceStartPublisher) to

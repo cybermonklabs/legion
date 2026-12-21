@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("force-start", forceStartTourSteps) }
@@ -52,7 +53,7 @@ func refuseForceStartsOf(t *testing.T, tour *routeTour, key, project string) {
 		callerProject: project,
 	}
 	done := make(chan struct{})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-done
 	})

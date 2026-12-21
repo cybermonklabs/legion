@@ -21,11 +21,11 @@
 #
 # The listener's watcher finds a recreated bucket itself: it reads its bucket's stream every 2 s,
 # and a new stream starts a read of the new bucket at once. The reread and interrupt scenarios stop
-# the listener while the rig recreates and fills a bucket, so that read reads all of it, and time
-# the recreate just after a tick of the listener's self-health monitor, which ticks every 30 s from
-# the "envoy-listener ready" line, so no tick falls while the listener is stopped. recreate-live
-# leaves the listener running and recreates 26 to 28 s before a tick, so the tick cannot be what
-# reads the new bucket. recreate-live runs an INVALID shape again, up to 3 attempts in all.
+# the listener while the rig recreates and fills a bucket, so that read reads all of it. The monitor
+# arms its 30 s ticker between the listener's ready and monitor-started lines; clear_tick schedules
+# the phase between the bounded tick grid times. Ticker work can run late, so the judges reject
+# logged self-health failures or rebuilds too. recreate-live checks that the watcher's finding and
+# read precede the next bounded tick; it runs an INVALID shape again, up to 3 attempts in all.
 set -euo pipefail
 # This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
 # no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
@@ -45,9 +45,9 @@ Run the listener and a throwaway NATS server and prove, per scenario:
   interrupt      a re-read that NATS interrupts removes nothing and is read again by the listener
                  itself (stop: SIGSTOP past the 10 s idle timer; restart: kill and start NATS again)
   refuse         both lists answer the refilling 503 or a complete 200 during boot; the refilling
-                 503, with no gauge sample, once NATS has been down past the 2-minute bound, then a
-                 complete 200 once it is back; 200 [] and a 0 sample for empty buckets
-  recreate-live  a session bucket recreated under a running listener, 26 to 28 s before a
+                 503, with no gauge sample, once NATS has been down past the 2-minute stale bound,
+                 then a complete 200 once it is back; 200 [] and a 0 sample for empty buckets
+  recreate-live  a session bucket recreated under a running listener, well before the next
                  self-health tick, is found and read by the watcher itself before that tick; no
                  list answer lacks a record of the old copy, or shows part of the new bucket while
                  the copy claims to follow it (an old stream shorter than the new one, and one
@@ -59,8 +59,8 @@ Options:
                                e2e_refill_binaries), and build none, so go is not needed; the
                                directory must share no tree with --out
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout or
-                               taking them from --binaries, e.g. a build of the merge base for a
-                               negative control. The supplied natsd must honor -a and -p.
+                               taking them from --binaries. The listener must log "self-health
+                               monitor started"; natsd must honor -a and -p.
   --out <dir>                  evidence directory (default $TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill
                                under a Bazel test, else $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
@@ -128,6 +128,18 @@ case "$interrupt_by" in
     exit 2
     ;;
 esac
+# Bazel runs the independent refusal scenario beside the other scenarios, one per shard. A direct
+# invocation still runs all scenarios itself. Refuse an unsupported shape rather than pass a shard
+# that ran no scenario.
+shard_index=""
+if [[ "${TEST_TOTAL_SHARDS:-1}" != 1 ]]; then
+  if [[ "${TEST_TOTAL_SHARDS}" != 2 || "${TEST_SHARD_INDEX:-}" != [01] || "$scenario" != all ]]; then
+    printf 'ERR: expected two refill shards of --scenario all\n' >&2
+    exit 2
+  fi
+  shard_index=$TEST_SHARD_INDEX
+  : >"${TEST_SHARD_STATUS_FILE:?Bazel must supply TEST_SHARD_STATUS_FILE}"
+fi
 for binary in "$listener_bin" "$natsd_bin"; do
   if [[ -n "$binary" && ! -x "$binary" ]]; then
     printf 'ERR: not an executable: %s\n' "$binary" >&2
@@ -188,9 +200,17 @@ readonly script_dir
 envoy_dir="$(cd "${script_dir}/.." && pwd)"
 readonly envoy_dir
 
-nats_port="${E2E_REFILL_NATS_PORT:-14232}"
+readonly nats_port="${E2E_REFILL_NATS_PORT:-14232}"
 listener_port="${E2E_REFILL_PORT:-19030}"
-readonly nats_port listener_port
+if [[ "$shard_index" == 1 ]]; then
+  # Standalone shards share a network namespace and both listeners use 127.0.0.1.
+  if [[ ! "$listener_port" =~ ^[0-9]+$ ]] || ((10#$listener_port < 1 || 10#$listener_port > 65535)); then
+    printf 'ERR: invalid E2E_REFILL_PORT: %s\n' "$listener_port" >&2
+    exit 2
+  fi
+  listener_port=$((10#$listener_port == 65535 ? 65534 : 10#$listener_port + 1))
+fi
+readonly listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
 # NATS listens on a loopback address of its own (127.0.0.1 off Linux), claimed for this script
 # (lib/nats-host.sh) and passed to natsd at every start (-a), so while the interrupt and refuse
@@ -213,22 +233,29 @@ readonly interrupt_count=40000
 readonly interrupt_side_count=1000
 readonly boot_count=40000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
-# this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within a
-# minute rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge);
-# that record expires this long after the recreate; NATS is stopped this long from the watcher's
-# finding, well under the 10 s the listener's JetStream requests wait, so the read of the new
-# bucket comes after that expiry; the longer shape writes same and chg this many times more.
-readonly live_count=1000
-readonly live_ttl_seconds=60
+# this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within
+# 30 s rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge, and
+# each shape waits out that much before its recreate; half of it, the stale bound, is well past the
+# 4 s stop below); that record expires this long after the recreate; NATS is stopped this long from
+# the watcher's finding, well under the 10 s the listener's JetStream requests wait, so the read of
+# the new bucket comes after that expiry; the longer shape writes same and chg this many times more.
+readonly live_count=3000
+readonly live_ttl_seconds=30
 readonly live_renewed_expiry_ms=3500
 readonly live_stop_seconds=4
 readonly live_pads=2
 readonly outage_count=300
 readonly outage_api_count=3
-# The listener's stale bound: 2 minutes, or half a bucket's MaxAge when that is shorter (a session
-# bucket envoy-infra buckets creates keeps 2 hours, session.BucketMaxAge). The listener has no
-# setting for it.
+# The listener's default stale bound: 2 minutes (or half a bucket's MaxAge when shorter).
 readonly stale_bound_seconds=120
+# Minimum time to the next self-health tick when beginning each phase, in seconds. A reread took
+# 2.3 s and an interrupt by SIGSTOP 11.5 s on a 4-CPU build Job, 10 s of it the scan's idle timer.
+# A run that exceeds this estimate and crosses the tick is INVALID, never a pass.
+readonly reread_window=15
+readonly interrupt_window=20
+# How many answers each list's poll takes after the moment a judge holds the list to the bucket
+# (wait_polls), so the judged window ends on answers past it rather than at a fixed time.
+readonly after_polls=10
 readonly refill_role="refill-rig"
 readonly refill_holder="ses_refill_api_0"
 
@@ -254,8 +281,11 @@ run_dir=""
 listener_log=""
 nats_starts=0
 ready_ns=0
+monitor_ns=0
+tick_deadline_ns=0
 listener_start_offset=0
 verdicts=()
+verdict_names=()
 phase_result=""
 
 say() { printf 'e2e-refill: %s\n' "$*" >&2; }
@@ -332,15 +362,23 @@ await_line() {
   "$rig" await -log "$listener_log" "$@"
 }
 
-# await_start runs refillrig await in the background into file, for a line due while this shell is
-# busy: a recreate it runs, or a listener it is about to continue, whose line must be acted on the
-# moment it appears. await_finish waits for it, sets awaited to what it printed, and fails when it
-# found no line. Both run in this shell, never a command substitution, which could not wait for it.
+# await_start starts the log reader and waits for it to open and seek the log before returning.
+# This guarantees it is armed before the listener continues; await_finish reaps it and reads its
+# result. Both functions run in this shell, never a command substitution.
 await_start() {
   awaiter_out=$1
   shift
-  "$rig" await -log "$listener_log" "$@" >"$awaiter_out" &
+  local ready="${awaiter_out}.ready" deadline=$((SECONDS + 30))
+  rm -f -- "$ready"
+  "$rig" await -log "$listener_log" -ready-file "$ready" "$@" >"$awaiter_out" &
   awaiter=$!
+  while [[ ! -f "$ready" ]]; do
+    if ! kill -0 "$awaiter" 2>/dev/null || ((SECONDS >= deadline)); then
+      say "ERR: log awaiter did not become ready"
+      return 1
+    fi
+    sleep 0.01
+  done
 }
 
 await_finish() {
@@ -351,12 +389,14 @@ await_finish() {
   return "$rc"
 }
 
-# wait_ready waits for this start's "envoy-listener ready" line, from whose time the listener's
-# self-health monitor ticks every 30 s (align_tick).
+# wait_ready waits for both the listener to serve and the self-health monitor's ticker to be armed.
+# The ticker starts after ready and before monitor started, which bounds every tick on its grid.
 wait_ready() {
   local line
   line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s)"
   ready_ns="${line%% *}"
+  line="$(await_line -offset "$listener_start_offset" -match 'self-health monitor started' -timeout 10s)"
+  monitor_ns="${line%% *}"
 }
 
 # fresh stops whatever runs, empties the store, and starts NATS for the scenario directory name,
@@ -406,13 +446,51 @@ wait_whole() {
   return 1
 }
 
-# align_tick returns 1.5 s after the listener's next self-health tick, so a recreate that follows,
-# and the seconds the listener is stopped for it, end long before the tick after it.
-align_tick() {
-  local now_ms phase
-  now_ms=$(($(date +%s%N) / 1000000))
-  phase=$(((now_ms - ready_ns / 1000000) % 30000))
-  sleep_until_ms $((now_ms + (31500 - phase) % 30000))
+# wait_polls waits until each poll file named after the first two arguments holds count answers
+# begun after the Unix time in nanoseconds: the answers a judge reads past the moment it holds the
+# list to the bucket, or past the stale bound. A line the poll is still writing is not counted. It
+# fails 60 s after that moment, or after it was called when that is later.
+wait_polls() {
+  local after=$1 count=$2 file have deadline
+  shift 2
+  sleep_until_ms $((after / 1000000))
+  deadline=$(($(date +%s%N) + 60000000000))
+  for file in "$@"; do
+    until have="$(jq -R --argjson after "$after" 'fromjson? | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
+      ((have >= count)); do
+      if (($(date +%s%N) >= deadline)); then
+        say "ERR: ${file} holds ${have:-0} answers begun after ${after}, not ${count}, within 60 seconds"
+        return 1
+      fi
+      sleep 0.1
+    done
+  done
+}
+
+# clear_tick finds an interval between the latest possible preceding scheduled tick and the
+# earliest possible next one, leaving window seconds for the phase. The ticker starts between
+# ready_ns and monitor_ns and keeps its 30 s grid. A start uncertainty with no such interval fails.
+clear_tick() {
+  local window_ns=$(($1 * 1000000000)) interval=30000000000 margin=1500000000
+  local now_ns tick_number previous_latest next_earliest
+  if ((monitor_ns < ready_ns || monitor_ns - ready_ns + margin + window_ns >= interval)); then
+    say "ERR: cannot place the phase between self-health ticks: monitor start bounds are too wide"
+    return 1
+  fi
+  while :; do
+    now_ns=$(date +%s%N)
+    tick_number=$(((now_ns - monitor_ns) / interval + 1))
+    previous_latest=$((monitor_ns + (tick_number - 1) * interval))
+    next_earliest=$((ready_ns + tick_number * interval))
+    if ((tick_number > 1 && now_ns < previous_latest + margin)); then
+      sleep_until_ms $(((previous_latest + margin + 999999) / 1000000))
+    elif ((now_ns + window_ns < next_earliest)); then
+      tick_deadline_ns=$next_earliest
+      return 0
+    else
+      sleep_until_ms $(((monitor_ns + tick_number * interval + margin + 999999) / 1000000))
+    fi
+  done
 }
 
 # sleep_until_ms sleeps until the Unix time in milliseconds, if it is still ahead.
@@ -431,6 +509,7 @@ verdict() {
   local name=$1 line=$2
   printf 'verdict %s %s\n' "$name" "$line"
   verdicts+=("${line%% *}")
+  verdict_names+=("$name")
 }
 
 # combine folds the phase verdict lines given as "phase: line" into one: FAIL naming every phase
@@ -470,7 +549,7 @@ judge() {
   "$rig" judge "$@" 2>"${run_dir}/judge.err" || printf 'INVALID the rig could not judge: %s\n' "$(tr '\n' ' ' <"${run_dir}/judge.err")"
 }
 
-# reread_phase recreates one bucket just after a self-health tick, polls both lists until the read
+# reread_phase recreates one bucket clear of a self-health tick, polls both lists until the read
 # of the new bucket has completed, and judges it into phase_result. The listener is stopped while
 # the rig deletes, creates and fills the bucket, so the read its watcher begins once it runs again
 # (its stream probe finds the new stream at once) reads the whole bucket, as one that a recreate
@@ -478,7 +557,7 @@ judge() {
 # starts are this shell's to stop on any exit.
 reread_phase() {
   local name=$1 kind=$2 before=$3 after=$4 steady=$5 universe=$6
-  local registry="session registry" steady_list=interests offset begin
+  local registry="session registry" steady_list=interests offset begin completed="" tick_crossed=0
   if [[ "$kind" == interests ]]; then
     registry="interest registry"
     steady_list=sessions
@@ -486,7 +565,7 @@ reread_phase() {
   offset="$(log_offset)"
   poll_start "$name" sessions "$universe"
   poll_start "$name" interests "$universe"
-  align_tick
+  clear_tick "$reread_window"
   say "${name}: recreating the ${kind} bucket with ${after} and ${reread_markers} delete markers, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket "$kind" -sets "$after" -markers "$reread_markers" >&2; then
@@ -497,14 +576,28 @@ reread_phase() {
   fi
   kill -CONT "$listener_pid"
   if begin="$(await_line -offset "$offset" -match "${registry} bucket was recreated;" -timeout 75s)"; then
-    await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
-      -after-ns "${begin%% *}" -timeout 90s >/dev/null || true
+    completed="$(await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
+      -after-ns "${begin%% *}" -timeout 90s)" || completed=""
   fi
-  sleep 3
+  # judge reread holds the list to the new bucket from 1 s after the read completed (its -settle);
+  # the polls end once both lists have answered after_polls times past that.
+  if [[ -n "$completed" ]]; then
+    if ((${completed%% *} >= tick_deadline_ns)); then
+      tick_crossed=1
+    fi
+    wait_polls $((${completed%% *} + 1000000000)) "$after_polls" \
+      "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl"
+  fi
   poll_stop
+  if (($(date +%s%N) >= tick_deadline_ns)); then
+    tick_crossed=1
+  fi
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
     -obs "${run_dir}/${name}-${kind}.jsonl" -before "$before" -after "$after" \
     -steady-obs "${run_dir}/${name}-${steady_list}.jsonl" -steady-sets "$steady")"
+  if ((tick_crossed)) && [[ "$phase_result" != FAIL* ]]; then
+    phase_result="INVALID a self-health tick may have fallen before the observation window ended"
+  fi
 }
 
 # run_reread registers old and both through the listener, then recreates the session bucket
@@ -542,7 +635,7 @@ run_reread() {
 # watcher begins once it runs again is the one interrupted, by SIGSTOP (mode stop) or SIGKILL and a
 # restart (mode restart) of NATS, sent the moment that read's install line appears.
 run_interrupt() {
-  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP
+  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed="" later tick_crossed=0 result
   fresh "interrupt-${mode}"
   start_listener
   wait_ready
@@ -554,7 +647,7 @@ run_interrupt() {
   wait_whole interests $((n + 2 * side))
   offset="$(log_offset)"
   poll_start interrupt sessions "old=${side},both=${n},new=${side}" -interval 200ms
-  align_tick
+  clear_tick "$interrupt_window"
   say "interrupt (${mode}): recreating the session bucket with both=${n}:2,new=${side}:2, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket sessions -sets "both=${n}:2,new=${side}:2" >&2; then
@@ -566,7 +659,7 @@ run_interrupt() {
   [[ "$mode" == stop ]] || signal=KILL
   await_start "${run_dir}/read.await" -offset "$offset" -match 'session registry bucket was recreated;' \
     -timeout 75s -signal "$signal" -pid "$nats_pid"
-  sleep 0.2
+  # await_start returns only after the reader is armed.
   kill -CONT "$listener_pid"
   if await_finish; then
     line=$awaited
@@ -590,35 +683,58 @@ run_interrupt() {
       kill -KILL "$nats_pid" 2>/dev/null || true
       wait "$nats_pid" 2>/dev/null || true
       nats_pid=""
-      say "interrupt (restart): NATS killed; starting it again in 2 s"
-      sleep 2
+      # NATS starts again once the listener has logged the lost connection, which the judge reads
+      # as the interruption's outcome.
+      say "interrupt (restart): NATS killed; starting it again once the listener logs the lost connection"
+      await_line -offset "$offset" -after-ns $((interrupted - 1000000000)) -match 'envoy nats disconnected' \
+        -timeout 30s >/dev/null || true
       start_nats
       ;;
   esac
-  await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
-    -after-ns "$interrupted" -timeout 120s >/dev/null || true
-  sleep 10
+  # judge interrupt holds the list to the new bucket from 2 s after the last read that completed
+  # (its -settle): the poll ends once it has answered after_polls times past that, and past any
+  # read that completed while it waited.
+  if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+    -after-ns "$interrupted" -timeout 120s)"; then
+    while :; do
+      if ((${completed%% *} >= tick_deadline_ns)); then
+        tick_crossed=1
+      fi
+      wait_polls $((${completed%% *} + 2000000000)) "$after_polls" "${run_dir}/interrupt-sessions.jsonl"
+      later="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+        -after-ns "${completed%% *}" -timeout 0s 2>/dev/null)" || break
+      completed=$later
+    done
+  fi
   poll_stop
-  verdict "interrupt(${mode})" "$(judge interrupt -log "$listener_log" -offset "$offset" \
+  if (($(date +%s%N) >= tick_deadline_ns)); then
+    tick_crossed=1
+  fi
+  result="$(judge interrupt -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/interrupt-sessions.jsonl" -before "old=${side}:1,both=${n}:1" \
     -after "both=${n}:2,new=${side}:2" -interrupted-ns "$interrupted" -mode "$mode")"
+  if ((tick_crossed)) && [[ "$result" != FAIL* ]]; then
+    result="INVALID a self-health tick may have fallen before the observation window ended"
+  fi
+  verdict "interrupt(${mode})" "$result"
 }
 
 # live_shape runs one attempt at one shape of recreate-live into phase_result, on a NATS and
 # listener of its own, with its evidence in <out>/<dir>.
-# The old session bucket has a 60 s MaxAge and holds hb, written so its old record expires 3.5 s
+# The old session bucket has a 30 s MaxAge and holds hb, written so its old record expires 3.5 s
 # after the recreate, and same and chg, written pads+1 times, which makes the old stream shorter (0)
-# or longer (2) than the new one. The recreate lands 2 to 4 s after a self-health tick, 26 to 28 s
-# before the next, with the listener running, and 1 s after one of the session watcher's stream
-# probes, which it sends every 2 s from its first read: the fill, some 100 ms, is done before the
-# next probe finds the new stream. The new bucket holds new, chg at a changed value, same as it was
-# and hb renewed. NATS is stopped for 4 s from the moment the watcher logs that finding, which holds
+# or longer (2) than the new one. The recreate lands 2 to 4 s after the latest possible scheduled
+# tick, before the next, with the listener running, and 200 ms after one of the session watcher's
+# stream probes, which it sends every 2 s from its first read. This leaves most of the 2 s interval
+# for the larger fill to finish before the next probe finds the new stream. The new bucket holds
+# new, chg at a changed value, same as it was and hb renewed. NATS is stopped for 4 s from the
+# moment the watcher logs that finding, which holds
 # the read of the new bucket back, so hb's old record expires after the copy stopped following and
 # before the read delivers its renewal: the copy must keep it. A listener that finds a recreate only
 # by the tick's Check fails both shapes.
 live_shape() {
-  local shape=$1 pads=$2 dir=$3 n=$live_count pad offset line now_ms ready_ms probe_ms recreate_ms
-  local renewed_from renewed_to
+  local shape=$1 pads=$2 dir=$3 n=$live_count pad offset line now_ms monitor_ms probe_ms recreate_ms
+  local renewed_from renewed_to filled completed
   local before="same=${n}:1,chg=${n}:1,hb=1:1" after="new=${n}:2,chg=${n}:2,same=${n}:1,hb=1:2"
   local universe="same=${n},chg=${n},new=${n},hb=1"
   fresh "$dir"
@@ -631,15 +747,19 @@ live_shape() {
   line="$(await_line -offset "$listener_start_offset" -match 'session registry cache warm-up' -timeout 10s)"
   probe_ms=$((${line%% *} / 1000000))
   now_ms=$(($(date +%s%N) / 1000000))
-  ready_ms=$((ready_ns / 1000000))
-  recreate_ms=$((ready_ms + ((now_ms + 56000 - ready_ms) / 30000 + 1) * 30000 + 2000 + (3000 - (ready_ms - probe_ms) % 2000) % 2000))
-  say "recreate-live (${shape}): recreating the session bucket in $(((recreate_ms - now_ms) / 1000)) s, $(((recreate_ms - ready_ms) % 30000)) ms after a self-health tick"
+  monitor_ms=$((monitor_ns / 1000000))
+  # The first tick at least live_ttl_seconds - 4 s ahead, so hb's write, live_ttl_seconds - 3.5 s
+  # before the recreate, is still ahead too. Schedule from the later bound on ticker start.
+  recreate_ms=$((monitor_ms + ((now_ms + live_ttl_seconds * 1000 - 4000 - monitor_ms) / 30000 + 1) * 30000 + 2000 + (2200 - (monitor_ms - probe_ms) % 2000) % 2000))
+  say "recreate-live (${shape}): recreating the session bucket in $(((recreate_ms - now_ms) / 1000)) s, $(((recreate_ms - monitor_ms) % 30000)) ms after the latest possible self-health tick"
   sleep_until_ms $((recreate_ms + live_renewed_expiry_ms - live_ttl_seconds * 1000))
   renewed_from="$(date +%s%N)"
   "$rig" seed -nats "$nats_url" -buckets sessions -sets "hb=1:1" >&2
   renewed_to="$(date +%s%N)"
-  # same and chg are written late enough that their old records outlive the shape, even for a
-  # listener whose copy follows the deleted bucket until the tick's read.
+  # same and chg are written after hb, so their old records expire live_ttl_seconds - 22 s (8 s)
+  # after the recreate: past the finding, about 1.8 s after it (the recreate lands 200 ms after a
+  # probe), from which the copy keeps every record of the old copy until its read of the new bucket
+  # completes, about 4 s later. A copy that still follows at 8 s loses them: missing rows.
   sleep_until_ms $((recreate_ms - 22000))
   for ((pad = 0; pad <= pads; pad++)); do
     "$rig" seed -nats "$nats_url" -buckets sessions -sets "same=${n}:1,chg=${n}:1" >&2
@@ -659,14 +779,20 @@ live_shape() {
     phase_result="INVALID the rig could not recreate the session bucket"
     return 0
   fi
+  filled=$(date +%s%N)
   await_finish || say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
-  await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
-    -after-ns "$((recreate_ms * 1000000))" -timeout 60s >/dev/null || true
-  sleep 3
+  # judge recreate-live holds the list to the new bucket from 1 s after both the read and the fill
+  # are done (its -settle): the poll ends once it has answered after_polls times past that.
+  if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+    -after-ns "$((recreate_ms * 1000000))" -timeout 60s)"; then
+    completed=${completed%% *}
+    wait_polls $((completed > filled ? completed + 1000000000 : filled + 1000000000)) "$after_polls" \
+      "${run_dir}/live-sessions.jsonl"
+  fi
   poll_stop
   phase_result="$(judge recreate-live -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/live-sessions.jsonl" -before "$before" -after "$after" \
-    -fill-log "${run_dir}/fill.json" -ready-ns "$ready_ns" -renewed hb \
+    -fill-log "${run_dir}/fill.json" -ready-ns "$ready_ns" -monitor-ns "$monitor_ns" -renewed hb \
     -renewed-from-ns "$renewed_from" -renewed-to-ns "$renewed_to" -ttl "${live_ttl_seconds}s" -shape "$shape")"
 }
 
@@ -689,17 +815,10 @@ run_recreate_live() {
 # which attempt it ended and quotes the INVALID reason of each earlier attempt. Three INVALIDs are
 # INVALID, with all three reasons.
 #
-# An attempt can miss the window it means to observe. NATS sends the first 2 MB of the new bucket
-# at once, without waiting for the listener: that is the push consumer's flow-control window. The
-# new bucket holds 3,001 records, about 0.9 MB, and NATS has sent all of it about 18 ms after the
-# read begins. A stop after that does not hold the read back: the listener reads what it was sent
-# (in 95 to 220 ms) and completes the read while NATS is stopped. In an agent pod with 2 CPUs the
-# stop on the finding line came 0.2 to 24 ms after that line, and the attempt whose stop came 24 ms
-# after it missed the window. On a faster machine NATS sends sooner: on a 4-CPU build Job 2 of 8
-# shapes missed the window. A missed window is INVALID, never a PASS, so a new attempt keeps every
-# judgement the same. A larger set count does not help: the window grows only past 2 MB, between
-# 2,500 and 3,000 records a set. At 3,000 the fill took 0.63 to 0.86 s in the pod, and once the
-# probe 1 s after the recreate came only 25 ms after the fill ended.
+# A stop can miss the intended window if NATS has sent the whole new bucket before it arrives. A
+# set of 3,000 makes the new bucket larger than the 2 MB initial push-consumer flow-control window,
+# so the scan needs data beyond that window; the recreate starts 200 ms after a probe to give the
+# larger fill most of the next probe interval. A missed window remains INVALID, never a PASS.
 live_attempts() {
   local shape=$1 pads=$2 attempts=3 attempt=1 dir="recreate-live/$1" earlier="" word
   while :; do
@@ -741,7 +860,7 @@ list_answer() {
 
 run_refuse() {
   local parts=() sets down_ns restart_ns seeded_ns status_sessions status_interests body metrics_text
-  local total=$((outage_count + outage_api_count))
+  local total=$((outage_count + outage_api_count)) bound=$stale_bound_seconds
 
   # (a) A start on full buckets: every list answer is the refilling 503 or the whole bucket.
   fresh refuse
@@ -754,7 +873,10 @@ run_refuse() {
   wait_ready
   wait_whole sessions "$boot_count"
   wait_whole interests "$boot_count"
-  sleep 2
+  # judge boot reads the lists' answers after they are whole: the polls end once each has answered
+  # after_polls times past that.
+  wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/boot-sessions.jsonl" "${run_dir}/boot-interests.jsonl" \
+    "${run_dir}/boot-metrics.jsonl"
   poll_stop
   parts+=("boot: $(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
     -interests-obs "${run_dir}/boot-interests.jsonl" -metrics-obs "${run_dir}/boot-metrics.jsonl" \
@@ -779,11 +901,17 @@ run_refuse() {
   poll_start outage sessions "$sets" -interval 100ms
   poll_start outage interests "$sets" -interval 100ms
   poll_start outage metrics "" -interval 250ms
-  sleep 3
+  # The judged window opens on an answer of each poll from before the outage.
+  wait_polls "$(date +%s%N)" 1 "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
+    "${run_dir}/outage-metrics.jsonl"
   down_ns="$(date +%s%N)"
-  say "refuse (outage): NATS stopped; waiting $((stale_bound_seconds + 10)) s, past the ${stale_bound_seconds} s bound"
+  say "refuse (outage): NATS stopped; waiting past the ${bound} s bound"
   stop_nats
-  sleep "$((stale_bound_seconds + 10))"
+  # judge outage holds both lists to the refilling 503, and /metrics to no sample, from 5 s past
+  # the bound (its -margin): NATS stays down until each poll has answered after_polls times past
+  # that.
+  wait_polls $((down_ns + (bound + 5) * 1000000000)) "$after_polls" "${run_dir}/outage-sessions.jsonl" \
+    "${run_dir}/outage-interests.jsonl" "${run_dir}/outage-metrics.jsonl"
   say "refuse (outage): GET /v1/sessions answers: $(list_answer /v1/sessions)"
   say "refuse (outage): GET /v1/interests/ answers: $(list_answer /v1/interests/)"
   run_hook during-refuse "$during_refuse"
@@ -792,7 +920,10 @@ run_refuse() {
   say "refuse (outage): NATS started again"
   wait_whole sessions "$total" 60 || true
   wait_whole interests "$total" 60 || true
-  sleep 3
+  # judge outage reads the lists' answers once NATS is back and they are whole: the polls end once
+  # each has answered after_polls times past that.
+  wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
+    "${run_dir}/outage-metrics.jsonl"
   # The judged window ends before the after-refuse hook runs: a hook may register a session of its
   # own (an MCP server's envoy_sessions check does), which is not a record the rig seeded.
   poll_stop
@@ -800,7 +931,7 @@ run_refuse() {
   parts+=("outage: $(judge outage -sessions-obs "${run_dir}/outage-sessions.jsonl" \
     -interests-obs "${run_dir}/outage-interests.jsonl" -metrics-obs "${run_dir}/outage-metrics.jsonl" \
     -sets "$sets" -down-ns "$down_ns" -restart-ns "$restart_ns" -seeded-ns "$seeded_ns" \
-    -bound "${stale_bound_seconds}s")")
+    -bound "${bound}s")")
   say "${parts[-1]}"
 
   # (c) Empty buckets: a complete read of nothing is 200 [] and a 0 sample.
@@ -829,19 +960,41 @@ run_refuse() {
   verdict refuse "$(combine "${parts[@]}")"
 }
 
-case "$scenario" in
-  reread | all) run_reread ;;&
-  interrupt | all)
-    [[ "$interrupt_by" == restart ]] || run_interrupt stop
-    [[ "$interrupt_by" == stop ]] || run_interrupt restart
-    ;;&
-  recreate-live | all) run_recreate_live ;;&
-  refuse | all) run_refuse ;;
-esac
+if [[ "$shard_index" != 1 ]]; then
+  case "$scenario" in
+    reread | all) run_reread ;;&
+    interrupt | all)
+      [[ "$interrupt_by" == restart ]] || run_interrupt stop
+      [[ "$interrupt_by" == stop ]] || run_interrupt restart
+      ;;&
+    recreate-live | all) run_recreate_live ;;
+  esac
+fi
+if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
+  case "$scenario" in
+    refuse | all) run_refuse ;;
+  esac
+fi
 
 stop_listener
 stop_nats
 status=0
+expected=()
+if [[ "$shard_index" != 1 ]]; then
+  [[ "$scenario" != reread && "$scenario" != all ]] || expected+=(reread)
+  if [[ "$scenario" == interrupt || "$scenario" == all ]]; then
+    [[ "$interrupt_by" == restart ]] || expected+=("interrupt(stop)")
+    [[ "$interrupt_by" == stop ]] || expected+=("interrupt(restart)")
+  fi
+  [[ "$scenario" != recreate-live && "$scenario" != all ]] || expected+=(recreate-live)
+fi
+if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
+  [[ "$scenario" != refuse && "$scenario" != all ]] || expected+=(refuse)
+fi
+if [[ "${verdict_names[*]}" != "${expected[*]}" ]]; then
+  say "ERR: verdicts were ${verdict_names[*]:-none}; expected ${expected[*]:-none}"
+  status=1
+fi
 for result in "${verdicts[@]}"; do
   case "$result" in
     FAIL) status=1 ;;

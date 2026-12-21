@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -131,7 +132,8 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 // to (releaseHeldRoot). from is the phase its held task's hold is from (TaskScope.placedAt), which
 // both answers name. held is the first of the three holds on its acceptance that holds it
 // (acceptanceHeld). With none holding it its tree alone holds it, since the settle of every fact
-// and every admission pass release such a parent in a tree that runs (releaseHeldParents, admit's
+// and every admission pass release such a parent in a tree that runs (settleBeside, the workflow
+// core's releaseHeldRetro, admit's
 // childrenWaits): the tree lingers after its root left the workflow, where lingers says so, and
 // otherwise its root waits in the line for the promotion that opens it, a hand-over among them
 // (record.TreeRuns, record.QueuedRoot).
@@ -175,50 +177,25 @@ func (w heldParentWait) reason() string {
 	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree, w.lingers)
 }
 
-// releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released
-// at the settle of every fact and of every other transaction the daemon settles (SettleFact,
-// intake.OpenSettlers): each such parent of each tree in which the fact wrote an issue
-// (record.IssuesWritten), or which holds an ancestor a root stopped resting on in the fact
-// (restEnded), has its retro started where none of the three holds on its acceptance holds it and
-// its tree runs, and is told a hold no notice of its run has named where one does
-// (StartHeldRetro). Every change of what stands beneath a parent is the write of an issue of the
-// parent's tree: an issue beneath it that leaves the workflow (leave), a re-parent in Dispatch
-// that moves one out from under it (admit's recordObservation), the parent itself handed over as a
-// root of its own with its hold and its plan once its old root's linger closes (admit's readmit),
-// and the promotion or the reopen of a root, which makes a tree that ran nothing run again. A root
-// that rests on the parent's approval stops resting on it when it leaves the workflow or when its
-// step's wait on the parent's approval request ends, each of which names the parent (restEnded).
-// The end of a hold over a Dispatch child, a child never released among them, changes the daemon's
-// mirror of Dispatch alone, which the admission pass reads for every held parent of its project
-// (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing holding it
-// in a tree that runs past the next settle or pass: such a parent stands in a tree that runs
-// nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names that
-// wait (planHoldRefusal) where it names no issue that holds it. Each tree is read once, and a fact
-// that wrote no issue and ended no rest reads nothing.
-func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []string) error {
-	var trees []string
-	for _, key := range written {
-		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
-		}
-	}
-	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if _, err := e.StartHeldRetro(ctx, tx, member); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
+// A parent held before its retro (record.HoldForChildren) is released at the settle of every fact
+// and of every other transaction the daemon settles (SettleFact, intake.OpenSettlers), where none
+// of the three holds on its acceptance holds it and its tree runs, and is told a hold no notice of
+// its run has named where one does: the workflow core releases a parent the fact wrote (its
+// settle's releaseHeldRetro), and the engine each other held parent of each tree in which the fact
+// wrote an issue, or which holds an ancestor a root stopped resting on in the fact (restEnded)
+// (settleBeside, StartHeldRetro). Every change of what stands beneath a parent is the write of an
+// issue of the parent's tree: an issue beneath it that leaves the workflow (leave), a re-parent in
+// Dispatch that moves one out from under it (admit's recordObservation), the parent itself handed
+// over as a root of its own with its hold and its plan once its old root's linger closes (admit's
+// readmit), and the promotion or the reopen of a root, which makes a tree that ran nothing run
+// again. A root that rests on the parent's approval stops resting on it when it leaves the workflow
+// or when its step's wait on the parent's approval request ends, each of which names the parent
+// (restEnded). The end of a hold over a Dispatch child, a child never released among them, changes
+// the daemon's mirror of Dispatch alone, which the admission pass reads for every held parent of
+// its project (admit's childrenWaits, StartHeldRetro). So nothing leaves a parent held with nothing
+// holding it in a tree that runs past the next settle or pass: such a parent stands in a tree that
+// runs nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names
+// that wait (planHoldRefusal) where it names no issue that holds it.
 
 // StartHeldRetro starts the retro of parent where it is held before it (record.HoldForChildren),
 // none of the three holds on its acceptance holds it (acceptanceHeld) and its tree runs
@@ -228,22 +205,12 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // that runs nothing, one whose root lingers or waits in the line for its tree to open, starts no
 // retro, as it runs no transition: the promotion or the reopen that runs it again writes its root,
 // and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
-// (releaseHeldParents). The admission pass reads, with nobody acting, a held parent of its project
-// whose holds its own facts show changed or gone (admit's childrenWaits), because the end of a hold
-// over a Dispatch child, a child closed, moved to icebox or moved out from under the parent, never
-// released or not, and the start of one, change the daemon's mirror of Dispatch alone, which no
-// settle of the engine reads.
-//
-// The hold is cleared and parent stands where its task already stands, the phase the hold is from:
-// its retro ({retro 0}, moveTask at the hold), or, on the line of the retro beside the merge, its
-// merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
-// wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
-// The phase's worker is started with the task the pass of the last step would have started it with
-// (transition): the reports of the task's final step or final join, each kept on its own step row,
-// and the task's selected pull request. Its start raises its entry and start count rather than
-// restarting an act that never ran. Beside the merge, the release starts the merger or takes its
-// already merged pull request, and gives the implementation worker the retro as a task of no phase
-// (startMove).
+// that the workflow core does not settle (settleBeside). The admission pass reads, with nobody
+// acting, a held parent of its project whose holds its own facts show changed or gone (admit's
+// childrenWaits), because the end of a hold over a Dispatch child, a child closed, moved to icebox
+// or moved out from under the parent, never released or not, and the start of one, change the
+// daemon's mirror of Dispatch alone, which no settle of the engine reads. The release itself is
+// releaseHeld.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil
@@ -272,18 +239,52 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}
 	s := scopes[at]
-	w := s.walk
 	held, err := e.acceptanceHeld(ctx, tx, parent)
 	if err != nil {
 		return false, err
 	}
 	if held.code != "" {
-		return false, e.tellRetroHeld(ctx, tx, parent, w, held, "")
+		return false, e.tellRetroHeld(ctx, tx, parent, s.walk, held, "")
 	}
+	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{})
+}
+
+// ReleaseHeldStep makes the release of task id of issue, held before its retro for its children,
+// that the workflow core decided (its settle's releaseHeldRetro), whose save wrote the task free of
+// its hold where it stands: the rest of the release, as StartHeldRetro makes it (releaseHeld), its
+// start naming owed, the core's owe_task or the start obligation of the core's wait for a busy
+// agent, and its opening generation; a zero owed names none. agentWaitSince is the moment that
+// wait's await_agent holds the start from, zero for any other owed (StartStep).
+func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64,
+	agentWaitSince time.Time,
+) error {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return err
+	}
+	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince)
+}
+
+// releaseHeld releases s's task, held before its retro, and its issue, with marks on its start and
+// agentWait, the core's wait for a busy agent it may start under (agentWaitEffectOf), held from
+// agentWaitSince.
+//
+// The hold is cleared and parent stands where its task already stands, the phase the hold is from:
+// its retro ({retro 0}, moveTask at the hold), or, on the line of the retro beside the merge, its
+// merge ({merge 0}). That phase's Dispatch status is queued through Engine.status, since the hold
+// wrote none and the record still holds the status of the last step (PhaseStatus(held) is empty).
+// The phase's worker is started with the task the pass of the last step would have started it with
+// (transition): the reports of the task's final step or final join, each kept on its own step row,
+// and the task's selected pull request. Its start raises
+// its entry and start count rather than restarting an act that never ran. Beside the merge, the
+// release starts the merger or takes its already merged pull request, and gives the implementation
+// worker the retro as a task of no phase (startMove).
+func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time) error {
+	parent, w := s.issue, s.walk
 	into := w.afterSteps()
 	steps := w.steps()
 	if place, _ := w.PlaceOf(into); len(steps) == 0 || w.Place != place {
-		return false, fmt.Errorf("start the held retro of %s: task %s stands at %+v of the line %v, not at its %s", parent.Key, w.Task, w.Place, w.Line, into)
+		return fmt.Errorf("start the held retro of %s: task %s stands at %+v of the line %v, not at its %s", parent.Key, w.Task, w.Place, w.Line, into)
 	}
 	// The report of the task's last step is on its role's row at that step's own place: the task
 	// stands at its retro, the implementer's place 0, so the engine's row of the implementer where
@@ -293,7 +294,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// defines runs as step, whose phase names no role of its own, and its report names its role.
 	rows, err := e.store.Phases(ctx, tx, parent.Key)
 	if err != nil {
-		return false, err
+		return err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
 	// Keep the final join's step rows in place order; a serial final step has no reports slice.
@@ -309,12 +310,12 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// A new start selects the task's current branch-own pull request once.
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
-		return false, err
+		return err
 	}
 	pr := pull.row
 	status := PhaseStatus(into)
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
-		return false, err
+		return err
 	}
 	// The task held with its parent where it stands runs again there (releaseTask, the scope's
 	// release of its own task), as the parent does: the release moves no task (moveTask). The hold
@@ -323,14 +324,14 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// fresh read of the issue does (runningAt, at the task's standing): at its retro, or, where the
 	// release puts back merging, the steps of that phase.
 	if err := e.releaseTask(ctx, tx, &s); err != nil {
-		return false, err
+		return err
 	}
 	s.issue.Status = status
 	if err := e.readRunning(ctx, tx, &s); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return false, err
+		return err
 	}
 	parent = s.issue
 	// No admission pass of the fact may run after a settle's release, so the fact's settlement
@@ -341,7 +342,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// The release takes the issue out of held into a phase, which is a movement (the rule in
 	// dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {
-		return false, err
+		return err
 	}
 	started := "its retro starts"
 	if w.RetroBesideMerge {
@@ -365,10 +366,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict. The start carries each report of the final step or join and the selected pull request.
-	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull,
-		start:             record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held},
-		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
-		return false, err
-	}
-	return true, nil
+	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
+		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
+		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
+			AgentWaitSince: agentWaitSince},
+		skipsMergeForward: !w.RetroBesideMerge})
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // retiredP0BoundRoutes is each of the four routes that set and cleared the P0 bound before
@@ -68,7 +69,7 @@ func insertLegacyP0BoundChange(t *testing.T, h *harness, mode string, bound *int
 func TestRetiredP0BoundOperationsAreNotFound(t *testing.T) {
 	h := newHarness(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 2, testDispatchProject, quiet)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),

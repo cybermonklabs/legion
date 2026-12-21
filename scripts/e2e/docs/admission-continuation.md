@@ -73,7 +73,8 @@ The three steps are:
    The existing wave clock releases one real pacer turn at a time, and the next actual Sandbox creation must follow FIFO, including the P0 launch.
    This case uses the idle-wake rig's real `sandbox.New` factory over its Kubernetes API/controller stand-in.
    Production's pod-template builder renders every observed pod, including the controller's.
-   The configured `legion` class remains on each pod, with no numeric priority or level label.
+   The configured `legion` scheduling class remains on each pod, with no numeric priority or level label.
+   Only the P0 issue's pod and the controller's pod carry the `legion.dev/gateway-class: high` label.
    A Sandbox launch returns only once its pod's role launcher has taken the start, and the pacer runs each launch inside its turn.
    So each issue pod's architect runs the idle-wake rig's real `legion launcher` (`idleRigPods`), which starts the rig's role process from this same driver binary.
    That process registers with the daemon and then holds before Envoy (`idleRigPlan.HoldsBeforeEnvoy`), and the step requires each contender's launcher and registration after its turn.
@@ -91,7 +92,7 @@ The script removes the broker store and driver work directory after stopping its
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
 The released executable must report `v28.4.0 commit fd466c8eb29549598b0eaa4e26aba8b8429543ab`.
-It is `legion-v28.4.0`, whose `legion-linux-amd64.tar.gz` has the digest `sha256:b693f1eecbed69be23980052bf1c1e39bbabf9656fd583a9ab512cc9c0513e2f`: the newest release that is an ancestor of this head, read again after every merge of `main` and before every push.
+It is `legion-v28.4.0`, whose `legion-linux-amd64.tar.gz` has the digest `sha256:b693f1eecbed69be23980052bf1c1e39bbabf9656fd583a9ab512cc9c0513e2f`.
 Before this build migrates the old store, the test reads the versions the release applied from `schema_version`.
 Its documented rollback then runs the way back in the header of every migration this head applied beyond them, newest first, as a real rollback from this head to that release does.
 A migration whose header says it carries no way back stays in place.
@@ -199,7 +200,7 @@ The admission package's lower-level named tests remain part of the check; the re
 | Refuse the legacy config key or activate its bound | Move `admission_p0_bound` from `config/config.go:warnedKeys` to refused keys, or restore its descriptor and old admission use. | The real current executable fails config check/boot, omits its warning, starts P0 at a full ceiling or holds it below the ceiling under the retired zero bound. |
 | Restore a retired tool operation | Put `set_p0_bound` or `clear_p0_bound` back in `pi-legion/src/tools.ts:OPERATIONS` or its schema. | The current tool's live-schema/unavailable-operation assertions fail; the successful real-daemon read runs first. |
 | P0-weighted wake | In `daemon/outbox.go:(*outbox).supervise`'s `supervise.StateQueued` branch, when a wake pacer is configured and the actual `issue.Priority == record.P0`, join `wakepace.First` and pass that `Place` on `supervise.RequestSpawn` without forging a wake kind or message marking. | `level-weighted wake jump`: the actual P0 Sandbox is created before the older P3 one, while the controller's class and path stay unchanged. |
-| P0-only high-class issue pod | In `packages/daemon/internal/runtime/sandbox/relaunch.go`, right after `template := r.podTemplate(l)` and before patching `/spec/podTemplate`, for `issuePod` query `select coalesce(priority = 0, false) from issues where key = $1` on `r.store.(*store.Store).Pool()` with `spec.Issue` and set `template.Metadata.Labels["legion.dev/gateway-class"] = "high"` when true, leaving controller pods and the Kubernetes scheduling class unchanged. | The P0-vs-P3 gateway-class mismatch on the Sandbox template and rendered pod fails: the P0 issue's `legion.dev/gateway-class` mark differs from the P3 baseline. |
+| Drop or widen the high gateway class | In the Sandbox launch, clear the mark for the P0 issue or also mark the ordinary P3 issue high, leaving the controller and scheduling class alone. | The real Sandbox template and rendered pod must both carry the high gateway class for the P0 issue and neither may carry it for any P3 issue. |
 | Omit legacy bootstrap | Omit the permit fill in `20261208082032_run_permit.up.sql` and the equivalent grant in `record/run_permit.go:CutOverRunPermits`; leaving either grant intact is not omission. | The actual old writer's released waiter lacks a permit/return task in the rollout test; `TestRunsInFlightAtTheReleaseContinue` also covers a later project's first pass. |
 | Drop an old-reader row on rollback | Add a delete from `slots`, `issues`, `phases`, `claims` or `outbox` to `20261208082032_run_permit.up.sql`'s documented project rollback. | The old-reader equality assertion fails before the actual old boot and names that table. |
 | Accept the dependency cycle | In Dispatch's `api/issue_parent.go:writeBlockedBy`, pass `from[:0]` to the real `assertNoWaitPath` traversal, keeping the link writes and literal self-link refusal (`BLOCKED_BY_INPUT`); rebuild the Dispatch input, not just the driver. | The real cycle-closing link write returns 200 and commits the `blocked_by` edge; `real dependency-cycle refusal` fails. |

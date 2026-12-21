@@ -42,7 +42,7 @@ func (a *Admission) restoreContinuations(ctx context.Context, tx pgx.Tx, issues 
 	for i := range issues {
 		issue := &issues[i]
 		if byKey[issue.Key].held || !record.Continues(*issue) || !facts.KeepsSlot(*issue) ||
-			heldKeys(issue.Key) || len(facts.Waits[issue.Key]) != 0 {
+			heldKeys(issue.Key) || facts.Waits[issue.Key].Waits() {
 			continue
 		}
 		root, known := byKey[issue.Tree]

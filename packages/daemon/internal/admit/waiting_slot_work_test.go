@@ -203,7 +203,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 
 		if _, err := applyRankedFact(t, context.Background(), pool, "api", "implemented", intake.HandoffComplete{
-			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented",
+			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: roleToken(t, waiter, claim.RoleImplementer), Summary: "implemented",
 			Commit: "head", HandoffRecord: "implement", HandoffVersion: 1}, engine, admission); err != nil {
 			t.Fatalf("complete the implementer's phase of %s: %v", waiter, err)
 		}

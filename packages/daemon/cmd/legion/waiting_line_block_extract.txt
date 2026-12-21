@@ -13,7 +13,7 @@
 
 # docs/site/src/content/docs/legion/running-legion.md
   waiting line: 1
-    WIDGETS-15 1 of 1, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.
+    WIDGETS-15 1 of 1, starting: It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank.
 
 # docs/site/src/content/docs/legion/running-legion.md
   `waiting line: none` while nothing waits, and

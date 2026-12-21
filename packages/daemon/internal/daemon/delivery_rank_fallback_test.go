@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // rankLineProject is the project of the three roots rankLineAtBoot files, which wait for its one
@@ -52,7 +53,7 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log, workflowtest.Core)
 	a := admit.New(records, engine, 1, rankLineProject, log)
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, root := range rankLine {

@@ -383,7 +383,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		}
 	}
 	if op.fact.owes && op.fact.wrote {
-		ended, err := op.passForEndedWait(ctx, tx)
+		ended, err := op.passForEndedWait(ctx, tx, fact)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -551,19 +551,15 @@ func (a *operation) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 // OpenFact and SettleFact are the engine's (intake.Settler): admission writes issues through it —
 // a re-admission's new generation, a promotion's starts — so the runs those writes end are settled
 // whichever of the two a fact applies through, once. Every admission holds an engine (New).
-// OpenFact also opens the fact attempt's own state (factAttempt), which the fact's operation is
-// recorded on (operationIn) for its settlement to go on from, and has the engine's settle take,
-// before it writes, the read that operation ended on (factAttempt.takeStanding,
-// workflow.BeforeSettle): the engine settles as a settler of its own ahead of admission's
-// (intake.OpenSettlers), so SettleFact runs after the settle's writes.
+// OpenFact opens a fresh attempt and pass debt even when the caller's context carries those
+// of an enclosing or earlier fact. The engine's BeforeSettle hook captures the attempt's
+// final read before the engine writes starts at settlement.
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
 	ctx = a.engine.OpenFact(ctx)
-	if _, ok := ctx.Value(factAttemptKey{a}).(*factAttempt); !ok {
-		attempt := &factAttempt{}
-		ctx = context.WithValue(ctx, factAttemptKey{a}, attempt)
-		workflow.BeforeSettle(ctx, attempt.takeStanding)
-	}
-	return ctx
+	attempt := &factAttempt{recordsAtOpen: record.IssueRecordsMark(ctx)}
+	ctx = context.WithValue(ctx, factAttemptKey{a}, attempt)
+	workflow.BeforeSettle(ctx, a.takeStanding)
+	return context.WithValue(ctx, factDebtKey{a}, &factDebt{})
 }
 
 // factAttempt is the state of one fact attempt, not Admission's, which OpenFact opens on its
@@ -575,16 +571,18 @@ func (a *Admission) OpenFact(ctx context.Context) context.Context {
 // still stood when the engine's settle began (takeStanding).
 type factAttemptKey struct{ admission *Admission }
 type factAttempt struct {
-	caughtUp bool
-	op       *operation
-	before   *passRead
+	caughtUp      bool
+	op            *operation
+	before        *passRead
+	recordsAtOpen record.IssueRecordMark
 }
 
 // takeStanding keeps the read the attempt's operation ended on where it still stands
 // (standingLast), taken before the engine's settle writes (workflow.BeforeSettle).
-func (t *factAttempt) takeStanding(ctx context.Context, tx pgx.Tx) (err error) {
-	if t.op != nil {
-		t.before, err = t.op.standingLast(ctx, tx)
+func (a *Admission) takeStanding(ctx context.Context, tx pgx.Tx) (err error) {
+	attempt, _ := ctx.Value(factAttemptKey{a}).(*factAttempt)
+	if attempt != nil && attempt.op != nil {
+		attempt.before, err = attempt.op.standingLast(ctx, tx)
 	}
 	return err
 }
@@ -600,38 +598,40 @@ func (a *Admission) operationIn(ctx context.Context, fact factRun) *operation {
 	return op
 }
 
-// SettleFact settles the fact's runs (workflow's Engine.SettleFact), then gives each permitted run
-// that settlement made runnable its row back (restoreContinuations): releaseHeldParents can start
-// a retro after the fact's own pass, and that start must be claimable at this commit, not at the
-// next event. This restoration admits no new run and reads neither signals nor delivery order. It
-// goes on from the fact attempt's operation (operationIn). One that judged goes on from its last
-// read and judgement: the read that stood before the settlement's writes (factAttempt.before),
-// with the issues those writes named read again by key (finalJudgementSince), so a settlement that
-// wrote nothing a judgement reads judges nothing again, and one that did reads the project no
-// second time. An operation that ran no pass judged nothing, and a settlement in which no
-// operation ran, the outbox's of a dropped fence, has none: either reads the project only where
-// the engine's settlement owes a slot (workflow.SlotOwedInFact), the start of a released held
-// parent's retro, and then once. The fact of an operation that ran no pass still owes its pass
-// (the pass rule, Apply); the outbox's settlement owes none of its own.
+// SettleFact gives a permitted run its row back when the engine makes it runnable at settlement,
+// before those starts can be dispatched. A start that still waits for first admission owes the
+// fact's pass, with the same debt as any pass owed by Apply.
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := a.engine.SettleFact(ctx, tx); err != nil {
 		return err
 	}
+	if err := a.restoreSettledSlots(ctx, tx); err != nil {
+		return err
+	}
+	if err := a.oweSettledStarts(ctx, tx); err != nil {
+		return err
+	}
+	a.settleDebt(ctx, tx)
+	return nil
+}
+
+// restoreSettledSlots resumes only permitted runs, without reading signals or starting new work.
+// Reuse the pass's read from before settlement so its writes can be refreshed by key.
+func (a *Admission) restoreSettledSlots(ctx context.Context, tx pgx.Tx) error {
 	attempt, _ := ctx.Value(factAttemptKey{a}).(*factAttempt)
 	if attempt == nil {
 		return nil
 	}
 	op := attempt.op
-	switch {
-	case op == nil:
-		if !workflow.SlotOwedInFact(ctx) {
+	if op == nil || op.last == nil {
+		if !workflow.SlotOwedInFact(ctx) && len(workflow.SlotStartsAtSettle(ctx)) == 0 {
 			return nil
 		}
-		op = a.operationIn(ctx, factRun{})
-	case op.last == nil && !workflow.SlotOwedInFact(ctx):
-		return nil
+		if op == nil {
+			op = a.operationIn(ctx, factRun{})
+		}
 	}
-	if len(record.IssuesWritten(ctx)) == 0 {
+	if len(record.IssuesWritten(ctx)) == 0 && len(workflow.SlotStartsAtSettle(ctx)) == 0 {
 		return nil
 	}
 	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
@@ -689,6 +689,35 @@ func (a *operation) restoreThenRefresh(ctx context.Context, tx pgx.Tx, issues []
 		return passRead{}, false, err
 	}
 	return read, true, nil
+}
+
+// oweSettledStarts adds to the fact's debt (addDebt) the pass a start the workflow's settle wrote
+// waits for, where that start waits for a slot of an issue that holds none once the settle's slots
+// are restored (workflow.SlotStartsAtSettle, restoreSettledSlots): such a start places its issue
+// in the line (record.Waiting, an owed start), and the fact's pass, which ran before the settle,
+// did not see it. Without the owe the issue would wait for whatever pass came next: a parent back
+// from its children, whose start the workflow core owes at the settle of the pass that brought it
+// back, for the next controller tick. The owe is for a record admission reads (owe's wrote), and
+// is the fact's one owe with its apply's (factDebt). A ctx that carries no debt owes nothing here.
+func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
+	started := workflow.SlotStartsAtSettle(ctx)
+	if len(started) == 0 {
+		return nil
+	}
+	if _, ok := ctx.Value(factDebtKey{a}).(*factDebt); !ok {
+		return nil
+	}
+	slots, err := a.store.Slots(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, key := range started {
+		if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
+			a.addDebt(ctx, true)
+			return nil
+		}
+	}
+	return nil
 }
 
 // applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
@@ -944,8 +973,17 @@ func (a *operation) oweWritten(ctx context.Context) {
 // answered root on its permit (promoteHolds), gives a run its row back (restoreContinuations),
 // takes a parent back from awaiting_children (childrenWaits) and releases the closed issue's own
 // row (releaseSlots). A fact that wrote or mirrored no issue makes no read.
-func (a *operation) passForEndedWait(ctx context.Context, tx pgx.Tx) (bool, error) {
+func (a *operation) passForEndedWait(ctx context.Context, tx pgx.Tx, fact intake.Fact) (bool, error) {
 	keys := append(record.IssuesWritten(ctx), record.IssuesMirrored(ctx)...)
+	switch fact.(type) {
+	case intake.WaitNews, intake.WaitDue:
+		// Ending a declaration changes the line but does not end a workflow step.
+		// The write names the issue for admission without adding it to IssuesWritten.
+		if attempt, ok := ctx.Value(factAttemptKey{a.Admission}).(*factAttempt); ok {
+			touched, _ := record.IssueRecordsSince(ctx, attempt.recordsAtOpen)
+			keys = append(keys, touched...)
+		}
+	}
 	if len(keys) == 0 {
 		return false, nil
 	}
@@ -1061,7 +1099,8 @@ const todoWakeDelay = 30 * time.Second
 // counting a slot a waiting issue will take as taken. The cap counts the issues the daemon has
 // started, so the line it counts against is a line of issues, children included. A candidate
 // promotion passes over because it waits on an unfinished Dispatch issue (blockers.LineWaitsOn)
-// will take none, and neither will one that already holds a row or whose phase keeps none
+// or on its worker's declared wait (record.LineEntry.WaitingOn) will take none, and neither will
+// one that already holds a row or whose phase keeps none
 // (slotFor), so none of them hides free capacity from the project: the controller hears of the
 // slot and may hand Legion work that can actually run. A candidate already holding a row is no
 // taker: the line carries holders (the kinds record.LineEntry.Holds names), and counting such a
@@ -1085,7 +1124,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	issues, facts := judged.issues, judged.judgedFacts
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || !slotFor(candidate, facts) {
+		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) {
 			continue
 		}
 		taking++
@@ -1515,11 +1554,12 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // the tick notice carries it: its process is up and between turns, it holds no task, and either
 // its agent's last recorded step is older than the bound this deployment gives a phase worker
 // (UseWorkerSilence, config.Config.WorkerSilence; workflow.SilentPhaseWorker) or its own
-// session's report of background work has stood past the longer bound
-// (config.Config.WorkerBackground; workflow.BackgroundStalledWorker). The daemon prompts the
-// second kind never, and the list marks it with the moment of that report
-// (record.SilentIssue.BackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of both
-// only the store can answer.
+// session has reported background work running for longer than the longer bound, in a stretch of
+// reports that have each said it runs (config.Config.WorkerBackground;
+// workflow.BackgroundStalledWorker). The daemon prompts the second kind never, and the list marks
+// it with the moment that stretch began (record.SilentIssue.BackgroundSince,
+// record.RoleClaim.ActivityBackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of
+// both only the store can answer.
 //
 // The silence handlers read the same rules over the same record, so the list names the workers
 // the `worker-silent` and `worker-background-stalled` notices to the architects name, with two
@@ -1605,7 +1645,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep,
 			Silent: now.Sub(lastStep).Round(time.Minute).String()}
 		if background {
-			entry.BackgroundSince = run.Claim.ActivityAt
+			entry.BackgroundSince = run.Claim.ActivityBackgroundSince
 		}
 		silent = append(silent, entry)
 	}
@@ -1851,6 +1891,22 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
 // so before it could be held, since no fact the stream still delivers makes it any less stale.
+//
+// A summary that leaves its recorded issue level (summaryLevel) and carries the links of the row
+// it was read from (intake.DispatchIssue.LinksKnown, the issue reconcile's row reads) is applied at
+// once and still answered held. It carries no move whose author a later event must decide, so the
+// record takes its sequence, title, rank and priority now, and TakeRead below takes what that
+// sequence then fences: held unapplied, it would leave the record at its old sequence, and an older
+// event of the issue the stream still delivers, or a replay of one, would move the record back to a
+// status Dispatch has left. The key stays held all the same, so what waits for the consumer to
+// reach the listing's position — its promotion, a re-admitted root's members, a queued root's
+// adoption, a replay of its give-ups — still waits, and the release applies the summary again,
+// which finds the record level.
+//
+// Every other summary is held unapplied, the boot's and a recovery's listing among them: their
+// facts carry no links, so a record moved to the listing's sequence would fence the events the
+// stream still holds and lose the links those events carry. Such a listing's replay window is
+// closed by the replay's own hold check (intake.ReplayHeldError), so it loses nothing by waiting.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1865,10 +1921,31 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
+	outcome := summaryApplied
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
-		return summaryHeld, nil
+		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
+			return summaryHeld, nil
+		}
+		outcome = summaryHeld
 	}
-	return summaryApplied, a.applyListed(ctx, tx, summary, stored, live)
+	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		return summaryApplied, err
+	}
+	if summary.LinksKnown {
+		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
+			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
+		}
+	}
+	return outcome, nil
+}
+
+// summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
+// the status the record last saw Dispatch show, the record's own status is that status, and it
+// shows the record's legion label and parent. Such a summary moves nothing an event would move:
+// what it can change is the title, the rank, the priority and the sequence.
+func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.Status == stored.DispatchStatus && stored.Status == stored.DispatchStatus &&
+		summary.HandedOver == stored.HandedOver && storetext.Text(summary.Parent) == intake.ParentKey(stored.Parent)
 }
 
 // summaryOutcome is what applySummary did with a summary.
@@ -2573,6 +2650,20 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}
 		}
+		// The carry ends each wait of a step for its agent with the generation that opened it, so the
+		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
+		// decide again. The issue is read after the hold above, whose new wait on open children may
+		// hold one of those starts.
+		resumed, err := a.store.Issue(ctx, tx, stored.Key)
+		if err != nil {
+			return err
+		}
+		if resumed == nil {
+			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
+		}
+		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
+			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
+		}
 		return nil
 	}
 	// Only the old tree's own root coming back cancels its pending hand-overs and frees its slots
@@ -2850,15 +2941,12 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
-// waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
-// and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
-// which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
-// frees goes on working and keeps its permit. It takes a row back in the same pass its wait ends,
-// without a free-capacity check (promoteHolds). The two releases remain separate because only a
-// wait release marks the issue for its return.
+// waits on another issue or on its worker's declared wait (record.LineFacts.Waits).
+// Only this release marks the issue for its return: the run keeps its permit and takes
+// the row back when its wait ends, without competing for free capacity.
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
-// finish is not one of them, so its row goes to the line and it stands there for a row of its
-// own again. Nothing else of it moves —
+// finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
+// there for a row of its own again. Nothing else of it moves —
 // no claim is suspended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
@@ -3051,7 +3139,7 @@ func (r retroHeldRead) same(other retroHeldRead) bool {
 // hold still holds it, so no release can start its retro. The movement keeps the run apart: the
 // move that enters a hold and the release that ends it each write it, so a parent held again is
 // read again. A change beneath it is a write of its tree, whose settle reads it already
-// (workflow's releaseHeldParents).
+// (workflow's settleBeside, the workflow core's releaseHeldRetro).
 func (a *Admission) readsHeldRetro(key string, read retroHeldRead) bool {
 	if read.holds.None() {
 		return true
@@ -3646,20 +3734,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
-			// A run that continues takes its row back whatever the count and is never held here.
-			// Every other entry is a new run the ceiling counts (capHold), whatever phase it stands
-			// in and whether or not that phase keeps a row: a queued root, a first phase, a
-			// returned run that holds no permit, and a root another tree handed over carrying the
-			// phase it ran there among them.
+			if candidate.WaitingOn != "" {
+				moves.pass(candidate, place, record.PassedDeclaredWait)
+				continue
+			}
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
-				// A full ceiling, or a signal over its limit, starts no further new run, and the
-				// scan goes on. This is not the hold above and must not be read as one: a hold is
-				// an answer for every new run behind it, because it says the pass does not yet
-				// know what this candidate is; the ceiling is an answer for this candidate alone,
-				// because it says only that there is no slot for it. The count only grows inside
-				// this loop, so no new run behind this one that takes a slot takes one either and
-				// the rank order of the new runs is kept whole. Permitted continuations were
-				// restored before this ceiling check. No priority level is read here.
 				moves.pass(candidate, place, reason)
 				continue
 			}
@@ -3733,19 +3812,18 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	return admitted, released, nil
 }
 
-// finalRank asks for the next delivery rank read where the fact's settlement wrote the line after
-// its pass (SettleFact), on the judgement of the transaction's final records (finalJudgement),
-// which the readers of the pass's end (endPass) take again without judging again. A current
-// decision asks nothing here: the pass asked for any refresh over the line before its new runs
-// (promoteHolds), and the pass's end asks again where its own new runs left the decision behind
-// (endPass). Otherwise no decision ordered the line the settlement's rows leave, so finalRank
-// marks the rank unread as it asks (needRank). The ask's serial is above that of every ask the pass
-// made before it and above the one a rank read's answer reserved (applyRankRead), so it is the ask
-// that stands once the fact commits (askRank).
+// finalRank asks again if settlement left the earlier decision unread or changed the
+// holder or waiter set it describes. Settlement starts no new run.
 func (a *operation) finalRank(ctx context.Context, tx pgx.Tx) error {
 	judged, err := a.finalJudgement(ctx, tx)
-	if err != nil || judged.judgedFacts.RankCurrent {
+	if err != nil {
 		return err
+	}
+	if judged.judgedFacts.RankCurrent {
+		if judged.judgedFacts.RankRefresh {
+			a.askRank(ctx, rankAskOf(a.project, judged))
+		}
+		return nil
 	}
 	return a.needRank(ctx, tx, judged)
 }
@@ -3803,14 +3881,8 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 	return a.capHold(entry, held, facts, gate) == ""
 }
 
-// capHold is why the ceiling's half holds entry, the word the pass's record gives for it, and ""
-// where it lets it through (capLets). A run that continues is never held, and never reaches the
-// signals. A ceiling that admits nothing holds every other entry. Every new run is decided by
-// the rule's half of admission by signals (record.SlotRule.SignalsLet) when a snapshot is
-// supplied (UseSignals), which
-// holds it at a tick's pass (record.PassedTick), by a signal over its limit (record.PassedSignal)
-// or by the active count at the ceiling (record.PassedCap); without one it starts while the active
-// count stands below the ceiling. It gives no slot back: a holder is never judged here.
+// capHold applies the ceiling and measured signals only to new runs. A run that
+// continues has already earned its permit, including a return from a declared wait.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if record.Continues(entry.Issue) {
 		return ""
@@ -4093,6 +4165,17 @@ func (a *Admission) Held() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.pending) > 0
+}
+
+// HoldsIssue reports whether a summary of key waits on the Dispatch consumer: a row of the issue
+// newer than its record that admission applies at the release. The give-up replay asks it, and a
+// replay of an event of such an issue waits for the release (intake.ReplayHeldError), since that
+// event comes from outside the stream order the hold waits for.
+func (a *Admission) HoldsIssue(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, held := a.pending[key]
+	return held
 }
 
 // Target is the notification stream position Held's hold is waiting for: the highest target any
@@ -4643,15 +4726,16 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			continue
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above began its run already, and accepting's (whose agent is the
-		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
-		// at that architect's launch tells the acceptance), held's (whose hold starts none) and a role workflow.StartFor
-		// finds already started begin it here. The store's run mark decides (workflow's
-		// StartStepRecord): a run still open goes on and gets no second start — the one a start
-		// above began, and the merge step of a member held from merging, which the linger left
-		// open and the hold's retry goes on with. No step starts for a member R9 moved to
-		// awaiting_children above, which never reaches here, nor there for a member its plan
-		// holds, a stopped task or a parent held for its children.
+		// phase worker's start above is handed to the workflow core, whose entry opens its run at
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
+		// accepting's (whose agent is the owner of the member's acceptance, its own
+		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
+		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
+		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run
+		// still open goes on and gets no second start — the merge step of a member held from
+		// merging, which the linger left open and the hold's retry goes on with. No step starts for
+		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
+		// member its plan holds, a stopped task or a parent held for its children.
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}
@@ -5437,6 +5521,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
+		}
 		finished = true
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
@@ -5456,6 +5543,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		}
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
+		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
 		}
 		finished = true
 		pg.OnCommit(ctx, func() {

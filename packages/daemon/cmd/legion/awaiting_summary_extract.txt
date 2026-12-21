@@ -15,9 +15,9 @@
   legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
   admission: 4 issues hold a slot, cap 4, 1 waiting; 2 live trees; 9 issues
   slots: 4 of 4 in use (0 P0): 2 working (oldest 2026-10-03T09:58Z), 0 stopped, 0 person, 0 issue, 2 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 0 wait only for a slot, 0 in all. 2 holders rank below WIDGETS-15, which waits for a slot.
-  rank: priority first, read 2026-10-03T10:00:00Z
+  rank: board rank alone, read 2026-10-03T10:00:00Z
   waiting line: 1
-    WIDGETS-15 1 of 1, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.
+    WIDGETS-15 1 of 1, starting: It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank.
   blocked on Dispatch links: none
   admission.held: 1 issue — root_awaiting_person 1
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)

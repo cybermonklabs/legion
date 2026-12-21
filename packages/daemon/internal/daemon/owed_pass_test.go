@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // owedPassStart is the fake clock's first reading in each row of the owed pass's timer.
@@ -690,7 +691,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	const root, boot = "LEGION-101", "owed-pass-test"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &syncBuffer{}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: boot, log: jsonLogger(logged),
@@ -816,7 +817,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &syncBuffer{}
 	clock := clocktest.New(owedPassStart)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.admission.UseClock(clock.Now)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
@@ -913,3 +914,11 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
 	})
 }
+
+const // loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
+// (admit's logPass).
+loadPassMsg = "admission: pass"
+
+const // loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
+// (wakeForOwedPasses).
+loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // minimalDeployment is the smallest legion.yaml that loads, under this package's own project
@@ -1215,7 +1216,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// child is then a movement at the measure's own moment, and the pass of the fresh read
 		// that follows the grant measures a tree that moved just now.
 		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil)
+			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
 
 		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
@@ -1252,7 +1253,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// merging, rather than assigning MainRule an obsolete slot rule.
 		rule := keepingNoSlotIn(phase.Merging)
 		silentAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-			Repositories: testRepositories, Steps: silentAdmission.engine.GatedSteps(), SlotRule: rule, Clock: func() time.Time { return fixedNow }}, silent())
+			Repositories: testRepositories, Steps: silentAdmission.engine.GatedSteps(), SlotRule: rule, Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
 		merging := seedUnslottedRoot(t, silentPool, deadMerging, "C", phase.Merging)
 		merger := putWorkerClaim(t, silentPool, deadMerging, deadMerging, claim.RoleMerger, merging.Generation,
 			supervise.StateReady, "")
