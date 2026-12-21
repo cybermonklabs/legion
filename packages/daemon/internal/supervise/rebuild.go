@@ -21,13 +21,16 @@ const RereadLine = "supervise: the claim was read again from the store after a r
 // AwaitsResultLine is the line of a pending task whose confirmation rests on no result of its
 // prompt, at Info: logged at each build of the machine from the store that finds the stored
 // delivery confirmed with no successful result recorded (Delivery.Ran), a daemon start's
-// (NewMachine) and the read after a refused claim write (reread), and at each confirmation the
-// question a restart leaves makes on the agent's word alone (confirmByQuestion). It names the
+// (NewMachine) and the read after a refused claim write (reread), at each confirmation the
+// question a restart leaves makes on the agent's word alone (confirmByQuestion), and at each turn
+// taken for a prompt whose frame was written and never answered (turnByUnansweredPrompt, and an
+// unanswered send that keeps the confirmation a turn took while it was out, refused). It names the
 // delivery and the event that left the confirmation in doubt (event: "refused claim write",
-// "daemon restart" or "restart question"); the claim is the machine logger's own attribute. Such a
-// task waits for its own result, and goes out again when none comes within the bound
-// (ResentInDoubtLine). It is exported for the reason RereadLine is: a production check reads it
-// whole, and counts it to tell a rebuild that found no doubt from a doubt its result ended.
+// "daemon restart", "restart question" or "unanswered prompt"); the claim is the machine logger's
+// own attribute. Such a task waits for its own result, and goes out again when none comes within
+// the bound (ResentInDoubtLine). It is exported for the reason RereadLine is: a production check
+// reads it whole, and counts it to tell a rebuild that found no doubt from a doubt its result
+// ended.
 const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
 
 // ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
