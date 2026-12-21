@@ -280,6 +280,7 @@ go_test(
         "window_mergeable_test.go",
         "window_native_cost_test.go",
         "window_new_subject_test.go",
+        "window_observed_snapshot_test.go",
         "window_pace_test.go",
         "window_pass_bound_test.go",
         "window_precedence_test.go",
