@@ -1,0 +1,77 @@
+# The preview's build (README.md, "Build"): one pod that checks out cybermonklabs/legion at the
+# commit, runs packages/dispatch/e2e/preview/build.sh from that checkout and publishes the built tree
+# as one object of the build bucket. serve.sh fills each name between at signs, dry-runs it on
+# the server and creates it on the MultiKueue manager.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: dispatch-preview-build-
+  namespace: builds
+  labels:
+    owner: infra-6968-preview
+    project: infra
+    theorem.dev/omp-session: '@SESSION@'
+  annotations:
+    theorem.dev/omp-session-title: '@TITLE@'
+    preview.theorem.dev/commit: '@COMMIT@'
+spec:
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+    - action: Count
+      onPodConditions: [{type: DisruptionTarget, status: "True"}]
+    - action: FailJob
+      onExitCodes: {containerName: build, operator: NotIn, values: [0]}
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        theorem.dev/kind: dispatch-preview-build
+        theorem.dev/omp-session: '@SESSION@'
+        owner: infra-6968-preview
+        project: infra
+      annotations:
+        theorem.dev/omp-session-title: '@TITLE@'
+        size.theorem.dev/source: placeholder
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: 3600
+      terminationGracePeriodSeconds: 60
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
+      nodeSelector:
+        cloud.google.com/compute-class: build
+      volumes:
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch
+              resources: {requests: {storage: 40Gi}}
+      containers:
+      - name: build
+        # The browser image of .github/ci-images.yaml: the image the Dispatch browser suite runs
+        # in, with PostgreSQL 18 and pgvector. serve-job.yaml runs the same digest.
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+        env:
+        - {name: COMMIT, value: '@COMMIT@'}
+        - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}
+        - {name: HOME, value: /work/home}
+        command: [/bin/bash, -c]
+        args:
+        - |
+          set -euo pipefail
+          mkdir -p "$HOME" /work/legion && cd /work/legion
+          git init -q .
+          git fetch -q --depth 1 https://github.com/cybermonklabs/legion.git "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          exec bash packages/dispatch/e2e/preview/build.sh
+        volumeMounts: [{name: work, mountPath: /work}]
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        resources:
+          requests: {cpu: "8", memory: 12Gi, ephemeral-storage: 4Gi}
+          limits: {cpu: "8", memory: 12Gi, ephemeral-storage: 4Gi}
