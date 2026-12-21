@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -180,6 +183,11 @@ func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) f
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return `printf '%s\n' ` + shellQuote(release)
 	}
+	// The archived build says how its daemon presents itself to Dispatch (archivedRefusesTheSharedBearer).
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, build.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	cfg := rankWriteFile(t, "legion.yaml", fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -189,7 +197,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -198,8 +206,16 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	env := archivedDaemonEnv(home, r.cfg.StateDir, build.legion, wrapper, proxy, ca)
+`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, broker, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
+	tmuxPath, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxOnlyDir(t, tmuxPath), build.legion, wrapper, proxy, ca)
+	if broker != "" {
+		env = sharedScratchBroker().withDaemonIdentity(env)
+	}
+	p.note("archived legion %s: dispatch_token_broker %t", build.legion, broker != "")
 	cmd := exec.Command(build.legion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
@@ -220,7 +236,7 @@ github_apps:
 	stop := func() {
 		once.Do(func() {
 			stopLegion(cmd, exited)
-			cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
+			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
 		})
@@ -270,17 +286,29 @@ func archivedDatabase(r *rankProject) {
 	r.ownMigrations = true
 }
 
-// archivedDaemonEnv is the environment an archived `legion` runs in under home: the configured
-// state's launcher directory first on PATH, then the binary's directory and the existing tool
-// path, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of home's own,
-// every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's certificate
-// authority trusted.
-func archivedDaemonEnv(home, stateDir, legion, wrapper, proxy, ca string) []string {
-	path := strings.Join([]string{workerbin.LauncherDir(stateDir), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca string) []string {
+	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
 		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
+// sharedBearerSetting is the opening of the boot's refusal of a daemon on the shared
+// dispatch_token_file bearer (sharedBearerRefusal): the words a build carrying that refusal holds.
+var sharedBearerSetting, _, _ = strings.Cut(sharedBearerRefusal, ":")
+
+// archivedRefusesTheSharedBearer reports whether the archived legion at path carries the boot's
+// refusal of a daemon on the shared bearer. Such a build boots only on dispatch_token_broker, and a
+// build from before it may not take the broker under tmux at all, so each arm of a comparison
+// configures its daemon as its own build boots.
+func archivedRefusesTheSharedBearer(t *testing.T, path string) bool {
+	t.Helper()
+	binary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the archived legion %s: %v", path, err)
+	}
+	return bytes.Contains(binary, []byte(sharedBearerSetting))
 }
 
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after

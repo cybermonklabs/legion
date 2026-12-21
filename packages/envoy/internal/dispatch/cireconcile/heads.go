@@ -322,6 +322,7 @@ func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string)
 		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
 		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
 		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+		StartedAt:  restGitHubTime(run.StartedAt),
 	}, true)
 }
 

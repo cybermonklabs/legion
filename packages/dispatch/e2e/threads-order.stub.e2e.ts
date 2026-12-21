@@ -42,22 +42,19 @@ const unreadAskTest = stubbed(async () => {
   return seeded;
 });
 
-askTest(
-  "an ask's thread folds and places its box by the chosen order @pr",
-  async ({ page, scene }) => {
-    for (const [order, expected] of FOLD_ORDERS) {
-      await page.goto("/");
-      await setThreadOrder(page, order);
-      // An answered ask's own thread, as the Inbox's reading pane draws its card.
-      const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
-      await expect(row).toBeVisible();
-      await row.locator("time").first().click();
-      const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
-      await expect(thread, order).toBeVisible();
-      expect(await verticalOrder(foldParts(thread, 4)), order).toEqual(expected);
-    }
+askTest("an ask's thread folds and places its box by the chosen order", async ({ page, scene }) => {
+  for (const [order, expected] of FOLD_ORDERS) {
+    await page.goto("/");
+    await setThreadOrder(page, order);
+    // An answered ask's own thread, as the Inbox's reading pane draws its card.
+    const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
+    await expect(row).toBeVisible();
+    await row.locator("time").first().click();
+    const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
+    await expect(thread, order).toBeVisible();
+    expect(await verticalOrder(foldParts(thread, 4)), order).toEqual(expected);
   }
-);
+});
 
 /**
  * An unread reply is never folded away, in an ask's thread as in every other one (spec v23,
@@ -72,7 +69,7 @@ askTest(
  * spec holds them with too).
  */
 unreadAskTest(
-  "an ask's thread leaves every unread reply on screen and folds only the read ones @pr",
+  "an ask's thread leaves every unread reply on screen and folds only the read ones",
   async ({ page, scene }) => {
     // Held before the load rather than after it: a route added to a page mid-run leaves the
     // reads it already made out of the recording, and this row's Inbox list is one of them.

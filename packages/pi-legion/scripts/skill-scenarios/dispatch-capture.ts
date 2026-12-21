@@ -38,6 +38,10 @@ type UncapturedRead = { path: string; code: string };
  * answer of then, both in the order read. */
 export type DispatchCapture = { answers: CapturedRead[]; uncaptured: UncapturedRead[] };
 
+/** Reads at the cut `cut`, as the stage's capture makes them (rebuild.ts RebuildDependencies
+ * `dispatch`). */
+export type CutRead = (paths: readonly string[], cut: string) => Promise<DispatchCapture>;
+
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: string } {
