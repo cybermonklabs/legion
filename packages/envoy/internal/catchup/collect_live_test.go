@@ -179,8 +179,11 @@ func TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire(t *tes
 		got.Witness == nil || got.Witness.Seq != registration.Witness.Seq || got.Witness.Stream != registration.Witness.Stream {
 		t.Fatalf("follow after B's expired record left the registration %+v, want the descriptor %+v with its pair and witness", got, registration)
 	}
+	const pastLimit = "the follow past the topic limit, B counted"
+	revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	result, refusal = c.followAs(newChangeID(), "notifications.test.collect.past.limit")
-	contextRefusedAs(t, "the follow past the topic limit, B counted", native.ContextRefusalTooManyTopics, result, refusal)
+	committedNothing(t, r, c, pastLimit, revision, before)
+	contextRefusedAs(t, pastLimit, native.ContextRefusalTooManyTopics, result, refusal)
 	for _, topic := range []string{aTopic, bTopic, dTopic} {
 		collectionPresent(t, r, collectionTopic(t, c.ctx, topic))
 	}
@@ -548,12 +551,22 @@ func TestATailCheckOfARetirementWhoseRecordAgedOutCollectsNothing(t *testing.T) 
 	collectionDeleted(t, r, text, "72h")
 }
 
+// A purge of a head key leaves a marker that no reader takes for a context record: the purge's
+// sourced message adds to the head subject's history, the landing wait over the purged head reads no
+// record, and another context of the session still registers. A restore of the bucket from a
+// snapshot before the purge writes the loss mark on the restored head. While the next epoch lands
+// nothing, the head subject's newest record is the earlier epoch's purge marker, above the loss
+// mark's revision, which is no restored value: the tail check answers unavailable. Once the loss
+// mark lands, it answers the unknown challenge that binds the lost head.
 func TestCollectionPurgeMarkerIsNotAContextRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	before := len(r.writer.Records(rigSession, c.ctx))
+	snapshot := snapshotBucket(t, r)
+	// A write between the snapshot and the purge puts the purge's revision above the loss mark's.
+	syncNow(t, r)
 	kv, err := r.js.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
 	if err != nil {
 		t.Fatal(err)
@@ -575,6 +588,35 @@ func TestCollectionPurgeMarkerIsNotAContextRecord(t *testing.T) {
 	}
 	other := r.contextOf(1, rigSession, 1)
 	other.registered()
+
+	stopReplica(t, a)
+	previous := r.writer.ContextRecordsIdentity()
+	notifications := r.streamInfo(bus.Stream).Config
+	epoch := nextHeadEpoch(t, notifications.Sources)
+	notifications.Sources = nil
+	if _, err := r.js.UpdateStream(testnats.Context(t), notifications); err != nil {
+		t.Fatal(err)
+	}
+	restoreStreamFrom(t, r, catchuptest.ContextRecordsStream, snapshot.snapshot)
+	restored := r.writer.Head(rigSession, c.ctx)
+	if restored.Value == nil || restored.Revision > snapshot.boundary {
+		t.Fatalf("the restored head = %+v, want the registration at or below %d", restored, snapshot.boundary)
+	}
+	lost := *restored.Value
+	lost.Lost = listenerwire.CatchupLostKept
+	marked := r.writer.WriteHead(rigSession, c.ctx, lost, restored.Revision)
+	if marked >= h.Revision {
+		t.Fatalf("the loss mark took revision %d, want it below the purge's %d", marked, h.Revision)
+	}
+	writeBucketRecovery(t, r, previous, snapshot.boundary, epoch)
+	attachPausedHeadSource(t, r, epoch, snapshot.boundary+1)
+	r.start("after-restore", 1, unlandedReplicaConfig())
+	what := "the tail check of the lost head over the purge marker's record"
+	tailUnavailable(t, what, c.tailCheck())
+	resumeHeadSource(t, r, epoch)
+	r.writer.Landed(rigSession, c.ctx, marked)
+	what = "the tail check once the loss mark landed"
+	bindsHead(t, r, c, what, tailChallenge(t, what, native.ContextChallengeUnknown, c.tailCheck()))
 }
 
 // collectionAttempt is a pass of the context cid of rigSession alone through its third step: its
@@ -2297,9 +2339,9 @@ func dropContextRecords(t *testing.T, r *rig) {
 	}
 }
 
-// collectionSoftLimitEnv is the stand-in of the admission of dispatch://INFRA-7055 at
-// ENVOY_NOTIFICATIONS' soft limit of 1 MiB with a reading age of 250 ms, which fillToTheSoftLimit
-// reaches, and more.
+// collectionSoftLimitEnv is the stand-in of the admission that holds ENVOY_NOTIFICATIONS at its soft
+// limit: a soft limit of 1 MiB with a reading age of 250 ms, which fillToTheSoftLimit reaches, and
+// more.
 func collectionSoftLimitEnv(more ...string) []string {
 	return append([]string{
 		catchup.NotificationsSoftLimitSetting + "=1048576",
@@ -3146,42 +3188,58 @@ func TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours(t 
 
 // scaledHour is an hour of the tests that date a retired head on the wall clock: the server stamps
 // every stored time a dating reads, and the collection clock moves all of them alike, so only the
-// wall clock sets a registration, a retirement, a part and a restore hours apart. It is the 150-hour
-// test's hour, longer than the 250 ms that the server's age check may lag a message's expiry.
-const scaledHour = 300 * time.Millisecond
+// wall clock sets a registration, a retirement, a part and a restore hours apart. It is longer than
+// the 250 ms that the server's age check may lag a message's expiry, and 72 of them are a whole
+// number of seconds, the unit of a marker's Nats-TTL.
+const scaledHour = 375 * time.Millisecond
 
-// scaledCollection is a replica's collection at R7's ages in scaled hours, its markers expiring after
-// 20 seconds, on a passClock that holds the service's time at each pass's start; each, where set,
-// runs before each pass.
+// scaledCollection is two replicas' collections at R7's ages in scaled hours, their markers expiring
+// after 72 of them, on one passClock that holds both services' time at each pass's start; each,
+// where set, runs before each pass.
 type scaledCollection struct {
-	t         *testing.T
-	a         *replica
-	clock     *passClock
-	collector *catchup.CollectorForTest
-	each      func()
+	t          *testing.T
+	replicas   []*replica
+	clock      *passClock
+	collectors []*catchup.CollectorForTest
+	each       func()
 }
 
+// startScaledCollection starts the replicas name, at member, and name+"-second", at the next member.
 func startScaledCollection(t *testing.T, r *rig, name string, member int) *scaledCollection {
 	t.Helper()
-	clock := &passClock{}
-	a := r.start(name, member, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * scaledHour, Delete: 72 * scaledHour, MarkerTTL: "20s"})
-	return &scaledCollection{t: t, a: a, clock: clock, collector: collector}
+	s := &scaledCollection{t: t, clock: &passClock{}}
+	ages := catchup.CollectionAgesForTest{Refresh: 48 * scaledHour, Delete: 72 * scaledHour, MarkerTTL: (72 * scaledHour).String()}
+	for i, called := range []string{name, name + "-second"} {
+		a := r.start(called, (member+i)%len(r.cluster.Servers), replicaConfig{now: s.clock.now, env: recoveryReplicaConfig().env})
+		s.replicas = append(s.replicas, a)
+		s.collectors = append(s.collectors, catchup.NewCollectorForTest(a.service, ages))
+	}
+	return s
 }
 
-// pass runs each, then a collection pass whose service time is held at its start, which waits at
-// most twice, and answers that time.
+// pass runs each, then a collection pass of each replica in turn, both services' time held at the
+// first one's start, each of which waits at most twice, and answers that time.
 func (s *scaledCollection) pass() time.Time {
 	s.t.Helper()
 	if s.each != nil {
 		s.each()
 	}
-	before := collectorWaits(s.t, s.a)
 	at := s.clock.hold()
 	defer s.clock.release()
-	collectionPass(s.t, s.collector)
-	waitedAtMostTwice(s.t, s.a, "the pass at "+at.Format(time.StampMilli), before)
+	for i, a := range s.replicas {
+		before := collectorWaits(s.t, a)
+		collectionPass(s.t, s.collectors[i])
+		waitedAtMostTwice(s.t, a, "replica "+a.name+"'s pass at "+at.Format(time.StampMilli), before)
+	}
 	return at
+}
+
+// stop stops both replicas.
+func (s *scaledCollection) stop() {
+	s.t.Helper()
+	for _, a := range s.replicas {
+		stopReplica(s.t, a)
+	}
 }
 
 // scaledAt waits until the wall clock reaches hours scaled hours after from.
@@ -3201,9 +3259,12 @@ func scaledSince(from, at time.Time) float64 {
 
 // headGoesWithin runs a pass at each scaled hour from + first, from + first + 1 and on, and fails t
 // unless c's head key holds a value after each pass that started stays scaled hours after from or
-// earlier, and holds a deletion marker after a pass that started by from + by.
+// earlier, and holds a deletion marker after the passes that started by from + by: a head still held
+// after a pass that started later fails, and so does one deleted in such a pass once a pass after
+// stays kept it. A by of stays asks the head to go in the first pass after stays.
 func (s *scaledCollection) headGoesWithin(r *rig, c *contextClient, from time.Time, first, stays, by float64) {
 	s.t.Helper()
+	keptPastStays := false
 	for hours := first; ; hours++ {
 		scaledAt(s.t, from, hours)
 		at := scaledSince(from, s.pass())
@@ -3211,6 +3272,8 @@ func (s *scaledCollection) headGoesWithin(r *rig, c *contextClient, from time.Ti
 		switch {
 		case h.Marker && at <= stays:
 			s.t.Fatalf("the pass %.2f scaled hours on deleted the head, which stays until %v", at, stays)
+		case h.Marker && at > by && keptPastStays:
+			s.t.Fatalf("the pass %.2f scaled hours on deleted the head of %s, past %v, after a pass past %v kept it", at, c.ctx, by, stays)
 		case h.Marker:
 			return
 		case h.Value == nil:
@@ -3218,6 +3281,7 @@ func (s *scaledCollection) headGoesWithin(r *rig, c *contextClient, from time.Ti
 		case at > by:
 			s.t.Fatalf("the head of %s was still held %.2f scaled hours on, past %v: %+v", c.ctx, at, by, h)
 		}
+		keptPastStays = at > stays
 	}
 }
 
@@ -3378,7 +3442,7 @@ func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *tes
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	relandedAt := recordStoredAt(t, r, c)
 	s := startScaledCollection(t, r, "b", 2)
-	s.headGoesWithin(r, c, relandedAt, 72-30+0.5, 72, 74)
+	s.headGoesWithin(r, c, relandedAt, 72-30+0.5, 72, 72)
 }
 
 // A part of a registration attempt that never sends its manifest, stored under a retired head 71
@@ -3441,6 +3505,9 @@ func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testi
 			store.Stream.MaxAge, store.Stream.Duplicates = 72*scaledHour, scaledHour
 		}
 	}})
+	if got := r.streamInfo(bus.Stream).Config.MaxAge; got != 72*scaledHour {
+		t.Fatalf("%s keeps its records %s, want 72 scaled hours, %s", bus.Stream, got, 72*scaledHour)
+	}
 	a := startScaledCollection(t, r, "a", 0)
 	a.each = func() { syncNow(t, r) }
 	c := r.contextOf(1, rigSession, 0)
@@ -3470,7 +3537,7 @@ func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testi
 			t.Fatalf("the pass %v scaled hours after the retirement deleted the head before the second restore", hours)
 		}
 	}
-	stopReplica(t, a.a)
+	a.stop()
 	restoreNotificationsFrom(t, r, *archive, r.writer.Head(c.sid, c.ctx).Revision)
 	relandedAt := recordStoredAt(t, r, c)
 	b := startScaledCollection(t, r, "b", 2)
@@ -3729,6 +3796,7 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 	}
 	state := testWrittenResolution(t, r, "24d")
 	target := state.c
+	registration := r.writer.Head(target.sid, target.ctx).Value.Registration
 	targetKey, err := native.ContextHeadKey(target.sid, target.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -3814,9 +3882,9 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 			}
 			answer = target.tailCheck()
 		}
-		if got := registeredTail(t, what, answer).Registration; got.Seq != new40.Seq || got.Stream != new40.Stream {
-			t.Errorf("%s answered the registration %+v, want new40 from the witness", what, got)
-		}
+		// The other contexts' heads are written after the target's records, so none is earlier, and
+		// the first watermark is the target's captured triple.
+		answersRegistration(t, what, registeredTail(t, what, answer).Registration, registration, new40, registration.Watermark.Seq, registration.Watermark.At)
 		committedNothing(t, r, target, what, revision, last)
 	}
 	retry := func(name string) {

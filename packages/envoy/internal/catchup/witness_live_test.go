@@ -166,6 +166,7 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 	state := testWrittenResolution(t, r, "24d")
 	c := state.c
 	registration := registrationOf(t, r, c)
+	inForce := r.writer.Head(c.sid, c.ctx).Value.Registration
 	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 	a := r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(30 * time.Hour) }})
 	follow, refusal := c.followAs(newChangeID(), betaTopic)
@@ -194,9 +195,7 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 		}
 		answer = c.tailCheck()
 	}
-	if got := registeredTail(t, what, answer).Registration; got.Seq != new40.Seq || got.Stream != new40.Stream {
-		t.Errorf("%s answered the registration %+v, want new40 from the witness", what, got)
-	}
+	answersRegistration(t, what, registeredTail(t, what, answer).Registration, inForce, new40, inForce.Watermark.Seq, inForce.Watermark.At)
 	committedNothing(t, r, c, what, revision, before)
 }
 

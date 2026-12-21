@@ -423,9 +423,9 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 			answer := readerTail(t, r, a, row.name, c)
 			switch state.want.Outcome {
 			case listenerwire.CatchupResolutionPair:
-				if got := registeredTail(t, what, answer).Registration; got.Seq != state.want.Pair.Seq || got.Stream != state.want.Pair.Stream {
-					t.Errorf("%s answered the registration %+v, want the resolved pair %+v", what, got, *state.want.Pair)
-				}
+				// No other context of the session, and no head record of c's below the pair, lowers
+				// the first watermark below the captured triple.
+				answersRegistration(t, what, registeredTail(t, what, answer).Registration, prior, *state.want.Pair, prior.Watermark.Seq, prior.Watermark.At)
 			case listenerwire.CatchupResolutionUnavailable:
 				tailUnavailable(t, what, answer)
 				committedNothing(t, r, c, what, revision, before)
@@ -463,10 +463,8 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 					t.Fatal(err)
 				}
 				r.start("restarted", 1, recoveryReplicaConfig())
-				what := "the restarted tail check of " + row.name
-				if got := registeredTail(t, what, c.tailCheck()).Registration; got.Seq != pair.Seq || got.Stream != pair.Stream {
-					t.Errorf("%s answered the registration %+v after every record expired, want the witness %+v", what, got, pair)
-				}
+				what := "the restarted tail check of " + row.name + " after every record expired"
+				answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, prior, pair, prior.Watermark.Seq, prior.Watermark.At)
 				for _, read := range readersOf(t, r, n) {
 					what := "the restarted " + read.name + " of " + row.name
 					probe.served(t, what, read, read.start()())
