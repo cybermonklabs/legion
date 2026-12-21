@@ -3697,7 +3697,7 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
   · exact good_nil
   rename_i hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
+  obtain ⟨⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, -⟩, hrole⟩, hph⟩, hcl⟩ := hg
   have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
         Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
       (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
@@ -4383,7 +4383,7 @@ theorem await_agent_held_changes_nothing : AwaitAgentHeldChangesNothing step := 
   · rfl
   rename_i hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨-, hat⟩, -⟩, -⟩, -⟩, -⟩ := hg
+  obtain ⟨⟨⟨⟨⟨⟨-, hat⟩, -⟩, -⟩, -⟩, -⟩, -⟩ := hg
   have hinv : invalidAgentWait s w = "" := by rw [← staleWait_eq]; exact hst
   have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
         Id (ForInStep (Option (State × List Effect) × Core.Time))),
