@@ -1870,8 +1870,8 @@ The broker evaluates every name
   form (`agent-secrets NAME -- <command>`) asks before it waits on any request, and on that
   refusal does the wait itself: it asks nothing more until the named request is decided, then asks
   for its own. Each run asks the broker first, so a session that reruns it with `--wait 0s` sends
-  one refused ask a run; the broker answers each with one database read, minting nothing at GitHub
-  and spending none of the enrollment's checks. The one exception
+  one refused ask a run; the broker refuses each without a call to GitHub and without spending any
+  of the enrollment's checks. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of

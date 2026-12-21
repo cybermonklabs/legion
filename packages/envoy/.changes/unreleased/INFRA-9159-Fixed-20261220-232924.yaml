@@ -8,7 +8,7 @@ body: |-
   first, then joins the ask only to a pending request of the same names, target and lifetime; any
   other pending request for one of the names refuses the ask `REQUEST_PENDING`, and the command
   waits for that request's decision and then asks for its own. A rerun with `--wait 0s` beside such
-  a request asks once a run, and the broker refuses each with one database read. The notes in the
+  a request asks once a run, and the broker refuses each without a call to GitHub. The notes in the
   sign-in's `pending/` hold the request's id alone again, for the renewer.
 time: 2026-12-20T23:29:24Z
 custom:

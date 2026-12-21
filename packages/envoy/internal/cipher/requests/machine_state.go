@@ -953,8 +953,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // Create holds while Create waits on a lock it holds, and none of them deadlocks with it. The
 // policy head is the one lock the two take in other orders: Create takes it before the advisory
 // locks (beginFenced), and applyDecisionAttempt after them and the row's (fence). Both take it
-// FOR SHARE, which never waits on another share, so neither waits on the other there; a fence
-// that took the head more strongly than FOR SHARE would make these two orders deadlock. Two
+// FOR SHARE, which never waits on another share, so neither waits on the other there. A revision's
+// commit queued FOR UPDATE on the head between them makes neither wait either: Postgres grants FOR
+// SHARE on a row that holds only share locks without queuing behind that waiter. A fence that took
+// the head more strongly than FOR SHARE would make these two orders deadlock. Two
 // Creates of the enrollment for different names can both find one request that holds a name of
 // each; they end what they find in one order (pendingRequests), so the second waits on the
 // first's row and holds none the first waits on.
