@@ -201,16 +201,6 @@ func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.
 	return running, nil
 }
 
-// workingRoles names only roles the workflow still records at the place.
-func workingRoles(s TaskScope, p phase.Phase) []claim.Role {
-	return s.issue.RolesAt(p)
-}
-
-// worksAt says whether role works a step of s's issue at p (workingRoles).
-func (e *Engine) worksAt(ctx context.Context, tx pgx.Tx, s TaskScope, p phase.Phase, role claim.Role) (bool, error) {
-	return slices.Contains(workingRoles(s, p), role), nil
-}
-
 // heldAsWritten says whether written, the issue as the one writer wrote it (putStanding, which
 // answers the copy at the standing the one function computed), stands held: the issue's own hold,
 // which dates the hold's beginning (holdBegan), not a hold of one of its tasks while another runs.

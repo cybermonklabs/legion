@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -211,10 +212,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		// The role the hold is from is the role of the step that works the held task there
 		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
-		role, err := heldStepRole(ctx, e.store, tx, s)
-		if err != nil {
-			return intake.Result{}, err
-		}
+		role := heldStepRole(s)
 		if refusal, err := e.stepMovedRefusal(ctx, tx, s, role, fact.Claim); err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal}, err
 		}
@@ -242,10 +240,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	// The escalation is a line of its own once the fact commits, as the hold's beginning is
 	// (claimFailed): it is the moment the hold became the controller's to act on. The role is
 	// the held phase's, as the held notice names it (heldNoticeOf).
-	held, err := heldNoticeOf(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
+	held := heldNoticeOf(s)
 	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
 	// The architect's own words where it named any, beside the cause the hold already names: the
@@ -319,11 +314,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := s.standsAt()
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !InWorkflow(*issue) || !works {
+	if !InWorkflow(*issue) || !slices.Contains(s.issue.RolesAt(working), fact.Role) {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
 	}
@@ -401,11 +392,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
 	// The role of the step that works the task at the phase it stands at (heldStepRole), read
 	// before any hold is cleared.
-	role, err := heldStepRole(ctx, e.store, tx, s)
-	if err != nil {
-		return "", err
-	}
-	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession, only)
+	return e.retryPhaseAs(ctx, tx, s, heldStepRole(s), reason, freshSession, only)
 }
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the

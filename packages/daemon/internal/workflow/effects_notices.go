@@ -128,22 +128,19 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return record.Notice{}, err
 	}
-	return heldNoticeOf(ctx, s, tx, held)
+	return heldNoticeOf(held), nil
 }
 
 // heldNoticeOf is the notice of the hold of s's task: the phase it stands at (TaskScope.standsAt),
 // the role that works it, and why it is held (its hold's reason). The role is the one the hold
-// keeps at that phase (heldStepRole, read in tx on store: the task's running step held there;
-// where its hold is its stop, the step the stop ended, read from the plan rows, since a stopped
-// task's step is no running step; and where no step stands there, the role of that phase on the
-// task's walk).
-func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (record.Notice, error) {
-	role, err := heldStepRole(ctx, store, tx, s)
+// keeps at that phase (heldStepRole: the task's running step held there, else the first role the
+// issue records there, else the role of that phase on the task's walk).
+func heldNoticeOf(s TaskScope) record.Notice {
 	var reason record.HoldReason
 	if hold := s.hold(); hold != nil {
 		reason = hold.Reason
 	}
-	return record.Notice{Kind: "held", Role: role, Phase: s.standsAt(), Reason: string(reason)}, err
+	return record.Notice{Kind: "held", Role: heldStepRole(s), Phase: s.standsAt(), Reason: string(reason)}
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

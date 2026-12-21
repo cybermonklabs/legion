@@ -1023,7 +1023,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				return heldStepRole(ctx, h.r.engine.store, tx, s)
+				return heldStepRole(s), nil
 			})
 		}},
 		{"workflow readyStep of each role, and OpenStepsOf, record.Issue.FirstOpenStep and OpenStepWorkers", func(t *testing.T, h heldParent) any {
