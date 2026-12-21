@@ -227,11 +227,9 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
-// concurrent build's connection before it closes it, and of the search index build's key on its
-// builds' connection (internal/dispatch/store, freeKeyThenClose), and the rollback a room's batch
-// of browser updates sends on its lock's connection before its unlock (internal/dispatch/docs,
-// appendRoomTx), which must be bounded for the same reason the unlock is (leaseCallTimeout). Three
+// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on its
+// lock's connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
+// for the same reason the unlock is (leaseCallTimeout). Three
 // statements outside that set also use it to run detached and
 // bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
@@ -242,7 +240,11 @@ func LeaseCall() (context.Context, context.CancelFunc) {
 }
 
 // LeaseCallOn is LeaseCall with its timeout on c, independent of the pass's context.
-// A nil c means clock.Real().
+// A nil c means clock.Real(). The store's unlock of the migration key on a concurrent build's
+// connection, and of the search index build's key on its builds' connection
+// (internal/dispatch/store, freeKeyThenClose), runs on the store's clock: a template build's
+// clock ends it at that build's give-up, or after leaseCallTimeout where that ends later, and
+// production's real clock keeps leaseCallTimeout.
 func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 	return orReal(c).WithTimeout(context.Background(), leaseCallTimeout)
 }

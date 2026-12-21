@@ -523,8 +523,9 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 // covered in TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
-	listener, _ := newBroadcastListener(t, broadcastSessions)
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	clock := clocktest.Held()
+	listener, _ := newBroadcastListenerOn(t, broadcastSessions, clock.Now)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Message blocks", "before")
 	cited := "dispatch://" + issue.Key
 

@@ -115,6 +115,16 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the throwaway Postgres login's one-iteration SCRAM password.
+    harness_test(
+        name = "postgres_scram_one_iteration_test",
+        src = "postgres-scram-one-iteration.test.sh",
+        data = [
+            "postgres-scram-one-iteration.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
     # test lane needs, the number Bazel's build of the connections program prints.
     harness_test(

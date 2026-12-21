@@ -180,17 +180,17 @@ func bodyNamesDeliveredParty(body []text.Located) bool {
 
 // Presence, not the last decoded value, decides whether a request attempts another operation.
 // In particular, a duplicate suggestion followed by null is not silently discarded.
-func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
-	allowed := delegationMembers(route.Delegation)
+func delegationBodyRefusal(delegation delegationWrite, delegationState string, members map[string]json.RawMessage, data []byte) error {
+	allowed := delegationMembers(delegation)
 	for name := range members {
-		if route.DelegationState != "" && strings.EqualFold(name, "state") {
+		if delegationState != "" && strings.EqualFold(name, "state") {
 			continue
 		}
 		if !slices.ContainsFunc(allowed, func(field string) bool { return strings.EqualFold(name, field) }) {
 			return delegationRefusal(fmt.Sprintf("member %q is not a text or placement field of this operation", name))
 		}
 	}
-	if route.DelegationState == "" {
+	if delegationState == "" {
 		return nil
 	}
 	// A map loses identically spelled duplicate states. Read only this discriminator's
@@ -212,7 +212,7 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 		if strings.EqualFold(token.(string), "state") {
 			found = true
 			var state string
-			if json.Unmarshal(raw, &state) != nil || state != route.DelegationState {
+			if json.Unmarshal(raw, &state) != nil || state != delegationState {
 				return delegationRefusal("a thread resolution may set only state resolved")
 			}
 		}
@@ -261,7 +261,7 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 					return
 				}
 			}
-			if err := delegationBodyRefusal(route, members, data); err != nil {
+			if err := delegationBodyRefusal(route.Delegation, route.DelegationState, members, data); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
