@@ -20,6 +20,7 @@ import { api, NetworkError } from "../../api/client";
 import {
   inboxQuery,
   inboxThreadsQuery,
+  issueQuery,
   myRepliesCountQuery,
   myRepliesOwnerQuery,
   userAgentStateQuery,
@@ -28,7 +29,6 @@ import {
 import type {
   Agent,
   Comment,
-  IssueDetails,
   Message,
   MessageRead,
   MyRepliesResponse,
@@ -39,6 +39,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
+import { cardIssue } from "./inbox-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -120,6 +121,14 @@ function seeded(rows: readonly MyReplyRow[]): QueryClient {
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, []);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
+  for (const row of rows) {
+    if (row.issue !== undefined) {
+      client.setQueryData(issueQuery(row.issue.key).queryKey, {
+        ...cardIssue(row.issue.key),
+        title: row.issue.title,
+      });
+    }
+  }
   client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
   // The unread set `useMarkThreadRead` watches: without the thread in it nothing is marked.
   client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, threadsRead(rows));
@@ -161,7 +170,7 @@ function widenToReadingPane(): () => void {
 }
 
 function mockCommentReads(): void {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("getCredentialPending", { pending: [] });
   spy("listComments", [
     comment("comment-1", "The retry budget is too small."),

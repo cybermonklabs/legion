@@ -194,7 +194,7 @@ export function AskCard({
   const row = ask as OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   const snoozeState = useAskSnoozeState(
     ask.id,
-    head.actions?.snoozes === true && completed === null,
+    head.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
     row.snoozed_until
   );
   const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;

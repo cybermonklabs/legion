@@ -893,10 +893,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   // carries no mark of its kind.
   await page.goto("/agents");
   await peekTrigger(page).click();
-  const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
-  await expect(approval.getByText(/^Approved at version /)).toBeVisible();
-  await expect(approval.getByText("Approval requested", { exact: true })).toHaveCount(0);
-  await expect(button(approval, "Show diff")).toBeVisible();
+  const drawerApproval = ask(drawer(page), data.asks.approval.id).locator(BODY);
+  await expect(drawerApproval.getByText(/^Approved at version /)).toBeVisible();
+  await expect(drawerApproval.getByText("Approval requested", { exact: true })).toHaveCount(0);
+  await expect(button(drawerApproval, "Show diff")).toBeVisible();
 });
 
 /** Presses 1 to 9, each from `row` itself, and finds `card`'s two real options picked - the

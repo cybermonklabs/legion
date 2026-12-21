@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
+import { cardIssue } from "./inbox-fixture";
 
 // The card `AskCard.test.tsx`, `AskCard.stopped-writes.test.tsx` and `AskCard.r7.test.tsx`
 // render, and the reads every render of it answers.
@@ -15,6 +16,7 @@ import type { Ask, AskAnswer, AskRead } from "../../api/types";
 export function installAskCardApiMocks() {
   let whoAmI: Mock<typeof api.whoAmI>;
   let getReferences: Mock<typeof api.getReferences>;
+  let getIssue: Mock<typeof api.getIssue>;
   let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
 
   beforeEach(() => {
@@ -27,6 +29,7 @@ export function installAskCardApiMocks() {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     });
+    getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
     // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
     // nobody is subscribed here, so the card lists its followers alone.
     getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
@@ -35,6 +38,7 @@ export function installAskCardApiMocks() {
   afterEach(() => {
     whoAmI.mockRestore();
     getReferences.mockRestore();
+    getIssue.mockRestore();
     getIssueSubscribers.mockRestore();
     jest.useRealTimers();
   });

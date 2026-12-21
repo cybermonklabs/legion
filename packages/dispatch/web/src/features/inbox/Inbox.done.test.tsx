@@ -10,10 +10,12 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { answerRequests } from "../../__tests__/network";
 import {
   answerAgreements,
   answerAskAnswers,
@@ -923,6 +925,9 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     },
   ],
 ])("the record: %s", async (title, reply, check) => {
+  answerRequests(
+    http.get("/api/v2/me/marks/ask/ask-2", () => Response.json({ id: "ask-2", kind: "ask" }))
+  );
   const widthWas = widenToReadingPane();
   doneReads({
     answers: () =>
@@ -960,12 +965,14 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     }
     // A reply is no answer: neither the row nor the record offers Change answer or Agree.
     expect(row("ask-2").querySelector("[data-done-act-line]")).toBeNull();
-    // The head opens the ask on its document, and its owner link the document itself.
-    expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
+    // The head's More opens the ask, and its document link opens the document itself.
+    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the answered card has no head");
+    await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
     );
-    const head = pane.querySelector("header") as HTMLElement;
     expect(within(head).getByRole("link", { name: /Design notes/ })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"

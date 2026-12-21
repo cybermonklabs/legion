@@ -80,7 +80,6 @@ import type {
   DispatchEvent,
   InboxRow,
   Issue,
-  IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
   Project,
@@ -7042,7 +7041,7 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
       rows: threads,
       total: threads.length,
     }),
-    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    mockIssueReads(),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   return () => {
@@ -7574,7 +7573,7 @@ test("beside the column, a live read that takes the last row away with nothing o
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
-    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    mockIssueReads(),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   const { queryClient, unmount } = renderInbox();

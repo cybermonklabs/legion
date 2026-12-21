@@ -11,7 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -19,7 +19,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
-import { issueAsk } from "./inbox-fixture";
+import { cardIssue, issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export function inboxIssue(
@@ -272,9 +272,9 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
-/** The pane reads one field of the question's issue: whether it is closed. */
+/** The issue read shared by the card head and the reading pane. */
 export function mockIssueReads() {
-  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+  return spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
 }
 
 /** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */

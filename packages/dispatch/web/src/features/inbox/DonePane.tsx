@@ -27,11 +27,11 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
-import type { DocumentOwner } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { ThreadHead } from "../threads/ThreadHead";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
+import type { OwnedAsk } from "./ask-name";
 import {
   DoneActLine,
   type DoneView,
@@ -146,7 +146,7 @@ function DoneAskCard({
         head={head}
         changing={changing}
         key={`${answered.id}:${changing?.press ?? 0}`}
-        owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
+        owner={owner}
       />
     </div>
   );
@@ -166,7 +166,7 @@ function PressedCard({
   ask: AskRead;
   head: AskCardHead;
   changing: DoneView["changing"];
-  owner: DocumentOwner | undefined;
+  owner: OwnedAsk["document"];
 }): ReactNode {
   const view = useContext(DoneViewContext);
   // Read once, as the card is first drawn: whether its press still owes a form.
@@ -183,12 +183,11 @@ function PressedCard({
   }, [changeEnded, changeOpened, press]);
   return (
     <AskCard
-      ask={ask.ask}
+      ask={owner === undefined ? ask.ask : { ...ask.ask, document: owner }}
       head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}
       onChangeEnd={press === undefined ? undefined : () => changeEnded?.(press)}
-      owner={owner}
       takeInitialChangeFocus={opens ? changing?.takeFocus : undefined}
       variant="full"
     />

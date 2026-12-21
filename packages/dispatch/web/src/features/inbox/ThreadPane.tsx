@@ -305,7 +305,7 @@ export function AskThreadPane({
             key={ask.id}
             markRead
             threadOn={threadOwner(thread)}
-            unread={unreadWrites(thread, read.data?.replies)}
+            unread={unreadWrites(thread, read.data?.replies ?? [])}
             variant="full"
           />
         )}

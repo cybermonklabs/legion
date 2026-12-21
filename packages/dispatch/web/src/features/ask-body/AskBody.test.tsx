@@ -8,13 +8,13 @@ import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody, type AskBodyProps } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
@@ -74,7 +74,7 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
-  queryClient.setQueryData(["issue", "CORE-1"], { ...issueDetails(), key: "CORE-1" });
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
   queryClient.setQueryData(["subscribers", "CORE-1"], []);
   const { view } = renderCard(node, queryClient);
   return view;

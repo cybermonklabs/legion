@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
+import { answerRequests } from "../../__tests__/network";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
 
@@ -15,23 +17,25 @@ import * as snooze from "./useAskSnooze";
 
 const ASK = "00000000-0000-4000-8000-000000000001";
 const UNTIL = "2099-01-01T00:00:00Z";
+const MARK_PATH = `/api/v2/me/marks/ask/${ASK}`;
 
 test("a card without an Inbox row reads its own mark and follows another device's snooze", async () => {
   expect(typeof snooze.useAskSnoozeState).toBe("function");
   const first = Promise.withResolvers<Response>();
   let current: string | undefined;
   let reads = 0;
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    expect(String(input)).toContain(`/api/v2/me/marks/ask/${ASK}`);
-    reads++;
-    return reads === 1
-      ? first.promise
-      : Response.json({
-          id: ASK,
-          kind: "ask",
-          ...(current === undefined ? {} : { snoozed_until: current }),
-        });
-  });
+  answerRequests(
+    http.get(MARK_PATH, () => {
+      reads++;
+      return reads === 1
+        ? first.promise
+        : Response.json({
+            id: ASK,
+            kind: "ask",
+            ...(current === undefined ? {} : { snoozed_until: current }),
+          });
+    })
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -59,7 +63,6 @@ test("a card without an Inbox row reads its own mark and follows another device'
     await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: null }));
   } finally {
     hook.unmount();
-    fetch.mockRestore();
     client.clear();
   }
 });
@@ -67,10 +70,12 @@ test("a card without an Inbox row reads its own mark and follows another device'
 test("a refused mark read is an error, not an unsnoozed ask, and can be retried", async () => {
   expect(typeof snooze.useAskSnoozeState).toBe("function");
   let fail = true;
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
-    fail
-      ? Response.json({ code: "INTERNAL", error: "unavailable" }, { status: 500 })
-      : Response.json({ id: ASK, kind: "ask" })
+  answerRequests(
+    http.get(MARK_PATH, () =>
+      fail
+        ? Response.json({ code: "INTERNAL", error: "unavailable" }, { status: 500 })
+        : Response.json({ id: ASK, kind: "ask" })
+    )
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -86,7 +91,6 @@ test("a refused mark read is an error, not an unsnoozed ask, and can be retried"
     await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: null }));
   } finally {
     hook.unmount();
-    fetch.mockRestore();
     client.clear();
   }
 });
@@ -115,14 +119,15 @@ test("an Inbox row supplies its snooze and follows the row's optimistic changes"
 
 test("a completed snooze refreshes the mark read by a card outside the Inbox", async () => {
   let served: string | undefined;
-  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    expect(String(input)).toContain(`/api/v2/me/marks/ask/${ASK}`);
-    return Response.json({
-      id: ASK,
-      kind: "ask",
-      ...(served === undefined ? {} : { snoozed_until: served }),
-    });
-  });
+  answerRequests(
+    http.get(MARK_PATH, () =>
+      Response.json({
+        id: ASK,
+        kind: "ask",
+        ...(served === undefined ? {} : { snoozed_until: served }),
+      })
+    )
+  );
   const save = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => {
     served = snoozed_until;
     return { snoozed_until };
@@ -147,7 +152,6 @@ test("a completed snooze refreshes the mark read by a card outside the Inbox", a
   } finally {
     hook.unmount();
     writesOf(client).clear();
-    fetch.mockRestore();
     save.mockRestore();
     client.clear();
   }

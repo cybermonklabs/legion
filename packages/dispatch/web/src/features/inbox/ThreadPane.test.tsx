@@ -9,14 +9,15 @@ import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
+import type { IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { RowDismissContext } from "./DismissControl";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { cardIssue, installInboxApiMocks } from "./inbox-fixture";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
@@ -35,24 +36,19 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const mocks = installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
-let getIssue: Mock<typeof api.getIssue>;
 let listComments: Mock<typeof api.listComments>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
-  // The thread's own body reads its issue and the issue's comments, as the Conversation does.
-  getIssue = spyOn(api, "getIssue").mockResolvedValue({
-    closed_at: null,
-  } as unknown as IssueDetails);
+  // Comment and message bodies read their conversation separately from the head's issue.
   listComments = spyOn(api, "listComments").mockResolvedValue([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
-  getIssue.mockRestore();
   listComments.mockRestore();
 });
 
@@ -235,10 +231,11 @@ for (const reader of subjectReaders) {
 }
 
 test("an issue comment keeps its subject and quote under an issue-first card head", async () => {
-  getIssue.mockResolvedValue({
+  mocks.getIssue.mockResolvedValue({
+    ...cardIssue("CORE-1"),
     closed_at: "2026-10-12T00:00:00Z",
-    status: "closed",
-  } as IssueDetails);
+    status: "done",
+  });
   const thread: MyReplyThreadRow = {
     ...threadNamingNoBlock(true),
     issue: { key: "CORE-1", title: "Retry budget" },
@@ -269,6 +266,7 @@ test("an issue comment keeps its subject and quote under an issue-first card hea
 });
 
 test("an issue message uses its own page and message kind in the card head", async () => {
+  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
   const thread: MyReplyThreadRow = {
     ...threadNamingNoBlock(false),
     anchor: undefined,
@@ -288,6 +286,7 @@ test("an issue message uses its own page and message kind in the card head", asy
     );
   } finally {
     view.unmount();
+    messages.mockRestore();
   }
 });
 
@@ -310,6 +309,7 @@ test("the thread head dismisses the exact row and version the reader saw", async
 });
 
 test("an agent thread keeps its session name and live page in the card head", async () => {
+  const messages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
   const { view } = renderThread(<ThreadPane thread={plannerAgentRow()} />);
   try {
     const pane = screen.getByTestId("inbox-pane");
@@ -328,10 +328,16 @@ test("an agent thread keeps its session name and live page in the card head", as
     );
   } finally {
     view.unmount();
+    messages.mockRestore();
   }
 });
 
 test("a project-document comment names its document without inventing an issue", () => {
+  const guide = spyOn(api, "getProjectArtifact").mockResolvedValue({
+    ...artifact("artifact-guide", "guide"),
+    issue_key: null,
+    name: "Release guide",
+  });
   const thread: MyReplyThreadRow = {
     ...threadNamingNoBlock(false),
     anchor: undefined,
@@ -351,6 +357,7 @@ test("a project-document comment names its document without inventing an issue",
     expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
   } finally {
     view.unmount();
+    guide.mockRestore();
   }
 });
 

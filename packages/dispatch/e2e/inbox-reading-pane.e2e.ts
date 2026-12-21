@@ -132,7 +132,9 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     }
 
     // "Skip to the answer" brings the decision block into the column it heads.
-    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { name: "Skip to the answer" })
+      .click();
     await expect
       .poll(async () => {
         const offsets = await paneOffsets(page, DECISION_BLOCK);
@@ -506,7 +508,9 @@ test("an options-only answer the server refuses keeps its question in the column
     // here, the answer itself is what holds it.
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { name: "Skip to the answer" })
+      .click();
     const card = block.locator("article[data-testid^=ask-]");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -940,7 +944,9 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { name: "Skip to the answer" })
+      .click();
     await expect(block).toBeInViewport();
     const card = block.locator("article[data-testid^=ask-]");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -1056,7 +1062,9 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const scroller = paneScroller(page);
     const start = await scroller.evaluate((element) => element.scrollTop);
-    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { name: "Skip to the answer" })
+      .click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))
       .toBeGreaterThan(start);

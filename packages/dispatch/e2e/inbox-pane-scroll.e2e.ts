@@ -573,7 +573,9 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { name: "Skip to the answer" })
+      .click();
 
     // A drawing pass inside the placement's bound that moves no block: another session rewords a
     // line far below the question and leaves it as long as it was. A placement still holding the

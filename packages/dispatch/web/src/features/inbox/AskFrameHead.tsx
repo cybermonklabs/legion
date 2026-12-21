@@ -1,13 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  useContext,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -23,6 +15,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { dsCardHead, dsRedText, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
@@ -94,7 +87,7 @@ export interface AskCardHead {
     pressSquare?: boolean;
   };
   hostTrail?: { pinned: boolean; onToggle: () => void };
-  replied?: { name: string };
+  replied?: { agentName: string };
 }
 
 export type AskKind = InboxThreadType;
@@ -330,27 +323,17 @@ export function AskMoreMenu({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  const box = useRef<HTMLSpanElement>(null);
+  const panel = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || !box.current?.contains(event.target)) setOpen(false);
-    };
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", onEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", onEscape, true);
-    };
-  }, [open]);
+  usePanelDismiss({
+    dialogScope: "[data-ask-card]",
+    onOpenChange: setOpen,
+    open,
+    panelRef: panel,
+    triggerRef: trigger,
+  });
   if (
     assign === undefined &&
     onNextChange === undefined &&
@@ -362,7 +345,7 @@ export function AskMoreMenu({
     return null;
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
-    <span className="relative inline-flex" ref={box}>
+    <span className="relative inline-flex">
       <button
         aria-controls={panelId}
         aria-expanded={open}
@@ -370,6 +353,7 @@ export function AskMoreMenu({
         className={dsGhostControl}
         data-ask-more=""
         onClick={() => setOpen((was) => !was)}
+        ref={trigger}
         title={tooltips ? name : undefined}
         type="button"
       >
@@ -380,6 +364,7 @@ export function AskMoreMenu({
         data-ask-more-menu=""
         hidden={!open}
         id={panelId}
+        ref={panel}
       >
         {assign === undefined ? null : (
           <span className="flex px-2">
@@ -444,11 +429,9 @@ export function AskMoreMenu({
         )}
       </span>
       <span
-        aria-label="Reference copy status"
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
-        role="status"
       />
     </span>
   );
@@ -601,7 +584,7 @@ export function AskFrameHead({
     actions?.snoozes,
     assign !== undefined,
     head.hostTrail?.pinned,
-    head.replied?.name,
+    head.replied?.agentName,
     inReadingView,
     issueStatus,
     kind,
@@ -636,7 +619,6 @@ export function AskFrameHead({
               <Link
                 className={`min-w-0 flex-1 py-1 text-sm hover:underline ${pageInkText}`}
                 to={buildProjectPath({
-                  item: { id: ask.id, kind: "ask" },
                   kind: "document",
                   project: documentOwner.project,
                   slug: documentOwner.slug,
@@ -697,7 +679,9 @@ export function AskFrameHead({
             </span>
           )}
           {head.replied === undefined ? null : (
-            <span className={`shrink-0 text-xs ${pageMutedText}`}>{head.replied.name} replied</span>
+            <span className={`shrink-0 text-xs ${pageMutedText}`}>
+              {head.replied.agentName} replied
+            </span>
           )}
           <span className="ml-auto flex shrink-0 items-center gap-2" data-head-assign="">
             {assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}

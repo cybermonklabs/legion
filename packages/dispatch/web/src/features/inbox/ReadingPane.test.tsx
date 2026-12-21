@@ -30,7 +30,6 @@ import type {
   Comment,
   DisplayTree,
   InboxRow,
-  IssueDetails,
   Message,
   MessageRead,
   MyReplyRow,
@@ -66,7 +65,6 @@ let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
-let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
@@ -84,10 +82,6 @@ beforeEach(() => {
   getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
     new Error("no document seeded")
   );
-  // The pane reads one field of the issue: whether it is closed, which it hands the document.
-  getIssue = spyOn(api, "getIssue").mockResolvedValue({
-    closed_at: null,
-  } as unknown as IssueDetails);
 });
 
 afterEach(() => {
@@ -95,7 +89,6 @@ afterEach(() => {
   defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getArtifactTextWithBlocks.mockRestore();
-  getIssue.mockRestore();
 });
 
 function version(number: number): Version {
@@ -1657,9 +1650,10 @@ test("an approval that falls back to the card draws the question once, as the ca
   const { view } = renderPane({ ask: approvalAsk() });
 
   try {
-    // `getArtifact` is refused by default, so the column never reads a version to show.
-    expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.queryByTestId("pane-approval-question")).not.toBeInTheDocument();
+    // The failed artifact read replaces the document reading, but both renders have an article.
+    await waitFor(() =>
+      expect(screen.queryByTestId("pane-approval-question")).not.toBeInTheDocument()
+    );
     expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
   } finally {
     view.unmount();
@@ -2425,10 +2419,12 @@ test("a project document's head names the project and the document, and opens it
 /** The head's **Open page**, reached through More when the card owns it. */
 function openPage(): HTMLElement {
   const pane = screen.getByTestId("inbox-pane");
-  const visible = within(pane).queryByRole("link", { name: "Open page" });
-  if (visible !== null) return visible;
+  const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (head?.querySelector("[data-ask-more-menu] a") == null) {
+    return within(pane).getByRole("link", { name: "Open page" });
+  }
   openHeadMore();
-  return within(pane).getByRole("link", { name: "Open page" });
+  return within(head).getByRole("link", { name: "Open page" });
 }
 
 /** `talk.md` as an ask row names the document its quote or its approval is of. */
@@ -3129,11 +3125,15 @@ function renderThread(
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
-            <ReadingPane
-              onAnswered={() => {}}
-              row={{ kind: "thread", thread: row }}
-              viewer="alice"
-            />
+            <SnoozeWrites>
+              <AskAssignWritesProvider>
+                <ReadingPane
+                  onAnswered={() => {}}
+                  row={{ kind: "thread", thread: row }}
+                  viewer="alice"
+                />
+              </AskAssignWritesProvider>
+            </SnoozeWrites>
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>

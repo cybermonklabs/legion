@@ -5,13 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { askThreadQuery, issueQuery } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { answeredAsk as answeredQuestion, thread as askRead } from "./ask-card-fixture";
 import { RowDismissContext } from "./DismissControl";
 import { type DoneView, DoneViewContext } from "./DoneControls";
 import { AnsweredCard, AnsweredPane } from "./DonePane";
 import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { cardIssue, installInboxApiMocks } from "./inbox-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -20,6 +21,13 @@ beforeAll(async () => {
 installInboxApiMocks();
 
 afterEach(() => cleanup());
+
+const RELEASE_ISSUE = {
+  ...cardIssue("CORE-1"),
+  title: "Release train",
+  status: "done",
+  priority: 0,
+} as const;
 
 test("a failed ask read keeps the answered record and its page in the card", async () => {
   const read = spyOn(api, "getAsk").mockRejectedValue(new Error("access refused"));
@@ -56,13 +64,8 @@ test("an answered ask keeps its issue-first card and the reader's answer record"
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
-  client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1",
-    title: "Release train",
-    status: "done",
-    priority: 0,
-  });
+  client.setQueryData(askThreadQuery("ask-1").queryKey, askRead(answeredQuestion()));
+  client.setQueryData(issueQuery(RELEASE_ISSUE.key).queryKey, RELEASE_ISSUE);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -92,13 +95,8 @@ test("a dismissed answered thread moves back to Inbox without losing its answer 
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
-  client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1",
-    title: "Release train",
-    status: "done",
-    priority: 0,
-  });
+  client.setQueryData(askThreadQuery("ask-1").queryKey, askRead(answeredQuestion()));
+  client.setQueryData(issueQuery(RELEASE_ISSUE.key).queryKey, RELEASE_ISSUE);
   const dismiss = spyOn({ move: (_row: unknown) => {} }, "move");
   const thread = dismissedAskThread("ask-1", "2026-10-12T02:00:00Z");
   const view = render(
@@ -130,13 +128,8 @@ function drawDrawerCard({ read, view }: { read: boolean; view?: DoneView }) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  if (read) client.setQueryData(["ask-thread", "ask-1"], askRead(answeredQuestion()));
-  client.setQueryData(["issue", "CORE-1"], {
-    key: "CORE-1",
-    title: "Release train",
-    status: "done",
-    priority: 0,
-  });
+  if (read) client.setQueryData(askThreadQuery("ask-1").queryKey, askRead(answeredQuestion()));
+  client.setQueryData(issueQuery(RELEASE_ISSUE.key).queryKey, RELEASE_ISSUE);
   const answered = answeredAsk(
     [answerEntry()],
     dismissedAskThread("ask-1", "2026-10-12T02:00:00Z")
@@ -175,10 +168,10 @@ function expectOneMoveBesideOpenAndMarkRead(): void {
 test("the drawer's card of a dismissed answered thread draws one Move to Inbox, beside Open and Mark read", async () => {
   const view = drawDrawerCard({ read: true });
   try {
-    expect(
-      await screen.findByText("Go now.", { selector: "[data-inbox-thread] *" })
-    ).toBeInTheDocument();
-    expect(document.querySelector("[data-ask-card-head]")).not.toBeNull();
+    const body = await screen.findByTestId("inbox-thread-ask");
+    expect(body.querySelector('[data-inbox-thread="ask-1"] [data-ask-card-head]')).not.toBeNull();
+    const record = screen.getByRole("region", { name: "Your answers and replies" });
+    expect(await within(record).findByText("Go now.")).toBeInTheDocument();
     expectOneMoveBesideOpenAndMarkRead();
   } finally {
     view.unmount();

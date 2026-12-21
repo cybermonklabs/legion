@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
+  Fragment,
   type ReactNode,
   useCallback,
   useEffect,
@@ -1301,6 +1302,14 @@ export function AskBody({
       )}
     </>
   );
+  const detachedOptions =
+    framed && !isApproval && optionList !== null ? <div className="mt-3">{optionList}</div> : null;
+  const answer = (
+    <Fragment key="answer">
+      {documentPanel === undefined ? detachedOptions : null}
+      {answerForm}
+    </Fragment>
+  );
   const rest = (
     <>
       {framed ? (
@@ -1355,9 +1364,7 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {framed && !isApproval && optionList !== null ? (
-        <div className="mt-3">{optionList}</div>
-      ) : null}
+      {documentPanel === undefined ? null : detachedOptions}
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       {/* Whose turn it is where it is not the reader's own, and who last handed the question on
           (`AskTurnLine`). The wrapper draws no box; `data-ask-turn-region` is how the reading
@@ -1380,10 +1387,8 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The options with the answer box and the thread are one keyed list, so a change of order
-          moves the thread past the form rather than drawing either again: the thread's fold stays
-          as the reader left it. */}
-      {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
+      {/* Options and the answer box move together around the thread, without remounting either. */}
+      {answerFirst ? [answer, threadBlock] : [threadBlock, answer]}
       {menu.overlays}
     </>
   );
