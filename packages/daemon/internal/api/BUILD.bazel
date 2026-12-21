@@ -586,8 +586,9 @@ go_test_part(
     ],
     data = [
         ":api_census_go_srcs",
-        "//:go_module_tree",
         "//:go_work",
+        "//packages/daemon:go_module_tree",
+        "//packages/envoy:go_module_tree",
     ],
     deadline = 900,
     services = [],
