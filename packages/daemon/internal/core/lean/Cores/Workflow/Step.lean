@@ -2065,8 +2065,8 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
   let mut st : Stepping := { s, effects := [], «at» }
   let some row := technicalReadRow s ref |
     if s.technicalReads.contains ref then
-      let st := mootTechnicalRead st ref
-      return (st.s, st.effects)
+      let next := mootTechnicalRead st ref
+      return (next.s, next.effects)
     else return (s, [])
   let (t, wanted) := technicalReadTask s row
   let pr := s.technicalReadPull
