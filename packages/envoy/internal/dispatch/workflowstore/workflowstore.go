@@ -26,6 +26,14 @@
 // appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
 // tuples of an issue's runs, which each such commit raises.
 //
+// A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
+// session acting with the assignee's person-scoped token, records an acceptance under an id of its
+// own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
+// made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
+// verdict one testing or review step gave on the work of one task, as one node of kind
+// KindAttestation, whose newer attempt replaces the older one's fact whole (PutAttestation,
+// IssueAttestations).
+//
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
@@ -35,17 +43,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the two nodes this store writes, a step's run and a plan, and the
-// kinds of the nodes their relations reach: the issue each is part of and the handoff a run
-// reported.
+// The kinds and the supertags of the three nodes this store writes, a step's run, a plan and an
+// attestation, and the kinds of the nodes their relations reach: the issue each is part of and the
+// handoff a run reported.
 const (
-	KindStep    = "step"
-	KindPlan    = "plan"
-	KindIssue   = "issue"
-	KindHandoff = "handoff"
+	KindStep        = "step"
+	KindPlan        = "plan"
+	KindAttestation = "attestation"
+	KindIssue       = "issue"
+	KindHandoff     = "handoff"
 )
+
+// RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the
+// architect's acceptance, and an acceptance the issue's assignee records (PutOwnAcceptance).
+const RoleAcceptance = "acceptance"
 
 // KindValue is the to_kind of an attribute tuple (tuple.toKind): its to_id (tuple.toID) holds the
 // value itself rather than an address.
@@ -164,6 +178,12 @@ var (
 	ErrStepUnmade = errors.New("no step of this id, and the write does not name its identity")
 	// ErrStepOtherIssue is a write of an id whose node is part of another issue.
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
+	// ErrStepOtherWriter is a write that may touch only a run its own writer made
+	// (PutOwnAcceptance), of an id whose node another writer made.
+	ErrStepOtherWriter = errors.New("the step is a record another writer made")
+	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
+	// field every attestation write names. The error's text names the field and the rule.
+	ErrAttestationInput = errors.New("attestation input")
 	// ErrPlanInput is a plan's value outside its form, or a plan write that does not name its
 	// generation, its source and its tasks. The error's text names the field and the rule.
 	ErrPlanInput = errors.New("plan input")
@@ -178,7 +198,10 @@ var (
 // Answers is nil where the node holds none, and an empty list is a run whose agent made no call.
 // StartCommit and EndCommit are the commits the task's head was at when the run started and when it
 // ended, and FixCheck is the block id of the CI check a fix run fixes. PullRequest is the pull
-// request the run worked on, nil where the node holds none.
+// request the run worked on, nil where the node holds none. MadeBy is the actor whose write made
+// the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
+// person, with the session it acted through, for an acceptance the assignee recorded
+// (PutOwnAcceptance).
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -190,6 +213,14 @@ type Step struct {
 	PullRequest                                                                                          *StepPullRequest
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
+	MadeBy                                                                                               model.Actor
+}
+
+// MadeBySession says whether the session named made the run: its write made the node, which the
+// row's made_by names. The caller names the session, so this package needs no spelling of the
+// Legion daemon's own (api's legionDaemonSessionOf).
+func (step Step) MadeBySession(session string) bool {
+	return session != "" && step.MadeBy.Kind == "session" && step.MadeBy.ID == session
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -269,7 +300,18 @@ type PlanTask struct {
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
 	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
 	Needs *[]string `json:"needs,omitempty"`
+	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
+	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
+	// task the plan requires no attestation of (its task attestations off), and nil where the write
+	// carried none (a daemon of the release before), which stores no member and reads as not
+	// recorded, so a reader that needs them refuses rather than read none required.
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It is model.PlanAttester, the one type of the pair in the route's
+// body, this store and the answer, so a task converts between the three whole.
+type PlanAttester = model.PlanAttester
 
 // Plan is the plan one run of an issue ran from, as its node holds it: its source, the owner's
 // document (nil for the source default) and its tasks.

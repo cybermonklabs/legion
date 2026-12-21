@@ -150,11 +150,11 @@ var otherFactBoundedReads = map[string]string{
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
 // name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
 var consumerSpecNotReads = map[string]string{
-	"Now":             "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 	"DispatchGivenUp": "the issue reconcile's wake a give-up of a Dispatch message calls once its transaction has committed, after the handling; it records the issue under a mutex, signals a channel and waits on nothing",
 	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch consumer past a gap calls, at an open of the consumers, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
+	"Connect":         "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer (OpenConsumers, SetRepositories, SetRankProjects, Lag) on fresh names; no fact's handling calls it",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot

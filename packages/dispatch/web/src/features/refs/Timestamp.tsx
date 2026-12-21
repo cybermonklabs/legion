@@ -103,6 +103,9 @@ const SHORT_FORM_UNDER = {
 export interface TimestampProps {
   at: string;
   className?: string;
+  /** The Element Timing mark of the `<time>`, where a host lays it out as a box of its own whose
+   *  paint is a view's first screen (`components/turn-first-screen.ts`). */
+  elementTiming?: string | undefined;
   /** Inside `NoTooltips`, draws the instant itself in brackets after the relative age, for a
    *  time whose clock time a reader weighs (a claim's age decides whether it is stale). Where a
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
@@ -129,6 +132,7 @@ export interface TimestampProps {
 export function Timestamp({
   at,
   className,
+  elementTiming,
   exact = false,
   now,
   shortUnder,
@@ -148,7 +152,7 @@ export function Timestamp({
 
   if (Number.isNaN(date.getTime())) {
     return (
-      <time className={shownClassName} {...page?.authorText}>
+      <time className={shownClassName} {...page?.authorText} {...{ elementtiming: elementTiming }}>
         {at}
       </time>
     );
@@ -160,6 +164,7 @@ export function Timestamp({
       dateTime={at}
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
+      {...{ elementtiming: elementTiming }}
     >
       {shortUnder === undefined || short === long ? (
         long

@@ -2216,8 +2216,11 @@ docs/rollbacks/20261208231848_step_run_waits.md	no
 docs/rollbacks/20261209072212_children_wait_owner.md	no
 docs/rollbacks/20261210084214_legacy_reviewer_runs.md	no
 docs/rollbacks/20261211171401_saved_start_pull.md	no
+docs/rollbacks/20261213032308_outbox_lifecycle_pause_indexes.md	no
 docs/rollbacks/20261213172834_claim_pod_replacement_hold.md	no
 docs/rollbacks/20261214111712_newest_next_change.md	no
+docs/rollbacks/20261217084901_submitted_reviews.md	no
+docs/rollbacks/20261217084902_phase_handoff_report.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md	no
 sha256:f4ab97f63c94a4ba1b7764cc31c8f1f7ec0bc5fa059ddd2bde24602778d08d7a	no
 sha256:a1efaa27df4d2678214f4f16e116cbe4377371a808a4965edfdc539df41ea159	no

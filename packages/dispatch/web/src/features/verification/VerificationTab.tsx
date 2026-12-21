@@ -9,13 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueResultsQuery } from "../../api/queries";
-import type {
-  Artifact,
-  CheckBasis,
-  CheckBlock,
-  CheckResult,
-  ResultCommitStands,
-} from "../../api/types";
+import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
@@ -34,6 +28,7 @@ import {
   NOT_YET_DUE_REASON,
   resultRoleWords,
 } from "../issue-page/check-facts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -484,7 +479,7 @@ function CheckResults({
   );
 }
 
-function Checks({ issueKey }: { issueKey: string }): ReactNode {
+function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
   const results = useQuery(issueResultsQuery(issueKey));
 
   if (results.isPending) {
@@ -505,6 +500,11 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
+          // The tab's first screen is the Verification document's first words; a document with
+          // none paints this line in their place (`lib/first-load.ts`).
+          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+          key={markEmpty ? "marked" : "unmarked"}
           label="Verification checks empty state"
           message="This Verification document marks no checks."
         />
@@ -530,16 +530,14 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
 export function VerificationTab({
   artifact,
   children,
+  documentHasWords,
   issueKey,
-}: {
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  issueKey: string;
-}): ReactNode {
+}: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="verification-empty">
         <EmptyState
+          elementTiming="issue-panel-empty"
           action={
             <>
               <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
@@ -556,7 +554,7 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks issueKey={issueKey} />
+      <Checks issueKey={issueKey} markEmpty={documentHasWords === false} />
     </section>
   );
 }
