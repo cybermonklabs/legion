@@ -87,8 +87,9 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 		if !proxies.Cluster || proxies.Record || !slices.Equal(proxies.Routes, want) {
 			t.Fatalf("%s's route proxies are %+v, want one for each peer's link to its own cluster port at that link's round trip %+v", server.Name, proxies, want)
 		}
-		file := filepath.Join(server.ControlDir, routeProxyFile)
-		writeTestFiles(t, server.ControlDir, map[string][]byte{routeProxyFile: workloadRaw(proxies)})
+		proxiesDir := filepath.Join(workDir, "control", routeProxiesContainer)
+		file := filepath.Join(proxiesDir, routeProxyFile(server.Name))
+		writeTestFiles(t, proxiesDir, map[string][]byte{routeProxyFile(server.Name): workloadRaw(proxies)})
 		started, err := startReplicaProxies(file)
 		if err != nil {
 			t.Fatal(err)

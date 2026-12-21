@@ -165,9 +165,10 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
-	// replicaSamples are each replica container's reads so far (recordReplicaWindows), guarded by
-	// sampleMu.
+	// replicaSamples are each replica container's reads so far, and proxySamples the route-proxies
+	// container's (recordContainerWindows), guarded by sampleMu.
 	replicaSamples map[string][]replicaSample
+	proxySamples   []proxySample
 	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
 	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
 	listResendAfter time.Duration
@@ -694,6 +695,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	var configs []string
 	var configBytes []byte
+	// Every server's route proxies run in the route-proxies container, which an in-process cluster
+	// has none of.
+	if w.native != nil && w.opts.StartCluster == nil {
+		w.native.routeProxies = filepath.Join(w.oc.WorkDir, "control", routeProxiesContainer)
+	}
 	for _, server := range w.opts.Servers {
 		routes, advertise := w.clusterRoutes(server)
 		// The chart describes a cluster. A single-node test keeps its chart
@@ -721,8 +727,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 		configs = append(configs, name)
 		configBytes = append(configBytes, config...)
-		if w.native != nil {
-			if err := writeControlFile(server.ControlDir, routeProxyFile, workloadRaw(w.routeProxyConfig(server))); err != nil {
+		if w.native != nil && w.native.routeProxies != "" {
+			if err := writeControlFile(w.native.routeProxies, routeProxyFile(server.Name), workloadRaw(w.routeProxyConfig(server))); err != nil {
 				return nil, err
 			}
 		}
@@ -1792,9 +1798,9 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
-	// Each server's node and each replica's supervisor answers at its next poll, so every one is
-	// asked at once; the answers apply in server order, then replica order, and the first error in
-	// that order is the sample's.
+	// Each server's node, each replica's supervisor and the route-proxies container's supervisor
+	// answers at its next poll, so every one is asked at once; the answers apply in server order,
+	// then replica order, then the route proxies', and the first error in that order is the sample's.
 	type serverRead struct {
 		varz   []byte
 		answer nodeAnswer
@@ -1824,6 +1830,19 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			defer cancel()
 			replicaReads[i].answer, replicaReads[i].err = w.replicaRequest(readCtx, id, "read-cgroup")
 			replicaReads[i].lost = replicaReads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
+		})
+	}
+	var proxiesRead serverRead
+	routeProxies := ""
+	if w.native != nil {
+		routeProxies = w.native.routeProxies
+	}
+	if routeProxies != "" {
+		asked.Go(func() {
+			readCtx, cancel := context.WithTimeoutCause(ctx, lostAfter, errNodeSilent)
+			defer cancel()
+			proxiesRead.answer, proxiesRead.err = w.request(readCtx, routeProxies, "read-cgroup")
+			proxiesRead.lost = proxiesRead.err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
 		})
 	}
 	asked.Wait()
@@ -1878,6 +1897,20 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			return err
 		}
 	}
+	if routeProxies != "" {
+		if w.resources[routeProxiesContainer] == nil {
+			w.resources[routeProxiesContainer] = &R3Process{Name: routeProxiesContainer, Kind: "route_proxies", MemorySource: "cgroup"}
+		}
+		if err := w.recordProxyContainer(proxiesRead.answer, proxiesRead.lost); err != nil {
+			return err
+		}
+		if proxiesRead.err != nil {
+			return fmt.Errorf("load cluster: %s: %w", routeProxiesContainer, proxiesRead.err)
+		}
+		if err := w.observeProxySample(proxiesRead.answer); err != nil {
+			return err
+		}
+	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
 }
 
@@ -1899,7 +1932,7 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 	if answer.At.IsZero() {
 		return nil
 	}
-	container := &NATSContainer{ReadAt: new(answer.At), ProxySpinNS: answer.ProxySpinNS}
+	container := &NATSContainer{ReadAt: new(answer.At)}
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
 		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
@@ -1970,7 +2003,7 @@ func containerOOMKilled(what, process string, events map[string]uint64, state fu
 // observeReplicaSample keeps replica id's resources from its supervisor's read-cgroup answer: the
 // memory and CPU of its container's cgroup, since the container holds the program and its
 // supervisor alone, and its limits are the container's. Each read joins the replica's samples
-// (recordReplicaWindows).
+// (recordContainerWindows).
 func (w *loadWorkload) observeReplicaSample(id string, answer nodeAnswer) error {
 	if answer.Cgroup == nil || answer.Cgroup.CPUUsageUsec == nil {
 		return fmt.Errorf("load workload: %s's container read gave no memory.current and cpu.stat usage_usec", id)
@@ -1983,6 +2016,69 @@ func (w *loadWorkload) observeReplicaSample(id string, answer nodeAnswer) error 
 		w.replicaSamples = map[string][]replicaSample{}
 	}
 	w.replicaSamples[id] = append(w.replicaSamples[id], replicaSample{at: answer.At, memory: memory, usage: usage})
+	return nil
+}
+
+// recordProxyContainer keeps the route-proxies container (R3Process.ProxyContainer) from its
+// supervisor's read-cgroup answer, with the windows its record holds so far, as
+// recordReplicaContainer keeps a replica's: a lost supervisor, and an OOM kill that memory.events
+// counts, each fail the sample, naming the container's state, since no route runs without its
+// proxy.
+func (w *loadWorkload) recordProxyContainer(answer nodeAnswer, lost bool) error {
+	resource := w.resources[routeProxiesContainer]
+	previous := resource.ProxyContainer
+	what := "load cluster: " + routeProxiesContainer
+	if lost {
+		var container ProxyContainer
+		if previous != nil {
+			container = *previous
+		}
+		container.LostAt = new(time.Now().UTC())
+		resource.ProxyContainer = &container
+		return w.containerLost(what, container.ReadAt, container.state)
+	}
+	if answer.At.IsZero() {
+		return nil
+	}
+	container := &ProxyContainer{ReadAt: new(answer.At), ProxySpinNS: answer.ProxySpinNS, OutsideServerLimits: true, Windows: []ProxyWindow{}}
+	if previous != nil {
+		container.Windows = previous.Windows
+	}
+	if answer.Cgroup != nil {
+		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
+		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
+		container.CPUUsageUsec = answer.Cgroup.CPUUsageUsec
+	}
+	resource.ProxyContainer = container
+	if container.MemoryEvents["oom_kill"] > 0 {
+		return fmt.Errorf("%s was OOM-killed: its container's %s", what, container.state())
+	}
+	return nil
+}
+
+// proxySample is one read of the route-proxies container: when, its memory.current, cpu.stat's
+// usage_usec, and how long its proxies had spun.
+type proxySample struct {
+	replicaSample
+	spin uint64
+}
+
+// observeProxySample keeps the route-proxies container's resources from its supervisor's
+// read-cgroup answer, the memory and CPU of its cgroup, which holds the proxies and their
+// supervisor alone, and adds the read to its samples (recordContainerWindows). A read with no
+// proxy spin is one of a supervisor that runs no proxy, which fails the sample.
+func (w *loadWorkload) observeProxySample(answer nodeAnswer) error {
+	if answer.Cgroup == nil || answer.Cgroup.CPUUsageUsec == nil {
+		return fmt.Errorf("load cluster: %s's container read gave no memory.current and cpu.stat usage_usec", routeProxiesContainer)
+	}
+	if answer.ProxySpinNS == nil {
+		return fmt.Errorf("load cluster: %s's read gave no proxy_spin_ns: its supervisor runs no route proxy", routeProxiesContainer)
+	}
+	memory, usage := answer.Cgroup.MemoryCurrent, *answer.Cgroup.CPUUsageUsec
+	if err := w.resources[routeProxiesContainer].Observe(answer.At, memory, time.Duration(usage)*time.Microsecond); err != nil {
+		return fmt.Errorf("load cluster: %s: %w", routeProxiesContainer, err)
+	}
+	w.proxySamples = append(w.proxySamples, proxySample{replicaSample{at: answer.At, memory: memory, usage: usage}, *answer.ProxySpinNS})
 	return nil
 }
 
@@ -4901,7 +4997,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			// The windows' bounds are the schedule's only once its clock started.
 			select {
 			case <-scheduleStarted:
-				w.recordReplicaWindows(phase.Name, index, rampEnd, ended)
+				w.recordContainerWindows(phase.Name, index, rampEnd, ended)
 			default:
 			}
 		}

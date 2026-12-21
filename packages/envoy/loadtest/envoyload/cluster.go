@@ -43,14 +43,19 @@ const (
 	// admissionObject is the launcher's record of the Job's admission and Ready times, under the
 	// cluster folder (LaunchJobs).
 	admissionObject = "admission.json"
-	// routeProxyFile is the file, in each NATS server's control directory, that names the delay
-	// proxies its peers' routes dial it through (routeProxyConfig).
-	routeProxyFile = "route-proxy.json"
+	// routeProxiesContainer is the container that runs every server's route delay proxies, outside
+	// each NATS container's limits (job.yaml.tmpl); the driver writes each server's route proxy file
+	// to its control directory (routeProxyFile).
+	routeProxiesContainer = "route-proxies"
 	// routeProxyBasePort places the route delay proxies on loopback: the one server i's routes
 	// dial to reach server j listens on routeProxyBasePort + 10i + j, and server j advertises
 	// routeProxyBasePort + 11j, where no proxy listens (clusterRoutes).
 	routeProxyBasePort = 26220
 )
+
+// routeProxyFile is the file, in the route-proxies container's control directory, that names the
+// delay proxies server's peers' routes dial it through (routeProxyConfig).
+func routeProxyFile(server string) string { return "route-proxy-" + server + ".json" }
 
 // natsChartArchive is the NATS chart archive whose nats.conf every server's config is rendered
 // from (nats/render.sh).

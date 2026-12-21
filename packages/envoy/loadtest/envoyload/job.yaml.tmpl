@@ -9,11 +9,13 @@
 # file. Each nats-<n> container runs at the run file's nats.memory, production's 10Gi by default,
 # under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit); on a native run each runs at
 # the deciding run's recorded NATS limits instead, with the nats-server the driver fetched from the
-# NATS image, behind the route delay proxy its control directory names. A native run has one
-# fanoutproto-<i> container for each replica of its measured count, at the deciding run's recorded
-# replica limits, whose `loadgen envoy-replica` starts the replica's program on the driver's
-# request, and its Job is pinned to the run's worker. Each deadline holds the run and its
-# 300-second reserve, which holds the 120-second finalization; the Job's holds two attempts.
+# NATS image and no delay proxy: one route-proxies container, at limits of its own, runs every
+# server's route delay proxies from the files the driver writes to its control directory, so no
+# proxy spins inside a server's limits. A native run has one fanoutproto-<i> container for each
+# replica of its measured count, at the deciding run's recorded replica limits, whose `loadgen
+# envoy-replica` starts the replica's program on the driver's request, and its Job is pinned to the
+# run's worker. Each deadline holds the run and its 300-second reserve, which holds the 120-second
+# finalization; the Job's holds two attempts.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -54,6 +56,9 @@ spec:
         size.{{.LabelDomain}}/driver: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
 {{- range .Servers}}
         size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"{{$.NATSSizePurpose}}; not measured sizing evidence"}'
+{{- end}}
+{{- if .RouteProxies}}
+        size.{{.LabelDomain}}/{{.RouteProxies}}: '{"source":"default-allocations","purpose":"provisional route proxy limit until the measured CPU of the container sizes it; not measured sizing evidence"}'
 {{- end}}
 {{- range .Replicas}}
         size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"recorded replica limit of the deciding run; not measured sizing evidence"}'
@@ -203,8 +208,33 @@ spec:
               done
               exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \
                 -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log{{if $.NATSBin}} \
-                -nats-bin {{$.NATSBin}}{{end}}{{if $.Native}} \
-                -proxy-file /work/control/{{.}}/{{$.RouteProxyFile}}{{end}}
+                -nats-bin {{$.NATSBin}}{{end}}
+{{- end}}
+{{- if .RouteProxies}}
+        - name: {{.RouteProxies}}
+          image: {{q .Image}}
+          resources:
+            requests: {cpu: {{q .RouteProxiesCPU}}, memory: {{q .RouteProxiesMemory}}}
+            limits: {cpu: {{q .RouteProxiesCPU}}, memory: {{q .RouteProxiesMemory}}}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-{{.RouteProxies}}}
+            - {name: TMPDIR, value: /work/tmp-{{.RouteProxies}}}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt {{.ReadyWaitSeconds}} ] || exit 1
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-proxies -name {{.RouteProxies}} -control-dir /work/control/{{.RouteProxies}} \
+                -stop-file /work/control/stop{{range .RouteProxyFiles}} \
+                -proxy-file {{.}}{{end}}
 {{- end}}
 {{- range .Replicas}}
         - name: {{.}}

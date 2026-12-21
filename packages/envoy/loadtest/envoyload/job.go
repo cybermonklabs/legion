@@ -69,6 +69,14 @@ const (
 	jobReplicaMemory = "8Gi"
 )
 
+// The CPU and memory, requests equal to limits, of a native run's route-proxies container, which
+// runs every server's route delay proxies: provisional until a run's measured CPU of the container
+// (ProxyContainer) sizes it.
+const (
+	routeProxiesCPU    = "2"
+	routeProxiesMemory = "1Gi"
+)
+
 // natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
 // Gi.
 var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
@@ -407,12 +415,17 @@ type jobTemplateData struct {
 	ReplicaCPU    string
 	ReplicaMemory string
 	// Native says the run is native: its Job is pinned to Worker by its pod template's annotation
-	// and held by Kueue to PodsReadyTimeoutSeconds, and each NATS server runs behind the route
-	// delay proxy its control directory's RouteProxyFile names.
+	// and held by Kueue to PodsReadyTimeoutSeconds. RouteProxies is its route-proxies container, ""
+	// on the listener, at RouteProxiesCPU and RouteProxiesMemory, whose supervisor runs the route
+	// delay proxies of each of RouteProxyFiles, every server's, so that none runs in a NATS
+	// container.
 	Native                  bool
 	Worker                  string
 	PodsReadyTimeoutSeconds int64
-	RouteProxyFile          string
+	RouteProxies            string
+	RouteProxiesCPU         string
+	RouteProxiesMemory      string
+	RouteProxyFiles         []string
 }
 
 // RenderJobManifest fills the one Job of a run. It refuses an unset or malformed input, a run file
@@ -494,7 +507,11 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		for i := range plan.Native.Settings.Replicas {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
-		data.Native, data.Worker, data.RouteProxyFile = true, opts.Worker, routeProxyFile
+		data.Native, data.Worker = true, opts.Worker
+		data.RouteProxies, data.RouteProxiesCPU, data.RouteProxiesMemory = routeProxiesContainer, routeProxiesCPU, routeProxiesMemory
+		for _, server := range jobServers {
+			data.RouteProxyFiles = append(data.RouteProxyFiles, "/work/control/"+routeProxiesContainer+"/"+routeProxyFile(server))
+		}
 		storage := nativeStorage(plan.Native.Settings)
 		data.WorkSizeLimit, data.NATSEphemeral = storage.WorkSizeLimit, storage.NATSEphemeralStorage
 		data.PodsReadyTimeoutSeconds = int64(NativePodReadyBound.Seconds())

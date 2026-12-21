@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,10 +207,12 @@ func renderJobsForTest(t *testing.T, opts JobRenderOptions) []map[string]any {
 // its SHA-256, the benchmark commit as the fanoutproto build's, the image and version as the
 // nats-server build's, and production's route round trip. Its one pod holds every container, each
 // with requests equal to limits: the driver; each NATS server at the deciding run's recorded NATS
-// limits under the hub's GOMEMLIMIT for them, running the nats-server the driver fetched behind its
-// route delay proxy; and each replica of the measured count at the deciding run's recorded replica
-// limits, under the supervisor that starts its program on the driver's request. Each container
-// carries a size annotation of its own.
+// limits under the hub's GOMEMLIMIT for them, running the nats-server the driver fetched and no
+// delay proxy; one route-proxies container at its own 2 CPU and 1Gi, whose supervisor runs every
+// server's route delay proxies from its control directory, so no proxy spins inside a server's
+// limits; and each replica of the measured count at the deciding run's recorded replica limits,
+// under the supervisor that starts its program on the driver's request. Each container carries a
+// size annotation of its own, and the pod requests 25 CPU.
 func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
@@ -283,7 +286,7 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			for _, c := range containers {
 				names = append(names, c.(map[string]any)["name"].(string))
 			}
-			if want := slices.Concat([]string{"driver"}, jobServers, replicas); !slices.Equal(names, want) {
+			if want := slices.Concat([]string{"driver"}, jobServers, []string{"route-proxies"}, replicas); !slices.Equal(names, want) {
 				t.Fatalf("the native pod's containers are %v, want %v", names, want)
 			}
 			annotations := yamlAt(t, job, "spec", "template", "metadata", "annotations").(map[string]any)
@@ -292,15 +295,41 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 					t.Errorf("no size annotation for %s", name)
 				}
 			}
+			var cpu int
 			for _, c := range containers {
 				container := c.(map[string]any)
 				if requests, limits := yamlAt(t, container, "resources", "requests"), yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(requests, limits) {
 					t.Errorf("%s requests %v and is limited to %v, want them equal", container["name"], requests, limits)
 				}
+				n, err := strconv.Atoi(yamlAt(t, container, "resources", "requests", "cpu").(string))
+				if err != nil {
+					t.Fatalf("%s requests CPU %v, not whole cores", container["name"], yamlAt(t, container, "resources", "requests", "cpu"))
+				}
+				cpu += n
+			}
+			if cpu != 25 {
+				t.Errorf("the pod requests %d CPU, want 25: the driver's 4, three servers' 15, the route proxies' 2 and two replicas' 4", cpu)
+			}
+			proxies := containers[1+len(jobServers)].(map[string]any)
+			if got := yamlAt(t, proxies, "resources", "limits"); !reflect.DeepEqual(got, map[string]any{"cpu": "2", "memory": "1Gi"}) {
+				t.Errorf("route-proxies' limits are %v, want 2 CPU and 1Gi", got)
+			}
+			if mounts := proxies["volumeMounts"]; !reflect.DeepEqual(mounts, []any{map[string]any{"name": "work", "mountPath": "/work"}}) {
+				t.Errorf("route-proxies mounts %v, want the work volume at /work alone", mounts)
+			}
+			proxyArgs := yamlAt(t, proxies, "args", 0).(string)
+			proxyParts := []string{"until [ -e /work/bin/ready ]", "envoy-proxies -name route-proxies", "-control-dir /work/control/route-proxies", "-stop-file /work/control/stop"}
+			for _, server := range jobServers {
+				proxyParts = append(proxyParts, "-proxy-file /work/control/route-proxies/route-proxy-"+server+".json")
+			}
+			for _, part := range proxyParts {
+				if !strings.Contains(proxyArgs, part) {
+					t.Errorf("route-proxies' command holds no %q: %s", part, proxyArgs)
+				}
 			}
 			replicaResources := map[string]any{"cpu": "2", "memory": "8Gi"}
 			for i, name := range replicas {
-				container := containers[1+len(jobServers)+i].(map[string]any)
+				container := containers[2+len(jobServers)+i].(map[string]any)
 				if got := yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(got, replicaResources) {
 					t.Errorf("%s's limits are %v, want %v", name, got, replicaResources)
 				}
@@ -330,13 +359,13 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 				args := yamlAt(t, container, "args", 0).(string)
 				for _, part := range []string{"until [ -e /work/bin/ready ]", "envoy-node -name " + server, "-config /work/nats/" + server + ".conf",
 					"-control-dir /work/control/" + server, "-stop-file /work/control/stop", "-log /work/out/" + server + ".log",
-					"-nats-bin " + jobNATSBin, "-proxy-file /work/control/" + server + "/" + routeProxyFile} {
+					"-nats-bin " + jobNATSBin} {
 					if !strings.Contains(args, part) {
 						t.Errorf("%s's command holds no %q: %s", server, part, args)
 					}
 				}
-				if strings.Contains(args, "go build") {
-					t.Errorf("%s builds loadgen, which the driver builds for every container of the pod: %s", server, args)
+				if strings.Contains(args, "go build") || strings.Contains(args, "proxy") {
+					t.Errorf("%s builds loadgen or runs a delay proxy, which the driver and the route-proxies container do for it: %s", server, args)
 				}
 			}
 		})

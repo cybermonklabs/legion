@@ -1490,7 +1490,8 @@ type R3ConsumerReads struct {
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
 // process_resources). Container is a NATS server's container, nil for every other process and for
-// an in-process server; ReplicaContainer is a fan-out replica's, nil for every other process.
+// an in-process server; ReplicaContainer is a fan-out replica's, and ProxyContainer the
+// route-proxies container's, of kind route_proxies, each nil for every other process.
 type R3Process struct {
 	Name             string            `json:"name"`
 	Kind             string            `json:"kind"`
@@ -1498,6 +1499,7 @@ type R3Process struct {
 	MemorySource     string            `json:"memory_source"`
 	Container        *NATSContainer    `json:"container,omitempty"`
 	ReplicaContainer *ReplicaContainer `json:"replica_container,omitempty"`
+	ProxyContainer   *ProxyContainer   `json:"proxy_container,omitempty"`
 	ProcessResourceSummary
 }
 
@@ -1505,9 +1507,8 @@ type R3Process struct {
 // (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
 // limit), memory.events and cpu.max, and the GOMEMLIMIT of its server process's environment (""
 // where it holds none), each nil where that answer did not read it. CPUUsageUsec is its cgroup's
-// cpu.stat usage_usec, the CPU of every process in it, and ProxySpinNS how long the route delay
-// proxies its node runs had spun by then (DelayProxy.Spun), CPU in that usage that is neither the
-// server's nor the node's own work. LostAt is when its node answered no read within
+// cpu.stat usage_usec, the CPU of every process in it, among which no delay proxy runs
+// (ProxyContainer). LostAt is when its node answered no read within
 // WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
 type NATSContainer struct {
 	ReadAt        *time.Time        `json:"read_at"`
@@ -1516,7 +1517,6 @@ type NATSContainer struct {
 	MemoryEvents  map[string]uint64 `json:"memory_events"`
 	CPUMax        *CPUMax           `json:"cpu_max"`
 	CPUUsageUsec  *uint64           `json:"cpu_usage_usec"`
-	ProxySpinNS   *uint64           `json:"proxy_spin_ns"`
 	GoMemLimit    *string           `json:"gomemlimit"`
 	LostAt        *time.Time        `json:"lost_at"`
 }
@@ -1567,15 +1567,57 @@ type ReplicaContainer struct {
 
 // state is the container's last read as a failure names it; ReadAt is set.
 func (c ReplicaContainer) state() string {
+	return containerState(c.ReadAt, c.MemoryCurrent, c.MemoryMax, c.MemoryEvents, c.CPUMax)
+}
+
+// containerState is a container's read at readAt, its memory and its cpu.max, as a failure names
+// them.
+func containerState(readAt *time.Time, current *uint64, memoryMax *string, events map[string]uint64, cpuMax *CPUMax) string {
 	limit := "not read"
-	if c.CPUMax != nil {
+	if cpuMax != nil {
 		quota := "max"
-		if c.CPUMax.QuotaUsec != nil {
-			quota = strconv.FormatUint(*c.CPUMax.QuotaUsec, 10)
+		if cpuMax.QuotaUsec != nil {
+			quota = strconv.FormatUint(*cpuMax.QuotaUsec, 10)
 		}
-		limit = quota + "/" + strconv.FormatUint(c.CPUMax.PeriodUsec, 10)
+		limit = quota + "/" + strconv.FormatUint(cpuMax.PeriodUsec, 10)
 	}
-	return fmt.Sprintf("read at %s: %s, cpu.max %s", c.ReadAt.Format(time.RFC3339Nano), memoryState(c.MemoryCurrent, c.MemoryMax, c.MemoryEvents), limit)
+	return fmt.Sprintf("read at %s: %s, cpu.max %s", readAt.Format(time.RFC3339Nano), memoryState(current, memoryMax, events), limit)
+}
+
+// ProxyContainer is the route-proxies container, which runs every NATS server's route delay
+// proxies on a native run, as its supervisor's last read-cgroup answer read it
+// (results-v1.schema.json, proxy_container): its cgroup's memory.current, memory.max (max for no
+// limit), memory.events, cpu.max and cpu.stat usage_usec, and how long its proxies had spun by then
+// (DelayProxy.Spun), CPU in that usage, each nil where that answer did not read it, with the windows
+// of each step's samples so far. OutsideServerLimits states that the proxies run outside every NATS
+// container's limits, so no server's CPU holds their spin. LostAt is when its supervisor answered
+// no read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+type ProxyContainer struct {
+	ReadAt              *time.Time        `json:"read_at"`
+	MemoryCurrent       *uint64           `json:"memory_current"`
+	MemoryMax           *string           `json:"memory_max"`
+	MemoryEvents        map[string]uint64 `json:"memory_events"`
+	CPUMax              *CPUMax           `json:"cpu_max"`
+	CPUUsageUsec        *uint64           `json:"cpu_usage_usec"`
+	ProxySpinNS         *uint64           `json:"proxy_spin_ns"`
+	OutsideServerLimits bool              `json:"outside_server_limits"`
+	LostAt              *time.Time        `json:"lost_at"`
+	Windows             []ProxyWindow     `json:"windows"`
+}
+
+// state is the container's last read as a failure names it; ReadAt is set.
+func (c ProxyContainer) state() string {
+	return containerState(c.ReadAt, c.MemoryCurrent, c.MemoryMax, c.MemoryEvents, c.CPUMax)
+}
+
+// ProxyWindow is the route-proxies container over one window of a step (results-v1.schema.json,
+// proxy_window), as ReplicaWindow reads a replica's, with the CPU its cgroup used and how long its
+// proxies spun from its first sample in the window to its last, each nil where the window holds
+// fewer than two.
+type ProxyWindow struct {
+	ReplicaWindow
+	CPUUsageUsec *uint64 `json:"cpu_usage_usec"`
+	ProxySpinNS  *uint64 `json:"proxy_spin_ns"`
 }
 
 // The kinds of a replica's window: a step's steady window, from its ramp's end to its end, and

@@ -34,12 +34,13 @@ var errNodeNotRunning = errors.New("the server is not running")
 
 // NodeSupervisor supervises one server process of the cluster, or one program of a replica: it
 // starts, kills, stops, continues, reloads, restarts and shuts it down, and reads its container's
-// cgroup and its /proc files. Args is the process's command line; EnvFile, where set, is a JSON
-// object of the settings each start adds to the supervisor's own environment; Grace is how long
-// Shutdown waits after SIGTERM before SIGKILL (DefaultNodeGrace where 0); CgroupDir and ProcRoot are
-// /sys/fs/cgroup and /proc where empty. ProxyFile, where set, names delay proxies
-// (replicaProxyConfig), which the first start starts: those a replica's program dials its NATS
-// servers through, or the one a native run's NATS server's peers dial its routes through.
+// cgroup and its /proc files. Args is the process's command line, empty for the route-proxies
+// container's supervisor, which runs proxies and no process (RunProxiesCommand); EnvFile, where
+// set, is a JSON object of the settings each start adds to the supervisor's own environment; Grace
+// is how long Shutdown waits after SIGTERM before SIGKILL (DefaultNodeGrace where 0); CgroupDir and
+// ProcRoot are /sys/fs/cgroup and /proc where empty. ProxyFile, where set, names the delay proxies
+// a replica's program dials its NATS servers through (replicaProxyConfig), which the first start
+// starts.
 type NodeSupervisor struct {
 	Args      []string
 	EnvFile   string
@@ -558,7 +559,9 @@ func (p *nodeProcess) exit() *WaitResult {
 // nodeAnswer is the answer to one control request, the <tag>.done file. Exit is how the current
 // process ended, where it has; Requests is what a replica's delay proxies kept (take-requests);
 // Reach is each reach of a reach request; ProxySpinNS is how long the supervisor's delay proxies
-// have spun, in nanoseconds (DelayProxy.Spun), on a read-cgroup of a supervisor that runs any.
+// have spun, in nanoseconds (DelayProxy.Spun), on a read-cgroup of a supervisor that runs any: the
+// route-proxies container's, whose route proxies spin, and a replica's, whose client proxies spin
+// none.
 type nodeAnswer struct {
 	Command     string          `json:"command"`
 	At          time.Time       `json:"at"`
@@ -577,17 +580,17 @@ type nodeAnswer struct {
 
 // RunNodeCommand is `loadgen envoy-node`: it supervises one server of the cluster, which shares
 // the driver's pod, and serves the driver's requests until a stop-supervisor request, the stop
-// file, or SIGTERM. It starts the server at once, behind the route delay proxy of -proxy-file where
-// it names one, and the driver writes a request as <control-dir>/<tag>.req holding one command
-// (kill, term, stop, continue, restart, reload, read-cgroup, status or stop-supervisor), which the
-// node renames <tag>.taken and answers in <tag>.done.
+// file, or SIGTERM. It starts the server at once, and the driver writes a request as
+// <control-dir>/<tag>.req holding one command (kill, term, stop, continue, restart, reload,
+// read-cgroup, status or stop-supervisor), which the node renames <tag>.taken and answers in
+// <tag>.done. It runs no delay proxy: a native run's route proxies run in a container of their own
+// (RunProxiesCommand).
 func RunNodeCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-node", flag.ContinueOnError)
 	name := fs.String("name", "", "the server's name, as nats-0")
 	config := fs.String("config", "", "the server's rendered nats.conf")
 	natsBin := fs.String("nats-bin", "nats-server", "the nats-server binary")
 	controlDir := fs.String("control-dir", "", "the directory of this node's <tag>.req requests and <tag>.done answers")
-	proxyFile := fs.String("proxy-file", "", "the route delay proxy the server's peers dial its routes through, started with the server")
 	stopFile := fs.String("stop-file", "", "a file whose existence ends the node")
 	logFile := fs.String("log", "", "the server's log file; empty logs to standard error")
 	cgroupDir := fs.String("cgroup-dir", defaultCgroupDir, "the container's cgroup v2 directory")
@@ -604,8 +607,7 @@ func RunNodeCommand(args []string) error {
 	if *logFile != "" {
 		serverArgs = append(serverArgs, "-l", *logFile)
 	}
-	s := &NodeSupervisor{Args: serverArgs, Stdout: os.Stdout, Stderr: os.Stderr, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot, ProxyFile: *proxyFile}
-	defer s.closeProxies()
+	s := &NodeSupervisor{Args: serverArgs, Stdout: os.Stdout, Stderr: os.Stderr, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	if err := s.Start(); err != nil {
@@ -663,6 +665,49 @@ func RunReplicaCommand(args []string) error {
 	_, shutdownErr := s.Shutdown(context.WithoutCancel(ctx))
 	if err := errors.Join(serveErr, shutdownErr); err != nil {
 		return fmt.Errorf("envoy-replica %s: %w", *name, err)
+	}
+	return nil
+}
+
+// RunProxiesCommand is `loadgen envoy-proxies`: it runs the delay proxies of each -proxy-file, on a
+// native run every server's route proxies, in a container of their own, so that the CPU they spin
+// holding each route's bytes falls in no NATS container's limits, and serves the driver's requests
+// as RunNodeCommand does until a stop-supervisor request, the stop file, or SIGTERM. It starts every
+// proxy at once and runs no program, so a read-cgroup answers its container's cgroup and how long
+// its proxies have spun, and no process.
+func RunProxiesCommand(args []string) error {
+	fs := flag.NewFlagSet("envoy-proxies", flag.ContinueOnError)
+	name := fs.String("name", "", "the container's name, as route-proxies")
+	controlDir := fs.String("control-dir", "", "the directory of this supervisor's <tag>.req requests and <tag>.done answers")
+	var files []string
+	fs.Func("proxy-file", "a proxy file whose delay proxies to run; once for each file", func(file string) error {
+		files = append(files, file)
+		return nil
+	})
+	stopFile := fs.String("stop-file", "", "a file whose existence ends the supervisor")
+	cgroupDir := fs.String("cgroup-dir", defaultCgroupDir, "the container's cgroup v2 directory")
+	poll := fs.Duration("poll", 200*time.Millisecond, "how often the control directory is read")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *name == "" || *controlDir == "" || len(files) == 0 || fs.NArg() > 0 {
+		return errors.New("envoy-proxies: usage: -name <container> -control-dir <dir> -proxy-file <file> [-proxy-file <file>...] [flags]")
+	}
+	s := &NodeSupervisor{CgroupDir: *cgroupDir}
+	defer s.closeProxies()
+	for _, file := range files {
+		proxies, err := startReplicaProxies(file)
+		if err != nil {
+			return fmt.Errorf("envoy-proxies %s: %w", *name, err)
+		}
+		s.mu.Lock()
+		s.proxies = append(s.proxies, proxies...)
+		s.mu.Unlock()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	if err := s.serveControl(ctx, *controlDir, *stopFile, *poll); err != nil {
+		return fmt.Errorf("envoy-proxies %s: %w", *name, err)
 	}
 	return nil
 }
@@ -748,20 +793,22 @@ func (s *NodeSupervisor) do(ctx context.Context, command string, body []byte) (a
 		a.Reach, cmdErr = s.reach(ctx, body)
 	case "read-cgroup":
 		cgroup, cgroupErr := s.ReadCgroup()
-		proc, procErr := s.ReadProc()
+		if cgroupErr == nil {
+			a.Cgroup = &cgroup
+		}
 		s.mu.Lock()
 		planned := s.plannedDown
 		a.ProxySpinNS = proxiesSpun(s.proxies)
 		s.mu.Unlock()
-		if planned && errors.Is(procErr, errNodeNotRunning) {
-			a.PlannedDown = true
-			procErr = nil
-		}
-		if cgroupErr == nil {
-			a.Cgroup = &cgroup
-		}
-		if procErr == nil && !a.PlannedDown {
-			a.Proc = &proc
+		var procErr error
+		if len(s.Args) > 0 {
+			var proc ProcSnapshot
+			switch proc, procErr = s.ReadProc(); {
+			case planned && errors.Is(procErr, errNodeNotRunning):
+				a.PlannedDown, procErr = true, nil
+			case procErr == nil:
+				a.Proc = &proc
+			}
 		}
 		cmdErr = errors.Join(cgroupErr, procErr)
 	case "stop-supervisor":

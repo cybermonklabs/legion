@@ -4361,15 +4361,14 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 }
 
 // natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
-// memory.max, memory.events counting oomKills, cpu.max of five cores, the cgroup's CPU use, its
-// route proxies' spin and GOMEMLIMIT.
+// memory.max, memory.events counting oomKills, cpu.max of five cores, the cgroup's CPU use and
+// GOMEMLIMIT.
 func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
 	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
 		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
 			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}, CPUMax: &CPUMax{QuotaUsec: new(uint64(500000)), PeriodUsec: 100000},
 			CPUUsageUsec: new(uint64(73000000))},
-		ProxySpinNS: new(uint64(1250000000)),
-		Proc:        &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
+		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
 }
 
 // natsContainerWorkload is a workload whose servers' nodes answer each request with answers[i].
@@ -4386,9 +4385,9 @@ func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.Wait
 	return w
 }
 
-// A process sample keeps each NATS container's memory.max, memory.events, cpu.max, CPU use, its
-// route proxies' spin and GOMEMLIMIT from its node's answer, and a value the node did not read as
-// null, never as a value.
+// A process sample keeps each NATS container's memory.max, memory.events, cpu.max, CPU use and
+// GOMEMLIMIT from its node's answer, and a value the node did not read as null, never as a value.
+// No route proxy runs in a NATS container, so its record holds no proxy spin.
 func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -4400,15 +4399,15 @@ func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) 
 		func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) },
 		func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, at, 0)
-			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Cgroup.CPUMax, a.Cgroup.CPUUsageUsec, a.ProxySpinNS, a.Proc.GoMemLimit = nil, nil, nil, nil, nil, nil
+			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Cgroup.CPUMax, a.Cgroup.CPUUsageUsec, a.Proc.GoMemLimit = nil, nil, nil, nil, nil
 			return a
 		})
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"cpu_max":{"quota_usec":500000,"period_usec":100000},"cpu_usage_usec":73000000,"proxy_spin_ns":1250000000,"gomemlimit":"8192MiB","lost_at":null}`,
-		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"cpu_max":null,"cpu_usage_usec":null,"proxy_spin_ns":null,"gomemlimit":null,"lost_at":null}`,
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"cpu_max":{"quota_usec":500000,"period_usec":100000},"cpu_usage_usec":73000000,"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"cpu_max":null,"cpu_usage_usec":null,"gomemlimit":null,"lost_at":null}`,
 	}
 	schema := resultsSchema(t, "#/$defs/process_resources")
 	for name, want := range want {
@@ -4629,7 +4628,7 @@ func TestAProcessSampleKeepsEachReplicaContainersLimitsAndWindows(t *testing.T) 
 	w.native.markFault("kill_delivering_replica", start.Add(20*time.Second))
 	sample()
 	sample()
-	w.recordReplicaWindows("one-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
+	w.recordContainerWindows("one-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
 
 	const limits = `"memory_max":"8589934592","memory_events":{"oom_kill":0},"cpu_max":{"quota_usec":200000,"period_usec":100000},"lost_at":null`
 	want := map[string]string{
@@ -4660,6 +4659,138 @@ func TestAProcessSampleKeepsEachReplicaContainersLimitsAndWindows(t *testing.T) 
 	if r := w.resources["fanoutproto-0"]; r.PeakCPUCores == nil || *r.PeakCPUCores != 1.2 || r.CPUSeconds == nil || *r.CPUSeconds != 30 ||
 		r.PeakMemoryBytes == nil || *r.PeakMemoryBytes != 3<<30 || r.EndMemoryBytes == nil || *r.EndMemoryBytes != 2<<30 {
 		t.Errorf("the serving replica's resources are %s, want peak 1.2 cores, 30 CPU seconds, peak 3 GiB and end 2 GiB", workloadRaw(r))
+	}
+}
+
+// routeProxiesAnswer is the route-proxies supervisor's read-cgroup answer at at, whose container
+// reads give memory bytes, cpu.stat's usage microseconds, memory.max of 1 GiB, memory.events
+// counting oomKills and cpu.max of two cores, beside spin, how long its proxies had spun. It runs no
+// program, so it answers no process.
+func routeProxiesAnswer(command string, at time.Time, memory, usage, spin, oomKills uint64) nodeAnswer {
+	return nodeAnswer{Command: command, At: at,
+		Cgroup: &CgroupSnapshot{MemoryCurrent: memory, MemoryMax: new("1073741824"), MemoryEvents: map[string]uint64{"oom_kill": oomKills},
+			CPUMax: &CPUMax{QuotaUsec: new(uint64(200000)), PeriodUsec: 100000}, CPUUsageUsec: new(usage)},
+		ProxySpinNS: new(spin)}
+}
+
+// routeProxiesWorkload is a native workload whose route-proxies supervisor, in the control
+// directory the driver wrote the route proxy files to, answers each request with answer; it serves
+// until ctx ends.
+func routeProxiesWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answer func(command string) nodeAnswer) *loadWorkload {
+	t.Helper()
+	w := replicaContainerWorkload(t, ctx, serving, map[string]func(string) nodeAnswer{})
+	w.native.routeProxies = filepath.Join(w.oc.WorkDir, "control", "route-proxies")
+	node := &workloadTestNode{dir: w.native.routeProxies, answer: answer}
+	serving.Go(func() { node.serve(ctx, nil) })
+	return w
+}
+
+// On a native run every server's route delay proxies run in the route-proxies container, outside
+// each NATS container's limits, so a process sample reads that container through its supervisor as
+// it reads each replica's. Each step's steady window, and a fault's from the kill or pause to the
+// step's end, keep the CPU the container's cgroup used and how long the proxies spun from the first
+// sample in it to the last, beside its peak memory and its peak and mean CPU in cores, and the
+// record states that the proxies sit outside the servers' limits.
+func TestAProcessSampleKeepsTheRouteProxiesContainersCPUAndSpinInEachWindow(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	start := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	// Each read comes 10 seconds after the last. The container uses 0.5, 0.6 and 0.4 cores between
+	// its reads, of which the proxies spun 0.3, 0.4 and 0.2.
+	memory := []uint64{40 << 20, 48 << 20, 44 << 20, 46 << 20}
+	usage := []uint64{1_000_000, 6_000_000, 12_000_000, 16_000_000}
+	spin := []uint64{500_000_000, 3_500_000_000, 7_500_000_000, 9_500_000_000}
+	n := 0
+	w := routeProxiesWorkload(t, ctx, &serving, func(command string) nodeAnswer {
+		a := routeProxiesAnswer(command, start.Add(time.Duration(n)*10*time.Second), memory[n], usage[n], spin[n], 0)
+		n++
+		return a
+	})
+	sample := func() {
+		t.Helper()
+		if err := w.sampleProcesses(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample()
+	sample()
+	w.native.markFault("kill_delivering_replica", start.Add(20*time.Second))
+	sample()
+	sample()
+	w.recordContainerWindows("one-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
+
+	resource := w.resources["route-proxies"]
+	if resource == nil {
+		t.Fatalf("the sample keeps no route-proxies process among %s", workloadRaw(w.processSnapshot()))
+	}
+	var record struct {
+		Kind           string          `json:"kind"`
+		MemorySource   string          `json:"memory_source"`
+		InstanceID     *string         `json:"instance_id"`
+		PeakCPUCores   *float64        `json:"peak_cpu_cores"`
+		CPUSeconds     *float64        `json:"cpu_seconds"`
+		PeakMemory     *uint64         `json:"peak_memory_bytes"`
+		ProxyContainer json.RawMessage `json:"proxy_container"`
+	}
+	if err := json.Unmarshal(workloadRaw(resource), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Kind != "route_proxies" || record.MemorySource != "cgroup" || record.InstanceID != nil || record.PeakCPUCores == nil || *record.PeakCPUCores != 0.6 ||
+		record.CPUSeconds == nil || *record.CPUSeconds != 16 || record.PeakMemory == nil || *record.PeakMemory != 48<<20 {
+		t.Errorf("the route proxies' process record is %s, want kind route_proxies, its container's memory, peak 0.6 cores, its cgroup's 16 CPU seconds and peak 48 MiB", workloadRaw(resource))
+	}
+	want := `{"read_at":"2026-12-21T07:00:30Z","memory_current":48234496,"memory_max":"1073741824","memory_events":{"oom_kill":0},` +
+		`"cpu_max":{"quota_usec":200000,"period_usec":100000},"cpu_usage_usec":16000000,"proxy_spin_ns":9500000000,"outside_server_limits":true,"lost_at":null,"windows":[` +
+		`{"phase":"one-times","step":0,"kind":"steady","fault":null,"from":"2026-12-21T07:00:10Z","to":"2026-12-21T07:00:30Z","samples":3,"peak_memory_bytes":50331648,"peak_cpu_cores":0.6,"mean_cpu_cores":0.5,"cpu_usage_usec":10000000,"proxy_spin_ns":6000000000},` +
+		`{"phase":"one-times","step":0,"kind":"after_fault","fault":"kill_delivering_replica","from":"2026-12-21T07:00:20Z","to":"2026-12-21T07:00:30Z","samples":2,"peak_memory_bytes":48234496,"peak_cpu_cores":0.4,"mean_cpu_cores":0.4,"cpu_usage_usec":4000000,"proxy_spin_ns":2000000000}]}`
+	if got := string(record.ProxyContainer); got != want {
+		t.Errorf("the route proxies' container is %s, want %s", got, want)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(resource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resultsSchema(t, "#/$defs/process_resources").Validate(value); err != nil {
+		t.Errorf("the route proxies' process record %s violates the schema: %v", workloadRaw(resource), err)
+	}
+}
+
+// An OOM kill that the route-proxies container's memory.events counts fails the sample, naming the
+// container's state, as a replica container's does; so does a read that gives no proxy spin, since
+// then no route proxy runs, or no CPU time of the container.
+func TestARouteProxiesContainersOOMKillOrMissingSpinFailsTheSample(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*nodeAnswer)
+		want []string
+	}{
+		{"an OOM kill", func(a *nodeAnswer) { a.Cgroup.MemoryEvents["oom_kill"] = 1 },
+			[]string{"route-proxies was OOM-killed", "memory.max 1073741824", "oom_kill=1", "cpu.max 200000/100000"}},
+		{"no proxy spin", func(a *nodeAnswer) { a.ProxySpinNS = nil }, []string{"route-proxies", "proxy_spin_ns"}},
+		{"no CPU time", func(a *nodeAnswer) { a.Cgroup.CPUUsageUsec = nil }, []string{"route-proxies", "usage_usec"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			var serving sync.WaitGroup
+			defer serving.Wait()
+			defer cancel()
+			w := routeProxiesWorkload(t, ctx, &serving, func(command string) nodeAnswer {
+				a := routeProxiesAnswer(command, time.Now().UTC(), 40<<20, 1000, 1000, 0)
+				row.edit(&a)
+				return a
+			})
+			err := w.sampleProcesses(ctx)
+			for _, want := range row.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the sample fails with %v, want it to name %q", err, want)
+				}
+			}
+		})
 	}
 }
 

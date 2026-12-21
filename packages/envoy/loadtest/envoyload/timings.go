@@ -142,18 +142,26 @@ func (w *loadWorkload) publishStored(ctx context.Context, subject string, data [
 // publishOffered times a profile message from before envelope encoding to the publish's return.
 // R4's publish_ack keeps only successes, at the same times as their native pub_ack rows.
 func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envelope any) error {
+	_, err := w.publishOfferedSeq(ctx, subject, envelope)
+	return err
+}
+
+// publishOfferedSeq is publishOffered, answering the sequence the stream stored the message at.
+func (w *loadWorkload) publishOfferedSeq(ctx context.Context, subject string, envelope any) (uint64, error) {
 	answer := w.nativeAnswer(ctx, answerJetStream, subject)
 	start := time.Now()
 	ack, err := w.js.Publish(ctx, subject, workloadRaw(envelope))
 	end := time.Now()
 	answer.Status = answerPublishError
+	var seq uint64
 	if err == nil {
-		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
+		seq = ack.Sequence
+		answer.Status, answer.StreamSeq = answerPubAck, new(seq)
 		w.publishAcks = append(w.publishAcks, end.Sub(start))
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
-	return err
+	return seq, err
 }
 
 // corePublisher is the part of *nats.Conn a core publish uses.

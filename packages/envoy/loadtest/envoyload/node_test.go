@@ -397,52 +397,75 @@ func nodeTestProxyTarget(t *testing.T) (string, <-chan string) {
 	return target.Addr().String(), got
 }
 
-// A NATS server's supervisor starts the route delay proxy its proxy file names with the server's
-// first start, so a peer's route that dials the proxy reaches the server's cluster port at the
-// file's round trip. A route speaks no client protocol, so the proxy keeps no request; a read of
-// the container answers how long the proxy spun holding the route's bytes.
-func TestANATSServersSupervisorRelaysItsRoutesThroughItsDelayProxy(t *testing.T) {
+// The route-proxies container's supervisor runs every server's route delay proxies, from each
+// server's proxy file, in a container of their own, so no proxy spins inside a NATS container's
+// limits: a peer's route that dials one reaches that server's cluster port at its link's round
+// trip. A route speaks no client protocol, so no proxy keeps a request; the supervisor runs no
+// program, so a read of its container answers its cgroup, no process, and how long its proxies
+// spun holding the routes' bytes. A NATS server's node takes no proxy file.
+func TestTheRouteProxiesSupervisorRunsEachServersRouteProxies(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	target, got := nodeTestProxyTarget(t)
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"cpu.stat":       []byte("usage_usec 1000\n"),
+	})
 	dir := t.TempDir()
-	listen := freeLoopbackAddr(t)
-	writeTestFiles(t, dir, map[string][]byte{
-		routeProxyFile: []byte(`{"round_trip_ms":40,"cluster":true,"routes":[{"server":"nats-0","listen":"` + listen + `","target":"` + target + `"}]}`),
-	})
-	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", nodeStandIn}, ProxyFile: filepath.Join(dir, routeProxyFile), Grace: time.Second}
+	args := []string{"-name", "route-proxies", "-control-dir", dir, "-stop-file", filepath.Join(dir, "stop"), "-cgroup-dir", cgroup, "-poll", "20ms"}
+	listens := map[string]string{}
+	gots := map[string]<-chan string{}
+	for _, server := range []string{"nats-0", "nats-1"} {
+		target, got := nodeTestProxyTarget(t)
+		listens[server], gots[server] = freeLoopbackAddr(t), got
+		name := "route-proxy-" + server + ".json"
+		writeTestFiles(t, dir, map[string][]byte{
+			name: []byte(`{"round_trip_ms":0,"cluster":true,"routes":[{"server":"` + server + `","from":"nats-2","listen":"` + listens[server] + `","target":"` + target + `","round_trip_ms":40}]}`),
+		})
+		args = append(args, "-proxy-file", filepath.Join(dir, name))
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- RunProxiesCommand(args) }()
 	t.Cleanup(func() {
-		_, _ = s.Shutdown(context.Background())
-		s.closeProxies()
+		_ = os.WriteFile(filepath.Join(dir, "stop"), nil, 0o600)
+		<-ended
 	})
-	if started, _ := s.do(ctx, "start", nil); started.Error != "" || !started.Running {
-		t.Fatalf("start answers %+v", started)
-	}
-	route, err := net.Dial("tcp", listen)
-	if err != nil {
-		t.Fatalf("the route proxy does not listen once the server started: %v", err)
-	}
-	defer route.Close()
-	sent := time.Now()
-	if _, err := io.WriteString(route, "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case line := <-got:
-		if line != "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0" {
-			t.Errorf("the cluster port read %q", line)
+	for _, server := range []string{"nats-0", "nats-1"} {
+		route := testwait.Until(t, server+"'s route proxy to listen", func() (net.Conn, bool) {
+			conn, err := net.Dial("tcp", listens[server])
+			return conn, err == nil
+		})
+		defer route.Close()
+		sent := time.Now()
+		if _, err := io.WriteString(route, "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0\r\n\r\n"); err != nil {
+			t.Fatal(err)
 		}
-		if took := time.Since(sent); took < 20*time.Millisecond {
-			t.Errorf("the route's bytes crossed in %s, want at least half of the 40ms round trip", took)
+		select {
+		case line := <-gots[server]:
+			if line != "PUB $JS.API.STREAM.INFO.ENVOY_MAILBOXES _INBOX.r.1 0" {
+				t.Errorf("%s's cluster port read %q", server, line)
+			}
+			if took := time.Since(sent); took < 20*time.Millisecond {
+				t.Errorf("%s's route bytes crossed in %s, want at least half of the 40ms round trip", server, took)
+			}
+		case <-ctx.Done():
+			t.Fatalf("nothing crossed %s's route proxy", server)
 		}
-	case <-ctx.Done():
-		t.Fatal("nothing crossed the route proxy")
 	}
-	if taken, _ := s.do(ctx, "take-requests", nil); taken.Error != "" || len(taken.Requests) != 0 {
-		t.Errorf("take-requests answers %s, want no request of a route", workloadRaw(taken))
+	if taken, err := askControl(ctx, dir, "1-take", "take-requests", nil); err != nil || len(taken.Requests) != 0 {
+		t.Errorf("take-requests answers %s (%v), want no request of a route", workloadRaw(taken), err)
 	}
-	if read, _ := s.do(ctx, "read-cgroup", nil); read.ProxySpinNS == nil || *read.ProxySpinNS == 0 {
-		t.Errorf("read-cgroup answers %s, want how long the route proxy spun", workloadRaw(read))
+	read, err := askControl(ctx, dir, "2-read", "read-cgroup", nil)
+	if err != nil || read.Cgroup == nil || read.Cgroup.CPUUsageUsec == nil || *read.Cgroup.CPUUsageUsec != 1000 || read.Proc != nil || read.Running ||
+		read.ProxySpinNS == nil || *read.ProxySpinNS == 0 {
+		t.Errorf("read-cgroup answers %s (%v), want its container's cgroup, no process and how long the route proxies spun", workloadRaw(read), err)
+	}
+	nodeDir := t.TempDir()
+	writeTestFiles(t, nodeDir, map[string][]byte{"stop": nil})
+	if err := RunNodeCommand([]string{"-name", "nats-0", "-config", filepath.Join(nodeDir, "nats-0.conf"), "-nats-bin", "/bin/true", "-control-dir", nodeDir,
+		"-stop-file", filepath.Join(nodeDir, "stop"), "-proxy-file", filepath.Join(dir, "route-proxy-nats-0.json")}); err == nil || !strings.Contains(err.Error(), "-proxy-file") {
+		t.Errorf("envoy-node with a proxy file answers %v, want its refusal of -proxy-file", err)
 	}
 }
 

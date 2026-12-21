@@ -1590,7 +1590,7 @@
       }
     },
     "process_resources": {
-      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server. replica_container is a fan-out replica's alone, whose memory and CPU are its own container's cgroup's.",
+      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup), a native run's route-proxies container or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server. replica_container is a fan-out replica's alone, whose memory and CPU are its own container's cgroup's. proxy_container is the route-proxies container's alone, kind route_proxies, whose memory and CPU are its cgroup's.",
       "type": "object",
       "required": [
         "name",
@@ -1605,7 +1605,7 @@
       ],
       "properties": {
         "name": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["program", "nats_server", "harness"] },
+        "kind": { "enum": ["program", "nats_server", "route_proxies", "harness"] },
         "instance_id": { "type": ["string", "null"] },
         "memory_source": { "enum": ["rss", "cgroup"] },
         "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
@@ -1614,11 +1614,12 @@
         "end_cpu_cores": { "$ref": "#/$defs/nullable_number" },
         "cpu_seconds": { "$ref": "#/$defs/nullable_number" },
         "container": { "$ref": "#/$defs/nats_container" },
-        "replica_container": { "$ref": "#/$defs/replica_container" }
+        "replica_container": { "$ref": "#/$defs/replica_container" },
+        "proxy_container": { "$ref": "#/$defs/proxy_container" }
       }
     },
     "nats_container": {
-      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. cpu_max is its cgroup's cpu.max; cpu_usage_usec is its cgroup's cpu.stat usage_usec, the CPU of every process in it; proxy_spin_ns is how long the route delay proxies its node runs had spun by then, CPU in that usage that is neither the server's nor the node's own work. None of the three is required, since an earlier record holds no such key.",
+      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. cpu_max is its cgroup's cpu.max; cpu_usage_usec is its cgroup's cpu.stat usage_usec, the CPU of every process in it, among which no delay proxy runs (proxy_container). Neither is required, since an earlier record holds no such key.",
       "type": "object",
       "required": ["read_at", "memory_current", "memory_max", "memory_events", "gomemlimit", "lost_at"],
       "properties": {
@@ -1628,7 +1629,6 @@
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
         "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
         "cpu_usage_usec": { "$ref": "#/$defs/nullable_count" },
-        "proxy_spin_ns": { "$ref": "#/$defs/nullable_count" },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
       }
@@ -1671,6 +1671,42 @@
         "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
         "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
         "mean_cpu_cores": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "proxy_container": {
+      "$comment": "A native run's route-proxies container, which runs every NATS server's route delay proxies outside each NATS container's limits, as its supervisor's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit), memory.events, cpu.max and cpu.stat usage_usec, and how long its proxies had spun by then holding route bytes (proxy_spin_ns), CPU in that usage. A value that answer did not read is null. outside_server_limits is true: no route or client proxy runs inside a NATS container's limits. An oom_kill above 0 in memory.events failed the run, as did a read with no proxy_spin_ns or no usage_usec. lost_at is when its supervisor answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. windows holds, in order, each step's steady window and, in a step where the harness killed or paused a replica, the rest of the step from that moment.",
+      "type": "object",
+      "required": ["read_at", "memory_current", "memory_max", "memory_events", "cpu_max", "cpu_usage_usec", "proxy_spin_ns", "outside_server_limits", "lost_at", "windows"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/nullable_time" },
+        "memory_current": { "$ref": "#/$defs/nullable_count" },
+        "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
+        "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
+        "cpu_usage_usec": { "$ref": "#/$defs/nullable_count" },
+        "proxy_spin_ns": { "$ref": "#/$defs/nullable_count" },
+        "outside_server_limits": { "const": true },
+        "lost_at": { "$ref": "#/$defs/nullable_time" },
+        "windows": { "type": "array", "items": { "$ref": "#/$defs/proxy_window" } }
+      }
+    },
+    "proxy_window": {
+      "$comment": "The route-proxies container over one window of a step, as replica_window reads a replica's, and beside it cpu_usage_usec, the CPU its cgroup used, and proxy_spin_ns, how long its proxies spun, each from its first sample in the window to its last, null where the window holds fewer than two.",
+      "type": "object",
+      "required": ["phase", "step", "kind", "fault", "from", "to", "samples", "peak_memory_bytes", "peak_cpu_cores", "mean_cpu_cores", "cpu_usage_usec", "proxy_spin_ns"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "step": { "$ref": "#/$defs/count" },
+        "kind": { "enum": ["steady", "after_fault"] },
+        "fault": { "oneOf": [{ "type": "null" }, { "enum": ["kill_delivering_replica", "paused_former_holder"] }] },
+        "from": { "$ref": "#/$defs/time" },
+        "to": { "$ref": "#/$defs/time" },
+        "samples": { "$ref": "#/$defs/count" },
+        "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
+        "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
+        "mean_cpu_cores": { "$ref": "#/$defs/nullable_number" },
+        "cpu_usage_usec": { "$ref": "#/$defs/nullable_count" },
+        "proxy_spin_ns": { "$ref": "#/$defs/nullable_count" }
       }
     },
     "step": {
@@ -2132,6 +2168,77 @@
         }
       }
     },
+    "fill_mailboxes_event": {
+      "$comment": "The full-store phase's event (README \"The full-store phase\"), beside its params hold and drain_bound. batch is the Batch the burst filled windows of. streams_before and streams_after are ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS read with deleted_details before the lowering edit and after the phase's settle; discard and max_bytes are ENVOY_MAILBOXES' discard policy and provisioned limit before the edit, lowered_to the limit the edit set, its stored bytes then, at lowered_at. burst is how many of the burst's sources reached each partition, a source once for each partition it reaches, of burst_sources stored; the burst is the phase's own load and no criterion's. raised_at is when the limit went back to max_bytes, last_source ENVOY_NOTIFICATIONS' last sequence then, and backlog_at_drain each partition's burst sources above the checkpoint that gates its copies at that moment, its own on the scan arm and the router's on the read-once arm. drain is the drain as it ended: when, whether every checkpoint passed last_source (drain_finished, within drain_bound after the raise), and the checkpoints read then, router null on the scan arm; sources_above_checkpoints is how many sources at or below last_source the lowest checkpoint had not passed then, 0 where drain_finished. checkpoint_commits_per_s is each partition's, and the router's, most checkpoint commits in one second from the raise to the drain's end, and m the router's on the read-once arm, else the most of the partitions'. traced_deletes are the sequences of ENVOY_MAILBOXES the replicas' traced requests deleted during the phase; gone is each stream's sequences gone during it, the deleted entries new since streams_before and every sequence below the new first_seq, with those excused because a traced request deleted them, on ENVOY_MAILBOXES alone; guard is passed, or its refusal of a gone sequence no traced request deleted, which failed the run, null before it ran. A value the event did not reach before it failed is null.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["batch", "streams_before", "discard", "max_bytes", "lowered_to", "lowered_at", "burst", "burst_sources", "raised_at", "last_source", "backlog_at_drain", "drain",
+        "drain_finished", "sources_above_checkpoints", "checkpoint_commits_per_s", "m", "streams_after", "traced_deletes", "gone", "guard"],
+      "properties": {
+        "batch": { "$ref": "#/$defs/count" },
+        "streams_before": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/fill_stream_read" } }] },
+        "discard": { "type": "string" },
+        "max_bytes": { "type": "integer" },
+        "lowered_to": { "$ref": "#/$defs/count" },
+        "lowered_at": { "$ref": "#/$defs/nullable_time" },
+        "burst": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "burst_sources": { "$ref": "#/$defs/count" },
+        "raised_at": { "$ref": "#/$defs/nullable_time" },
+        "last_source": { "$ref": "#/$defs/count" },
+        "backlog_at_drain": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "drain": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["ended_at", "finished", "checkpoints", "router"],
+              "properties": {
+                "ended_at": { "$ref": "#/$defs/time" },
+                "finished": { "type": "boolean" },
+                "checkpoints": { "$ref": "#/$defs/counts_by_name" },
+                "router": { "$ref": "#/$defs/nullable_count" }
+              }
+            }
+          ]
+        },
+        "drain_finished": { "type": "boolean" },
+        "sources_above_checkpoints": { "$ref": "#/$defs/count" },
+        "checkpoint_commits_per_s": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "m": { "$ref": "#/$defs/nullable_count" },
+        "streams_after": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/fill_stream_read" } }] },
+        "traced_deletes": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/count" } }] },
+        "gone": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["stream", "gone", "excused"],
+                "properties": {
+                  "stream": { "type": "string", "minLength": 1 },
+                  "gone": { "type": "array", "items": { "$ref": "#/$defs/count" } },
+                  "excused": { "type": "array", "items": { "$ref": "#/$defs/count" } }
+                }
+              }
+            }
+          ]
+        },
+        "guard": { "type": ["string", "null"] }
+      }
+    },
+    "fill_stream_read": {
+      "$comment": "One of fan-out's streams as the full-store guard read it, its STREAM.INFO with deleted_details: its first and last sequence and the sequences between them it no longer holds.",
+      "type": "object",
+      "required": ["stream", "read_at", "first_seq", "last_seq", "deleted"],
+      "properties": {
+        "stream": { "type": "string", "minLength": 1 },
+        "read_at": { "$ref": "#/$defs/time" },
+        "first_seq": { "$ref": "#/$defs/count" },
+        "last_seq": { "$ref": "#/$defs/count" },
+        "deleted": { "type": "array", "items": { "$ref": "#/$defs/count" } }
+      }
+    },
     "events": {
       "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
       "type": "object",
@@ -2160,7 +2267,8 @@
           "items": { "$ref": "#/$defs/revoke_credential_event" }
         },
         "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
-        "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } }
+        "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } },
+        "fill_mailboxes": { "type": "array", "items": { "$ref": "#/$defs/fill_mailboxes_event" } }
       }
     },
     "comparison_side": {

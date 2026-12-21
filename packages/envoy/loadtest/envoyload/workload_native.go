@@ -108,6 +108,9 @@ type nativeWorkload struct {
 	// trace is the run's trace of every request fan-out's replicas send (startRequestTrace), nil
 	// before their first start.
 	trace *requestTrace
+	// routeProxies is the route-proxies container's control directory, where the driver wrote every
+	// server's route proxy file; empty where it wrote none.
+	routeProxies string
 
 	mu sync.Mutex
 	// replicas are fanoutproto's replicas whose supervisors started their program, by instance id,
@@ -115,10 +118,12 @@ type nativeWorkload struct {
 	replicas []string
 	ended    map[string]nodeAnswer
 	// fault is when the harness killed or paused a replica in the current step, nil where it did
-	// neither (recordReplicaWindows).
+	// neither (recordContainerWindows).
 	fault *nativeFault
 	// plan is the current step's plan (planNative).
 	plan *nativePlan
+	// fill is the current step's fill_mailboxes event while its drain runs (takeFill).
+	fill *nativeFill
 	// gauges are the 10-second samples of the absent contexts registered and of the contexts of
 	// each live session.
 	gauges []nativeGauge
@@ -138,7 +143,7 @@ type nativeFault struct {
 }
 
 // markFault records that the harness killed or paused a replica at at, by the event or fault
-// name, for the step's window after it (recordReplicaWindows).
+// name, for the step's window after it (recordContainerWindows).
 func (n *nativeWorkload) markFault(name string, at time.Time) {
 	n.mu.Lock()
 	n.fault = &nativeFault{name: name, at: at}
@@ -789,16 +794,17 @@ type replicaSample struct {
 	usage  uint64
 }
 
-// recordReplicaWindows adds to each replica's container the windows of a step of phase that ends
-// at ended: its steady window from rampEnd, and, where the harness killed or paused a replica in
-// the step, the rest of the step from that moment.
-func (w *loadWorkload) recordReplicaWindows(phase string, step int, rampEnd, ended time.Time) {
+// recordContainerWindows adds to each replica's container, and to the route-proxies container, the
+// windows of a step of phase that ends at ended: its steady window from rampEnd, and, where the
+// harness killed or paused a replica in the step, the rest of the step from that moment.
+func (w *loadWorkload) recordContainerWindows(phase string, step int, rampEnd, ended time.Time) {
 	w.native.mu.Lock()
 	fault := w.native.fault
 	w.native.fault = nil
 	w.native.mu.Unlock()
 	w.sampleMu.Lock()
 	defer w.sampleMu.Unlock()
+	faulted := fault != nil && !fault.at.After(ended)
 	for _, id := range w.startedReplicas() {
 		resource := w.resources[id]
 		if resource == nil || resource.ReplicaContainer == nil {
@@ -806,11 +812,42 @@ func (w *loadWorkload) recordReplicaWindows(phase string, step int, rampEnd, end
 		}
 		samples := w.replicaSamples[id]
 		windows := []ReplicaWindow{replicaWindow(phase, step, replicaWindowSteady, nil, rampEnd, ended, samples)}
-		if fault != nil && !fault.at.After(ended) {
+		if faulted {
 			windows = append(windows, replicaWindow(phase, step, replicaWindowAfterFault, &fault.name, fault.at, ended, samples))
 		}
 		resource.ReplicaContainer.Windows = append(resource.ReplicaContainer.Windows, windows...)
 	}
+	if resource := w.resources[routeProxiesContainer]; resource != nil && resource.ProxyContainer != nil {
+		windows := []ProxyWindow{proxyWindow(phase, step, replicaWindowSteady, nil, rampEnd, ended, w.proxySamples)}
+		if faulted {
+			windows = append(windows, proxyWindow(phase, step, replicaWindowAfterFault, &fault.name, fault.at, ended, w.proxySamples))
+		}
+		resource.ProxyContainer.Windows = append(resource.ProxyContainer.Windows, windows...)
+	}
+}
+
+// proxyWindow is a window of kind of a step of phase over the route-proxies container's samples in
+// [from, to], as replicaWindow reads a replica's, with the CPU its cgroup used and its proxies' spin
+// from the first of them to the last.
+func proxyWindow(phase string, step int, kind string, fault *string, from, to time.Time, samples []proxySample) ProxyWindow {
+	var in []replicaSample
+	var first, last *proxySample
+	for i := range samples {
+		s := &samples[i]
+		if s.at.Before(from) || s.at.After(to) {
+			continue
+		}
+		in = append(in, s.replicaSample)
+		if first == nil {
+			first = s
+		}
+		last = s
+	}
+	window := ProxyWindow{ReplicaWindow: replicaWindow(phase, step, kind, fault, from, to, in)}
+	if first != last {
+		window.CPUUsageUsec, window.ProxySpinNS = new(last.usage-first.usage), new(last.spin-first.spin)
+	}
+	return window
 }
 
 // replicaWindow is a window of kind of a step of phase over the samples in [from, to].
@@ -888,6 +925,9 @@ func nativeSchedule(schedule Schedule) Schedule {
 type nativePlan struct {
 	contexts map[string][]SessionContext
 	absent   []string
+	// routed are the subjects of the step's routed messages, each once, in schedule order: the
+	// subjects a full-store burst takes in turn (fullStore).
+	routed []string
 }
 
 // planNative lays out schedule's step: the context universe is each session's contexts, context k
@@ -988,6 +1028,13 @@ func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
 			} else {
 				m.Subject = bus.KeptTopicPrefix + "session." + nativeDirectProject(r) + "." + sid
 			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range schedule.Messages {
+		if m.FamilyRecipients != nil && nativeRoutedFamily(m.Family) && !seen[m.Subject] {
+			seen[m.Subject] = true
+			plan.routed = append(plan.routed, m.Subject)
 		}
 	}
 	return plan, nil

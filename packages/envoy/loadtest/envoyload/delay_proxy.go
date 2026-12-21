@@ -38,8 +38,8 @@ const delayProxyMaxLine = 4096
 //
 // A proxy of routes reads no protocol and keeps nothing. Production's route links run at about half
 // a millisecond, which Go's timer cannot hold, so it holds each chunk with a shortSleeper and counts
-// the time that spent spinning (Spun), CPU of the NATS container it runs in that is not the
-// server's.
+// the time that spent spinning (Spun), CPU of the route-proxies container it runs in
+// (RunProxiesCommand).
 type DelayProxy struct {
 	listener net.Listener
 	target   string
