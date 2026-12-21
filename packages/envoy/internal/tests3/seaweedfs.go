@@ -96,9 +96,8 @@ const requestDeadline = time.Minute
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
 // .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
-// port answers; its 2 minutes decide only a store that never does, and come from the shard job's
-// budget rule over the slowest store start read in CI, 66.2 s
-// (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
+// port answers; its 2 minutes decide only a store that never does, and are the slowest store start
+// read in CI, 66.2 s, plus 15 per cent, rounded up to the next whole minute.
 const portDeadline = 2 * time.Minute
 
 // stopDeadline bounds the wait for a server startWeedServer started to exit once it was killed,

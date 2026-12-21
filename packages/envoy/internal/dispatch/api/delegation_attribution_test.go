@@ -1,0 +1,187 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+)
+
+func requireDelegationGraphAuthor(t *testing.T, rig *delegationAPIRig, comment string) {
+	t.Helper()
+	authors, err := graphstore.CurrentOut(t.Context(), rig.database.Pool, "comment", comment, []string{"authored_by"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(authors) != 1 || authors[0].ToKind != "session" || authors[0].ToID != rig.subject {
+		t.Fatalf("comment's graph author = %+v; want only subject session %q", authors, rig.subject)
+	}
+	rig.requireActor(t, "authored_by tuple writer", authors[0].Who)
+	aliases, err := graphstore.CurrentOut(t.Context(), rig.database.Pool, "session", rig.subject, []string{"alias_of"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rig.person != "" {
+		if len(aliases) != 1 || aliases[0].ToKind != "person" || aliases[0].ToID != rig.person {
+			t.Fatalf("subject's ownership alias = %+v; want %q -> person %q", aliases, rig.subject, rig.person)
+		}
+	} else if len(aliases) != 0 {
+		t.Fatalf("ownerless subject acquired an owner alias: %+v", aliases)
+	}
+	daemonAliases, err := graphstore.CurrentOut(t.Context(), rig.database.Pool, "session", "legion-daemon:ACME", []string{"alias_of"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(daemonAliases) != 0 {
+		t.Fatalf("delegation aliased the daemon to a subject owner: %+v", daemonAliases)
+	}
+	var daemonNodes int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from graph_nodes where kind = 'session' and id = 'legion-daemon:ACME'`).Scan(&daemonNodes); err != nil {
+		t.Fatal(err)
+	}
+	if daemonNodes != 0 {
+		t.Fatal("delegated subjects' writes created a daemon author node")
+	}
+}
+
+func TestDelegationAttributionConsumers(t *testing.T) {
+	t.Parallel()
+	t.Run("joined-subject-owner-and-reviewer", func(t *testing.T) {
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated attribution readers")
+		other := delegationSecondSubject(t, rig, "acme-independent-writer", ciphertest.DelegationAccount)
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			t.Run(prefix, func(t *testing.T) {
+				operation := delegationOperation{name: "forgery-proof delegated comment", method: http.MethodPost,
+					path: prefix + "/issues/" + own.issue + "/comments", kind: "comment", event: "comment.created"}
+				body := map[string]any{
+					"body": "Subject one retained its identity " + prefix,
+					"actor": map[string]any{
+						"kind": "session", "id": rig.subject, "owner": "forged@example.com", "service": "forged-service", "project": "OTHER", "proven": false,
+						"act": map[string]any{"session": "forged-daemon", "session_proven": true, "scopes": []string{"person", "approve", "p0"}},
+					},
+				}
+				written := rig.send(t, operation.method, operation.path, body, "")
+				id := rig.requireRecordedOperation(t, operation, written)
+				author := decodeBody[model.Comment](t, written).Author
+				requireDelegationGraphAuthor(t, rig, id)
+				if kind, authorID, named := graphstore.AuthorOf(author); !named || kind != "session" || authorID != rig.subject {
+					t.Fatalf("shared graph author reader = %s/%s (%v); want subject", kind, authorID, named)
+				}
+				if !graphstore.SameAuthor(author, model.BrowserActor(rig.person)) {
+					t.Fatal("author-private identity lost the authenticated subject owner")
+				}
+				if author.Credential != nil || author.Viewer != nil {
+					t.Fatalf("recorded actor retained request-only facts: %+v", author)
+				}
+
+				// Keyless: the ordinary keyed layer keeps a refusal under its key, which is not the
+				// attribution effect this probe excludes.
+				before := delegationEffectSnapshot(t, rig)
+				refused := rig.send(t, http.MethodPost, operation.path, map[string]any{
+					"body": "A body cannot select another subject.", "actor": map[string]any{"kind": "session", "id": other.subject},
+				}, "")
+				if refused.Code != http.StatusForbidden || gateRefusalOf(refused).Code != "ACTOR_SESSION_MISMATCH" {
+					t.Fatalf("another body writer = %d %s; want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
+				}
+				delegationUnchanged(t, rig, before, "mismatching body writer")
+
+				otherOperation := delegationOperation{name: "independent second writer", method: http.MethodPost, path: operation.path,
+					kind: "comment", event: "comment.created", body: map[string]any{"body": "Subject two has independent words " + prefix, "reply_to": id}}
+				secondWritten := other.send(t, http.MethodPost, otherOperation.path, otherOperation.body, "")
+				secondID := other.requireRecordedOperation(t, otherOperation, secondWritten)
+				secondAuthor := decodeBody[model.Comment](t, secondWritten).Author
+				requireDelegationGraphAuthor(t, other, secondID)
+				if author.SameAs(secondAuthor) || author.SameAs(model.Actor{Kind: "session", ID: "legion-daemon:ACME"}) {
+					t.Fatal("different subjects or subject and daemon became the same writer")
+				}
+				for _, test := range []struct {
+					actor  model.Actor
+					writer string
+					want   string
+				}{
+					{author, rig.subject, "the writer agent"},
+					{secondAuthor, rig.subject, "another agent"},
+					{author, "legion-daemon:ACME", "another agent"},
+					{secondAuthor, "legion-daemon:ACME", "another agent"},
+				} {
+					if got := reviewer.Author(test.actor, test.writer); got != test.want {
+						t.Errorf("reviewer label for actor %q and writer %q = %q; want %q", test.actor.ID, test.writer, got, test.want)
+					}
+				}
+				for _, writer := range []string{rig.subject, other.subject, "legion-daemon:ACME"} {
+					record, err := reviewer.BuildRecord(t.Context(), rig.database, reviewer.Subject{
+						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.issue, Writer: writer, ReplyTo: id,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var texts []string
+					for _, entry := range record.WriterTexts {
+						texts = append(texts, entry.Text)
+					}
+					firstText, secondText := body["body"].(string), otherOperation.body["body"].(string)
+					if slices.Contains(texts, firstText) != (writer == rig.subject) || slices.Contains(texts, secondText) != (writer == other.subject) ||
+						(writer == "legion-daemon:ACME" && len(texts) != 0) {
+						t.Errorf("reviewer texts for %q = %q; must not merge subject and daemon authors", writer, texts)
+					}
+					for _, entry := range record.Thread {
+						want := "another agent"
+						if entry.Text == firstText && writer == rig.subject || entry.Text == secondText && writer == other.subject {
+							want = "the writer agent"
+						}
+						if (entry.Text == firstText || entry.Text == secondText) && entry.Author != want {
+							t.Errorf("reviewer thread entry %q for %q labelled %q; want %q", entry.Text, writer, entry.Author, want)
+						}
+					}
+				}
+
+				read := rig.asPerson(t, http.MethodGet, "/api/v1/comments/"+id, nil)
+				requireDelegationStatus(t, "capture delegated read", read, http.StatusOK)
+				captured := decodeBody[commentThreadRead](t, read).Comment.Author
+				if prefix == "/api/v2" {
+					v2Read := rig.asPerson(t, http.MethodGet, "/api/v2/comments/"+id, nil)
+					requireDelegationStatus(t, "capture delegated v2 read", v2Read, http.StatusOK)
+					rig.requireActor(t, "delegated v2 read", decodeBody[model.Comment](t, v2Read).Author)
+					t.Logf("DELEGATION_V2_READ_CAPTURE=%s", v2Read.Body.String())
+				}
+				event := rig.eventActor(t, "comment.created", id)
+				payload := rig.requireOperationEvent(t, operation, id)
+				var eventComment struct {
+					Author model.Actor `json:"author"`
+				}
+				if err := json.Unmarshal(payload, &eventComment); err != nil {
+					t.Fatal(err)
+				}
+				capture, err := json.Marshal(map[string]any{"comment_author": captured, "event_actor": event, "event_payload_author": eventComment.Author})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("DELEGATION_ACTOR_CAPTURE=%s", capture)
+			})
+		}
+	})
+	t.Run("joined-service-subject", func(t *testing.T) {
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated service subject")
+		service := delegationSecondSubject(t, rig, "acme-service-writer", ciphertest.DelegationServiceAccount)
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			operation := delegationOperation{name: "personless delegated comment", method: http.MethodPost,
+				path: prefix + "/issues/" + own.issue + "/comments", kind: "comment", event: "comment.created",
+				body: map[string]any{"body": "The service subject answers without an invented owner."}}
+			response := service.send(t, operation.method, operation.path, operation.body, "")
+			id := service.requireRecordedOperation(t, operation, response)
+			requireDelegationGraphAuthor(t, service, id)
+			author := decodeBody[model.Comment](t, response).Author
+			if !graphstore.SameAuthor(author, model.Actor{Kind: "session", ID: service.subject, Proven: true}) ||
+				graphstore.SameAuthor(author, model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}) {
+				t.Fatal("ownerless proven author is not the subject alone")
+			}
+		}
+	})
+}

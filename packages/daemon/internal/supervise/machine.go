@@ -907,10 +907,15 @@ type Claim struct {
 	// when it read what it was doing, the zero time for a session that has reported nothing;
 	// whether that reading found background work of the session's own running, and the kinds it
 	// named; and when the phase reminder armed in that session is due, the zero time for none.
+	// ActivityBackgroundSince is when that work was first reported running, in the stretch of
+	// reports that have each said such work runs since then, and the zero time where the newest
+	// report says nothing runs. A session reports at the end of every turn and on each change of
+	// what it reads, so ActivityAt is minutes old while one job runs for hours, and how long the
+	// work has run is the age of ActivityBackgroundSince alone (config.Config.WorkerBackground).
 	// They are written by the store's PutClaimActivity alone and read back with the claim, as
 	// Step is: no write a machine makes carries them, and a launch's write clears them.
 	//
-	// The store's putClaim sets all four to their zero values on a write that moves Generation
+	// The store's putClaim sets all five to their zero values on a write that moves Generation
 	// (launchTries), because the report describes the process that made it and the launch replaces
 	// that process; and a report is written only onto the launch whose secret the route
 	// authenticated it with, so one a dead process sent around its relaunch is never written over
@@ -922,10 +927,11 @@ type Claim struct {
 	// of what a quiet worker says it is waiting on (internal/daemon's tellSilentPhaseWorkers,
 	// config.Config.WorkerBackground). The rules over a run read the same report from the record
 	// instead (record.RoleClaim).
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
+	ActivityAt              time.Time
+	ActivityBackground      bool
+	ActivityBackgroundSince time.Time
+	ActivityKinds           []string
+	ActivityNextReminderAt  time.Time
 }
 
 // EntryHandshake is the handshake between the daemon and a claim's worker over one phase entry:
@@ -1110,6 +1116,18 @@ func (c Claim) LeftPodRound(round string) bool {
 // — an API request's, a notice's recipient — which no Handle has given through the rule, and an
 // agent whose session id holds a NUL is the claim's own agent before a restart and after one.
 func (c Claim) HoldsSession(session string) bool { return c.Session == storetext.Text(session) }
+
+// Slot is the slot of its pod that the claim's process runs in (claim.Token.Slot): the name of
+// its agent, which several claims of one role in one pod hold apart (`implementer`,
+// `implementer-2`), and its role's own name where the token names no slot, as a start of an
+// issue's role runs in its role's slot. It reads the role only then, since a claim's role changes
+// as its agent re-roles and its slot does not.
+func (c Claim) Slot() claim.Agent {
+	if slot, ok := c.Token.Slot(); ok {
+		return slot
+	}
+	return claim.Agent(c.Role)
+}
 
 // OpenTurnOf is the start of the turn two turn times show open, and whether they show one: the
 // last turn began after the last turn ended (lastTurnStart, lastTurnEnd). A start and an end at
@@ -2606,6 +2624,12 @@ type Machine struct {
 	// An answer that takes back the confirmation the turn's start took clears it while the turn
 	// runs (disownTurn), so that turn's end names no delivery either.
 	turnsDelivery string
+	// turnStartRead is whether this daemon read an agent_start of the turn now running (startTurn,
+	// busyTurnBegun, turnStartedWhileBusy), cleared with the turn (endTurn) and with the process
+	// (letGo). A claim a restart restored in a turn has read none, so the first agent_start it
+	// reads may be the start of the turn an earlier daemon recorded, and writes no turn lines
+	// (logRunInOpenTurn); a later one does. It is memory only, as turnsDelivery is.
+	turnStartRead bool
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
 	// back from that process (interrupted), and "" while no decision has taken one back from it.
 	// interrupted sets it to the task's id. The two decisions that record the end of a process they
@@ -3162,7 +3186,7 @@ func (m *Machine) buildOver(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
-	m.turnsDelivery, m.cutTurnOf, m.replaced, m.carried = "", "", "", sentences{}
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -4612,11 +4636,12 @@ func (m *Machine) durableWrite(ctx context.Context, state ClaimState, write func
 }
 
 // turnStartedLine is the message a turn's start is logged under, at Info, on each of the four
-// paths that put a claim in working. It is pinned as a constant because an operator and a
-// production check read it whole: with turnEndedLine it is how what the daemon did between a
-// turn's start and its end is read out of the log at all, and a message reworded or extended at
-// a call site would answer that search with a part of the answer. What differs between the call
-// sites belongs in the attributes (logTurn), never in the message.
+// paths that put a claim in working, and on the agent_start that reaches a claim already in a turn
+// whose end the daemon never read (logRunInOpenTurn). It is pinned as a constant because an
+// operator and a production check read it whole: with turnEndedLine it is how what the daemon did
+// between a turn's start and its end is read out of the log at all, and a message reworded or
+// extended at a call site would answer that search with a part of the answer. What differs
+// between the call sites belongs in the attributes (logTurn), never in the message.
 const turnStartedLine = "supervise: a turn started"
 
 // turnEndedLine is the close of that pair, at Info: the turn whose start the line above recorded
@@ -4626,15 +4651,14 @@ const turnEndedLine = "supervise: a turn ended"
 
 // logTurn writes a turn line at Info — one of the two pinned above, or the start of a turn a busy
 // answer recorded (busyTurnBegun) — with the claim's generation and, where the turn is a task's,
-// that delivery. The claim is already an attribute of the machine's own logger, so no line
-// repeats it, and a turn that is no task's carries no delivery key at all rather than an empty
-// one.
-func (m *Machine) logTurn(line, delivery string) {
-	if delivery == "" {
-		m.log.Info(line, "generation", m.claim.Generation)
-		return
+// that delivery, then attrs, the attributes that tell the call site apart. The claim is already an
+// attribute of the machine's own logger, so no line repeats it, and a turn that is no task's
+// carries no delivery key at all rather than an empty one.
+func (m *Machine) logTurn(line, delivery string, attrs ...any) {
+	if delivery != "" {
+		attrs = append([]any{"delivery", delivery}, attrs...)
 	}
-	m.log.Info(line, "generation", m.claim.Generation, "delivery", delivery)
+	m.log.Info(line, append([]any{"generation", m.claim.Generation}, attrs...)...)
 }
 
 // startTurn records what this turn is the turn of and writes its start line, which is how the
@@ -4665,7 +4689,7 @@ func (m *Machine) logTurn(line, delivery string) {
 func (m *Machine) startTurn(delivery string) {
 	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
-	m.turnsDelivery = delivery
+	m.turnsDelivery, m.turnStartRead = delivery, true
 	m.logTurn(turnStartedLine, delivery)
 	m.restoredDoubt.due = time.Time{}
 	m.disarm(TimerRestoredResult)
@@ -4680,7 +4704,7 @@ func (m *Machine) startTurn(delivery string) {
 // (disownTurn).
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
-	m.turnsDelivery = ""
+	m.turnsDelivery, m.turnStartRead = "", false
 }
 
 // disownTurn follows an answer of the task's prompt that took back the confirmation the running
@@ -7498,7 +7522,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
-	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
+	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	// The lease stays: the process let go may still run until its stop is confirmed, and only that

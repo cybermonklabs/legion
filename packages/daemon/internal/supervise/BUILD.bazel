@@ -218,6 +218,7 @@ go_test(
         "standing_test.go",
         "start_at_branch_test.go",
         "start_failure_test.go",
+        "start_refused_turn_end_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",

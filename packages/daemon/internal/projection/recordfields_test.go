@@ -322,6 +322,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			StartedAt: projectedAt.Add(-time.Minute), EndedAt: projectedAt.Add(-30 * time.Second),
 		},
 	}
+	current.CopyLease = supervise.CopyLease{Since: projectedAt.Add(-time.Minute), Process: *locator, Copies: []string{"legion/LEGION-500"}}
 
 	// An issue waiting in verifying, whose view carries the three fields of its close's wait
 	// (`closeWait`): the held child above stands in awaiting_person, where no close waits, so the

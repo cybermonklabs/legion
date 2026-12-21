@@ -1928,7 +1928,7 @@ type activityReport struct {
 	reminder   time.Time
 }
 
-// A session's activity report counts for the process that made it and for no other. The four
+// A session's activity report counts for the process that made it and for no other. The five
 // columns survive every write but a launch's: a launch moves the claim's generation on
 // (supervise's launchNow), and putClaim clears the report in that same write, leaving the zero
 // values that already say this session has reported nothing. All three readers of those columns

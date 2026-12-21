@@ -461,13 +461,14 @@ type PodUpdateOpen struct {
 //
 // So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
 // and each background job the role started finish or stop it and push what it made, put code and
-// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
-// linked from Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. One round sends the same
-// preservation instructions to every role.
+// scripts on the issue's branch and every other file it wants to keep on the issue in Dispatch
+// (text to be found by search as a Markdown document), with a file larger than 25 MiB, the most
+// Dispatch takes for any file, in the storage the deployment names, linked from Dispatch, answer,
+// and end the turn. The push comes first, so a job that outlives endsAt never keeps a role from
+// pushing its own commits. The answer comes after the work, so a role that follows the steps
+// answers with nothing of its own running. A role whose work finishes after its answer pushes what
+// that work made and answers again with the same round, which podUpdateSignalled records in place
+// of the first answer. One round sends the same preservation instructions to every role.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -524,7 +525,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 1. Push every commit that you want to keep to this issue's branch.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
+3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
@@ -2978,7 +2979,15 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 }
 
 // turnStartedWhileBusy is a turn starting in a claim that is already working. A claim working a
-// turn is in the turn it is already in and nothing moves, except in three claims.
+// turn is in the turn it is already in and nothing moves, except in three claims. Where this
+// daemon read that turn's start itself (Machine.turnStartRead), a new start that names no delivery
+// still writes the turn lines (logRunInOpenTurn), since the agent began a new run whose earlier
+// one's end never reached the daemon; a start that names one is the shim's replay of the running
+// turn's start, answering a send of its task again (shimwire's Dedupe), and is no new run. A claim
+// a restart restored in a turn writes none for the first start it reads, which may be the start of
+// the turn an earlier daemon recorded; that start is the one this daemon read, so a later one
+// writes them. Under a compaction this daemon took while a turn ran, a new run that names no
+// delivery closes the earlier one's line the same way before its own start line.
 //
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
@@ -3037,9 +3046,16 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logRunInOpenTurn()
+		}
+		m.turnStartRead = true
 		return nil
 	}
 	if m.compacting != nil {
+		if m.compacting.inTurn && m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
 		m.askFirst = false
@@ -3047,6 +3063,24 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+}
+
+// logRunInOpenTurn writes the turn lines of an agent_start that reaches a claim still in the turn
+// whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
+// that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
+// end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
+// over. The claim stays in its turn and nothing of it moves: the agent has been working throughout,
+// and that turn's date (Claim.LastTurnStart), its step record and whatever it confirmed stand.
+// Only the log follows the agent: the earlier turn's end line, naming what its start line named
+// and marked as an end the daemon did not read (endRead false), then this start's line. The new
+// run confirmed no task, so neither its start line nor its end line names a delivery
+// (Machine.turnsDelivery). Without these lines a turn the agent began while the daemon held
+// another open wrote no line at all, and a reader counting starts against ends read one turn as
+// long as several.
+func (m *Machine) logRunInOpenTurn() {
+	m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+	m.turnsDelivery = ""
+	m.logTurn(turnStartedLine, "", "inOpenTurn", true)
 }
 
 // busyTurnBegun is the line of the agent_start of a turn recorded from the agent's word
@@ -3061,6 +3095,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 	if delivery != "" {
 		m.turnsDelivery = delivery
 	}
+	m.turnStartRead = true
 	m.logTurn("supervise: the turn the agent reported has begun", delivery)
 }
 

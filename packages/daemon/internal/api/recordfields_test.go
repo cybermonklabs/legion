@@ -179,9 +179,10 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			Tool: "bash", CallID: "toolu_impl_11", ArgsBytes: 128, ArgsHash: "9b2e45c0d1f8a673",
 			StartedAt: at.Add(-time.Minute), EndedAt: at.Add(-30 * time.Second),
 		},
-		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true,
+		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true, ActivityBackgroundSince: at.Add(-3 * time.Hour),
 		ActivityKinds: []string{"async-job"}, ActivityNextReminderAt: at.Add(10 * time.Minute),
 	}
+	current.CopyLease = supervise.CopyLease{Since: at.Add(-time.Minute), Process: *current.Locator, Copies: []string{"legion/LEGION-500"}}
 	fields := reflect.ValueOf(current)
 	for i := range fields.NumField() {
 		if fields.Field(i).IsZero() {

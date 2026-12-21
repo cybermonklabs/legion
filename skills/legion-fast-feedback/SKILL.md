@@ -5,9 +5,14 @@ description: "Use when you start to plan, build or test a change, before the fir
 
 # Fast feedback
 
-Get a pass or a fail for each change in minutes, not hours. Iterate on the smallest case that shows the change working. Run the tests that the change reaches once, at the end, in your pod or box, to confirm.
+If the change is comment-or-prose-only, run no local build, test, type check or lint for it, and skip the steps below: the pull request's CI tests it.
+A change is comment-or-prose-only when the diff of the commits that your push adds, or the remerge diff (`git show --remerge-diff <merge>`) of a base merge, is not empty and changes only comments or prose.
+It is not when it edits a directive comment, which a compiler, linter, type checker or code generator reads, such as `//go:build`, `//go:embed`, `//go:generate`, `//nolint`, `// biome-ignore`, `// @ts-expect-error`, `# noqa` or `# type: ignore`, or a shebang, or when it changes code, config, test data, or prose that a build or test reads, such as an embedded prompt or a golden file.
+For every other change, get a pass or a fail in minutes, not hours.
+Iterate on the smallest case that shows the change working.
+Run the tests that the change reaches once, at the end, in your pod or box, to confirm.
 
-**Done when:**
+**For every other change, done when:**
 - each change has a named small case that runs in minutes
 - the tests that the change reaches ran once on the final head, in your pod or box
 - every required check is still required
@@ -39,4 +44,9 @@ Elapsed time alone is no proof that a run is stuck. Read the run's own progress 
 
 ## As a plan-review lens
 
-A reviewer of a plan with this skill asks four questions. Does each task name its small case and its one run of the tests that its change reaches? Does a task test each change with that run? Does a slow proof omit why no smaller case exists, or what would make one? Does the plan drop a required check to save time? A "no" to the first question is a finding, and so is each "yes" to the other three.
+A reviewer of a plan with this skill asks four questions for each change other than the comment-or-prose-only change above.
+Does each task name its small case and its one run of the tests that its change reaches?
+Does a task test each change with that run?
+Does a slow proof omit why no smaller case exists, or what would make one?
+Does the plan drop a required check to save time?
+A "no" to the first question is a finding, and so is each "yes" to the other three.
