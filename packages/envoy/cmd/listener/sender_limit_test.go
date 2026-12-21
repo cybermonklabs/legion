@@ -405,9 +405,14 @@ func (p pendingAnswer) awaitServerStored(t *testing.T, server *testnats.Server, 
 	t.Helper()
 	ctx := testwait.Context(t)
 	what := "the server itself to store the message on " + subject + " whose acknowledgement does not reach the listener"
+	var last uint64
 	testwait.Until(t, what, func() (uint64, bool) {
 		p.requireUnanswered(t, what)
-		stored := server.StoredOn(t, ctx, bus.Stream, subject)
+		stored, gaveUp := server.StoredOnInWait(t, ctx, bus.Stream, subject)
+		if gaveUp != nil {
+			return last, false
+		}
+		last = stored
 		return stored, stored == 1
 	})
 }

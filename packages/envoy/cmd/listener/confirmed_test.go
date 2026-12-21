@@ -611,11 +611,16 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
+	var last *natsgo.ConsumerInfo
 	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return last, false
+			}
 			t.Fatalf("read the durable: %v", err)
 		}
+		last = info
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
 	if harness.config.dedupeCache.Seen(forwardCopy.DedupeKey, "ses_subscriber") {

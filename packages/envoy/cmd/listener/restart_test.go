@@ -75,6 +75,10 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		kept := func() {
 			for round := range restart {
 				if id := writerSession(round); !listsInterest(t, ctx, listener.port, id) {
+					if testwait.PastGiveUp(ctx) {
+						// The read failed because the warm-up wait gave up, which that wait names.
+						return
+					}
 					t.Fatalf("restart %d: while its bucket was read again, the interest cache stopped listing %s, written before the restart", restart, id)
 				}
 			}

@@ -60,27 +60,46 @@ func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.
 // reads the lane again and again under one context.
 func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
 	t.Helper()
-	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return contracts.Envelope{}, time.Time{}, false
-	}
+	item, at, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
+	}
+	return item, at, ok
+}
+
+// readKeptRoleCopyOrError is readKeptRoleCopyWithin with a failed read answered as its error.
+func readKeptRoleCopyOrError(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool, error) {
+	t.Helper()
+	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return contracts.Envelope{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return contracts.Envelope{}, time.Time{}, false, err
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		t.Fatalf("decode the kept copy of role %s: %v", role, err)
 	}
-	return item, stored.Time, true
+	return item, stored.Time, true, nil
 }
 
 // waitForKeptRoleMessage waits until the stream holds the copy of eventID on role's kept subject,
-// which the role lane writes after its own handler has answered, and returns it.
+// which the role lane writes after its own handler has answered, and returns it. ctx ends where the
+// wait gives up, so a read that fails from then on is the give-up, which the wait names.
 func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID string) contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
+	var last contracts.Envelope
 	return testwait.Until(t, fmt.Sprintf("role %s's kept lane to hold event %s", role, eventID), func() (contracts.Envelope, bool) {
-		item, _, ok := readKeptRoleCopyWithin(ctx, t, client, role)
+		item, _, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
+		if err != nil {
+			if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+				return last, false
+			}
+			t.Fatalf("read role %s's kept lane: %v", role, err)
+		}
+		last = item
 		return item, ok && item.EventID == eventID
 	})
 }
@@ -895,11 +914,18 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			// so a copy on its filter would have been delivered, and the durable's handler hands on
 			// what it is delivered before it acknowledges it.
 			ctx := testwait.Context(t)
+			var last *natsgo.ConsumerInfo
 			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
 				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 				if err != nil {
+					// ctx ends where the wait gives up: a read that fails from then on is the
+					// give-up, which the wait names.
+					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+						return last, false
+					}
 					t.Fatalf("read the durable: %v", err)
 				}
+				last = info
 				return info, info.NumPending == 0 && info.NumAckPending == 0
 			})
 			select {

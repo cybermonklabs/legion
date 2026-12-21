@@ -142,22 +142,26 @@ authorization {
 // requireNotAcknowledged reads sessionID's consumer for a wait on it and answers what the server
 // reports, or nil while there is no consumer: a relay that restarts at the ack floor deletes the
 // consumer and creates it again there before it sends the message again (sessionRelays.restart).
-// It fails the test at once on any other error, and when the ack floor reaches seq, since the
-// message at seq was then acknowledged, in the words acknowledged makes of what the server
-// reported.
-func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64, acknowledged func(info *jetstream.ConsumerInfo) string) *jetstream.ConsumerInfo {
+// A read that fails from ctx's end at the give-up on is handed back as its error with no info, for
+// the wait to give up on and name (testwait.PastGiveUp). It fails the test at once on an earlier
+// error, and when the ack floor reaches seq, since the message at seq was then acknowledged, in the
+// words acknowledged makes of what the server reported.
+func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64, acknowledged func(info *jetstream.ConsumerInfo) string) (*jetstream.ConsumerInfo, error) {
 	t.Helper()
 	info, err := consumers.Info(ctx, sessionID)
 	if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
+		if testwait.PastGiveUp(ctx) {
+			return nil, err
+		}
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
 	if info.AckFloor.Stream >= seq {
 		t.Fatal(acknowledged(info))
 	}
-	return info
+	return info, nil
 }
 
 // requireStillPending waits until sessionID's consumer holds the message at seq for an ack - one
@@ -167,15 +171,21 @@ func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.Se
 func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	last := "no read of the consumer answered"
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold the frame at seq %d for an ack", sessionID, seq), func() (string, bool) {
-		info := requireNotAcknowledged(ctx, t, consumers, sessionID, seq, func(info *jetstream.ConsumerInfo) string {
+		info, gaveUp := requireNotAcknowledged(ctx, t, consumers, sessionID, seq, func(info *jetstream.ConsumerInfo) string {
 			return fmt.Sprintf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
 				sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
 		})
-		if info == nil {
-			return "no consumer yet", false
+		switch {
+		case gaveUp != nil:
+			return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, gaveUp), false
+		case info == nil:
+			last = "no consumer yet"
+			return last, false
 		}
-		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 1
+		last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+		return last, info.NumAckPending == 1
 	})
 }
 
@@ -285,10 +295,13 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		if slices.Contains(refusals, refusedSubject) {
 			return refusals, true
 		}
-		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
+		_, gaveUp := requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
 			return fmt.Sprintf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
 				refusedSubject, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
 		})
+		if gaveUp != nil {
+			t.Logf("the read of s2's consumer at the give-up had no answer: %v", gaveUp)
+		}
 		return refusals, false
 	})
 	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying the token
@@ -311,10 +324,13 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 				return line, true
 			}
 		}
-		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
+		_, gaveUp := requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
 			return fmt.Sprintf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
 				forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
 		})
+		if gaveUp != nil {
+			return fmt.Sprintf("the last forgery %s; the next read of s2's consumer had no answer by the give-up: %v; the listener's output: %s", forged, gaveUp, output), false
+		}
 		if next := newest(heldFrame); next.msg != heldFrame.msg {
 			heldFrame = next
 			forged = forge(heldFrame)
@@ -392,11 +408,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 					return last, false
 				}
 				if err != nil {
-					// ctx ends at the give-up, where Until asks once more: a read that fails from
-					// that moment on is the give-up, which Until names. The bus can end the read on
-					// a timer of its own, set to ctx's deadline, before ctx's own timer fires and
-					// while ctx.Err() is still nil, so the moment is read from the clock.
-					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+					if testwait.PastGiveUp(ctx) {
 						return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
 					}
 					t.Fatalf("read the consumer of %s: %v", s2.id, err)
