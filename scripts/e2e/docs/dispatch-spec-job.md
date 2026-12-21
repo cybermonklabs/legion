@@ -2,7 +2,7 @@
 
 - `dispatch-spec-job.sh`
 
-  one Playwright spec file of `packages/dispatch`, run alone with `--workers=1` in one Playwright project (`chromium` unless `--project` names another), or the rows of it whose titles `--grep` matches, against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role".
+  one Playwright spec file of `packages/dispatch`, run alone with `--workers=1` in one Playwright project (`chromium` unless `--project` names another), or the rows of it whose titles `--grep` matches, against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role".
   A check that runs a spec this way before a merge runs it again after the merge with this script at the merged commit, so both results come from the same bytes of it.
   `--spec` names the file, `packages/dispatch/e2e/<file>.e2e.ts`, and has no default;
   `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says;

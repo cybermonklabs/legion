@@ -10,7 +10,7 @@ If the runtime's actual act cannot be resolved, retain the schema and current da
 Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
 
 1. Keep the current daemon and worker image running for every project on the database.
-   Read the unresolved preparations through the database connection described in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand):
+   Read the unresolved preparations through the database connection described in [Reaching the daemon's database by hand](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
    ```sql
    select project, token, pod_replacement_operation,
@@ -33,7 +33,7 @@ Only after the read is empty may the daemons stop and the way back drop its thre
 4. Once the read is empty, stop every daemon on the database, then repeat the read before running any rollback SQL.
    If a row appeared before the stop, restart the current daemon and return to step 2.
    Only an empty read permits the migration's way back.
-   Follow [The ways back a rollback runs](../kubernetes.md#the-ways-back-a-rollback-runs), including its reverse application order and the other migrations' prerequisites.
+   Follow [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), including its reverse application order and the other migrations' prerequisites.
    The way back refuses unresolved preparations and drops only this migration's constraint and three columns, then its version row.
    It changes no pending delivery, completed phase, session or stored run.
 

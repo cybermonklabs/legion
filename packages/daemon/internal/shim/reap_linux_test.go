@@ -112,7 +112,7 @@ type reapHelper struct {
 
 // startReapHelper starts TestReapingShimHelper with plan. It takes the binary from fakeOMPCopy, so
 // a process started as the fake OMP that runs the tests (a build without TestMain) fails here
-// before it starts a helper, which would start a fake OMP of its own (docs/testing.md, "A Go test
+// before it starts a helper, which would start a fake OMP of its own (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md, "A Go test
 // that starts a copy of its own test binary").
 func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	t.Helper()

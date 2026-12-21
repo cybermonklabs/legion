@@ -171,7 +171,7 @@ func newGitWorld(t *testing.T, settings ...gitPair) *gitWorld {
 	return w
 }
 
-// isolation is what holds git to w's configuration alone, as docs/testing.md ("A suite that runs
+// isolation is what holds git to w's configuration alone, as docs/testing/bun-tests.md ("A suite that runs
 // jj or git") gives a suite: no system file, w's global file, no terminal prompt and w's HOME.
 func (w *gitWorld) isolation() []string {
 	return []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + w.global, "GIT_TERMINAL_PROMPT=0", "HOME=" + w.home}

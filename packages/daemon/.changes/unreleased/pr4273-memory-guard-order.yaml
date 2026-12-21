@@ -18,7 +18,7 @@ body: |-
     issue pods, and then goes on at each reading. Each `ended` line gains `rule=`, `sizes=`,
     `less_parent=` and `new_read=` before `executable=`, saying which rule chose the process and
     from what, and each `stopped for this rise` line gains `unread_processes=` at its end, naming
-    the processes the guard could not read. docs/kubernetes.md, "The memory guard in an issue pod",
+    the processes the guard could not read. docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The memory guard in an issue pod",
     gives the whole order, what each field means and the gVisor measurements behind them.
 time: 2026-11-17T09:37:25Z
 custom:

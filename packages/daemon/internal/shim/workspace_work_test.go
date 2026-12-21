@@ -350,7 +350,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
 // and the read the clone's Git directory from the layout. Every command is real git or jj under
 // the fixture's isolated home, which the shim under test is given too (workspaceCommand,
-// docs/testing.md).
+// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
