@@ -4,7 +4,8 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] [--times <file>]
+       --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
@@ -62,7 +63,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      keeps only the named job's class. A ci-step test is kept or left out by the same rules, by its
      own tags and attributes.
   4. The legs of each class and its partition across them, which decide only where a test runs,
-     never whether. The table's uncached_seconds estimates each test; a test without a row uses
+     never whether. The table's uncached_seconds estimates each test: .github/ci/test-times.json,
+     with each row of --times, the live test times (live-times.sh fetch), that a later run measured
+     or that the checked-in table lacks; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
      cache check, an external test its full estimate, and a reached test its estimate times the
@@ -699,6 +702,39 @@ def read_table(path=TIMES):
     return table
 
 
+def newest_run(row):
+    """The newest CI run (by id, which GitHub hands out in order) a table row was measured in, or 0."""
+    runs = (row or {}).get("uncached_runs")
+    if not isinstance(runs, list):
+        return 0
+    return max((int(run) for run in runs if str(run).isascii() and str(run).isdigit()), default=0)
+
+
+def with_live_rows(table, path):
+    """The checked-in table, with each row of the live table at path (live-times.sh fetch: the
+    checked-in rows with every group run since folded in) that a later run measured, or that the
+    checked-in table lacks. Limits and the rest stay the checked-in table's. A live table that
+    cannot be read leaves the checked-in one and a warning: the times only move tests between
+    legs. Returns the table and the number of live rows it took."""
+    try:
+        rows = json.loads(Path(path).read_text())["targets"]
+        if not isinstance(rows, dict):
+            raise TypeError("its `targets` is no object")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"::warning::the live test times at {path} cannot be read ({one_line(str(error))}); the legs are "
+              f"packed by {TIMES} alone", file=sys.stderr)
+        return table, 0
+    merged = dict((table or {}).get("targets") or {})
+    taken = 0
+    for label, row in rows.items():
+        if (isinstance(row, dict) and is_seconds(row.get("uncached_seconds"))
+                and math.isfinite(row["uncached_seconds"]) and row["uncached_seconds"] >= 0
+                and newest_run(row) > newest_run(merged.get(label))):
+            merged[label] = row
+            taken += 1
+    return {**(table or {}), "targets": merged}, taken
+
+
 def rc_lines(path, workspace):
     """The lines of an rc file, each import's (or try-import's) lines standing where its line does,
     as Bazel reads them. A missing import is refused, as Bazel refuses it; a missing try-import is
@@ -1078,7 +1114,8 @@ def select(args):
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
-    table = read_table()
+    checked_in = read_table()
+    table, live = with_live_rows(checked_in, args.times) if args.times else (checked_in, 0)
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
@@ -1288,7 +1325,11 @@ def select(args):
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
-    source = str(TIMES) if table is not None else f"default estimates (no {TIMES})"
+    source = str(TIMES) if checked_in is not None else f"no {TIMES}"
+    if live:
+        source += f", with {live} later row(s) of the live test times ({args.times})"
+    elif table is None:
+        source = f"default estimates (no {TIMES})"
     print(f"partition: packed by expected work using {source}", file=sys.stderr)
     if args.route == "pull_request":
         sizes = ", ".join(f"leg {number}: {len(part)}" for number, part in enumerate(build, start=1))
@@ -1310,6 +1351,8 @@ def main(argv):
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
+    chooser.add_argument("--times", help="the live test times (live-times.sh fetch), whose later rows replace the "
+                                         "checked-in table's")
     chooser.set_defaults(run=select)
     args = parser.parse_args(argv)
     try:
