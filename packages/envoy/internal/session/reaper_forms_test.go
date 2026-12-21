@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -22,7 +21,7 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	// (bus.WithRequestWait): a reapPass context has no deadline, and the delete goes through the
 	// bucket's jetstream handle. Its status read takes the registry's legacy handle's
 	// (WithSessionRequestWait). Both wait until the test's shared give-up, not their 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := setupNATS(t)
 	// The held registry clock defines ages and registration timestamps; reapPass supplies a
 	// separate stationary budget clock.
 	clock := &heldClock{now: time.Now()}
