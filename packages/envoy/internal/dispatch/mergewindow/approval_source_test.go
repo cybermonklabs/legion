@@ -99,3 +99,11 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 		})
 	}
 }
+
+func TestAReviewModeReadinessWaitsForNoDispatchVerification(t *testing.T) {
+	t.Parallel()
+	pr := PullRequest{PassedChecks: []string{"ci-ok"}}
+	if name, refusal := requiredChecksRefusal(pr, []string{"ci-ok", "Dispatch verification"}, ""); name != "" || refusal != "" {
+		t.Fatalf("requiredChecksRefusal = (%q, %q), want no refusal", name, refusal)
+	}
+}

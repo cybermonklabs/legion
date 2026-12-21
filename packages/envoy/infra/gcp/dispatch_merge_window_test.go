@@ -161,6 +161,83 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 	}
 }
 
+func TestDispatchRendersTheVerificationSettings(t *testing.T) {
+	t.Parallel()
+	const (
+		reposEnv = "DISPATCH_VERIFICATION_REPOS"
+		checkEnv = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
+		appEnvID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
+	)
+	for _, row := range []struct {
+		name        string
+		repos       []string
+		check, app  string
+		renderRepos string
+	}{
+		{name: "unset"},
+		{name: "explicitly empty", repos: []string{}},
+		{name: "configured in input order", repos: []string{"Owner-B/Repo-B=SECOND", "owner-a/repo-a=FIRST"},
+			check: "Dispatch verification", app: "5341305", renderRepos: "Owner-B/Repo-B=SECOND,owner-a/repo-a=FIRST"},
+		{name: "legacy approval check without a writer entry", check: "dispatch-approval", app: "123"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a", "owner-b/repo-b")
+			if row.repos != nil {
+				inputs["verificationRepos"] = stringArray(row.repos...)
+			}
+			if row.check != "" {
+				inputs["mergeWindowApprovalCheck"] = property.New(row.check)
+			}
+			if row.app != "" {
+				inputs["mergeWindowApprovalAppId"] = property.New(row.app)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			for variable, want := range map[string]string{reposEnv: row.renderRepos, checkEnv: row.check, appEnvID: row.app} {
+				if want == "" {
+					require.NotContains(t, env, variable)
+				} else {
+					require.Equal(t, want, env[variable], variable)
+				}
+			}
+		})
+	}
+}
+
+func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		window  []string
+		entries []string
+		refusal string
+	}{
+		{name: "outside another repository's window", window: []string{"owner-a/repo-a"}, entries: []string{"owner-a/repo-a=AAA", "owner-c/repo-c=CCC"},
+			refusal: `verificationRepos[1] "owner-c/repo-c=CCC": repository "owner-c/repo-c" is not in mergeWindowRepos`},
+		{name: "window off", entries: []string{"owner-a/repo-a=AAA"},
+			refusal: `verificationRepos[0] "owner-a/repo-a=AAA": repository "owner-a/repo-a" is not in mergeWindowRepos`},
+		{name: "multiple entries in one element", window: []string{"owner-a/repo-a"}, entries: []string{"owner-a/repo-a=AAA,owner-c/repo-c=CCC"},
+			refusal: `verificationRepos[0] "owner-a/repo-a=AAA,owner-c/repo-c=CCC" must be one owner/name=PROJECT entry`},
+		{name: "blank element", window: []string{"owner-a/repo-a"}, entries: []string{""},
+			refusal: `verificationRepos[0] "" must be one owner/name=PROJECT entry`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.window != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.window...)
+			}
+			inputs["verificationRepos"] = stringArray(row.entries...)
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, row.refusal)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
 // mergeWindowQueueCaps renders DISPATCH_MERGE_WINDOW_QUEUE_CAPS only where it names a cap: each
 // repository's `owner/name=<cap>`, in the order of their names, joined by commas. Each repository
 // is one of mergeWindowRepos, compared as Dispatch compares them, without case, named once, and

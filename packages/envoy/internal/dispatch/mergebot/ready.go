@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -11,9 +12,8 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset
-// requires it; until then the bot reads the gate's published verdict itself (Bot.readIssue).
-const LegionVerificationCheck = "Legion verification"
+// LegionVerificationCheck is the old name still accepted by repositories during the rename.
+const LegionVerificationCheck = contracts.LegionVerificationCheck
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).

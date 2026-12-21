@@ -948,6 +948,15 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/" + seed}
 		}},
+		{"a seed in a verification repository entry", "verificationRepos[0]", func(a *gcp.DispatchArgs) {
+			a.VerificationRepos = []string{"owner-a/" + seed + "=AAA"}
+		}},
+		{"a seed in the merge window approval check", "mergeWindowApprovalCheck", func(a *gcp.DispatchArgs) {
+			a.MergeWindowApprovalCheck = pulumi.StringRef(seed)
+		}},
+		{"a seed in the merge window approval App id", "mergeWindowApprovalAppId", func(a *gcp.DispatchArgs) {
+			a.MergeWindowApprovalAppId = pulumi.StringRef(seed)
+		}},
 		{"a seed in a queue cap's repository", "mergeWindowQueueCaps", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

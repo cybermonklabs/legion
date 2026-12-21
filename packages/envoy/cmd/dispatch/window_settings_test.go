@@ -225,6 +225,82 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 	}
 }
 
+func TestTheVerificationWriterRefusesToStartWithoutItsCheckAndApp(t *testing.T) {
+	t.Parallel()
+	const (
+		repoEntries = "acme/widgets=WIDG"
+		check       = "Dispatch verification"
+		app         = "5341305"
+		wantPair    = `DISPATCH_VERIFICATION_REPOS names repositories, so DISPATCH_MERGE_WINDOW_APPROVAL_CHECK must be "Dispatch verification" and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID must be set`
+		approvalErr = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
+	)
+	for _, row := range []struct {
+		name, repos, check, app, refusal string
+		want                             mergewindow.ApprovalCheck
+	}{
+		{name: "neither", repos: repoEntries, refusal: wantPair},
+		{name: "empty check", repos: repoEntries, app: app, refusal: wantPair},
+		{name: "empty approval App", repos: repoEntries, check: check, refusal: wantPair},
+		{name: "blank approval App", repos: repoEntries, check: check, app: " \t", refusal: wantPair},
+		{name: "wrong check", repos: repoEntries, check: "dispatch-approval", app: app, refusal: wantPair},
+		{name: "wrong case", repos: repoEntries, check: "Dispatch Verification", app: app, refusal: wantPair},
+		{name: "padded check", repos: repoEntries, check: " " + check, app: app, refusal: wantPair},
+		{name: "window check", repos: repoEntries, check: "merge-window", app: app, refusal: wantPair},
+		{name: "invalid approval App", repos: repoEntries, check: check, app: "app-1",
+			refusal: approvalErr + `the App id "app-1" is not a positive whole number`},
+		{name: "approval App too large", repos: repoEntries, check: check, app: "2147483648",
+			refusal: approvalErr + `the App id "2147483648" is above 2147483647, the most GitHub's GraphQL Int holds`},
+		{name: "outside the window", repos: "acme/other=OTHER", check: check, app: app,
+			refusal: `DISPATCH_VERIFICATION_REPOS: entry "acme/other=OTHER": repository "acme/other" is not in DISPATCH_MERGE_WINDOW_REPOS`},
+		{name: "valid", repos: repoEntries, check: check, app: "05341305", want: mergewindow.ApprovalCheck{Name: check, AppID: 5341305}},
+		{name: "legacy without a writer entry", repos: " \t ", check: " dispatch-approval ", app: "123",
+			want: mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 123}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":      "http://merge-window.example:8780",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  row.check,
+				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": row.app,
+				"DISPATCH_APP_ID":                       app,
+				"DISPATCH_VERIFICATION_REPOS":           row.repos,
+			}))
+			if row.refusal != "" {
+				if err == nil || err.Error() != row.refusal {
+					t.Fatalf("resolveBootConfig error = %v, want %q", err, row.refusal)
+				}
+				return
+			}
+			if err != nil || boot.MergeWindowApprovalCheck != row.want {
+				t.Fatalf("MergeWindowApprovalCheck = %+v, %v; want %+v", boot.MergeWindowApprovalCheck, err, row.want)
+			}
+		})
+	}
+}
+
+func TestTheVerificationWriterRefusesAnAppOtherThanDispatchs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, app, refusal string }{
+		{"different", "5341305", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID is 5341240, but Dispatch posts its checks as DISPATCH_APP_ID 5341305"},
+		{"unset", "", "DISPATCH_APP_ID must be a positive whole number when DISPATCH_VERIFICATION_REPOS names repositories"},
+		{"malformed", "app-1", "DISPATCH_APP_ID must be a positive whole number when DISPATCH_VERIFICATION_REPOS names repositories"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":      "http://merge-window.example:8780",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "Dispatch verification",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "5341240",
+				"DISPATCH_APP_ID":                       row.app,
+				"DISPATCH_VERIFICATION_REPOS":           "acme/widgets=WIDG",
+			}))
+			if err == nil || err.Error() != row.refusal {
+				t.Fatalf("resolveBootConfig error = %v, want %q", err, row.refusal)
+			}
+		})
+	}
+}
+
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {

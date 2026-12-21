@@ -25,6 +25,7 @@ A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of tha
 A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation.
 Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
 Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
+See [Dispatch verification](/legion/dispatch/server/dispatch-verification/) for the repository settings that use this check.
 From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`), unless the repository's merge bot mode is not `off`.
 There it reads every open pull request: each one the list answers, and each whose head row Dispatch holds open (`WindowReconcile.WithEveryPullRequest`).
@@ -300,14 +301,14 @@ The window reads no identity, linked GitHub account, resolution or conflict-work
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, that still runs, or that has no run at the head leaves the pull request not ready, and the verdict names the check and how it stands.
-The window's and bot's own check runs do not hold readiness, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
+The window's and bot's own checks and `Dispatch verification` are not head CI inputs.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
 
 In a repository in check mode, approval is only a run of the approval check by its App at the current head, concluded `success`, and the line's basis says `approval check <name> passed at <sha7>`.
 An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and no approval check counts across a merge of the base: the check's writer posts the check at the resulting head.
 A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
-Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
+The window takes the approval check from its configured App, not from the CI record, which keys runs by name alone.
 A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only` for each pair it is asked about; the window asks it about no approval, and the merge bot reads the answers for an owner's acceptance and for a person's order.

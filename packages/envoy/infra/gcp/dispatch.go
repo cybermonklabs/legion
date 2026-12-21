@@ -244,7 +244,10 @@ type DispatchArgs struct {
 	// The component joins them with commas as DISPATCH_MERGE_WINDOW_REPOS. Empty by default,
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
-	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
+	MergeWindowRepos         []string `pulumi:"mergeWindowRepos,optional"`
+	VerificationRepos        []string `pulumi:"verificationRepos,optional"`
+	MergeWindowApprovalCheck *string  `pulumi:"mergeWindowApprovalCheck,optional"`
+	MergeWindowApprovalAppId *string  `pulumi:"mergeWindowApprovalAppId,optional"`
 	// MergeWindowQueueCaps is each repository's configured merge queue cap, by its owner/name.
 	// A cap applies only while the recorded base-branch required checks include the exact name
 	// merge-window; otherwise the effective cap is 0 and the window plans no tail removal.
@@ -1068,6 +1071,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
 		}
 	}
+	for i, entry := range args.VerificationRepos {
+		if bus.HoldsSeed(entry) {
+			return fmt.Sprintf("verificationRepos[%d]", i), true
+		}
+	}
 	// A key is a repository's name, so a seed there is named by the input alone, never its key.
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
@@ -1098,6 +1106,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		if bus.HoldsSeed(domain) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
 		}
+	}
+	if args.MergeWindowApprovalCheck != nil && bus.HoldsSeed(*args.MergeWindowApprovalCheck) {
+		return "mergeWindowApprovalCheck", true
+	}
+	if args.MergeWindowApprovalAppId != nil && bus.HoldsSeed(*args.MergeWindowApprovalAppId) {
+		return "mergeWindowApprovalAppId", true
 	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
@@ -1715,6 +1729,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
+		{"verificationRepos", len(args.VerificationRepos) > 0},
+		{"mergeWindowApprovalCheck", args.MergeWindowApprovalCheck != nil},
+		{"mergeWindowApprovalAppId", args.MergeWindowApprovalAppId != nil},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
@@ -2789,6 +2806,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchVerificationRepos(args.VerificationRepos, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3131,6 +3151,20 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	return s, nil
+}
+
+func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
+	for i, entry := range entries {
+		repo, _, ok := strings.Cut(entry, "=")
+		if !ok || strings.Contains(entry, ",") {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d] %q must be one owner/name=PROJECT entry", i, entry)
+		}
+		repo = strings.TrimSpace(repo)
+		if !slices.ContainsFunc(windowRepos, func(r string) bool { return strings.EqualFold(r, repo) }) {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d] %q: repository %q is not in mergeWindowRepos", i, entry, repo)
+		}
+	}
+	return nil
 }
 
 // dispatchMergeGroupCancel is the merge-group cancel as the resolver took it: the workflows whose

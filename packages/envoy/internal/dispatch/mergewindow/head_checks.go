@@ -1,22 +1,34 @@
 package mergewindow
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // RequiredHeadChecks is what the merge bot and its window require at a pull request's head: the
-// ruleset's checks, ci-ok first so it is the first refusal, as the bot has always named it, and
-// without the window's check, by either name, and the bot's, which would make readiness circular.
+// ruleset's checks, ci-ok first. It excludes checks that would make readiness circular.
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
 	if slices.Contains(rules, "ci-ok") {
 		checks = append(checks, "ci-ok")
 	}
 	for _, name := range rules {
-		if name == CheckRunName || name == OrderCheckRunName || name == BotCheckRunName || slices.Contains(checks, name) {
+		if skipsHeadCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
 	}
 	return checks
+}
+
+func skipsHeadCheck(name string) bool {
+	switch name {
+	case CheckRunName, OrderCheckRunName, BotCheckRunName, contracts.DispatchVerificationCheck:
+		return true
+	default:
+		return false
+	}
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's

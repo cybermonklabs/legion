@@ -21,7 +21,7 @@ import (
 // The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
 // Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
 const (
-	ciCheckRuleSelfDependent   = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
+	ciCheckRuleSelfDependent   = "ci_check names a check that Dispatch writes (Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot), which proves no check: its run waits on the decision it would gate"
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"

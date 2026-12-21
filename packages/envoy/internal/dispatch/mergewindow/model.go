@@ -21,10 +21,8 @@ const CheckRunName = contracts.MergeWindowCheck
 // Requiring this check would make readiness circular.
 const BotCheckRunName = contracts.MergeBotCheck
 
-// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
-// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
-// circular.
-const OrderCheckRunName = "Legion merge order"
+// OrderCheckRunName is the name of the window's merge-order check.
+const OrderCheckRunName = contracts.MergeOrderCheck
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).

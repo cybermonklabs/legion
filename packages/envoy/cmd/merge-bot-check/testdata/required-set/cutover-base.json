@@ -35,6 +35,7 @@
         "type": "pull_request",
         "parameters": {
           "allowed_merge_methods": ["squash"],
+          "require_code_owner_review": true,
           "required_approving_review_count": 1
         }
       }

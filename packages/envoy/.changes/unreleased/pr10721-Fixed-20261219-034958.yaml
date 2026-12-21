@@ -7,8 +7,9 @@ body: |-
   `merge_queue` rule now fails, where before one was required on `main`. The ruleset must also set
   `strict_required_status_checks_policy` to false, keep its `required_linear_history` rule,
   allow squash alone in its `pull_request` rule, and keep at least one approving review in that
-  rule while `Legion verification` is not required; a record without the policy, the merge methods
-  or the review count is UNKNOWN. `ci.yaml` on `main` must keep its `merge_group` trigger, which
+  rule unless it requires `Dispatch verification` or its old name `Legion verification`; a record
+  without the policy, the merge methods or the review count is UNKNOWN. `ci.yaml` on `main` must
+  keep its `merge_group` trigger, which
   the rollback needs; before, the check failed a `ci.yaml` that had it. A `--record` file now keeps
   `strict_required_status_checks_policy`, `allowed_merge_methods` and
   `required_approving_review_count`.

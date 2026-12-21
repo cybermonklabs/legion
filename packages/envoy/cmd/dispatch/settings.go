@@ -16,11 +16,13 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -329,15 +331,32 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 	return stacks, nil
 }
 
-// mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
-// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
-// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
-// start, naming the settings.
-func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+func verificationRepos(env settingValues, windowRepos []string) (verification.RepoEntries, error) {
+	entries, err := verification.ParseRepoEntries(env.get("DISPATCH_VERIFICATION_REPOS"), windowRepos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_VERIFICATION_REPOS: %w", err)
+	}
+	return entries, nil
+}
+
+func mergeWindowApprovalCheck(env settingValues, repos []string, writesVerification bool) (mergewindow.ApprovalCheck, error) {
+	name := env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK")
+	appID := env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if writesVerification && (name != contracts.DispatchVerificationCheck || strings.TrimSpace(appID) == "") {
+		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_VERIFICATION_REPOS names repositories, so DISPATCH_MERGE_WINDOW_APPROVAL_CHECK must be %q and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID must be set", contracts.DispatchVerificationCheck)
+	}
+	check, err := mergewindow.ParseApprovalCheck(name, appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	if writesVerification {
+		dispatchAppID, err := strconv.ParseInt(env.get("DISPATCH_APP_ID"), 10, 64)
+		if err != nil || dispatchAppID <= 0 {
+			return mergewindow.ApprovalCheck{}, errors.New("DISPATCH_APP_ID must be a positive whole number when DISPATCH_VERIFICATION_REPOS names repositories")
+		}
+		if check.AppID != dispatchAppID {
+			return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID is %d, but Dispatch posts its checks as DISPATCH_APP_ID %d", check.AppID, dispatchAppID)
+		}
 	}
 	return check, nil
 }

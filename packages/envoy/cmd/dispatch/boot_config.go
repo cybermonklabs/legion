@@ -13,6 +13,7 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -94,6 +95,7 @@ type bootConfig struct {
 	// in a repository whose rules require it, as the window's evaluator judges
 	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
 	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	VerificationRepos        verification.RepoEntries
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.

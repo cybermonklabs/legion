@@ -37,20 +37,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
   endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and requires exactly
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
-  App 5341240, with `Legion verification` from App 5341240 once it is
-  required. Another ruleset, any enforcement but `active`, any other required
-  check, a check pinned to another App and a check that names no App fail; a
-  record with no enforcement, no rules or no required checks gives UNKNOWN.
-  The ruleset must hold no `merge_queue` rule, set
+- `required-set` checks that ruleset 12331919 is active and requires `ci-ok`,
+  `pr-title` and `private-names` from App 15368 and `merge-bot` from App
+  5341240. It accepts `Dispatch verification` or `Legion verification` from
+  App 5341305. It fails any other check, a check pinned to another App or a
+  check that names no App. A record with no enforcement, no rules or no
+  required checks gives UNKNOWN.
+  One approving review can be required with or without the verification
+  check. Zero approving reviews require the verification check in both the
+  ruleset and the rules GitHub applies to `main`.
+  The ruleset must have no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
-  rule's `allowed_merge_methods`. That rule's `required_approving_review_count`
-  must be at least 1 while `Legion verification` is not required, since the
-  approving review goes only when that check becomes required. A ruleset with
-  no `pull_request` rule fails, and a record that lacks the policy, the merge
-  methods or the review count gives UNKNOWN. The
+  rule. That rule must set `require_code_owner_review` to true, even when it
+  requires zero approving reviews. A missing `pull_request` rule, strict
+  policy, merge methods, review count or code-owner setting gives UNKNOWN. The
   ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,

@@ -46,6 +46,7 @@ go_test(
         "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
+        "self_dependent_check_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
         "verdict_app_test.go",

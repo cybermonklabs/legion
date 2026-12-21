@@ -1434,6 +1434,15 @@ A non-empty list requires the digest-pinned `mergeWindowImage` and is refused wi
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
 
+| Input | Default | What it is |
+| --- | --- | --- |
+| `verificationRepos` | Empty list | Entries such as `acme/widgets=WIDG`, where `WIDG` is the Dispatch project key for pull requests that no issue owns. Each repository must be in `mergeWindowRepos`, ignoring case. The component renders `DISPATCH_VERIFICATION_REPOS` in input order, separated by commas, and omits it for an empty list. Dispatch uses the first entry for a repository and writes no verification check for repositories not listed. |
+| `mergeWindowApprovalCheck` | Unset | The merge window's approval check name, rendered as `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`. Set to `Dispatch verification` when `verificationRepos` is nonempty. |
+| `mergeWindowApprovalAppId` | Unset | The GitHub App ID of the approval check, rendered as `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`. When `verificationRepos` is nonempty, use the same numeric ID as `DISPATCH_APP_ID`. |
+
+Set both approval inputs together or leave both unset. Dispatch checks the pair and the repository
+entries at startup. `clusterOnly` refuses all three inputs.
+
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
 While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.

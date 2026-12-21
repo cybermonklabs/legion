@@ -904,6 +904,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_REPOS", strings.Join(args.MergeWindowRepos, ",")))
 	}
+	if len(args.VerificationRepos) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERIFICATION_REPOS", strings.Join(args.VerificationRepos, ",")))
+	}
+	if args.MergeWindowApprovalCheck != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", *args.MergeWindowApprovalCheck))
+	}
+	if args.MergeWindowApprovalAppId != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", *args.MergeWindowApprovalAppId))
+	}
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}

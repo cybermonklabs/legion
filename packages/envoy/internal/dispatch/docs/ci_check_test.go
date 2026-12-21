@@ -26,6 +26,30 @@ func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
+func TestACheckCannotTakeDispatchVerificationAsItsProof(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"Dispatch verification", "Legion verification", "legion-verdict",
+		"Legion merge order", "merge-window", "merge-bot",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := CheckAttributes{
+				When: CheckWhenBeforeMerge, CICheck: name,
+				NegativeControl: "Break the build and watch the check fail.",
+			}
+			if got := CICheckRule(check); got != ciCheckRuleSelfDependent {
+				t.Errorf("CICheckRule(%q) = %q, want the self-dependent check refusal", name, got)
+			}
+		})
+	}
+	if got := CICheckRule(CheckAttributes{
+		When: CheckWhenBeforeMerge, CICheck: "go-test",
+		NegativeControl: "Break the build and watch the check fail.",
+	}); got != "" {
+		t.Errorf("CICheckRule(go-test) = %q, want no refusal", got)
+	}
+}
+
 // invalidCheck is one block.invalid event, the members a check's refusal fills in.
 type invalidCheck struct {
 	BlockID, Reason, BlockType string

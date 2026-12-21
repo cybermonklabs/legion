@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `merge-bot-check required-set` passes only an active ruleset 12331919 that requires the
-  cutover's checks, each from the App that posts it, with `Legion verification` from App 5341240
+  cutover's checks, each from the App that posts it, with `Dispatch verification` from App 5341305
   once it is required. Any other required check, `legion-verdict` among them, a check pinned to
   another App and a check that names no App fail. It also records the rules GitHub applies to
   `main` from every active ruleset and holds them to the same set, failing a required check of

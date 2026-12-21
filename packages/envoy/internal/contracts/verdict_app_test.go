@@ -36,10 +36,7 @@ func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
 	}
 }
 
-// A check run that passes on a head only after a decision it would gate proves no Verification
-// check: the merge bot's `merge-bot`, which passes only after the head's group passed while a group
-// takes only approved heads, and the merge window's `merge-window`. Any other name is CI's, a CI
-// job whose name starts like the bot's included.
+// A CI job whose name starts like the bot's must not be mistaken for the bot's run.
 func TestMergeBotRunIsNoCIProof(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
