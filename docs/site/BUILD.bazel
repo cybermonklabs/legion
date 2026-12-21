@@ -133,7 +133,9 @@ _SHOT_COMMAND = [
 # elements; every seed is written relative to the run's own clock, or at a pinned instant the page
 # is opened at (the Pipeline page's), so the result is a function of the declared inputs and Bazel
 # reuses it until one changes. The images it takes stay in the test's copy: the published ones are
-# :screenshots_publish's.
+# :screenshots_publish's. resources:memory: the test's processes held 3,043 MB at once, summed RSS
+# sampled every 2 s on x86_64 in a build pod (INFRA-6469), with a tenth more; :screenshots_publish
+# runs the same processes.
 bun_script_test(
     name = "screenshots",
     timeout = "long",
@@ -144,7 +146,10 @@ bun_script_test(
     env = {"DOCS_SHOTS_MODE": "check"},
     overlay = API_GENERATED,
     services = ["postgres_bun"],
-    tags = ["x86_64"],
+    tags = [
+        "resources:memory:3400",
+        "x86_64",
+    ],
     tools = [
         "playwright_chromium",
         "postgresql",
@@ -170,6 +175,7 @@ bun_script_test(
         "ci-excluded",
         "external",
         "manual",
+        "resources:memory:3400",
         "x86_64",
     ],
     tools = [
