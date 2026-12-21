@@ -9,8 +9,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,17 +23,24 @@ Writes the corpus packages/envoy/scripts/card-questions.sh read from production 
 database DATABASE_URL names, in one transaction. The plan, which card_questions.py load-plan
 writes, holds one JSON object a line, in the order they are written:
 
-  {"sql": "<statement>"}   one statement, run as written
+  {"sql": "<statement>"}   one insert, update or delete, run as written inside the plan's
+                           transaction: a step of more than one statement, or of another kind,
+                           is refused, and one that ends the transaction stops the load
   {"version": {"artifact_id": ..., "number": ..., "markdown": ..., "created_at": ...}}
                            a document version, written through the version accessor's writer
-                           with that number and time and the schema version its text needs
+                           with that number and time and the schema version its text needs;
+                           the plan's statements write no version and no form row themselves
 
 It migrates the database first and installs the store's block schema, as the server does at boot.
 
-Exit 0 when the whole plan was written; 1 when a step failed, naming it, and nothing of the plan
-is written, or when its own output could not be written; 2 when it could not run (no plan, a plan
-it cannot read or holding a key it does not know, no DATABASE_URL, a database it could not open or
-migrate).
+Exit 0 when the whole plan was written, and for -h or --help; 1 when a step failed or was refused,
+or the check of the version tables failed or found that the plan's statements wrote them, naming
+why, and nothing of the plan is written; 2 when it could not run (no plan, or more than one; a plan
+it cannot read, or with a key it does not know or a step that is not one statement or one version;
+no DATABASE_URL; a database it could not open, migrate, install the block schema into or begin the
+load on), and nothing of the plan is written; 3 when the database may hold part or all of the
+plan, because the commit's answer was an error or a step ended the plan's transaction. The code is
+the load's outcome whether or not the command could write its report.
 `
 
 // loadPlanStep is one line of a load plan: a statement (SQL) or a document version (Version),
@@ -72,21 +80,32 @@ func loadCardCorpus(ctx context.Context, args []string, databaseURL string, out,
 		return 2
 	}
 	defer database.Pool.Close()
-	statements, versions, err := runLoadPlan(poolguard.WithTransactionTracking(ctx), database, steps)
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
+		return loadCardCorpusSays(errOut, 2, "load-card-corpus: begin the load: %v\n", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	statements, versions, err := runLoadPlan(ctx, tx, steps)
+	switch {
+	case errors.Is(err, errLoadMayBeWritten):
+		return loadCardCorpusSays(errOut, 3, "load-card-corpus: %v\n", err)
+	case err != nil:
 		return loadCardCorpusSays(errOut, 1, "load-card-corpus: %v; nothing of the plan is written\n", err)
 	}
 	return loadCardCorpusSays(out, 0, "load-card-corpus: statements=%d versions=%d, in one transaction\n", statements, versions)
 }
 
-// loadCardCorpusSays writes the command's output and answers code, or 1 where the write fails,
-// since what the command prints is its whole report.
+// loadCardCorpusSays writes the command's report on w and answers code, the load's outcome, which
+// a report it could not write does not change.
 func loadCardCorpusSays(w io.Writer, code int, format string, args ...any) int {
-	if _, err := fmt.Fprintf(w, format, args...); err != nil {
-		return 1
-	}
+	_, _ = fmt.Fprintf(w, format, args...)
 	return code
 }
+
+// errLoadMayBeWritten parts a load the database may hold part of (exit 3) from one that wrote
+// nothing (exit 1).
+var errLoadMayBeWritten = errors.New("the database may hold part or all of the plan")
 
 // readLoadPlan reads the plan at path, refusing a key no step has, so a plan written with another
 // key fails here rather than writing a zero value, and a step that is neither a statement nor a
@@ -117,18 +136,13 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 	}
 }
 
-// runLoadPlan runs steps in order in one transaction and commits it, answering how many statements
-// and versions it wrote. A statement is sent with no argument, so Postgres reads it as written.
-func runLoadPlan(ctx context.Context, database *store.Store, steps []loadPlanStep) (int, int, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, fmt.Errorf("begin the load: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+// runLoadPlan runs steps in order in tx and commits it, answering how many statements and versions
+// it wrote.
+func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
 	for index, step := range steps {
 		if step.SQL != nil {
-			if _, err := tx.Exec(ctx, *step.SQL); err != nil {
+			if err := runLoadStatement(ctx, tx, *step.SQL); err != nil {
 				return 0, 0, fmt.Errorf("step %d, a statement: %w", index+1, err)
 			}
 			statements++
@@ -150,10 +164,58 @@ func runLoadPlan(ctx context.Context, database *store.Store, steps []loadPlanSte
 		}
 		versions++
 	}
+	if err := checkVersionTableWrites(ctx, tx, versions); err != nil {
+		return 0, 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("commit the load: %w", err)
+		return 0, 0, fmt.Errorf("commit the load: %w: %w", err, errLoadMayBeWritten)
 	}
 	return statements, versions, nil
+}
+
+// runLoadStatement runs one statement of the plan in tx through the extended protocol with no
+// parameter, so Postgres reads it as written and refuses a step of more than one command: pgx's own
+// Exec sends a statement with no argument through the simple protocol, which runs every command in
+// it. A statement that ended the transaction answers errLoadMayBeWritten, since the steps before it
+// may already be committed: the connection leaves the transaction (a PREPARE TRANSACTION too, on a
+// server that allows it), or COMMIT AND CHAIN and ROLLBACK AND CHAIN answer a COMMIT or ROLLBACK
+// tag and open the next one, and no other statement answers either tag inside a transaction, since
+// a savepoint is refused. Any statement but an insert, an update or a delete is refused by the tag
+// Postgres answers it with: a truncate resets the transaction's own counts of its table and a
+// rewriting ALTER is not counted at all, so checkVersionTableWrites holds only once the plan's
+// statements are those three.
+func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
+	connection := tx.Conn().PgConn()
+	result := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Read()
+	if result.Err != nil {
+		return result.Err
+	}
+	tag := result.CommandTag
+	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
+		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
+	}
+	if !tag.Insert() && !tag.Update() && !tag.Delete() {
+		return fmt.Errorf("%s is not an insert, an update or a delete", tag)
+	}
+	return nil
+}
+
+// checkVersionTableWrites refuses a load whose own statements wrote a version or a form row: in
+// the transaction's counts (dispatchversions.TransactionWrites), each table holds one insert per
+// version step and no update or delete. The counts are the database's, so a statement that names a
+// table only inside a string literal, as a production document's text may, is no write.
+func checkVersionTableWrites(ctx context.Context, tx pgx.Tx, versions int) error {
+	tables, err := dispatchversions.TransactionWrites(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("read the load's writes of the version tables: %w", err)
+	}
+	for _, table := range tables {
+		if table.Inserted != int64(versions) || table.Updated != 0 || table.Deleted != 0 {
+			return fmt.Errorf("%s was written outside the plan's versions: the load's counts there are %d inserted, %d updated and %d deleted, where its %d versions insert %d and nothing else",
+				table.Table, table.Inserted, table.Updated, table.Deleted, versions, versions)
+		}
+	}
+	return nil
 }
 
 // loadedSchemaVersion is the schema version a loaded version records, taken from its own text as
