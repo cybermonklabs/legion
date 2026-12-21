@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
@@ -387,6 +388,48 @@ const firstConversationCases: [string, PanelReads, string, string][] = [
     "comment:comment-1",
     "del",
   ],
+  [
+    "a collapsed suggestion with empty prose",
+    { comments: [{ ...SUGGESTION, body: "" }] },
+    "comment:comment-1",
+    "del",
+  ],
+  [
+    "an unanchored suggestion with replacement text alone",
+    { comments: [{ ...SUGGESTION, anchor: null, body: "" }] },
+    "comment:comment-1",
+    "ins",
+  ],
+  [
+    "an unanchored suggestion without prose or replacement text",
+    {
+      comments: [
+        {
+          ...SUGGESTION,
+          anchor: null,
+          body: "",
+          suggestion: { ...SUGGESTION.suggestion, replace_with: "" },
+        },
+      ],
+    },
+    "comment:comment-1",
+    "p",
+  ],
+  [
+    "a collapsed deleted comment",
+    {
+      comments: [
+        {
+          ...COMMENT,
+          body: "",
+          deleted_at: "2026-09-20T00:05:00Z",
+          deleted_by: COMMENT.author,
+        },
+      ],
+    },
+    "comment:comment-1",
+    "[data-post-deleted]",
+  ],
 ];
 
 test.each(firstConversationCases)(
@@ -405,16 +448,16 @@ test.each(firstConversationCases)(
       });
       const card = await waitFor(() => {
         const element = view.container.querySelector("[data-turn]");
-        if (element?.getAttribute("data-turn") !== id || !element.querySelector(content)) {
+        if (element?.getAttribute("data-turn") !== id || !element.textContent?.trim()) {
           throw new Error(`the first Conversation card did not draw ${id}`);
         }
         return element;
       });
       const at = performance.now();
-      paints.emit([
-        elementPaint(header, at),
-        ...Array.from(card.querySelectorAll("[elementtiming]"), (node) => elementPaint(node, at)),
-      ]);
+      const readable = [...card.querySelectorAll("[elementtiming]")].filter((node) =>
+        node.textContent?.trim()
+      );
+      paints.emit([elementPaint(header, at), ...readable.map((node) => elementPaint(node, at))]);
       window.dispatchEvent(new Event("pagehide"));
 
       const sample = marks.mock.calls.find(([name]) => name === "dispatch.first-load")?.[1]
@@ -425,6 +468,9 @@ test.each(firstConversationCases)(
         first_screen_readable: true,
         first_screen_ms: expect.any(Number),
       });
+      const panelMarks = [...card.querySelectorAll("[elementtiming=issue-panel-content]")];
+      expect(panelMarks).toHaveLength(1);
+      expect(panelMarks[0]?.closest(content)).not.toBeNull();
     } finally {
       view.unmount();
       marks.mockRestore();
@@ -433,6 +479,51 @@ test.each(firstConversationCases)(
     }
   }
 );
+
+test("the first expanded comment marks its root byline, not its reply's byline", async () => {
+  const user = userEvent.setup();
+  const reply = {
+    ...COMMENT,
+    id: "reply-1",
+    reply_to: COMMENT.id,
+    body: "A reply to the first comment.",
+    created_at: "2026-09-20T01:00:00Z",
+  };
+  const { view } = renderTab("conversation", true, {}, { comments: [COMMENT, reply] });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await screen.findByText("A reply to the first comment.");
+    const first = view.container.querySelector('[data-turn="comment:comment-1"]');
+    const marks = [...(first?.querySelectorAll("[elementtiming=issue-panel-content]") ?? [])];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.querySelector(`time[datetime="${COMMENT.created_at}"]`)).not.toBeNull();
+    expect(marks[0]?.closest("[data-reply]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the first comment keeps a readable byline while its root editor is open", async () => {
+  const user = userEvent.setup();
+  const body = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { id: COMMENT.id, blocks: [], body: COMMENT.body, indexed: false },
+    etag: '"0"',
+  });
+  const { view } = renderTab("conversation", true);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByRole("button", { name: "Save" });
+    const first = view.container.querySelector('[data-turn="comment:comment-1"]');
+    const marks = [...(first?.querySelectorAll("[elementtiming=issue-panel-content]") ?? [])];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.querySelector(`time[datetime="${COMMENT.created_at}"]`)).not.toBeNull();
+    expect(marks[0]?.textContent?.trim()).toBeTruthy();
+  } finally {
+    view.unmount();
+    body.mockRestore();
+  }
+});
 
 test("today's page starts the record of each tab's first load, and a replace onto another tab starts the next", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");

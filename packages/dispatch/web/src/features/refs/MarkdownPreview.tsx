@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
@@ -67,6 +66,7 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  */
 export function MarkdownPreview({
   className = "",
+  elementTiming,
   fullTitle = false,
   highlightClassName = "",
   lead,
@@ -86,6 +86,7 @@ export function MarkdownPreview({
    *  host's ellipsis ends it, where under a `white-space: nowrap` host the clamp would have no
    *  second line to cut and would clip the words with no ellipsis. */
   className?: string;
+  elementTiming?: string;
   /** Whether a pointer reader sees the whole text on hover, for a surface whose text is long
    *  enough to be cut: its plain words, as `TruncatedText`'s `title` offers, never its source. */
   fullTitle?: boolean;
@@ -160,10 +161,6 @@ export function MarkdownPreview({
     fullTitle ? markdown : undefined,
     { source, surface, taskComments }
   );
-  // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
-  // is the box that holds the card's first text (`components/turn-first-screen.ts`).
-  const firstScreen = useTurnFirstScreen();
-
   return (
     <span
       className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}
@@ -172,7 +169,7 @@ export function MarkdownPreview({
       data-markdown-preview=""
       ref={root}
       title={title?.text}
-      {...firstScreen}
+      {...{ elementtiming: elementTiming }}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}
