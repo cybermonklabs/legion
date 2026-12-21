@@ -142,6 +142,7 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   MINUTES_ATTRIBUTE_MAX,
+  PUSH_DEVICE_LABEL_MAX_RUNES,
 } from "../src/dispatch-api-limits";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -744,6 +745,8 @@ const MaxIssueAdvances = ${MAX_ISSUE_ADVANCES}
 // issue tools' bounds are one number each.
 const MaxIssueLabels = ${MAX_ISSUE_LABELS}
 const IssueLabelMax = ${ISSUE_LABEL_MAX}
+
+const PushDeviceLabelMaxRunes = ${PUSH_DEVICE_LABEL_MAX_RUNES}
 
 // MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
 // Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue

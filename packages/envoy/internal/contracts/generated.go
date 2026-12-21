@@ -369,6 +369,8 @@ const MaxIssueAdvances = 20
 const MaxIssueLabels = 20
 const IssueLabelMax = 40
 
+const PushDeviceLabelMaxRunes = 64
+
 // MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
 // Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue
 // tools' bound are one number.
