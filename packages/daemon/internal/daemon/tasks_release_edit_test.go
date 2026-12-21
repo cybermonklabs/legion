@@ -29,17 +29,24 @@ const (
 )
 
 // R20. The store holds the issue as the release before left it, at a migration before every one of
-// this release's (seedLeftIssueRig), and the pod that release made for it outlives the move, its
+// this release's (seedLeftIssueRig), and the pod that release made for it outlives the move, on that
+// release's worker image, whose `legion` has no working-copy command (tasksPod.olderImage), its
 // workspace checked out whole on the issue's branch, with an edit the implementer had not committed:
 // a new file, and a line added to a file the branch tracks (podWithAnEditInProgress). The store is
 // migrated to this release's schema, this release's daemon boots on it and resumes the implementer
 // in the session the release before recorded, and sends it its task.
 //
-// The task reaches the implementer, naming the issue's own working copy, and nothing the daemon did
-// touched that working copy: the runtime was asked to change no working copy (no adoption and no
-// start at a branch), the workspace's commit and its status are as the implementer left them, the
-// edit holds the same bytes, and the pod and its workspace are the ones the release before made,
-// with no workspace removal queued.
+// The task reaches the implementer, naming the issue's own working copy and no `legion
+// working-copy`, since it works on the issue's own branch with no start at a branch, so the
+// implementer, starting its turn as the rig's roles do (startChange), runs nothing the pod's older
+// `legion` lacks. Nothing the daemon or the implementer's start did touched that working copy: the
+// runtime was asked to change no working copy (no adoption and no start at a branch), the
+// workspace's commit and its status are as the implementer left them, the edit holds the same
+// bytes, and the pod and its workspace are the ones the release before made, with no workspace
+// removal queued. A task that names the command gives its plain-jj form beside it, which the
+// supervise and workflow text tests run against a real jj layout
+// (TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork,
+// TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere).
 //
 // The fault it catches is a delivery that changes the working copy before the task reaches the
 // agent, as the adoption on main did: main's send of that task asks the runtime to adopt the
@@ -58,13 +65,19 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	if !strings.Contains(prompt.Message, line) || !strings.Contains(prompt.Message, "Issue: "+r.key+". Phase: implementing.") {
 		t.Fatalf("the implementer was sent %q, want its task of implementing %s naming the issue's own working copy, %q", prompt.Message, r.key, line)
 	}
-
+	if strings.Contains(prompt.Message, "legion working-copy") {
+		t.Fatalf("the implementer in a pod on the older image was sent %q, want a task that names no `legion working-copy`, which that image's `legion` lacks", prompt.Message)
+	}
 	for _, method := range []string{"AdoptWorkingCopy", "StartAtBranch"} {
 		if calls := r.rt.CallsOf(method); len(calls) != 0 {
 			t.Fatalf("the daemon asked the runtime %d times to %s before or with the implementer's task (%+v), want none: a delivery changes no working copy",
 				len(calls), method, calls)
 		}
 	}
+	// The implementer starts its turn on the task as the rig's roles do, in the pod on the older
+	// image: a `legion working-copy` its task offered would be refused there and fail the test.
+	step, _ := taskStepOf(prompt)
+	r.startChange(implementer, step)
 	if after := r.workspaceState(); after != before {
 		t.Fatalf("the issue's workspace after the task's delivery is %+v, want it as the implementer left it before the move, %+v", after, before)
 	}
@@ -86,15 +99,17 @@ type workspaceState struct {
 }
 
 // podWithAnEditInProgress makes the issue's pod before the boot, as the release before left it
-// running: the pod's clone and its workspace on the issue's branch, checked out whole, as the tasks
-// rig's pod makes them (tasksPod.provision), registered as the issue's Sandbox's pod so the boot's
-// launches go into it; then the implementer's edit, not committed: a new file (editInProgress) and
-// a line added to the first file the branch tracks. It answers the workspace's state then.
+// running, on that release's worker image (tasksPod.olderImage): the pod's clone and its workspace
+// on the issue's branch, checked out whole, as the tasks rig's pod makes them (tasksPod.provision),
+// registered as the issue's Sandbox's pod so the boot's launches go into it; then the implementer's
+// edit, not committed: a new file (editInProgress) and a line added to the first file the branch
+// tracks. It answers the workspace's state then.
 func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 	r.t.Helper()
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r.tasksRig, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
+	r.pod.olderImage = true
 	name, pod := "sandbox-"+strings.ToLower(r.key), "pod-1-"+strings.ToLower(r.key)
 	r.pod.mu.Lock()
 	err := r.pod.provision(runtime.SpawnSpec{Issue: r.key, Repository: r.issueRepo()})

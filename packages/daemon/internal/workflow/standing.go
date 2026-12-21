@@ -97,7 +97,7 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	}
 	standing := workingCopyOf(issue, at, name, dir)
 	if name != issue.Key {
-		standing.offer = workingCopyOffer(claim.IssueBranch(name))
+		standing.offer = workingCopyOffer(claim.IssueBranch(name), standing.where)
 	}
 	return standing, nil
 }
@@ -105,12 +105,29 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 // workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own,
 // the command that makes the task's working copy: the daemon makes no working copy at a task's
 // send, so the worker makes it in its own turn where it is not there yet, with `legion
-// working-copy`, which prints its directory, or with jj. It is offered and not required: a worker
-// whose image holds a `legion` without that command uses jj. The line ends with workingCopyEnd, so
-// the working copy line before it stays the task's first line (workingCopyLine), and a send writes
-// that line again and leaves this one as it was composed.
-func workingCopyOffer(branch string) string {
-	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory; jj can make it too." + workingCopyEnd
+// working-copy`, which prints its directory. It is offered and not required. For a worker whose
+// image holds a `legion` without that command (a pod the release before made), the line gives,
+// where it names the copy's directory dir, the same copy in plain jj (taskCopyFallback). The line
+// ends with workingCopyEnd, so the working copy line before it stays the task's first line
+// (workingCopyLine), and a send writes that line again and leaves this one as it was composed.
+func workingCopyOffer(branch, dir string) string {
+	offer := "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory."
+	if dir != "" {
+		offer += " With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, dir) + "`."
+	}
+	return offer + workingCopyEnd
+}
+
+// taskCopyFallback is the working copy of the task on branch at dir in plain jj, where dir is not
+// there yet, as workspace.ProvisionTask makes a new one: from the issue's working copy
+// (LEGION_WORKSPACE), a jj workspace of the issue's shared clone, it fetches the branch, tracks
+// origin's branch, and adds dir as a workspace of that clone on the branch, named for dir's base
+// name as ProvisionTask names it. A copy already there is left as it is. A branch origin does not
+// have fails the track, so nothing is added.
+func taskCopyFallback(branch, dir string) string {
+	at := shellprefix.Word(dir)
+	return "test -d " + at + ` || (cd "$LEGION_WORKSPACE" && jj git fetch --branch ` + shellprefix.Word(branch) +
+		" && jj bookmark track " + shellprefix.Word(branch+"@origin") + " && jj workspace add " + at + " -r " + shellprefix.Word(branch) + ")"
 }
 
 // issueWorkingCopyArg is the issue's own working copy as a jj command the daemon tells a worker

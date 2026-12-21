@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -221,9 +224,10 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
 // The line after it offers `legion working-copy --branch legion/LEGION-208.b`, since the daemon
 // makes no working copy at the task's send: the worker makes it in its own turn where it is not
-// there yet (workingCopyOffer). A send to a process of another repository writes the first line
-// again for the task's working copy on that repository, never the issue's, and leaves the offer as
-// it was composed (Engine.WorkingCopyAtSend).
+// there yet (workingCopyOffer), and, for a worker whose `legion` has no such command, the same copy
+// in plain jj at the directory the first line names (taskCopyFallback). A send to a process of
+// another repository writes the first line again for the task's working copy on that repository,
+// never the issue's, and leaves the offer as it was composed (Engine.WorkingCopyAtSend).
 //
 // The fault it catches is a task on its own branch that names no way to make its working copy, as
 // main's text did while its delivery adopted that working copy: every hasPrefix below fails there.
@@ -234,7 +238,9 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
 	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
-		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory; jj can make it too.\n" +
+		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
+		copyFallbackLabel + `test -d /work/LEGION-208.b || (cd "$LEGION_WORKSPACE" && jj git fetch --branch legion/LEGION-208.b && ` +
+		`jj bookmark track 'legion/LEGION-208.b@origin' && jj workspace add /work/LEGION-208.b -r legion/LEGION-208.b)` + "`.\n" +
 		"Continue root. Issue: LEGION-208. Phase: "
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -264,6 +270,92 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	if sent, want := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools")),
 		"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n"+rest; sent != want {
 		t.Fatalf("the implementer's task sent to a process of zeta/tools = %q,\nwant %q: the task's working copy on zeta/tools, every other byte as composed", sent, want)
+	}
+}
+
+// copyFallbackLabel is what the offer of a task's working copy writes before the plain jj it gives
+// a worker whose `legion` has no working-copy command, up to the backtick that opens it.
+const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+
+// A worker of a task on its own branch whose image's `legion` has no working-copy command, in a pod
+// the release before made, runs the plain jj its task offers (taskCopyFallback), cut from the task
+// the engine composed for b's implementer, in a real jj layout as provisioning leaves the issue's
+// pod (fixturegit.IssueLayout), with the jj on the test's PATH, where the engine places the issue's
+// working copy and the task's beside it. The line makes the task's working copy at the directory
+// the task's first line names, a jj workspace of the issue's shared clone whose parent is origin's
+// legion/LEGION-208.b and whose local bookmark of that branch tracks origin's, and the issue's own
+// working copy keeps its commit and the edit its role had not committed. Run again with the copy
+// there, it changes nothing: the file b's role wrote in the copy stays, and so does its parent.
+//
+// The faults it catches, each seen failing a check below with the scratch run of the same
+// commands: a line that starts the copy anywhere but origin's branch (`-r main`) fails the check of
+// its parent; one that tracks nothing leaves no local bookmark of the branch, so jj refuses its
+// `workspace add` (the revision does not exist) and no copy is made; and one that adds the copy
+// whether or not it is there fails its second run, since jj refuses a second workspace of that
+// name.
+func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Admitted)
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(root.Key), strings.ToLower(root.Key))
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
+		if key == root.Key {
+			return l.Issue
+		}
+		return l.Beside(strings.ToLower(key))
+	}
+	seedSecondTask(t, pool, root.Key, root.Generation)
+	const branch = "legion/LEGION-208.b"
+	start := l.Push(l.Commit(claim.IssueBranch(root.Key), map[string]string{"b.txt": "b's start\n"}, "b's start"), branch)
+	const edit = "the issue's role's edit, not committed\n"
+	if err := os.WriteFile(filepath.Join(l.Issue, "wip.txt"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	issueHead := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	joinsEnd(t, pool, engine, root.Key)
+	task := lastStart(t, pool, root.Key, claim.RoleImplementer)
+	dir := l.Beside("legion-208.b")
+	if !strings.HasPrefix(task, "Working copy: branch "+branch+", directory "+dir+".\n") {
+		t.Fatalf("b's implementer was told %q, want its first line to name %s at %s", task, branch, dir)
+	}
+	_, rest, labelled := strings.Cut(task, copyFallbackLabel)
+	fallback, _, closed := strings.Cut(rest, "`.\n")
+	if !labelled || !closed || fallback == "" {
+		t.Fatalf("b's implementer was told %q, which gives no plain jj after %q", task, copyFallbackLabel)
+	}
+	parent := func() string {
+		t.Helper()
+		return l.Do(dir, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir)
+	}
+
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj = %v (%s), want b's working copy made", err, out)
+	}
+	if got := parent(); got != start {
+		t.Fatalf("b's working copy at %s stands on %s, want origin's %s, %s", dir, got, branch, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "b.txt")); err != nil || string(got) != "b's start\n" {
+		t.Fatalf("b's working copy holds b.txt %q (%v), want b's start checked out", got, err)
+	}
+	if tracked := l.Do(dir, l.JJ, "log", "--no-graph", "-r", branch, "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir); tracked != start {
+		t.Fatalf("the local bookmark %s stands on %q, want %s, origin's, tracked", branch, tracked, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(l.Issue, "wip.txt")); err != nil || string(got) != edit || l.Do(l.Issue, "git", "rev-parse", "HEAD") != issueHead {
+		t.Fatalf("the issue's working copy after the line holds wip.txt %q (%v), want its role's edit kept on its commit %s", got, err, issueHead)
+	}
+
+	const written = "b's role's work in its copy\n"
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte(written), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj run again with b's working copy there = %v (%s), want nothing done", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "work.txt")); err != nil || string(got) != written || parent() != start {
+		t.Fatalf("b's working copy after the line ran again holds work.txt %q (%v) on %s, want b's role's work kept on %s", got, err, parent(), start)
 	}
 }
 

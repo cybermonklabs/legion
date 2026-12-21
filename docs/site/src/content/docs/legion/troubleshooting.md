@@ -1725,11 +1725,12 @@ The daemon sends a ready task at once, to a role as its working copy stands: it 
 What a working copy needs, the role does in its own turn, from its task's text:
 
 - A task on a branch of its own names that branch and its working copy's directory, and offers `legion working-copy --branch legion/<KEY>.<slug>`, which makes that working copy beside the issue's where it is not there yet, or brings it up to date, and prints its directory.
-  Plain jj in that directory does the same.
+  The task also gives the plain jj that makes it, for a role whose image's `legion` has no `working-copy` command (a pod an earlier release made): from the issue's working copy, it fetches the branch, tracks origin's branch and adds the working copy as a jj workspace of the shared clone, where the directory is not there yet.
   Every role of the task works in that one working copy: the tester and the reviewer reuse the one the implementer made, which the command brings up to date and makes no other.
 
 - Each phase task of a next change tells its role to start its working copy at the issue's branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
   The command moves nothing in a working copy that already stands there, and it refuses to move one that holds work origin does not hold: it names that work, and leaves the working copy where it was.
+  The task also gives the plain jj that does the same, for a role whose image's `legion` has no `working-copy` command: it fetches the branch and the base, and moves the working copy to the branch only where it reaches no commit that origin's branches and the merged head's ancestry lack; else it names those commits, fails, and moves nothing.
 
 A daemon of an earlier release adopts the shared working copy under the role's App identity before it sends a phase task, so on such a daemon a commit can carry the App of the role that the next phase task went to.
 Its log names each adoption with `supervise: the working copy was adopted for the phase task`, whose `claim` is that role's claim.

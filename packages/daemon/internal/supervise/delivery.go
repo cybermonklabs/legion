@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -411,17 +412,34 @@ func (s StartAt) Set() bool { return s.Bookmark != "" }
 
 // workingCopyLine is the line a phase task of a next change's generation opens with
 // (Delivery.StartAt): the command the role runs to start its working copy at the issue's branch
-// before it changes a file, `legion working-copy` (cmd/legion's working-copy). It goes in front of
-// every send of every such task, since the daemon moves no working copy and cannot tell which of
-// the generation's tasks a role's copy has seen; a copy already at the branch is not moved. Every
-// other task opens with nothing here: a task of no phase hands its role no work in a working copy,
-// and a task that names no start leaves the copy where the role works.
+// before it changes a file, `legion working-copy` (cmd/legion's working-copy), and the plain jj a
+// role runs instead where its image's `legion` has no such command (startFallback). It goes in
+// front of every send of every such task, since the daemon moves no working copy and cannot tell
+// which of the generation's tasks a role's copy has seen; a copy already at the branch is not
+// moved. Every other task opens with nothing here: a task of no phase hands its role no work in a
+// working copy, and a task that names no start leaves the copy where the role works.
 func workingCopyLine(d Delivery) string {
 	if d.Phase == "" || !d.StartAt.Set() {
 		return ""
 	}
-	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `legion working-copy --branch %s --base %s --merged-head %s`.\n\n",
-		d.StartAt.Bookmark, d.StartAt.Base, d.StartAt.MergedHead)
+	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `legion working-copy --branch %s --base %s --merged-head %s`. With a `legion` that has no working-copy command: `%s`.\n\n",
+		d.StartAt.Bookmark, d.StartAt.Base, d.StartAt.MergedHead, startFallback(d.StartAt))
+}
+
+// startFallback is the start at s in plain jj, for a role on an image whose `legion` has no
+// working-copy command (a pod the release before made): in the issue's working copy
+// (LEGION_WORKSPACE), the start's own, it fetches the branch and the base; where the copy's parent
+// is the branch already, it changes nothing; where the copy reaches a commit that no remote
+// bookmark and not s.MergedHead's ancestry holds, other than one with no change and no
+// description, it moves nothing, names those commits and fails, so the role pushes them first;
+// else it starts a new working-copy commit on the branch. It is workspace.StartAtBranch's rule
+// held stricter: work only a local bookmark, a tag or another working copy holds stops it too.
+// The branch is the issue's (claim.IssueBranch), a bare word in a revset and in the shell, and the
+// merged head a commit id.
+func startFallback(s StartAt) string {
+	return `(cd "$LEGION_WORKSPACE" && jj git fetch --branch ` + s.Bookmark + ` --branch ` + shellprefix.Word(s.Base) +
+		` && if [ -z "$(jj log --no-graph -r '@- & ` + s.Bookmark + `' -T commit_id)" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))')` +
+		` && if [ -z "$w" ]; then jj new ` + s.Bookmark + `; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi)`
 }
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when

@@ -10,8 +10,8 @@ package api
 // on its own branch and names the second for each task of a next change. No pod waits for this
 // entry, and a start of a task on its own branch no longer waits for a pod whose shim can adopt
 // that branch (the task-branch-adoption entry's start wait): the start needs nothing of the pod's
-// shim. A role on an image whose `legion` lacks the command makes or starts its copy with jj. No
-// route, key or table row moves.
+// shim. The task text gives each command its plain-jj form beside it, which a role on an image
+// whose `legion` lacks the command runs instead. No route, key or table row moves.
 const workingCopyCommandContract = 20261221154702
 
 func init() {

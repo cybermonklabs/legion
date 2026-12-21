@@ -1,9 +1,12 @@
 package supervise
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -14,9 +17,19 @@ import (
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
 // startLine is the line every phase task of the next change at nextChangeAt opens with
-// (workingCopyLine), blank line included.
+// (workingCopyLine), blank line included: the command, and the plain jj a role whose `legion` has
+// no such command runs instead (startFallback).
 const startLine = "Start your working copy at this change's branch before you change a file: " +
-	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`.\n\n"
+	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
+	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --branch legion/LEGION-209 --branch main && ` +
+	`if [ -z "$(jj log --no-graph -r '@- & legion/LEGION-209' -T commit_id)" ]; then ` +
+	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
+	`if [ -z "$w" ]; then jj new legion/LEGION-209; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi)` +
+	"`.\n\n"
+
+// fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
+// has no working-copy command, up to the backtick that opens it.
+const fallbackLabel = "With a `legion` that has no working-copy command: `"
 
 // nextChangeTask is a phase task of a next change of the implementer's issue, generation 6, carrying
 // the start at the issue's branch.
@@ -166,5 +179,91 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 				t.Fatalf("stored delivery after the turn its send started = %+v (held %t), want it confirmed", stored, ok)
 			}
 		})
+	}
+}
+
+// startFallbackOf is the plain jj the start line of a next change's task at at gives a role whose
+// `legion` has no working-copy command, cut from the line as workingCopyLine composes it: what
+// stands between fallbackLabel and the backtick that ends the line's last sentence.
+func startFallbackOf(t *testing.T, at StartAt) string {
+	t.Helper()
+	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
+	_, rest, labelled := strings.Cut(line, fallbackLabel)
+	fallback, _, closed := strings.Cut(rest, "`.\n\n")
+	if !labelled || !closed || fallback == "" {
+		t.Fatalf("the start line %q gives no plain jj after %q", line, fallbackLabel)
+	}
+	return fallback
+}
+
+// A role whose image's `legion` has no working-copy command, in a pod the release before made,
+// runs the plain jj its start line gives (startFallback) in the issue's working copy of a real jj
+// layout as provisioning leaves it (fixturegit.IssueLayout), with the jj on the test's PATH. After a
+// squash merge moved the issue's branch to main's new head, a copy that holds no work origin lacks
+// starts there: its parent is the branch's commit. Run again, on the branch with an edit not
+// committed, the line changes nothing and the edit stays. Once the branch moves on again while the
+// copy holds a commit not pushed and an edit not committed, the line moves nothing, fails naming
+// the commit, and the commit and the edit are where they were.
+//
+// The faults it catches are a line that leaves work behind or refuses a clean start, each seen
+// failing a check below with the scratch run of the same commands: a left-behind revset that
+// subtracts the copy's own ancestry (`::@ ~ ::(@ | …)`) moves the copy in the last case, whose files
+// then lack the edit; one that leaves out the merged head refuses the first start, naming the merged
+// pull request's own commit; and one with no read of the copy's parent refuses the second run,
+// naming the edit's working-copy commit.
+func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209"
+	l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+	jj := func(args ...string) string {
+		t.Helper()
+		return l.Do(l.Issue, append(append([]string{l.JJ}, args...), "--color=never", "-R", l.Issue)...)
+	}
+	parent := func() string {
+		t.Helper()
+		return jj("log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy")
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(l.Issue, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(name, content string) bool {
+		got, err := os.ReadFile(filepath.Join(l.Issue, name))
+		return err == nil && string(got) == content
+	}
+
+	write("work.txt", "the change's work\n")
+	jj("commit", "-m", "the change's work")
+	jj("bookmark", "set", branch, "-r", "@-")
+	jj("git", "push", "--bookmark", branch)
+	mergedHead := l.Head(branch)
+	merged := l.SquashMerge(branch, "main")
+	fallback := startFallbackOf(t, StartAt{Bookmark: branch, Base: "main", MergedHead: mergedHead})
+
+	if out, err := l.Shell(fallback); err != nil || parent() != merged || !holds("work.txt", "the change's work\n") {
+		t.Fatalf("the start line's plain jj after the squash merge = %v (%s), the copy's parent %s; want the copy started at %s, the branch's head, which holds the merged work",
+			err, out, parent(), merged)
+	}
+	const afterStart = "an edit after the start\n"
+	write("after-start.txt", afterStart)
+	if out, err := l.Shell(fallback); err != nil || parent() != merged || !holds("after-start.txt", afterStart) {
+		t.Fatalf("the start line's plain jj run again on the branch = %v (%s), the copy's parent %s; want nothing changed: the copy on %s and its edit kept",
+			err, out, parent(), merged)
+	}
+
+	write("unpushed.txt", "a commit not pushed\n")
+	jj("commit", "-m", "a commit not pushed")
+	unpushed := parent()
+	const edit = "an edit not committed\n"
+	write("wip.txt", edit)
+	l.Push(l.Push(l.Commit("main", map[string]string{"later.txt": "a later change\n"}, "a later change"), "main"), branch)
+	out, err := l.Shell(fallback)
+	if err == nil || !strings.Contains(out, "The copy did not move.") || !strings.Contains(out, unpushed) {
+		t.Fatalf("the start line's plain jj over a commit not pushed and an edit not committed = %v (%s), want it refused, naming %s", err, out, unpushed)
+	}
+	if parent() != unpushed || !holds("wip.txt", edit) || !holds("unpushed.txt", "a commit not pushed\n") || !holds("after-start.txt", afterStart) {
+		t.Fatalf("after the refused start the copy's parent is %s, want %s, the commit not pushed, with the edit and every file where they were", parent(), unpushed)
 	}
 }

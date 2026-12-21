@@ -380,6 +380,10 @@ type tasksPod struct {
 	// dropsBranch makes each run name no branch, so it answers the issue's own working copy
 	// (task-copies.sh's control working-copy-drops-branch).
 	dropsBranch bool
+	// olderImage is a pod on the worker image of the release before, whose `legion` has no
+	// working-copy command: each run is refused as that `legion` refuses a command it does not know,
+	// and makes nothing.
+	olderImage bool
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
@@ -473,10 +477,15 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 
 // runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which its
 // task offers: it records the run and makes the working copy it names where it is not there yet
-// (copyDir).
+// (copyDir), or, in a pod on the older image (olderImage), is refused and makes nothing.
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.olderImage {
+		err := errors.New(`unknown command "working-copy" for "legion"`)
+		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
+		return err
+	}
 	if p.dropsBranch {
 		branch = ""
 	}
