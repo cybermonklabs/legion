@@ -186,8 +186,8 @@ const (
 	// backlinkFillRanked is the fill's, once it has read the issues it counts, in their order.
 	backlinkFillRanked backlinkPoint = "fill-ranked"
 	// backlinkFillAfterSlot is a fill pass's, after the slot statement, the first of its count
-	// transaction, or for an issue it counts alone after its reservation, gate and slots, once it
-	// found the issue it took unstored, and before its claim of that issue.
+	// transaction, or for an issue it counts alone once it holds every slot, and before its claim of
+	// the issue it took.
 	backlinkFillAfterSlot backlinkPoint = "fill-after-slot"
 	// backlinkSweepRanked is the sweep's, once it has read the issues it compares, in their order.
 	backlinkSweepRanked backlinkPoint = "sweep-ranked"

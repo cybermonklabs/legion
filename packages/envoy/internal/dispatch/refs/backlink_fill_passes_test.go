@@ -602,6 +602,79 @@ func TestAStretchIssueFoundStoredHoldsBackNoCount(t *testing.T) {
 	}
 }
 
+// TestAPassWaitingToCountAloneLeavesItsIssueNext holds the issue a pass waits to count alone at the
+// front of its round's cursor until the pass holds every slot. Over the fill's seed with ACME-7 of
+// backlinkFillAloneLinks + 1 links, unstored, while the check holds a count of a single slot open (the
+// fill's gate shared and a slot, backlinkFillSlotSQL), a count transaction whose cursor holds ACME-7
+// to count alone and then ACME-3 reserves the fill and waits for the gate; while it waits, ACME-7 is
+// still the cursor's next issue. Had the pass taken it before its wait began, another pass of the
+// round would find ACME-3 next and could take a slot for it in between, and the count of ACME-7
+// would wait for that count as well. Once the check ends its count, the pass counts ACME-7 and
+// leaves ACME-3 next.
+func TestAPassWaitingToCountAloneLeavesItsIssueNext(t *testing.T) {
+	t.Parallel()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{"ACME-7": backlinkFillAloneLinks + 1})
+	worker := newBacklinkWorker(t, database, "definition")
+	running, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the count that runs: %v", err)
+	}
+	t.Cleanup(func() { _ = running.Rollback(context.Background()) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var slot int
+	if err := running.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, worker.Definition, passes).Scan(&slot); err != nil {
+		t.Fatalf("take a slot of the fill as a count of a single slot does: %v", err)
+	}
+	type fillTry struct {
+		try backlinkFillTry
+		err error
+	}
+	cursor := &backlinkFillCursor{issues: []backlinkFillIssue{{key: "ACME-7", alone: true}, {key: "ACME-3"}}}
+	if err := worker.makeClaims(ctx, cursor.issues); err != nil {
+		t.Fatalf("make the claim rows of the round's issues, as a round does before its passes: %v", err)
+	}
+	done := make(chan fillTry, 1)
+	go func() {
+		try, err := worker.fillCount(ctx, passes, cursor)
+		done <- fillTry{try, err}
+	}()
+	testwait.Until(t, "the pass that counts ACME-7 alone to wait for the fill's gate", func() (int, bool) {
+		select {
+		case got := <-done:
+			t.Fatalf("with a count of a single slot running, the pass for ACME-7 answered %v (%v) without waiting for the fill's gate", got.try, got.err)
+		default:
+		}
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `
+			select pg_catalog.count(*)::int from pg_catalog.pg_locks l
+			where l.locktype = 'advisory' and l.objsubid = 2 and not l.granted
+			and l.classid::pg_catalog.int8 = $1::pg_catalog.int8
+			and l.objid::pg_catalog.int8 = pg_catalog.hashtext($2::text || ':gate')::pg_catalog.int8 & 4294967295
+			and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+		`, backlinkFillSlotNamespace, worker.Definition).Scan(&waiting); err != nil {
+			t.Fatalf("read the waits for the fill's gate: %v", err)
+		}
+		return waiting, waiting == 1
+	})
+	cursor.mu.Lock()
+	next := cursor.issues[cursor.next].key
+	cursor.mu.Unlock()
+	if next != "ACME-7" {
+		t.Errorf("while a pass waits for the fill's gate to count ACME-7 alone, the round's next issue is %s: the pass took ACME-7 before it held every slot, so another pass could take a slot for %s in between", next, next)
+	}
+	if err := running.Rollback(ctx); err != nil {
+		t.Fatalf("end the count that runs: %v", err)
+	}
+	if got := testwait.Receive(t, "the count of ACME-7 once the running count ended", done); got.err != nil || got.try != backlinkFillCounted {
+		t.Fatalf("once the running count ended, the pass for ACME-7 answered %v (%v), want it counted", got.try, got.err)
+	}
+	if issue, ok := cursor.take(); !ok || issue != "ACME-3" {
+		t.Errorf("after the count of ACME-7 the round's next issue is %q (%t), want ACME-3", issue, ok)
+	}
+}
+
 // requireFillOrderAtTheBarrier holds the fill of definition, whose passes wait at barrier, to its
 // order with N = 3: at each step it waits until the passes stand still at the barrier - as many
 // waiting as there are issues with no stored count, up to 3, the issue it let go last stored - and

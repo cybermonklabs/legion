@@ -346,11 +346,23 @@ func (c *backlinkFillCursor) take() (string, bool) {
 	return c.issues[c.next-1].key, true
 }
 
-// alone says the next issue is of the stretch the fill counts alone.
-func (c *backlinkFillCursor) alone() bool {
+// peek answers the next issue without taking it, and false once every issue is taken.
+func (c *backlinkFillCursor) peek() (backlinkFillIssue, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.next < len(c.issues) && c.issues[c.next].alone
+	if c.next == len(c.issues) {
+		return backlinkFillIssue{}, false
+	}
+	return c.issues[c.next], true
+}
+
+// skip takes key where it is still the next issue.
+func (c *backlinkFillCursor) skip(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.next < len(c.issues) && c.issues[c.next].key == key {
+		c.next++
+	}
 }
 
 // done says every issue is taken.
@@ -416,18 +428,20 @@ const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 
 // fillCount is one count transaction of a fill pass, REPEATABLE READ: after it keeps its plans
 // serial (backlinkSerialSQL, which takes no snapshot), its first query, which takes its snapshot,
-// takes the fill's gate shared and a free slot of the definition's slots (backlinkFillSlotSQL),
-// or, where the cursor's next issue is of the stretch counted alone, reserves the fill
-// (backlinkFillReserveSQL). It then takes the next issue from cursor and skips it where the issue
-// hold holds it or where the transaction's snapshot finds it stored. For an issue counted alone it
-// only then waits for the gate (backlinkFillGateSQL) and takes every slot
-// (backlinkFillEverySlotSQL), so a pass whose round ranked an issue another process has counted
+// takes the fill's gate shared and a free slot of the definition's slots (backlinkFillSlotSQL);
+// or, where the cursor's next issue is of the stretch counted alone, it reserves the fill
+// (backlinkFillReserveSQL), skips that issue where the transaction's snapshot finds it stored, and
+// otherwise waits for the gate (backlinkFillGateSQL) and takes every slot
+// (backlinkFillEverySlotSQL). So a pass whose round ranked an issue another process has counted
 // since holds back no count for it: that count held the reservation until its commit, so the
-// reservation's snapshot finds it stored. It counts the issue through the claim, count and commit
-// of countIn. Its commit or rollback frees what it took. The claim of an issue whose count another
-// worker committed after the transaction's snapshot is refused (40001), as any claim in an older
-// snapshot is. A pass that reserved the fill for an issue another pass then took counts the next
-// issue alone, whether or not it is of the stretch.
+// reservation's snapshot finds it stored. The issue stays the cursor's next until the pass holds
+// every slot, so another pass of the round finds the fill reserved, not a later issue it could take
+// a slot for before the wait begins. Holding them, it takes the next issue from cursor, skips it
+// where the issue hold holds it or where the snapshot finds it stored, and counts it through the
+// claim, count and commit of countIn. Its commit or rollback frees what it took. The claim of an
+// issue whose count another worker committed after the transaction's snapshot is refused (40001),
+// as any claim in an older snapshot is. A pass that reserved the fill for an issue another pass
+// then took and left unstored counts the next issue alone, whether or not it is of the stretch.
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -437,14 +451,31 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
 	}
-	alone := cursor.alone()
-	if alone {
+	if next, ok := cursor.peek(); ok && next.alone {
 		var reserved bool
 		if err := tx.QueryRow(ctx, backlinkFillReserveSQL, backlinkFillSlotNamespace, w.Definition).Scan(&reserved); err != nil {
 			return 0, fmt.Errorf("reserve the fill of backlink count definition %s: %w", w.Definition, err)
 		}
 		if !reserved {
 			return backlinkFillNoSlot, nil
+		}
+		stored, err := w.fillStored(ctx, tx, next.key)
+		if err != nil {
+			return 0, err
+		}
+		if stored {
+			cursor.skip(next.key)
+			return backlinkFillSkipped, nil
+		}
+		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
+			return 0, fmt.Errorf("wait for the fill gate of backlink count definition %s: %w", w.Definition, err)
+		}
+		var taken int
+		if err := tx.QueryRow(ctx, backlinkFillEverySlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&taken); err != nil {
+			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: %w", w.Definition, err)
+		}
+		if taken < slots {
+			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: took %d of %d with its gate held", w.Definition, taken, slots)
 		}
 	} else {
 		var slot int
@@ -459,29 +490,15 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if !ok || backlinkIssueHeld(issue) {
 		return backlinkFillSkipped, nil
 	}
-	var stored bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 and part = '')
-	`, issue, w.Definition).Scan(&stored); err != nil {
-		return 0, fmt.Errorf("read the stored backlink count of %s: %w", issue, err)
+	if err := w.reach(ctx, backlinkFillAfterSlot, tx, issue); err != nil {
+		return 0, err
+	}
+	stored, err := w.fillStored(ctx, tx, issue)
+	if err != nil {
+		return 0, err
 	}
 	if stored {
 		return backlinkFillSkipped, nil
-	}
-	if alone {
-		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
-			return 0, fmt.Errorf("wait for the fill gate of backlink count definition %s: %w", w.Definition, err)
-		}
-		var taken int
-		if err := tx.QueryRow(ctx, backlinkFillEverySlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&taken); err != nil {
-			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: %w", w.Definition, err)
-		}
-		if taken < slots {
-			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: took %d of %d with its gate held", w.Definition, taken, slots)
-		}
-	}
-	if err := w.reach(ctx, backlinkFillAfterSlot, tx, issue); err != nil {
-		return 0, err
 	}
 	counted, err := w.countAndLog(ctx, tx, issue)
 	switch {
@@ -491,6 +508,17 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return backlinkFillCounted, nil
 	}
 	return backlinkFillSkipped, nil
+}
+
+// fillStored says whether tx's snapshot finds issue's count stored under the worker's definition.
+func (w *BacklinkWorker) fillStored(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var stored bool
+	if err := tx.QueryRow(ctx, `
+		select exists (select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 and part = '')
+	`, issue, w.Definition).Scan(&stored); err != nil {
+		return false, fmt.Errorf("read the stored backlink count of %s: %w", issue, err)
+	}
+	return stored, nil
 }
 
 // endFill records the end of the definition's fill, in one REPEATABLE READ transaction whose
