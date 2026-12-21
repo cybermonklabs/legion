@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -129,7 +130,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 }
 
 func (e *Engine) refreshTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, fact intake.BasePush) error {
-	if fact.Repo == "" || fact.Branch == "" || fact.Before == fact.After || fact.After == record.NoCommit {
+	if fact.Repo == "" || fact.Branch == "" || fact.Before == fact.After || commitid.Zero(fact.After) {
 		return nil
 	}
 	names := []string{strings.ToLower(fact.Repo)}
