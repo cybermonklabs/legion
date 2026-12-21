@@ -704,6 +704,9 @@ const (
 	anotherAsk     = "e10f5bb9-0000-4000-8000-000000000002"
 	anotherComment = "c0000000-0000-4000-8000-000000000009"
 	theMessage     = "d0000000-0000-4000-8000-000000000001"
+	theDirectRoot  = "f0000000-0000-4000-8000-000000000001"
+	theDirectPost  = "f0000000-0000-4000-8000-000000000002"
+	theDirectReply = "f0000000-0000-4000-8000-000000000003"
 	theAsker       = "ses_asker"
 )
 
@@ -828,6 +831,23 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment, "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--body", "Plum."),
 				at("comment", "--reply-to", theMessage, "--body", "Plum.", "--dry-run"),
+			},
+		},
+		{
+			// A post of the agent's direct conversation: the loop answers its delivery at the
+			// direct-reply route, which puts the reply in the post's thread, where a comment
+			// replying to any comment of that thread lands too.
+			kind: "a direct post", place: Place{Comments: []string{theDirectPost, theDirectRoot, theDirectReply}},
+			refused: []aimed{
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum."),
+				at("comment", "--reply-to="+theDirectRoot, "--body", "Plum."),
+				onStdin(theDirectPost, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theDirectPost), "--body", "Plum."),
+			},
+			elsewhere: []aimed{
+				at("comment", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum.", "--dry-run"),
 			},
 		},
 		{

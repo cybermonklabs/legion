@@ -2236,7 +2236,7 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
 		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "NoticeBodiesSince", "Approval",
 		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}
-	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
+	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyToDirectPost", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

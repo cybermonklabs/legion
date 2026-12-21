@@ -98,6 +98,7 @@ type Dispatch interface {
 	Reader
 	ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
+	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error
 	ReplyInThread(ctx context.Context, issue, commentID, session, body string) error
 }
