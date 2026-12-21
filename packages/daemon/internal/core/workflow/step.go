@@ -419,9 +419,14 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance.
+// acceptance. A task that enters its merge is bound to its own open pull request there, where it is
+// bound to none (bindMergePull), whether or not its merger's start is held.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.forgetRunningAgent(t.ID)
+	if ti, ok := taskIndex(st.s.Tasks, t.ID); ok {
+		st.bindMergePull(ti)
+		t = st.s.Tasks[ti]
+	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return

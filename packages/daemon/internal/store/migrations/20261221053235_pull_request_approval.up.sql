@@ -4,17 +4,22 @@
 -- when it recorded an approval at the head from which a forward merge started. The reruns
 -- column takes '{}' on existing rows and on rows the preceding release writes; it is nullable,
 -- as an added not-null column is refused before a switch (INFRA-4192's c38-store-before-b),
--- and the store reads a null as no reruns.
+-- and the store reads a null as no reruns. rerun_why, why a task's reruns are owed, and
+-- merge_pull, the number of the task's own pull request its merge stands on, are null on existing
+-- rows and on rows the preceding release writes, and the store reads a null as none: a task that
+-- stood at its merge before the upgrade is bound to no pull request, so no replacement is read
+-- for it.
 --
 -- Way back, with every daemon sharing this database stopped: the preceding release reads
--- neither column and cannot end a round obligation. Retire round points and table entries
+-- none of these columns and cannot end a round obligation. Retire round points and table entries
 -- before the way back that drops the obligation tables (20261217084904).
 -- If rounds are the last members of an outage, queue its end on its original issue.
 -- Keep pending joins: Dispatch must open the item before it accepts the end.
 --
 -- begin;
 -- alter table if exists pull_requests drop column if exists approval;
--- alter table if exists plan_tasks drop column if exists reruns;
+-- alter table if exists plan_tasks drop column if exists reruns, drop column if exists rerun_why,
+--   drop column if exists merge_pull;
 -- delete from outbox where kind = 'core_point'
 --   and payload @> '{"core":"workflow","obligation":{"kind":"round"}}';
 -- delete from core_live_obligations where core = 'workflow' and kind = 'round';
@@ -48,3 +53,5 @@
 -- commit;
 alter table pull_requests add column approval jsonb;
 alter table plan_tasks add column reruns bigint[] default '{}';
+alter table plan_tasks add column rerun_why text;
+alter table plan_tasks add column merge_pull bigint;

@@ -192,6 +192,19 @@ type Task struct {
 	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
 	// points 1-4 of 2026-12-17 23:31Z). The first runs.
 	Reruns []int64
+	// RerunWhy is why Reruns are owed, which the start of each stale step is told (rerunWords): the
+	// reason the approval of the task's own pull request last reset, or that a replacement pull
+	// request holds no approval of its own (replacedWhy). It is set with Reruns (bindReruns) and
+	// cleared with them (withoutReruns): "" where Reruns is empty.
+	RerunWhy string
+	// MergePull is the number of the task's own pull request its merge stands on, whose approval the
+	// merge reads: bound where the task enters its merge or its approval resets there and it is bound
+	// to none (bindMergePull), and moved to a replacement (resetForReplacement). 0 for none, as for a
+	// task that stood at its merge before the upgrade; the record clears it on each move out of the
+	// merge (record.Store.MoveTask, StopTask), and the core reads it only at the merge
+	// (ReplacedAtMerge). Where the task's own pull request is another one, open, that pull request
+	// replaced the one the merge stood on and holds no approval of its own.
+	MergePull int64
 	// Round is the episode of the task's open round obligation, as the core asked it (openRound: the round
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).

@@ -28,10 +28,10 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
 // the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, the start of each stale step a re-admission carried that nothing starts
-// (oweCarriedReruns), and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
-// too; what it decides of them stays the engine's.
+// re-admission carried, the start of each stale step a re-admission carried that nothing starts, or
+// the reset of a task whose merge a replacement pull request took (oweCarriedReruns), and the return
+// of each task whose own head's read lacks an input (returnLacking). The engine's settle of a fact
+// (SettleFact) reads the other issues of the tree too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
@@ -49,13 +49,19 @@ func settle(s State, at core.Time) (State, []Effect) {
 // its held and owed starts (endOverRuns, the agent wait's withdrawal) leaves none of the rerun's own
 // starts standing, so without this the task stays idle at its merge with its merger told to hold
 // (CHECK's S3OnMain finding of 2026-12-20 18:16Z). It owes the start as the merge's entry does
-// (oweRerun), with the approval's last reset as its reason.
+// (oweRerun), told why the task's reruns are owed (Task.RerunWhy). A task whose merge stood on a
+// pull request a replacement since took the place of (ReplacedAtMerge) owes what the replacement
+// owes instead (resetForReplacement), whether or not something starts its old first rerun.
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
+		if ReplacedAtMerge(t) {
+			st.resetForReplacement(ti)
+			continue
+		}
 		if standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
 			continue
 		}
-		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+		st.oweRerun(ti)
 	}
 }
 
