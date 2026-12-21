@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -53,6 +54,7 @@ func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
 
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
+	slog.Info("dispatch: legion outage control", "lf", "\n", "crlf", "\r\n", "text", "one\ntwo\r\nthree")
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
