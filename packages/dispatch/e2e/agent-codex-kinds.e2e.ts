@@ -418,10 +418,11 @@ function messageIds(frames: readonly AgentStreamFrame[]): string[] {
 
 /** What the thread `rows` show once the page has drawn what its live socket carried: one row of
  *  each of `carriedIds`, the messages the transport carried, and of no other, every fold open, no
- *  body still waiting for its parse, and two reads a poll apart agreeing. The ids are what the
- *  page took, never what it should show: a page that draws no row of a message it took, two rows
- *  of one, or a row of one no frame carried, leaves in doubt what it took, which is no proof and
- *  ends the row. */
+ *  body still waiting for the parse worker, and two reads a poll apart agreeing. A body whose
+ *  parse the view holds until its turn comes near the reader (`data-markdown-held`) already
+ *  shows its words, so it is no wait. The ids are what the page took, never what it should show:
+ *  a page that draws no row of a message it took, two rows of one, or a row of one no frame
+ *  carried, leaves in doubt what it took, which is no proof and ends the row. */
 async function settledThread(
   rows: Locator,
   carriedIds: readonly string[],
@@ -433,7 +434,10 @@ async function settledThread(
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
   await openFolds(rows, `${when}: the thread`);
   const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(rows.locator("[data-markdown-pending]"), parsing).toHaveCount(0);
+  await expect(
+    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
+    parsing
+  ).toHaveCount(0);
   return settledValue(`${when}: the thread`, () => readRows(rows));
 }
 

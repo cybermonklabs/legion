@@ -4410,24 +4410,67 @@ test.each(RUNTIMES)(
 );
 
 test.each(RUNTIMES)(
-  "a press folds %s's reasoning, a later frame leaves it folded, and another press opens it",
+  "a press folds %s's reasoning, which stays folded through a later frame, a reconnect's replay and a page of earlier turns, and another press opens it",
   async (_runtime, { done, later, laterWords, thought }) => {
-    const view = answeringView([done]);
+    const earlierTurn: AgentStreamFrame = {
+      kind: "message",
+      message: {
+        at: done.message.at - 60_000,
+        id: "u-earlier",
+        parts: [{ text: "Start with the migration.", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [earlierTurn],
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    });
+    spies.push(read);
+    const view = answeringView();
+    const earlier = `before ${done.message.id}`;
+    const socket = sockets.latest();
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket),
+        event: "replay",
+        data: { earlier, frames: [done], session_id: SESSION, v: 1 },
+      })
+    );
+    const folded = async (when: string) => {
+      const { part, toggle } = await drawnReasoning();
+      expect(toggle, when).toHaveAttribute("aria-expanded", "false");
+      expect(within(part).queryByText(thought), when).toBeNull();
+    };
     const { part, toggle } = await drawnReasoning();
     await within(part).findByText(thought);
     const user = userEvent.setup();
 
     await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(part).queryByText(thought)).toBeNull();
+    await folded("after the press");
 
     view.frame(later);
     await screen.findByText(laterWords);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await folded("after a later frame");
 
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(await within(part).findByText(thought)).toBeVisible();
+    await replayAfterDrop([done, later], earlier);
+    await screen.findByText(laterWords);
+    await folded("after a reconnect's replay");
+
+    await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+    await screen.findByText("Start with the migration.");
+    expect(read.mock.calls.map((call) => call[1])).toEqual([earlier]);
+    await folded("after a page of earlier turns");
+
+    await user.click((await drawnReasoning()).toggle);
+    const opened = await drawnReasoning();
+    expect(opened.toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(opened.part).findByText(thought)).toBeVisible();
   }
 );
 

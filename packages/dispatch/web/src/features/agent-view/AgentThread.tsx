@@ -75,6 +75,7 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
+import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../conversation/near-cards";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
@@ -237,16 +238,30 @@ function useThoughtSeconds(thinking: boolean): number | undefined {
   return seconds;
 }
 
-/** A turn's reasoning, open while it streams, once it is done, and on a turn already done when
- *  the view first drew it, as on a replayed or fetched turn. The view never folds it: only the
- *  reader's press does, and their next press opens it again. The fold is the part's own state: a
- *  redraw that mounts the part again draws it open, as at first, and so never folds it. The words
- *  draw only while it is open. */
+/** The turns of the transcript near the reader (`useNearCards`); a view that watches nothing, as
+ *  outside a thread, holds nothing. */
+const NearTurns = createContext<NearCards>({
+  keep: () => {},
+  near: () => true,
+  subscribe: () => () => {},
+  watches: false,
+});
+
+/** A turn's reasoning, open from its first draw however the view came on it, so a reader sees what
+ *  the session thought with no press: only the reader's press folds it, and their next press opens
+ *  it. The fold is the part's own state, so a draw that mounts the part again shows it open. The
+ *  words draw only while it is open, and parse only once their turn comes near the reader
+ *  (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows:
+ *  a transcript opens every part it replays at once, a hundred and more. */
 const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const thinking = status.type === "running";
   const seconds = useThoughtSeconds(thinking);
   const [expanded, setExpanded] = useState(true);
+  const newest = useAuiState(
+    (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
+  );
+  const near = useCardNear(useContext(NearTurns), useTurnKey(), newest);
   const wordsId = useId();
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
@@ -268,6 +283,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
             elementTiming={
               rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
             }
+            held={!near}
             markdown={markdown}
             preservePaintedNodes
             resolveReferences={!running}
@@ -1205,6 +1221,14 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  // The turns near the reader, read only once the reader is placed in the transcript and while
+  // the view is in front, so a first look from the transcript's top marks no turn the reader is
+  // not near; within the scroller, whose screen is the reader's.
+  const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
+  const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
+    attribute: "data-message-id",
+    root: viewport,
+  });
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
       if (message.role !== "user" && message.role !== "assistant") return null;
@@ -1350,7 +1374,7 @@ export function AgentThread({
                 `scrollTop` range. Do not add vertical padding, a border or a horizontal
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
-            <div className="flow-root">
+            <div className="flow-root" ref={setTurnList}>
               {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                 <EarlierTurnsControl
                   control={earlierTurns}
@@ -1380,7 +1404,9 @@ export function AgentThread({
                 <SendAgainContext.Provider
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
-                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  <NearTurns.Provider value={nearTurns}>
+                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  </NearTurns.Provider>
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>

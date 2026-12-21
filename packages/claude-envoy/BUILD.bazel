@@ -293,11 +293,11 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
-# module loads: the browser group that runs that spec takes them through the spec's entry in
-# packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
-# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads it
-# (//packages/dispatch:bun_test_harness). The web lane's
+# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts and
+# agent-reasoning-open.e2e.ts read when their modules load: the browser group that runs each spec
+# takes them through the spec's entry in packages/dispatch/e2e/browser-reads.bzl, and the harness
+# lane's e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads
+# them (//packages/dispatch:bun_test_harness). The web lane's
 # web/src/features/agent-view/AgentConversationPage.test.tsx reads them too
 # (//packages/dispatch:bun_test).
 filegroup(

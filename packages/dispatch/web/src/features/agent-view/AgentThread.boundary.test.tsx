@@ -9,7 +9,9 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { FIRST_CARDS } from "../conversation/near-cards";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -378,4 +380,37 @@ test("a press folds the reasoning, which stays folded as the turn goes on and en
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+});
+
+test("reasoning far above the newest screenful keeps its own text until its turn comes near the reader, while the answer beside it formats at once", async () => {
+  const viewport = installIntersectionObserver();
+  const later = Array.from(
+    { length: FIRST_CARDS },
+    (_, index): KeyedMessage => ({
+      content: [{ text: `Later turn ${index}.`, type: "text" }],
+      createdAt: new Date(50 + index),
+      id: `u${50 + index}`,
+      role: "user",
+    })
+  );
+  try {
+    render(<Harness messages={[reasoningTurn(false, "Take the **left** path."), ...later]} />);
+    const body = screen
+      .getByTestId("agent-reasoning")
+      .querySelector<HTMLElement>(".dispatch-markdown");
+    if (body === null) throw new Error("the reasoning draws no words");
+    const turn = body.closest('[data-message-id="a40"]');
+    if (turn === null) throw new Error("the reasoning is in no turn");
+    await waitFor(() => expect(viewport.observed()).toContain(turn));
+    expect(body).toHaveAttribute("data-markdown-held", "true");
+    expect(body.textContent).toBe("Weighing **both** paths.");
+    expect(await screen.findByText("left", { selector: "strong" })).toBeInTheDocument();
+
+    act(() => viewport.show(turn));
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+    expect(body).not.toHaveAttribute("data-markdown-held");
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
 });

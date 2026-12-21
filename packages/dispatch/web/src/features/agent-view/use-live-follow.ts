@@ -79,6 +79,9 @@ export interface LiveFollowControl {
   keepPlaceForPrepend: () => void;
   /** Turns that have arrived since the reader stopped following. */
   newCount: number;
+  /** Whether the hook has put the reader at their place in the transcript yet: the live end, or
+   *  the turn they were on. What is near the reader is read from there (`AgentThread.tsx`). */
+  placed: boolean;
 }
 
 /**
@@ -242,6 +245,7 @@ export function useLiveFollow({
   // A fresh mount - an open, a reload - follows, unless the view wakes holding a place.
   const [atEnd, setAtEnd] = useState(initialPlace === null);
   const [newCount, setNewCount] = useState(0);
+  const [placed, setPlaced] = useState(false);
   const following = useRef(initialPlace === null);
   const lastScrollTop = useRef(0);
   const scrollFloor = useRef(0);
@@ -341,6 +345,7 @@ export function useLiveFollow({
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
+      setPlaced(true);
     },
     [remember, setScrollFloor, takeAsSeen]
   );
@@ -509,6 +514,7 @@ export function useLiveFollow({
         observe(element);
       }
       if (!following.current) countUnseen();
+      setPlaced(true);
     },
     [countUnseen, moveToLiveEnd, observe, takeAsSeen]
   );
@@ -830,5 +836,5 @@ export function useLiveFollow({
     viewport,
   ]);
 
-  return { atEnd, jumpToEnd, keepPlaceForPrepend, newCount };
+  return { atEnd, jumpToEnd, keepPlaceForPrepend, newCount, placed };
 }

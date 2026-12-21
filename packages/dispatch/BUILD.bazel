@@ -166,8 +166,8 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
-        # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
-        # it.
+        # The Codex frames agent-codex-kinds.e2e.ts and agent-reasoning-open.e2e.ts read when they
+        # load; listing the specs loads them.
         "//packages/claude-envoy:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",

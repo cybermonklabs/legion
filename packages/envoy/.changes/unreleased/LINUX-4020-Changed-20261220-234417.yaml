@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
   In Dispatch's live view of an agent, thinking and reasoning blocks stay open while they stream,
-  once they are done and on replayed or earlier turns: only the reader's press folds a block.
+  once they are done and on replayed or earlier turns: only the reader's press folds a block. A
+  block far above the newest turns shows its words unformatted until the reader scrolls near it,
+  so a long transcript opens as fast as before.
 time: 2026-12-20T23:44:17Z
 custom:
   Issue: LINUX-4020
