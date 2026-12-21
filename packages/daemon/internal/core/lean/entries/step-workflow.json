@@ -7,6 +7,8 @@
   "lean": {
     "modules": [
       "Cores.Workflow",
+      "Cores.Workflow.ChildStart",
+      "Cores.Workflow.Faults.ChildStart",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
       "Cores.Acceptance.Settle.DoneUnattested",
@@ -151,6 +153,21 @@
     }
   },
   "theorems": [
+    {
+      "name": "Workflow.ChildStart.truth_table",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_truth_table"
+    },
+    {
+      "name": "Workflow.ChildStart.replay_after_start",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_replay_after_start"
+    },
+    {
+      "name": "Workflow.ChildStart.scheduling_checks_separate",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_scheduling_checks_separate"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
@@ -8313,6 +8330,24 @@
     }
   ],
   "faults": [
+    {
+      "id": "child-first-start-ignores-status",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ChildStart",
+      "refutes": "Workflow.ChildStart.truth_table",
+      "witness": "Workflow.ChildStart.Faults.refutes_ignore_status",
+      "test": "TestLean_ChildStart_refutes_ignore_status",
+      "valid_test": "TestChildFirstStartAgreesWithLean"
+    },
+    {
+      "id": "child-first-start-ignores-phase",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ChildStart",
+      "refutes": "Workflow.ChildStart.truth_table",
+      "witness": "Workflow.ChildStart.Faults.refutes_ignore_phase",
+      "test": "TestLean_ChildStart_refutes_ignore_phase",
+      "valid_test": "TestChildFirstStartAgreesWithLean"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",

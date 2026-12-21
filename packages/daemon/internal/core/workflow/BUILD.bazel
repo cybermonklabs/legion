@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_wait.go",
         "attest.go",
+        "child_start.go",
         "doc.go",
         "held.go",
         "merger.go",

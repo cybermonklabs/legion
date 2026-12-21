@@ -710,6 +710,9 @@ MODULES = {
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
     ],
+    "Cores.Workflow.ChildStart": [
+        "Cores.Workflow.Types",
+    ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",
         "Cores.Workflow.Types",
@@ -794,6 +797,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.AwaitLosesSince": [
         "Cores.Workflow.C5Answers",
+    ],
+    "Cores.Workflow.Faults.ChildStart": [
+        "Cores.Workflow.ChildStart",
     ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
@@ -1163,6 +1169,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
     ],
     "Cores.Workflow.Link": [
+        "Cores.Workflow.ChildStart",
         "Cores.Workflow.Codec",
         "Cores.Workflow.Fact",
         "Cores.Workflow.Faults.Compare",
@@ -1808,11 +1815,13 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.ChildStart",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.ChildStart",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",

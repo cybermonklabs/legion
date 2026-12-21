@@ -947,3 +947,27 @@ func TestLean_merged_event_enters_merge(t *testing.T) {
 func TestLean_merged_into_issue_base_enters_merge(t *testing.T) {
 	mergedEvent.Check(t, "Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge")
 }
+
+var childStart = leanlink.NewTheorems("../../lean", "Cores.Workflow.ChildStart",
+	"Workflow.ChildStart.truth_table", "Workflow.ChildStart.replay_after_start",
+	"Workflow.ChildStart.scheduling_checks_separate")
+
+func TestLean_ChildStart_truth_table(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.truth_table")
+}
+func TestLean_ChildStart_replay_after_start(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.replay_after_start")
+}
+func TestLean_ChildStart_scheduling_checks_separate(t *testing.T) {
+	childStart.Check(t, "Workflow.ChildStart.scheduling_checks_separate")
+}
+
+var childStartFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ChildStart",
+	"Workflow.ChildStart.Faults.refutes_ignore_status", "Workflow.ChildStart.Faults.refutes_ignore_phase")
+
+func TestLean_ChildStart_refutes_ignore_status(t *testing.T) {
+	childStartFaults.Check(t, "Workflow.ChildStart.Faults.refutes_ignore_status")
+}
+func TestLean_ChildStart_refutes_ignore_phase(t *testing.T) {
+	childStartFaults.Check(t, "Workflow.ChildStart.Faults.refutes_ignore_phase")
+}

@@ -2,6 +2,7 @@ import Cores.Workflow.Codec
 import Cores.Workflow.Step
 import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
+import Cores.Workflow.ChildStart
 
 /-!
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
@@ -52,6 +53,14 @@ def readAnswerBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
   guard bs.isEmpty
   let t ← s.tasks.find? (·.id == id)
   pure (encode (Progress.answeredTask s t inputs digest compared))
+
+/-- The round-trip calling convention also carries a query: two strings in, one Boolean out. -/
+@[export cores_workflow_child_first_start]
+def childFirstStartBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (phase, bs) ← Wire.get (α := String) b.data.toList
+  let (status, bs) ← Wire.get (α := String) bs
+  guard bs.isEmpty
+  pure (encode (ChildStart.childFirstStartPending phase status))
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]
