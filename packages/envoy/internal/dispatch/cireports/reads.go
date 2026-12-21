@@ -96,14 +96,15 @@ type TargetReport struct {
 	Summaries     []citarget.Summary `json:"summaries" nullable:"false"`
 }
 
-// TargetReportsAt reads only target observations; a selection or an overflow mark is not a report.
-func TargetReportsAt(ctx context.Context, q Querier, repository, commit, label string) ([]TargetReport, error) {
+// TargetReportsAt reads observations stored under project for repository, never another project's
+// observations even when both projects name the same default repository.
+func TargetReportsAt(ctx context.Context, q Querier, project, repository, commit, label string) ([]TargetReport, error) {
 	rows, err := q.Query(ctx, `
 		select h.run_id,h.run_attempt,h.check_run_id,h.job,h.unit,h.bazel_configuration,h.recorded_at,r.records,r.summaries
 		from ci_target_reports h join ci_target_rows r on r.report_id=h.id and r.target=$3
-		where lower(h.repository)=$1 and h.commit_sha=$2
+		where lower(h.repository)=$1 and h.commit_sha=$2 and h.project_key=$5
 		order by h.recorded_at desc,h.id desc limit $4`,
-		strings.ToLower(repository), commit, label, citarget.MaxTargetRows)
+		strings.ToLower(repository), commit, label, citarget.MaxTargetRows, project)
 	if err != nil {
 		return nil, err
 	}

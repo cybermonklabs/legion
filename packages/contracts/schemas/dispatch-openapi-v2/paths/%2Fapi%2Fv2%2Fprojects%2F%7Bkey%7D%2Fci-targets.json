@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read up to 64 stored CI reports for one target at a 40-hex commit of the project's default repository, newest first. No check needs to name the target. An unreadable or missing project is 404 PROJECT_NOT_FOUND; a missing target or invalid commit is 400 RESULT_INPUT.",
+    "description": "Read up to 64 CI reports stored under this project for one target at a 40-hex commit of its default repository, newest first. No check needs to name the target. An unreadable or missing project is 404 PROJECT_NOT_FOUND; a missing target or invalid commit is 400 RESULT_INPUT.",
     "operationId": "getApiV2ProjectsByKeyCiTargets",
     "parameters": [
       {

@@ -215,8 +215,9 @@ func (s *server) getCITargetReports(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	pool := s.deps.Store.Pool
+	project := r.PathValue("key")
 	var repository string
-	err := pool.QueryRow(ctx, `select coalesce(default_repo, '') from projects where key = $1`, r.PathValue("key")).Scan(&repository)
+	err := pool.QueryRow(ctx, `select coalesce(default_repo, '') from projects where key = $1`, project).Scan(&repository)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errProjectNotFound()
 	}
@@ -226,7 +227,7 @@ func (s *server) getCITargetReports(w http.ResponseWriter, r *http.Request) {
 	}
 	reports := []cireports.TargetReport{}
 	if repository != "" {
-		reports, err = cireports.TargetReportsAt(ctx, pool, repository, commit, label)
+		reports, err = cireports.TargetReportsAt(ctx, pool, project, repository, commit, label)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

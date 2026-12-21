@@ -356,3 +356,45 @@ func TestAPostedSelectionMovesTheCheckStateAtItsHead(t *testing.T) {
 	settleOwedBy(t, rig.database, settler)
 	wantState("yes", "", "target_not_selected")
 }
+
+func TestTargetReportReadKeepsProjectsSeparate(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	otherPath := "/api/v2/projects/OTHER/ci-targets"
+	if set := rig.asPerson(t, http.MethodPut, "/api/v1/projects/OTHER/default-repository", map[string]any{"repo": actionsRepository}); set.Code != http.StatusOK {
+		t.Fatalf("set OTHER's repository: %d %s", set.Code, set.Body.String())
+	}
+	query := url.Values{"commit": {actionsPullHead}, "target": {reportedTarget}}.Encode()
+	body := targetReportBody(actionsPullHead)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	readUnits := func(path string) []string {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, path+"?"+query, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: %d %s", path, response.Code, response.Body.String())
+		}
+		report := decodeBody[struct {
+			Reports []struct{ Unit string } `json:"reports"`
+		}](t, response)
+		units := make([]string, 0, len(report.Reports))
+		for _, row := range report.Reports {
+			units = append(units, row.Unit)
+		}
+		return units
+	}
+	if own := readUnits(targetReportPath); len(own) != 1 || own[0] != "checks" {
+		t.Fatalf("the reporting project's own read returned %v, want [checks]", own)
+	}
+	if other := readUnits(otherPath); len(other) != 0 {
+		t.Fatalf("OTHER read the report CI stored under %s: %v", actionsProject, other)
+	}
+	body["unit"] = "other-checks"
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, otherPath, body, token))
+	if own := readUnits(targetReportPath); len(own) != 1 || own[0] != "checks" {
+		t.Fatalf("%s read the other project's report: %v", actionsProject, own)
+	}
+	if other := readUnits(otherPath); len(other) != 1 || other[0] != "other-checks" {
+		t.Fatalf("OTHER read %v, want [other-checks]", other)
+	}
+}
