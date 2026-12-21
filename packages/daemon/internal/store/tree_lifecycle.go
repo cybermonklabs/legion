@@ -123,23 +123,40 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 	return lifecycle, reopened, nil
 }
 
+type admissionCheckKey struct{}
+
+// WithClaimAdmissionCheck carries a check that AdmitClaim runs under the lifecycle serializer,
+// in the same transaction as the claim write.
+func WithClaimAdmissionCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, admissionCheckKey{}, check)
+}
+
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
 // globally serialized transaction. The caller receives the epoch it must carry through every later
 // launch; runtime work happens after this transaction commits. The project controller's claim
 // (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	check, _ := ctx.Value(admissionCheckKey{}).(func(context.Context, pgx.Tx) error)
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
 		ctx = pg.InClass(ctx, pg.ClassFacts)
 	}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if controller {
+			if check != nil {
+				return fmt.Errorf("%w: a project controller has no owning architect", supervise.ErrClaimAdmissionRefused)
+			}
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
 		}
 		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 		if err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(ctx, tx); err != nil {
+				return fmt.Errorf("%w: %w", supervise.ErrClaimAdmissionRefused, err)
+			}
 		}
 		c.TreeEpoch = epoch
 		return s.putClaim(ctx, tx, c)

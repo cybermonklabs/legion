@@ -2016,10 +2016,9 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 }
 
 // publishKey reads outbox row id before it runs, since its run can end it, and answers the dedupe
-// key its publish goes out under for the text it carries: an update ask's claim-qualified key
-// (record.UpdateAskKey), a held message's key of its row and its text (heldKey: a merge-queue
-// removal, a merge forward's message and a conflict notice), a copied notice's original row key
-// (record.Notice.Published), or the row's own key (record.OutboxKey) for every other row.
+// key its publish goes out under: an update ask's claim-qualified key (record.UpdateAskKey),
+// the merger fixtures' keys for messages with their contract (heldKey), a copied notice's
+// original row key (record.Notice.Published), or the row's own key (record.OutboxKey).
 func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
 	t.Helper()
 	var keyed int64
@@ -2029,7 +2028,6 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
-	held := kind == record.OutboxKindMergeQueueRemoval || kind == record.OutboxKindMergeForward
 	switch kind {
 	case record.OutboxKindUpdateAsk:
 		var ask record.UpdateAsk
@@ -2041,14 +2039,8 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		}
 		key := record.UpdateAskKey(ask.Claim, id)
 		return func(string) string { return key }
-	case record.OutboxKindRoleMessage:
-		var message record.RoleMessage
-		if err := json.Unmarshal(payload, &message); err != nil {
-			t.Fatalf("read the role message of outbox row %d: %v", id, err)
-		}
-		held = message.Conflict != nil
 	}
-	if held {
+	if kind == record.OutboxKindMergeQueueRemoval || kind == record.OutboxKindMergeForward {
 		return func(message string) string { return heldKey(id, message) }
 	}
 	key := record.OutboxKey(keyed)
@@ -2216,7 +2208,12 @@ func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox
 // moment that test's first drain runs at, the row's id and the tester's topic.
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
+	return queueConflictNoticeForPublisher(t, listener.publisher)
+}
+
+func queueConflictNoticeForPublisher(t *testing.T, publisher *notify.HTTPPublisher) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",

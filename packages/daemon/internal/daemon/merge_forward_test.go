@@ -144,8 +144,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		_, delivered := publisher.snapshot()
 		want := ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
 		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != want ||
-			delivered[0].key != heldKey(id, want) || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the ask once to %s under its row's key for its text", delivered, topic)
+			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
@@ -209,8 +209,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		_, delivered := publisher.snapshot()
 		want := told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
 		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != want ||
-			delivered[0].key != heldKey(id, want) || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the landed once to %s under its row's key for its text", delivered, tester)
+			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
@@ -327,6 +327,7 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
+					id := noticeRowID(t, pool)
 					drainAt(t, runner, 0, "the role's merge-forward message")
 					_, delivered := publisher.snapshot()
 					if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) {
@@ -334,6 +335,9 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					}
 					if want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews); delivered[0].message != want {
 						t.Fatalf("%s's %s message differs from MessageOf with reviews=%t", tc.role, step, tc.reviews)
+					}
+					if key := record.OutboxKey(id); delivered[0].key != key {
+						t.Fatalf("%s's %s message was sent under %q, want its unchanged notice key %q", tc.role, step, delivered[0].key, key)
 					}
 					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
 						t.Fatalf("%s's %s message equals MessageOf with reviews=%t", tc.role, step, !tc.reviews)

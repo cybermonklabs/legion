@@ -17,6 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
+// ErrClaimAdmissionRefused is a claim admission check that did not authorize the write.
+var ErrClaimAdmissionRefused = errors.New("the claim's admission was not authorized")
+
 // The tree lifecycle (internal/treelifecycle) is the store's barrier between a tree's runnable
 // work and its cleanup, under every runtime. A claim is bound to its tree's open epoch when it is
 // admitted (Store.AdmitClaim) and every launch rechecks that binding (Store.CheckLaunch) before it
@@ -151,6 +154,10 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
 func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+	return m.reviveAtAdmission(ctx, request, exempt, place, start, newSession, admitted, nil)
+}
+
+func (m *Machine) reviveAtAdmission(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func(), admissionContext func(context.Context) context.Context) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -159,7 +166,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted, admissionContext)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -192,11 +199,15 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
+		admission := ctx
+		if admissionContext != nil {
+			admission = admissionContext(ctx)
+		}
+		bound, err = m.deps.Store.AdmitClaim(admission, c)
 	}
 	switch {
 	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
-		errors.Is(err, treelifecycle.ErrLifecycleClosed):
+		errors.Is(err, treelifecycle.ErrLifecycleClosed), errors.Is(err, ErrClaimAdmissionRefused):
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
@@ -270,12 +281,17 @@ func otherAgent(held, agent plan.AgentID) bool {
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func(), admissionContext func(context.Context) context.Context) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
+		if admissionContext != nil {
+			if err := m.architectResumeHold(); err != nil {
+				return err
+			}
+		}
 		switch err := m.startHolds(ctx, start); {
 		case errors.Is(err, ErrStartLeft):
 			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
@@ -284,10 +300,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted, admissionContext)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, nil, start, newSession, admitted)
+		return m.reviveAtAdmission(ctx, request, exempt, nil, start, newSession, admitted, admissionContext)
 	})
 }
 

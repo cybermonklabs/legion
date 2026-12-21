@@ -6,11 +6,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // requestedPodUpdateReasons is the reasons a round the project's controller asked for records
@@ -246,7 +252,29 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 	if architect != "" {
 		reasons, asker = architectRequestedPodUpdateReasons, "the issue's architect"
 	}
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, reasons, built, clock)
+	var step podOpeningStep
+	post := func(ctx context.Context) {
+		step = s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, reasons, built, clock)
+	}
+	if architect == "" {
+		post(ctx)
+	} else {
+		// The walk decides which round to post. At that point, keep the authorizing owner
+		// fixed until the post is in the claims' queues; those machines record it later.
+		err := store.Transact(pg.InClass(ctx, pg.ClassFacts), s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := treelifecycle.Serialize(ctx, tx); err != nil {
+				return err
+			}
+			if err := record.RequireOwningArchitect(ctx, record.NewStore(), tx, s.plan.project, issue, architect); err != nil {
+				return err
+			}
+			post(ctx)
+			return nil
+		})
+		if err != nil {
+			return api.PodUpdateResponse{}, nil, err
+		}
+	}
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)

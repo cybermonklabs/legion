@@ -255,8 +255,6 @@ func joinParts(parts []string, source map[string][]byte) []byte {
 	return bytes.Join(texts, []byte("\n"))
 }
 
-// composedName is the name of the file of the composition that joins parts: their names without
-// `.md`, in order, joined by `+`.
 func composedName(parts []string) string {
 	var name strings.Builder
 	for i, part := range parts {
@@ -297,8 +295,6 @@ func controllerReplacedParts(headless bool) []string {
 	return []string{commonPart, controllerLaunchPart(headless)}
 }
 
-// controllerLaunchPart is the part that says how the controller runs: headless where the daemon
-// launched it, or in the operator's terminal.
 func controllerLaunchPart(headless bool) string {
 	if headless {
 		return "controller-headless.md"
@@ -335,7 +331,6 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 // parts (ComposeReplaced).
 var issueParts = []string{podPart, commonPart}
 
-// ownPart is the composition of a phase worker: its own part, `<role>.md`.
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
 	return func(bool) []string { return []string{own} }

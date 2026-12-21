@@ -1,11 +1,16 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -162,74 +167,37 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // resumeAgent is the agent door's `legion claims resume` (resumeEvent): the suspended agent starts
 // again in the session its claim records. The controller's resume_agent lifts every suspension
 // but the operator's own, which only the operator lifts (agentDoor, supervise.RequestResume.By,
-// supervise.Claim.HeldAgainst). The resume_agent of the architect that owns the issue asks with the
-// controller's source (agentAction.architectOwns), but it lifts only a suspension the daemon placed
-// on its issue's claims (architectLifts); a suspension the controller or the operator placed, or
-// one whose placer the record does not hold, stands against it (refusedPastThePlacer). While the
-// project is paused its event builder refuses it PROJECT_PAUSED, before the event is posted, and
-// nothing of the claim changes (refusedWhilePaused), as the operator's resume is (resumeEvent): an
-// agent the pause stopped is the pause's to bring back at the project's resume, and no agent
-// action undoes the pause.
+// supervise.Claim.HeldAgainst). The architect that owns the issue lifts only a suspension the
+// daemon placed. The machine checks the placer, and claim admission rechecks the architect's
+// ownership in the write transaction. While the project is paused its builder refuses it
+// PROJECT_PAUSED before the event is posted (refusedWhilePaused), as the operator's resume does:
+// no agent action undoes a project pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		view := target.machine.View().Claim
-		if s.refusedWhilePaused(w, r, "resume", view) {
+		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
-		if target.architect != "" && s.refusedPastThePlacer(w, r, target, view.State, view.SuspendedBy, view.SuspensionHeld, view.SuspensionHeldBy) {
-			return nil, false
+		issue, architect := target.issue, target.architect
+		resume := supervise.RequestResume{Claim: target.token, By: target.by, Architect: architect}
+		if architect != "" {
+			resume.AdmissionContext = func(ctx context.Context) context.Context {
+				return store.WithClaimAdmissionCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return record.RequireOwningArchitect(ctx, s.records, tx, s.project, issue, architect)
+				})
+			}
 		}
-		return supervise.RequestResume{Claim: target.token, By: target.by}, true
+		return resume, true
 	})
 }
 
-// suspendedByController is the refusal of the resume of the architect that owns the issue where a
-// suspension the daemon did not place holds the agent (refusedPastThePlacer), 409: the controller's
-// decision stands against the architect as the operator's stands against both.
+// suspendedByController is the architect's refusal for a suspension that neither the daemon
+// nor the operator placed (supervise.ArchitectResumeHoldError).
 const suspendedByController = "SUSPENDED_BY_CONTROLLER"
 
-// architectLifts is whether the resume of the architect that owns the issue lifts a suspension
-// placed by by: one the daemon placed on the issue's claims, the workflow's own suspend, a root's
-// exit or an idle pod's release. The controller's and the operator's decisions, and a suspension
-// whose placer the record does not hold (supervise.SuspendedByUnknown), stand against it.
-func architectLifts(by supervise.SuspendSource) bool {
-	switch by {
-	case supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased:
-		return true
-	}
-	return false
-}
-
-// refusedPastThePlacer answers the resume of the architect that owns the issue (target.architect)
-// where a suspension it does not lift holds the agent, landed or held for its turn, and reports
-// whether it did: 409 SUSPENDED_BY_CONTROLLER, naming the placer, and nothing of the claim changes.
-// The operator's suspension is left to the door's own refusal (SUSPENDED_BY_OPERATOR), which names
-// the operator's resume as what lifts it.
-func (s *server) refusedPastThePlacer(w http.ResponseWriter, r *http.Request, target claimTarget, state supervise.ClaimState,
-	landedBy supervise.SuspendSource, held bool, heldBy supervise.SuspendSource) bool {
-	placer := supervise.SuspendSource("")
-	switch {
-	case held && heldBy != supervise.SuspendedByOperator && !architectLifts(heldBy):
-		placer = heldBy
-	case state == supervise.StateSuspended && landedBy != supervise.SuspendedByOperator && !architectLifts(landedBy):
-		placer = landedBy
-	default:
-		return false
-	}
-	s.writeFailure(w, r, http.StatusConflict, suspendedByController, fmt.Sprintf(
-		"%s is held by a suspension that %s placed, which the architect's resume does not lift, so a resume by %s %s. "+
-			"The architect lifts only a suspension the daemon placed on its issue's agents; ask %s to resume it",
-		target.token, placerName(placer), target.caller(), nothingChanged, placerName(placer)))
-	return true
-}
-
-// placerName is who placed a suspension, in the words a refusal names it by.
 func placerName(by supervise.SuspendSource) string {
 	switch by {
 	case supervise.SuspendedByController:
 		return "the project's controller"
-	case supervise.SuspendedByOperator:
-		return "the operator"
 	case supervise.SuspendedByUnknown, "":
 		return "a placer this daemon's record does not name (a suspension older than that record), whom the operator or the controller stands for"
 	}
@@ -317,16 +285,23 @@ func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op age
 	s.answerAgentAction(w, r, target, op.did, status, "")
 }
 
-// refuseAgentAction answers an event of the caller's that the claim's machine refused: a
-// suspension the caller may not get past in that hold's own code (refuseHold), an agent whose
-// claim is stored working, which the action does not reach, as a claim in a turn
-// (agentAction.refusesATurn, refuseClaimInATurn), and every other refusal as the operator's door
-// answers it, in the machine's own words (operationFailure).
+// refuseAgentAction answers an event the claim's machine refused. It names the suspension the
+// caller may not lift before considering which actions reach the claim's state.
 func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, err error, op agentAction) {
 	var refused *supervise.RefusedError
+	var architectHold *supervise.ArchitectResumeHoldError
+	var ownerRefused *record.ArchitectActRefused
 	switch {
+	case errors.As(err, &ownerRefused):
+		s.refusePodOwner(w, r, target.architect, target.issue, op.ownAct, " Nothing of the claim changed.", ownerRefused)
 	case holdRefusal(err):
 		s.refuseHoldOf(w, r, target.token, op, target.caller(), err, nothingChanged)
+	case errors.As(err, &architectHold):
+		placer := placerName(architectHold.By)
+		s.writeFailure(w, r, http.StatusConflict, suspendedByController, fmt.Sprintf(
+			"%s is held by a suspension that %s placed, which the architect's resume does not lift, so a resume by %s %s. "+
+				"The architect lifts only a suspension the daemon placed on its issue's agents; ask %s to resume it",
+			target.token, placer, target.caller(), nothingChanged, placer))
 	case op.refusesATurn && errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		s.refuseClaimInATurn(w, r, target.token, op)
 	default:
@@ -334,10 +309,8 @@ func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, targe
 	}
 }
 
-// holdRefusal is whether err is the machine's refusal of a request a suspension stands in the way
-// of, which refuseHold answers: the operator's, which stands above the controller
-// (supervise.Claim.HeldAgainst). It is read from holdSentences, whose list of those refusals is
-// the only one; the token fills only the words, which this reads none of.
+// holdRefusal is whether err names the operator's suspension, which refuseHold answers. The
+// token fills only the sentences, which this reads none of.
 func holdRefusal(err error) bool {
 	_, _, _, held := holdSentences("", err)
 	return held

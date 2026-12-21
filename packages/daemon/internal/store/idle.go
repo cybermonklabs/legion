@@ -705,9 +705,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 //
 // NoReader is the record of a read of a pod that no path can read (runtime.ErrNoWorkspaceReader),
 // set exactly where Reason is pods.DeclineWorkspaceNoReader: the act, the evidence and the notice
-// that tells the owning architect, which recordNoReader writes with the observation once for each
-// pod. Such a decline names its pod, found no work of its own, and carries no Message: its notice
-// belongs to the observation, not to the decline row. The row keeps the work an earlier read of
+// that tells the owning architect, which recordNoReader queues beside the observation. Such a
+// decline names its pod, found no work of its own, and carries no Message: its notice belongs
+// to the observation, not to the decline row. The row keeps the work an earlier read of
 // the same pod found (recordDecline).
 type IdleReleaseDecline struct {
 	At       time.Time
@@ -939,9 +939,8 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // decline of the same pod, so that moment is when the daemon first found the pod unreadable.
 // It writes its own role on the row, and keeps the claim the row told where that role is the
 // row's already, else writes its own claim, so a later read that finds the same work for the same
-// role and recipient still tells nobody. Its notice is the observation's, written beside it once
-// for each pod (recordNoReader), so a second read of the same pod, after a turn, a start, a restart
-// or the row's delete, tells nobody.
+// role and recipient still queues no role message. Its notice is the observation's:
+// recordNoReader queues it again only when a later read finds different evidence.
 //
 // A Kept decline, the read of a pod's launcher where no role process runs (R6 of
 // #5285), tells the issue's architect once for each pod, and whether the architect

@@ -159,10 +159,26 @@ func ClaimEnded(state supervise.ClaimState) bool {
 // over a claim whose process a decision in flight is stopping (the daemon's holdsRole), which no
 // record shows.
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+	return architectRuns(ctx, store, tx, project, tree, false)
+}
+
+func architectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue, lock bool) (func(claim.Token) bool, error) {
 	tokens := make([]claim.Token, 0, len(tree))
 	for key := range tree {
 		if token, err := claim.NewToken(project, key, claim.RoleArchitect); err == nil {
 			tokens = append(tokens, token)
+		}
+	}
+	if lock {
+		names := make([]string, len(tokens))
+		for i, token := range tokens {
+			names[i] = string(token)
+		}
+		// Existing architect claims can change state outside the lifecycle serializer.
+		// Lock them in token order before reading their states. First admission and
+		// changes to the issue's ancestry take the lifecycle serializer.
+		if _, err := tx.Exec(ctx, `select token from claims where token = any($1::text[]) order by token for share`, names); err != nil {
+			return nil, fmt.Errorf("lock the tree's architect claims: %w", err)
 		}
 	}
 	held, err := store.RoleClaims(ctx, tx, tokens)
@@ -187,16 +203,67 @@ type OwnerWalk struct {
 // issues (Store.TreeIssues, as TreeByKey keeps them) and their architect claims as the store
 // records them (ArchitectRuns). project is the claim project token (claim.ProjectToken).
 func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project, treeKey string) (OwnerWalk, error) {
+	return readOwnerWalk(ctx, store, tx, project, treeKey, false)
+}
+
+func readOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project, treeKey string, lock bool) (OwnerWalk, error) {
 	members, err := store.TreeIssues(ctx, tx, treeKey)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
 	tree := TreeByKey(members)
-	runs, err := ArchitectRuns(ctx, store, tx, project, tree)
+	runs, err := architectRuns(ctx, store, tx, project, tree, lock)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
 	return OwnerWalk{project: project, tree: tree, runs: runs}, nil
+}
+
+// IssueArchitect is the recorded owning architect, with recorded false for an unknown issue.
+func IssueArchitect(ctx context.Context, records Store, tx pgx.Tx, project, issue string) (recorded bool, owner claim.Token, err error) {
+	return issueArchitect(ctx, records, tx, project, issue, false)
+}
+
+func issueArchitect(ctx context.Context, records Store, tx pgx.Tx, project, issue string, lock bool) (bool, claim.Token, error) {
+	read, err := records.Issue(ctx, tx, issue)
+	if err != nil || read == nil {
+		return false, "", err
+	}
+	walk, err := readOwnerWalk(ctx, records, tx, project, read.Tree, lock)
+	if err != nil {
+		return true, "", err
+	}
+	owner, err := walk.Architect(*read, false)
+	return true, owner, err
+}
+
+// ArchitectActRefused keeps the owner lookup's result for the route that answers it.
+type ArchitectActRefused struct {
+	Recorded bool
+	Owner    claim.Token
+	Cause    error
+}
+
+func (e *ArchitectActRefused) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("read the architect that owns the issue: %v", e.Cause)
+	}
+	if !e.Recorded {
+		return "the issue has no record"
+	}
+	return fmt.Sprintf("the issue is owned by %s", e.Owner)
+}
+
+func (e *ArchitectActRefused) Unwrap() error { return e.Cause }
+
+// RequireOwningArchitect checks ownership for an act in the transaction that orders it.
+// The caller must hold the lifecycle serializer until the act is decided.
+func RequireOwningArchitect(ctx context.Context, records Store, tx pgx.Tx, project, issue string, architect claim.Token) error {
+	recorded, owner, err := issueArchitect(ctx, records, tx, project, issue, true)
+	if err != nil || !recorded || owner != architect {
+		return &ArchitectActRefused{Recorded: recorded, Owner: owner, Cause: err}
+	}
+	return nil
 }
 
 // Owner is the key of the issue whose architect owns issue, an issue of the walk's tree

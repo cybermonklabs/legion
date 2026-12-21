@@ -1542,9 +1542,9 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
       --task $'Working copy: branch legion/WIDGETS-12, directory <dir>.\nContinue <title>. Issue: WIDGETS-12. Phase: implementing. Resume the existing phase work.'
     ```
   - **`suspendedBy: controller`** (the project's controller suspended it through its `legion`
-    tool): it is the controller's move, and it waits for the `resume_agent` of the controller or of
-    the architect that owns the issue. Ask the controller on its role topic before you act; your
-    own resume or delivery lifts that suspension too, since the operator's outranks it.
+    tool): it is the controller's move, and it waits for the controller's `resume_agent`.
+    Ask the controller on its role topic before you act. An architect cannot lift this hold;
+    your own resume or delivery as operator can.
 
 - **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a

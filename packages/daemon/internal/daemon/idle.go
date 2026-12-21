@@ -546,11 +546,7 @@ func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart
 // podWaitHeldWords is what the issue's architect is told of waiters, the waits whose start waits
 // for the pod of issue that a held suspension of its claims keeps, in plain words: their roles,
 // each once (waiterRoles), and what the pod was made without or before (podMadeList). It names
-// each claim by who suspended it, the operator (byOperator) or the controller (byController), and
-// says who lifts each hold: a person, on the architect's ask (askOnRootIssue), for the operator's;
-// the architect itself, with resume_agent, which the daemon takes from the architect that owns the
-// issue, for the controller's, whose stop stays the controller's to make on an escalation. The
-// architect reads it in its session and people read it in its history, so it follows ASD-STE100.
+// who suspended the claims and how to ask the person or controller who can lift the hold.
 func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
 	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""
