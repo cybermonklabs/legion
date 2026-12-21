@@ -543,6 +543,29 @@ export async function seedCollaboratorsFixture(
   };
 }
 
+export const a11OtherIssueAgent = "e2e-recorded-other-issue";
+export const a11UnrecordedAgent = "e2e-unrecorded-same-issue";
+
+export async function seedA11ExcludedCollaborators() {
+  const { issueKey, tokens } = await seedCollaboratorsFixture("complete");
+  const other = await createIssue({
+    project: issueProject(issueKey),
+    title: "A different issue in the same project",
+  });
+  await putIssueRoleHolders(other.key, [{ role: "tester", session: a11OtherIssueAgent }]);
+  await createComment(
+    other.key,
+    { body: "I worked on this issue only." },
+    asLegionSession(a11OtherIssueAgent, "tester", other.key)
+  );
+  await setLiveSessions([
+    { session_id: liveTester, roles: [tokens.tester] },
+    { session_id: a11OtherIssueAgent, roles: [issueRoleToken(other.key, "tester")] },
+    { session_id: a11UnrecordedAgent, roles: [tokens.tester] },
+  ]);
+  return { issueKey, otherIssueKey: other.key };
+}
+
 /** A publication normally puts the same pairs into the current set and both sides of nearby
  *  events. Seed the two real stores independently so every read source has an exclusive witness.
  *  The same tester also occurs in every source, including under another historical role.

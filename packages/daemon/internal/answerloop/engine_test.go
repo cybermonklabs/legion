@@ -2,6 +2,8 @@ package answerloop
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // standInModel is the model the stand-in Anthropic endpoint serves, the agent's session runs on and
@@ -108,9 +112,13 @@ var offFlags = []string{"--no-tools", "--no-skills", "--no-rules", "--no-context
 // session file, and answers the session's full id and that file's path. Its process has ended
 // when it returns.
 func (e *engineRig) agentSession() (session, file string) {
+	return e.agentSessionIn("working")
+}
+
+func (e *engineRig) agentSessionIn(name string) (session, file string) {
 	t := e.t
 	t.Helper()
-	home := filepath.Join(e.dir, "agent-home")
+	home := filepath.Join(e.dir, name, "agent-home")
 	testbin.OMPHome(t, e.omp, home)
 	routes, err := os.ReadFile(e.routes)
 	if err != nil {
@@ -118,11 +126,11 @@ func (e *engineRig) agentSession() (session, file string) {
 	}
 	writeTestFile(t, filepath.Join(home, ".omp", "agent", "models.yml"), string(routes))
 	writeTestFile(t, filepath.Join(home, ".omp", "agent", "config.yml"), "modelRoles:\n  default: anthropic/"+standInModel+"\n")
-	work := filepath.Join(e.dir, "agent-work")
+	work := filepath.Join(e.dir, name, "agent-work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sessions := filepath.Join(e.dir, "sessions")
+	sessions := filepath.Join(e.dir, name, "sessions")
 	client, err := omprpc.Start(omprpc.Spec{
 		Path: e.omp, Args: append([]string{"--mode", "rpc", "--session-dir", sessions}, offFlags...),
 		Env: []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}, Dir: work, Start: procgroup.NoReaper,
@@ -235,6 +243,188 @@ func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "What is the code word?") || !strings.Contains(string(content), answerText) {
 		t.Errorf("the agent's session file holds no question or no reply after the answer:\n%s", content)
+	}
+}
+
+type a14HeldTool struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (h a14HeldTool) Run(ctx context.Context, _ answer.GHCall) ghtool.Result {
+	close(h.started)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+	return ghtool.Result{}
+}
+
+type a14SpendOverride struct {
+	Store
+	read func(context.Context, string, time.Time) (float64, error)
+}
+
+func (s a14SpendOverride) AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error) {
+	return s.read(ctx, project, at)
+}
+
+func a14Admission(calls, want int) error {
+	if calls != want {
+		return fmt.Errorf("provider calls = %d, want %d", calls, want)
+	}
+	return nil
+}
+
+func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testing.T) {
+	const heldQuestion = "Hold this answer at the tool."
+	const newQuestion = "This answer is new after exhaustion."
+	const heldReply = "The held answer finished."
+	const otherReply = "The other answer exhausted the budget."
+	for _, admitNew := range []bool{false, true} {
+		name := "new_answer_refused"
+		if admitNew {
+			name = "control_admits_only_the_new_answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newEngineRig(t,
+				agentNoted, agentNoted, agentNoted,
+				anthropicEvents("tool_use", 10, 20, map[string]any{
+					"type": "tool_use", "id": "toolu_a14_hold", "name": "gh",
+					"input": map[string]any{"args": []string{"pr", "view", "7"}},
+				}),
+				replyCall("toolu_a14_other", "answered", otherReply),
+				replyCall("toolu_a14_held", "answered", heldReply),
+				replyCall("toolu_a14_new", "answered", "A new model was incorrectly called."),
+			)
+			heldSession, _ := e.agentSessionIn("held")
+			otherSession, _ := e.agentSessionIn("other")
+			newSession, _ := e.agentSessionIn("new")
+			tool := a14HeldTool{make(chan struct{}), make(chan struct{})}
+			defer func() {
+				select {
+				case <-tool.release:
+				default:
+					close(tool.release)
+				}
+			}()
+			e.cfg.Answer = func(ctx context.Context, req answer.Request) (answer.Reply, error) {
+				if req.Question.Text == heldQuestion {
+					req.GH = tool
+				}
+				return e.engine.Answer(ctx, req)
+			}
+			e.restart()
+			const otherCost = float64(10*5+30*25) / 1e6
+			const heldCost = float64(20*5+50*25) / 1e6
+			if err := e.st.AddAnswerSpend(e.ctx, project, testNow, 50-otherCost); err != nil {
+				t.Fatal(err)
+			}
+			bodiesBefore := len(e.endpoint.requestBodies())
+			e.receive(messageHandoff(heldSession, "held", 1, heldQuestion))
+			e.loop.schedule(e.ctx)
+			select {
+			case <-tool.started:
+			case <-e.ctx.Done():
+				t.Fatal("the first request did not reach its tool")
+			}
+			if got := len(e.endpoint.requestBodies()) - bodiesBefore; got != 1 {
+				t.Fatalf("held answer made %d requests before tool release; want one", got)
+			}
+			e.receive(messageHandoff(otherSession, "other", 1, "Spend the remaining budget."))
+			e.loop.schedule(e.ctx)
+			testwait.Eventually(t, "the other answer to post", func() bool {
+				posts := e.dispatch.posts()
+				return len(posts) == 1 && strings.Contains(fmt.Sprint(posts[0].Body["body"]), otherReply)
+			})
+			if spent, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || math.Abs(spent-50) > 1e-9 {
+				t.Fatalf("spend while held = %v, %v; want exactly $50", spent, err)
+			}
+			close(tool.release)
+			e.loop.workers.Wait()
+			posts := e.dispatch.posts()
+			heldCalls := len(e.endpoint.requestBodies()) - bodiesBefore
+			if heldCalls != 3 || len(posts) != 2 || !strings.Contains(fmt.Sprint(posts[1].Body["body"]), heldReply) {
+				t.Fatalf("held answer did not finish in two calls: %d total calls; posts %s", heldCalls, describe(posts))
+			}
+			if spent, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || math.Abs(spent-(50+heldCost)) > 1e-9 {
+				t.Fatalf("spend after release = %v, %v; want $50 plus the held answer's %v", spent, err, heldCost)
+			}
+
+			if admitNew {
+				e.cfg.Store = a14SpendOverride{e.st, func(context.Context, string, time.Time) (float64, error) { return 0, nil }}
+				e.restart()
+			}
+			e.receive(messageHandoff(newSession, "new", 1, newQuestion))
+			e.drain()
+			calls := len(e.endpoint.requestBodies()) - bodiesBefore - heldCalls
+			err := a14Admission(calls, 0)
+			if admitNew {
+				if calls != 1 || err == nil {
+					t.Fatalf("the admission control must reach the provider and fail the no-call read: %d calls, %v", calls, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				posts = e.dispatch.posts()
+				if len(posts) != 3 || !strings.Contains(fmt.Sprint(posts[2].Body["body"]), "over the project's daily limit of $50") ||
+					len(e.rec.passed) != 1 || e.rec.passed[0].Asker != "user:person@example.com" ||
+					e.rec.passed[0].Ref != "dispatch://LEGION-9/message/new" || e.rec.passed[0].Reason != "over_limit" {
+					t.Fatalf("new answer posts = %s, controller = %+v; want the exact over-limit route", describe(posts), e.rec.passed)
+				}
+			}
+		})
+	}
+}
+
+func TestA14OhMyPiAdmissionAt49AndAtOrAbove50(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		spend, override float64
+		want, observed int
+	}{
+		{"49_allows", 49, 49, 1, 1},
+		{"50_refuses", 50, 50, 0, 0},
+		{"51_refuses", 51, 51, 0, 0},
+		{"control_refuses_at_49", 49, 50, 1, 0},
+		{"control_admits_at_51", 51, 49, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const modelReply = "The answer had budget."
+			e := newEngineRig(t, agentNoted, replyCall("toolu_a14_admission", "answered", modelReply))
+			session, _ := e.agentSession()
+			if err := e.st.AddAnswerSpend(e.ctx, project, testNow, c.spend); err != nil {
+				t.Fatal(err)
+			}
+			if c.override != c.spend {
+				e.cfg.Store = a14SpendOverride{e.st, func(context.Context, string, time.Time) (float64, error) { return c.override, nil }}
+				e.restart()
+			}
+			before := len(e.endpoint.requestBodies())
+			e.receive(messageHandoff(session, "a14-admission", 1, "Is there budget to answer?"))
+			e.drain()
+			calls := len(e.endpoint.requestBodies()) - before
+			if calls != c.observed {
+				t.Fatalf("fixture provider calls = %d, want %d", calls, c.observed)
+			}
+			if err := a14Admission(calls, c.want); (err != nil) != (c.override != c.spend) {
+				t.Fatalf("admission read: %v", err)
+			}
+			q, posts := e.only(), e.dispatch.posts()
+			if len(posts) != 1 || len(e.rec.wakes) != 0 {
+				t.Fatalf("posts = %s; wakes = %+v; want one post and no wake", describe(posts), e.rec.wakes)
+			}
+			body := fmt.Sprint(posts[0].Body["body"])
+			if calls == 1 {
+				if q.State != store.QuestionPosted || !strings.HasPrefix(body, modelReply) || len(e.rec.passed) != 0 {
+					t.Fatalf("admitted answer = %+v, post %q, controller %+v", q, body, e.rec.passed)
+				}
+			} else if q.State != store.QuestionPassedOn || !strings.HasPrefix(body, "I am over the project's daily limit of $50") ||
+				len(e.rec.passed) != 1 || e.rec.passed[0] != (passed{q.ID, "over_limit", "user:person@example.com", "dispatch://LEGION-9/message/a14-admission"}) {
+				t.Fatalf("refused answer = %+v, post %q, controller %+v", q, body, e.rec.passed)
+			}
+		})
 	}
 }
 

@@ -177,6 +177,68 @@ func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	}
 }
 
+func a9StartsBeforeRelease(started, posted []string) error {
+	if !reflect.DeepEqual(started, []string{"First?"}) || !reflect.DeepEqual(posted, []string{"First?", "Second?"}) {
+		return fmt.Errorf("starts while the first answer was held = %q, post order = %q", started, posted)
+	}
+	return nil
+}
+
+func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	held, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		if req.Question.Text == "First?" {
+			close(held)
+			<-release
+		}
+		return answered(req, req.Question.Text), nil
+	}
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
+	r.loop.schedule(r.ctx)
+	select {
+	case <-held:
+	case <-r.ctx.Done():
+		t.Fatal("the first answer did not start")
+	}
+	r.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
+	r.loop.schedule(r.ctx)
+	second := QuestionID(project, "dispatch:m-2", string(testerToken))
+	q, found, err := r.st.Question(r.ctx, second)
+	if err != nil || !found || q.State != store.QuestionReceived || len(r.dispatch.posts()) != 0 {
+		t.Fatalf("while held: second question = %+v, %t, %v; posts %s", q, found, err, describe(r.dispatch.posts()))
+	}
+	r.mu.Lock()
+	var beforeRelease []string
+	for _, req := range r.requests {
+		beforeRelease = append(beforeRelease, req.Question.Text)
+	}
+	r.mu.Unlock()
+	close(release)
+	r.loop.workers.Wait()
+	var postOrder []string
+	for _, post := range r.dispatch.posts() {
+		text, _, _ := strings.Cut(fmt.Sprint(post.Body["body"]), "\n\n")
+		postOrder = append(postOrder, text)
+	}
+	if err := a9StartsBeforeRelease(beforeRelease, postOrder); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("ordered_posts_do_not_hide_an_overlapping_start", func(t *testing.T) {
+		if err := a9StartsBeforeRelease(append(beforeRelease, "Second?"), postOrder); err == nil {
+			t.Fatal("an overlapping second start passed with unchanged post order")
+		}
+	})
+}
+
 // The questions to one conversation never overlap, and no more conversations are answered at once
 // than bounds.concurrent. Bound+1 conversations each hold a question, the first a second one too,
 // and every answer is held until the test lets them all go. The test waits for the loop to hold
@@ -663,6 +725,89 @@ func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 	if got := r.only(); got.State != store.QuestionPosted || r.answerCount() != 0 {
 		t.Fatalf("question = %s after %d answers; want posted, never answered again", got.State, r.answerCount())
+	}
+}
+
+type a8PersistentThread struct {
+	Dispatch
+	rig  *rig
+	hide bool
+}
+
+func (d a8PersistentThread) ReplyInThread(ctx context.Context, issue, commentID, session, body string) error {
+	if err := d.Dispatch.ReplyInThread(ctx, issue, commentID, session, body); err != nil {
+		return err
+	}
+	d.rig.mu.Lock()
+	defer d.rig.mu.Unlock()
+	replies := d.rig.thread["replies"].([]any)
+	d.rig.thread["replies"] = append(replies, map[string]any{
+		"id": fmt.Sprintf("accepted-%d", len(replies)+1), "body": body,
+		"author": map[string]any{"kind": "session", "id": session},
+	})
+	return nil
+}
+
+func (d a8PersistentThread) Thread(ctx context.Context, id string) (dispatch.Thread, error) {
+	th, err := d.Dispatch.Thread(ctx, id)
+	if d.hide {
+		th.Replies = nil
+	}
+	return th, err
+}
+
+func TestA8RestartAtSuccessfulPostBeforeCompletion(t *testing.T) {
+	for _, hide := range []bool{false, true} {
+		name := "reconcile_the_accepted_post"
+		if hide {
+			name = "control_hide_only_the_accepted_post_on_restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			thread := a8PersistentThread{Dispatch: r.cfg.Dispatch, rig: r}
+			r.cfg.Dispatch = thread
+			mark := &failMark{Store: r.st, state: store.QuestionPosted}
+			r.cfg.Store = mark
+			r.restart()
+
+			h := threadReplyHandoff("ses_tester", "c-3", "Why B?")
+			r.receive(h)
+			r.loop.schedule(r.ctx)
+			r.loop.workers.Wait()
+			q := r.only()
+			readPosts := func() int {
+				posts := 0
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				for _, item := range r.thread["replies"].([]any) {
+					if strings.Contains(fmt.Sprint(item.(map[string]any)["body"]), answerMark(q.ID)) {
+						posts++
+					}
+				}
+				return posts
+			}
+			if postCount := readPosts(); !mark.failed || q.State != store.QuestionAppended || postCount != 1 || len(r.dispatch.posts()) != 1 {
+				t.Fatalf("before restart: %d stored answers, state %s, completion attempted %t; want one accepted answer without a completion mark", postCount, q.State, mark.failed)
+			}
+
+			thread.hide = hide
+			r.cfg.Dispatch, r.cfg.Store = thread, r.st
+			r.restart()
+			r.receive(h)
+			r.drain()
+			if got := r.only(); got.State != store.QuestionPosted || got.ID != q.ID || r.answerCount() != 1 {
+				t.Fatalf("after redelivery: %+v and %d model starts; want that same question completed without regenerating", got, r.answerCount())
+			}
+			count := readPosts()
+			if hide {
+				if count != 2 || len(r.dispatch.posts()) != 2 {
+					t.Fatalf("hiding the accepted post must produce two stored replies; got %d", count)
+				}
+			} else if count != 1 || len(r.dispatch.posts()) != 1 {
+				t.Fatalf("reconciliation left %d stored replies; want one", count)
+			}
+		})
 	}
 }
 

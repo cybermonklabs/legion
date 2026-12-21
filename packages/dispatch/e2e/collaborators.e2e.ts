@@ -1,5 +1,9 @@
 /** @stack real the issue's role holders and a role mention delivered */
+import type { Page } from "@playwright/test";
+import type { IssueCollaborators } from "../web/src/api/types";
 import {
+  a11OtherIssueAgent,
+  a11UnrecordedAgent,
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
   issueRoleToken,
@@ -9,6 +13,7 @@ import {
   oldImplementer,
   oldReviewer,
   pollAgentListEvery,
+  seedA11ExcludedCollaborators,
   seedCollaboratorHolderSources,
   seedCollaboratorsFixture,
   setListsState,
@@ -103,6 +108,94 @@ for (const [witness, identity] of omittedCollaborators) {
     }
   });
 }
+
+for (const control of ["other issue", "unrecorded session"] as const) {
+  test(`A11 exact membership rejects admitting an agent from ${control}`, async ({ browser }) => {
+    const { issueKey, otherIssueKey } = await seedA11ExcludedCollaborators();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const path = `/issues/${issueKey}/collaborators`;
+      const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+      await page.goto(path);
+      expectCompleteCollaboratorIdentities(await collaboratorIdentities(tab));
+
+      const otherResponse = await page.request.get(`/api/v1/issues/${otherIssueKey}/collaborators`);
+      expect(otherResponse.ok()).toBe(true);
+      const other = ((await otherResponse.json()) as IssueCollaborators).agents?.find(
+        (agent) => agent.session_id === a11OtherIssueAgent
+      );
+      if (!other) throw new Error("the other issue did not return its recorded tester");
+
+      const extraID = control === "other issue" ? a11OtherIssueAgent : a11UnrecordedAgent;
+      // Widen only the membership read. A session in the listener registry is not, on its own,
+      // an issue collaborator, and a holder recorded on another issue is not one either.
+      await page.route(`**/api/v1/issues/${issueKey}/collaborators`, async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as IssueCollaborators;
+        const targetTester = body.agents?.find((agent) => agent.session_id === liveTester);
+        if (!targetTester) throw new Error("the target issue did not return its recorded tester");
+        const extra =
+          control === "other issue" ? other : { ...targetTester, session_id: a11UnrecordedAgent };
+        await route.fulfill({ json: { ...body, agents: [...(body.agents ?? []), extra] }, response });
+      });
+      await page.reload();
+      const actual = await collaboratorIdentities(tab);
+      expect(actual).toEqual([...expectedCollaboratorIdentities, `session:${extraID}`].sort());
+      expect(() => expectCompleteCollaboratorIdentities(actual)).toThrow(
+        /complete collaborator identities/
+      );
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+function expectA11LiveSession(actual: string, expected: string): void {
+  expect(actual, "live conversation session").toBe(`/agents/${expected}/live`);
+}
+
+async function a11OpenAgentLink(page: Page, link: Locator, landed: string): Promise<string> {
+  await link.click();
+  await expect(
+    page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${landed}"]`)
+  ).toBeVisible();
+  return new URL(page.url()).pathname;
+}
+
+test("A11 collaborator and replacement links reject a valid wrong live conversation", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture("complete");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const path = `/issues/${issueKey}/collaborators`;
+    const legion = page.getByRole("region", { name: "Legion agents" });
+    const links = [
+      ...[oldImplementer, liveTester, newReviewer, oldReviewer].map(
+        (session) => [agentRowName(legion, session).getByRole("link"), session] as const
+      ),
+      [legion.locator(`[data-replaced-by="${newReviewer}"]`).getByRole("link"), newReviewer],
+    ] as const;
+    for (const [link, session] of links) {
+      await page.goto(path);
+      expectA11LiveSession(await a11OpenAgentLink(page, link, session), session);
+
+      await page.goto(path);
+      const wrong = session === oldImplementer ? newReviewer : oldImplementer;
+      await link.evaluate((node, href) => {
+        node.setAttribute("href", href);
+        // Let the browser follow the changed href rather than React's captured route.
+        node.addEventListener("click", (event) => event.stopPropagation(), { once: true });
+      }, `/agents/${wrong}/live`);
+      const actual = await a11OpenAgentLink(page, link, wrong);
+      expect(() => expectA11LiveSession(actual, session)).toThrow(/live conversation session/);
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 const holderSourceControls = [
   ["current", "current holders", "session:e2e-current-holder-only"],
