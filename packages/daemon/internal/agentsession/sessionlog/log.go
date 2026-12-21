@@ -70,11 +70,15 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
-	// RegisterExecutor records where an executor serves and the bearer token it accepts, which a
-	// driver sends; it replaces an earlier record of its id.
-	RegisterExecutor(ctx context.Context, e Executor) error
+	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
+	// regardless of e.Incarnation.
+	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
 	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+	// ExecutorIncarnations reads all registered ids in one statement, omitting missing ids.
+	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
+	// RemoveExecutor deletes the registration of id, if present.
+	RemoveExecutor(ctx context.Context, id string) error
 }
 
 // AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
@@ -111,6 +115,8 @@ type Executor struct {
 	ID    string
 	URL   string
 	Token string
+	// Incarnation identifies the process that registered this record.
+	Incarnation uuid.UUID
 }
 
 // State is a session's state on its head row.

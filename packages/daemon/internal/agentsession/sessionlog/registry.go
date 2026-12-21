@@ -73,24 +73,27 @@ func (l *PG) AgentDefinition(ctx context.Context, digest string) (string, []byte
 	return name, body, nil
 }
 
-// RegisterExecutor records e, replacing an earlier record of its id.
-func (l *PG) RegisterExecutor(ctx context.Context, e Executor) error {
+// RegisterExecutor records e, replacing an earlier record of its id with a fresh incarnation.
+func (l *PG) RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error) {
+	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`insert into executors (id, url, token) values ($1, $2, $3)
-			on conflict (id) do update set url = $2, token = $3`, e.ID, e.URL, e.Token))
-		return err
+		return tx.QueryRow(ctx, pg.Write(`insert into executors (id, url, token, incarnation)
+			values ($1, $2, $3, gen_random_uuid())
+			on conflict (id) do update set url = $2, token = $3, incarnation = gen_random_uuid()
+			returning incarnation`, e.ID, e.URL, e.Token)).Scan(&incarnation)
 	})
 	if err != nil {
-		return fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
+		return uuid.Nil, fmt.Errorf("sessionlog: register executor %s: %w", e.ID, err)
 	}
-	return nil
+	return incarnation, nil
 }
 
 // ResolveExecutor reads executor id's record.
 func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 	e := Executor{ID: id}
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select url, token from executors where id = $1`, id)).Scan(&e.URL, &e.Token)
+		err := tx.QueryRow(ctx, pg.Read(`select url, token, incarnation from executors where id = $1`, id)).
+			Scan(&e.URL, &e.Token, &e.Incarnation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoExecutor
 		}
@@ -100,4 +103,36 @@ func (l *PG) ResolveExecutor(ctx context.Context, id string) (Executor, error) {
 		return Executor{}, fmt.Errorf("sessionlog: resolve executor %s: %w", id, err)
 	}
 	return e, nil
+}
+
+func (l *PG) ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error) {
+	rows, err := l.pool.QueryText(ctx, `select id, incarnation from executors where id = any($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("sessionlog: read executor incarnations: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]uuid.UUID, len(ids))
+	for rows.Next() {
+		var id string
+		var incarnation uuid.UUID
+		if err := rows.Scan(&id, &incarnation); err != nil {
+			return nil, fmt.Errorf("sessionlog: scan executor incarnation: %w", err)
+		}
+		out[id] = incarnation
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sessionlog: read executor incarnations: %w", err)
+	}
+	return out, nil
+}
+
+func (l *PG) RemoveExecutor(ctx context.Context, id string) error {
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`delete from executors where id = $1`, id))
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: remove executor %s: %w", id, err)
+	}
+	return nil
 }

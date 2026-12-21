@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -59,9 +60,11 @@ type session struct {
 	facts facts
 	// planned is each call's tool_planned body; replyCalls each call's function_call item;
 	// startedOn the executor that started each call.
-	planned    map[core.CallID]event.ToolPlanned
-	replyCalls map[core.CallID]event.Item
-	startedOn  map[core.CallID]string
+	planned      map[core.CallID]event.ToolPlanned
+	replyCalls   map[core.CallID]event.Item
+	startedOn    map[core.CallID]string
+	incarnations map[string]uuid.UUID
+	unregistered map[string]bool
 	// terminal is each failed model_reply that ends its turn, with the turn's fault: a failed
 	// attempt that another model followed is in the log but ends nothing.
 	terminal map[int64]core.Fault
@@ -158,6 +161,8 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			return nil
 		case <-l.lost:
 			return stop(errLeaseLost)
+		case <-l.renewed:
+			s.checkIncarnations()
 		case <-s.entry.kick:
 			if !d.wants(s.entry, s.fed) {
 				continue
@@ -390,11 +395,20 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 		}
 		byExecutor[id] = append(byExecutor[id], string(c.ID))
 	}
+	var seen map[string]uuid.UUID
+	if len(byExecutor) != 0 {
+		var err error
+		seen, err = s.log().ExecutorIncarnations(s.ctx(), slices.Collect(maps.Keys(byExecutor)))
+		if err != nil {
+			return out, err
+		}
+	}
 	for id, calls := range byExecutor {
 		rec, err := s.reconcileOn(id, calls)
 		if err != nil {
 			return out, err
 		}
+		s.recordIncarnation(id, seen)
 		out.Live = append(out.Live, rec.Live...)
 		out.Exited = append(out.Exited, rec.Exited...)
 		out.Missing = append(out.Missing, rec.Missing...)
@@ -405,14 +419,7 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliation, error) {
 	wait := 100 * time.Millisecond
 	for {
-		ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
-		if errors.Is(err, sessionlog.ErrNoExecutor) {
-			return executor.Reconciliation{Missing: calls}, nil
-		}
-		var rec executor.Reconciliation
-		if err == nil {
-			rec, err = ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
-		}
+		rec, err := s.reconcileOnce(id, calls)
 		if err == nil || s.isLost(err) || s.ctx().Err() != nil {
 			return rec, err
 		}
@@ -428,6 +435,17 @@ func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliatio
 		}
 		wait = min(2*wait, 5*time.Second)
 	}
+}
+
+func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
+	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
+	if errors.Is(err, sessionlog.ErrNoExecutor) {
+		return executor.Reconciliation{Missing: calls}, nil
+	}
+	if err != nil {
+		return executor.Reconciliation{}, err
+	}
+	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
 }
 
 // apply is the one call of Step: it moves the state and answers the effects. A cost limit takes

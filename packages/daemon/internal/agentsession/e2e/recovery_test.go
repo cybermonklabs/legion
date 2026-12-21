@@ -2,16 +2,22 @@ package e2e
 
 import (
 	"errors"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -83,6 +89,133 @@ func TestExecutorReconcile(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
+	removeRecords := func(r *rig) {
+		if err := os.RemoveAll(r.recordDir); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	crash := func(r *rig) {
+		r.kill9("executor")
+		for _, rec := range r.records() {
+			killGroup(rec)
+		}
+	}
+	for _, leg := range []struct {
+		name string
+		lose func(*rig, *client, uuid.UUID)
+	}{
+		{"restarted_without_records", func(r *rig, _ *client, _ uuid.UUID) {
+			crash(r)
+			removeRecords(r)
+			r.start("executor")
+		}},
+		{"replaced_by_a_new_id", func(r *rig, c *client, sid uuid.UUID) {
+			const replacement = "e2e-exec-2"
+			work := r.startReplacementExecutor(replacement)
+			if _, err := c.conn.CallExtension(c.ctx, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
+				SessionID: sid.String(), Reason: legionacp.WorkspacePause,
+				Workspace: &legionacp.WorkspaceRef{ExecutorID: replacement, Dir: work},
+			}); err != nil {
+				r.t.Fatal(err)
+			}
+			crash(r)
+			if err := r.log.RemoveExecutor(r.ctx, executorID); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+		{"records_removed_while_running", func(r *rig, _ *client, _ uuid.UUID) {
+			ex := r.proc("executor")
+			removeRecords(r)
+			select {
+			case <-ex.exited:
+			case <-time.After(5 * time.Second):
+				r.t.Fatal("the executor kept running without its records")
+			}
+			r.start("executor")
+		}},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			r := newRig(t, apart)
+			r.startAll()
+			c := r.dial()
+			sid := r.session(c)
+			c.prompt(sid, "e2e-lost: run the command.", "")
+			start := r.waitEvent(sid, "the tool to start", event.KindToolStarted, nil)
+			call := decode[event.ToolStarted](t, start).CallID
+			rec := testwait.Until(t, "the tool's record to say running", func() (toolwrap.Record, bool) {
+				rec, ok := r.record(sid, call)
+				return rec, ok && rec.State == toolwrap.StateRunning
+			})
+			if leg.name == "records_removed_while_running" {
+				t.Cleanup(func() { killGroup(rec) })
+			}
+			leg.lose(r, c, sid)
+			var evs []event.Event
+			if !testwait.Holds(10*time.Second, 25*time.Millisecond, func() bool {
+				evs = r.events(sid)
+				_, _, hasResult := resultOf(t, evs, call)
+				return hasResult && len(ofKind(evs, event.KindTurnEnded)) > 0
+			}) {
+				t.Fatal("the call never ended")
+			}
+			ev, result, _ := resultOf(t, evs, call)
+			end := ofKind(evs, event.KindTurnEnded)[0]
+			if result.Status != event.StatusMayHaveRun || ev.Author != event.AuthorDriver ||
+				ev.Epoch != start.Epoch || end.Epoch != start.Epoch || decode[event.TurnEnded](t, end).Code != event.CodeDone {
+				t.Fatalf("call ended %s by %s at epoch %d, turn ended %+v at epoch %d; want may_have_run and done at original epoch %d",
+					result.Status, ev.Author, ev.Epoch, decode[event.TurnEnded](t, end), end.Epoch, start.Epoch)
+			}
+			if n := len(ofKind(evs, event.KindToolStarted)); n != 1 {
+				t.Fatalf("the log holds %d tool_started, want one", n)
+			}
+		})
+	}
+}
+
+func (r *rig) startReplacementExecutor(id string) string {
+	r.t.Helper()
+	work, records, output := r.mkdir(id+"-work"), r.mkdir(id+"-records"), r.mkdir(id+"-output")
+	addr := net.JoinHostPort(testport.LoopbackIP().String(), "0")
+	out, err := os.Create(filepath.Join(r.dir, id+".log"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	cmd := exec.Command(binary(r.t, "legion"), "harness", "executor", "--postgres-dsn-file", r.dsnFile,
+		"--executor-id", id, "--executor-listen", addr, "--executor-token-file", r.executorTokenFile,
+		"--record-dir", records, "--output-dir", output, "--workdir", work, "--toolwrap", binary(r.t, "legion-toolwrap"))
+	cmd.Dir = work
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		_ = out.Close()
+		r.t.Fatal(err)
+	}
+	p := &proc{role: id, cmd: cmd, log: out.Name(), exited: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		_ = out.Close()
+		close(p.exited)
+	}()
+	r.mu.Lock()
+	r.procs[id] = p
+	r.mu.Unlock()
+	row := testwait.Until(r.t, "the replacement executor to register", func() (sessionlog.Executor, bool) {
+		select {
+		case <-p.exited:
+			r.t.Fatalf("%s exited before it registered (%v):\n%s", id, p.err, tail(p.log))
+		default:
+		}
+		row, err := r.log.ResolveExecutor(r.ctx, id)
+		if err != nil && !errors.Is(err, sessionlog.ErrNoExecutor) {
+			r.t.Fatal(err)
+		}
+		return row, err == nil
+	})
+	r.waitListening(p, strings.TrimPrefix(row.URL, "http://"))
+	return work
 }
 
 // startToolThenKillDriver starts a rig, prompts a session with prompt, waits until the tool of the

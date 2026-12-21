@@ -167,17 +167,14 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 			open = append(open, string(c.ID))
 		}
 	}
-	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), s.workspace.ExecutorID)
-	var rec executor.Reconciliation
-	switch {
-	case errors.Is(err, sessionlog.ErrNoExecutor):
-		rec.Missing, err = open, nil
-	case err == nil:
-		rec, err = ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: open})
-	}
+	rec, err := s.reconcileOnce(s.workspace.ExecutorID, open)
 	if err != nil {
 		return fmt.Errorf("reconcile the open calls after call %s's run failed (%v): %w", call, runErr, err)
 	}
+	return s.settle(rec)
+}
+
+func (s *session) settle(rec executor.Reconciliation) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}

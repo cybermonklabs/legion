@@ -19,16 +19,20 @@ root=$(cd "$daemon/../.." && pwd)
 # the log must hold each one.
 declare -A runs=(
 	[authenticate-first-caller]='^TestActorsAcceptance$'
+	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory$'
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
+	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
 )
 declare -A messages=(
 	[authenticate-first-caller]="the peer must not read the owner's session"
+	[driver-ignores-gone-executors]='the call never ended'
 	[driver-ignores-record]="want the tool's own result"
 	[driver-keeps-history]='an idle session must cost it nothing'
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
+	[executor-ignores-lost-records]='the executor kept running without its records'
 	[log-permits-every-actor]="the peer must not read the owner's session"
 )
 

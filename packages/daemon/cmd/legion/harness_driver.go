@@ -560,11 +560,12 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	if url == "" {
 		url = "http://" + ln.Addr().String()
 	}
-	if err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token}); err != nil {
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token})
+	if err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("register executor %s: %w", id, err)
 	}
-	logger.Info("legion harness executor: serving", "id", id, "url", url)
+	logger.Info("legion harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

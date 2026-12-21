@@ -354,6 +354,219 @@ func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T)
 	}
 }
 
+type incarnationReads struct {
+	sessionlog.Log
+	count atomic.Int32
+}
+
+func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error) {
+	got, err := l.Log.ExecutorIncarnations(ctx, ids)
+	if err == nil {
+		l.count.Add(1)
+	}
+	return got, err
+}
+
+func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (uuid.UUID, event.Event, *incarnationReads) {
+	t.Helper()
+	registerForRenewalTest(t, r, reg)
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("after the tool"), nil
+		}
+		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
+	}
+	reads := &incarnationReads{Log: r.log}
+	r.start("driver", func(c *Config) {
+		c.Renew = 100 * time.Millisecond
+		c.Log = reads
+		endpoints(c)
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "start", "go")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	call := decode[event.ToolStarted](t, started).CallID
+	path := filepath.Join(r.execDir, sid.String(), call+".json")
+	rec := testwait.Until(t, "the record to say running", func() (toolwrap.Record, bool) {
+		var rec toolwrap.Record
+		data, err := os.ReadFile(path)
+		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == toolwrap.StateRunning
+	})
+	t.Cleanup(func() {
+		if !toolwrap.GroupGone(rec.PGID) {
+			_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+			_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+		}
+	})
+	return sid, started, reads
+}
+
+func registerForRenewalTest(t *testing.T, r *rig, reg sessionlog.Executor) {
+	t.Helper()
+	if _, err := r.log.RegisterExecutor(testwait.Context(t), reg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restartWithoutRecord(t *testing.T, r *rig, sid uuid.UUID, started event.Event) {
+	t.Helper()
+	if err := r.exec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	start := decode[event.ToolStarted](t, started)
+	path := filepath.Join(r.execDir, sid.String(), start.CallID+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec toolwrap.Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	// A dead supervisor cannot recreate the record while Reconcile looks for it.
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	r.openExecutor()
+}
+
+func waitForMayHaveRun(t *testing.T, r *rig, sid uuid.UUID, started event.Event) {
+	t.Helper()
+	call := decode[event.ToolStarted](t, started).CallID
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the call to end on the same lease", func() bool {
+		for _, ev := range r.events(sid) {
+			if ev.Kind != event.KindToolResult {
+				continue
+			}
+			got := decode[event.ToolResult](t, ev)
+			if got.CallID != call || got.Status != event.StatusMayHaveRun || ev.Author != event.AuthorDriver || ev.Epoch != started.Epoch {
+				t.Fatalf("result %+v by %s at epoch %d; want may_have_run for %s by the driver at epoch %d", got, ev.Author, ev.Epoch, call, started.Epoch)
+			}
+			return true
+		}
+		return false
+	})
+}
+
+func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
+	current := &countedReconcile{Commander: r.exec}
+	var replacement atomic.Pointer[countedReconcile]
+	sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+			if next := replacement.Load(); next != nil {
+				return next, nil
+			}
+			return current, nil
+		}
+	})
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "three registry reads including resume", func() bool {
+		return reads.count.Load() >= 3
+	})
+	if n := current.open.Load(); n != 0 {
+		t.Fatalf("Reconcile called %d times for the running call before the incarnation changed", n)
+	}
+	restartWithoutRecord(t, r, sid, started)
+	next := &countedReconcile{Commander: r.exec}
+	replacement.Store(next)
+	registerForRenewalTest(t, r, reg)
+	waitForMayHaveRun(t, r, sid, started)
+	if n := next.open.Load(); n != 1 {
+		t.Fatalf("Reconcile called %d times after the incarnation changed; want once", n)
+	}
+}
+
+func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	current := &countedReconcile{Commander: r.exec}
+	const token = "token"
+	handler, err := executor.Handler(current, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: token}
+	dir := executor.NewDirectory(r.log.ResolveExecutor, server.Client())
+	sid, _, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+	})
+	registerForRenewalTest(t, r, reg)
+	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the first Reconcile at the unchanged address", func() bool {
+		return current.open.Load() > 0
+	})
+	first := reads.count.Load()
+	if testwait.Holds(2*time.Second, 20*time.Millisecond, func() bool { return current.open.Load() > 1 }) {
+		t.Fatalf("reconciled the same live call %d times for one change", current.open.Load())
+	}
+	if reads.count.Load() <= first || slices.Contains(kinds(r.events(sid)), event.KindToolResult) {
+		t.Fatal("want further registry reads while the tool still runs")
+	}
+}
+
+func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
+	var absent atomic.Int32
+	sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
+			_, err := r.log.ResolveExecutor(ctx, id)
+			if errors.Is(err, sessionlog.ErrNoExecutor) {
+				absent.Add(1)
+			}
+			return r.exec, err
+		}
+	})
+	if err := r.log.RemoveExecutor(testwait.Context(t), reg.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitForMayHaveRun(t, r, sid, started)
+	if testwait.Holds(400*time.Millisecond, 20*time.Millisecond, func() bool { return absent.Load() != 1 }) {
+		t.Fatalf("looked up the absent executor %d times; want once", absent.Load())
+	}
+}
+
+func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
+	var replacement atomic.Pointer[executor.Executor]
+	original := r.exec
+	var attempts atomic.Int32
+	var renewedAt [3]atomic.Int32
+	sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+		reads := c.Log.(*incarnationReads)
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
+			if next := replacement.Load(); next != nil {
+				n := attempts.Add(1)
+				if n <= int32(len(renewedAt)) {
+					renewedAt[n-1].Store(reads.count.Load())
+				}
+				if n <= 2 {
+					return nil, executor.ErrUnreachable
+				}
+				return next, nil
+			}
+			return original, nil
+		}
+	})
+	restartWithoutRecord(t, r, sid, started)
+	replacement.Store(r.exec)
+	registerForRenewalTest(t, r, reg)
+	waitForMayHaveRun(t, r, sid, started)
+	if n := attempts.Load(); n != 3 {
+		t.Fatalf("attempted to reconcile %d times: want two failures and a third attempt that settled the call", n)
+	}
+	first, second, third := renewedAt[0].Load(), renewedAt[1].Load(), renewedAt[2].Load()
+	if first == 0 || second != first+1 || third != second+1 {
+		t.Fatalf("attempts followed registry reads %d, %d, %d; want three consecutive renewal reads", first, second, third)
+	}
+}
+
 func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")

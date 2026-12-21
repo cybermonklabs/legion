@@ -102,6 +102,14 @@ go_test_part(
 
 # keep
 go_control_test(
+    name = "control_e2e_driver_ignores_gone_executors",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-gone-executors.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_driver_ignores_record",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
@@ -122,6 +130,14 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-reads-whole-log.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_executor_ignores_lost_records",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-ignores-lost-records.patch",
 )
 
 # keep

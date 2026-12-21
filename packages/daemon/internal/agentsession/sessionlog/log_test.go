@@ -59,6 +59,38 @@ func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buf
 	return l, lines
 }
 
+func TestRegisterExecutorMakesANewIncarnation(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	e := Executor{ID: "exec", URL: "http://127.0.0.1:1", Token: "secret"}
+	first, err := l.RegisterExecutor(ctx, e)
+	if err != nil || first == uuid.Nil {
+		t.Fatalf("first registration: %s, %v; want a nonzero incarnation", first, err)
+	}
+	e.Incarnation = uuid.New()
+	second, err := l.RegisterExecutor(ctx, e)
+	if err != nil || second == uuid.Nil || second == first || second == e.Incarnation {
+		t.Fatalf("second registration: %s, %v; want a fresh incarnation, not %s or %s", second, err, first, e.Incarnation)
+	}
+	ids := []string{e.ID, "unknown"}
+	got, err := l.ExecutorIncarnations(ctx, ids)
+	if err != nil || len(got) != 1 || got[e.ID] != second {
+		t.Fatalf("incarnations: %v, %v; want only %s = %s", got, err, e.ID, second)
+	}
+	for range 2 {
+		if err := l.RemoveExecutor(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := l.ExecutorIncarnations(ctx, ids); err != nil || len(got) != 0 {
+		t.Fatalf("incarnations after removal: %v, %v; want none", got, err)
+	}
+	if _, err := l.ResolveExecutor(ctx, e.ID); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("resolving removed executor: %v; want ErrNoExecutor", err)
+	}
+}
+
 func newSession(t *testing.T, l *PG) uuid.UUID {
 	t.Helper()
 	sid, err := l.Create(testwait.Context(t), testOwner, SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
