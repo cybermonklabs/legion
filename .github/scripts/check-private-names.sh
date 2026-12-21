@@ -63,7 +63,7 @@
 #      characters whose case mapping folds to a letter that grep does not count beside it (a
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
-#      applied. The allowed hosts of rule 3, and the audited upstream matches of rules 2 and 3,
+#      applied. The allowed hosts of rule 3, and the audited upstream matches of rule 2,
 #      are exceptions to their own rule alone, never to a term or to a path.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
@@ -143,6 +143,17 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
+# CI runs it with the deployment's list over a pull request's head and its title, body, branch
+# name, commits, issue comments, reviews and review comments, with main's copy of this
+# script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
+# before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
+# dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
+# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
+# over the whole Pi Legion tarball in pi_legion_names; and
+# over the rendered changelog entries of the packages with a names job, the files each publish
+# job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
+# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
+# PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
 # private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
