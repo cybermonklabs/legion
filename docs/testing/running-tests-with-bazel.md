@@ -11,6 +11,9 @@ bazel run //:gazelle                                               # refresh Go 
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
+For a pushed public commit, [run named Go tests on GitHub Actions](../../scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
+Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits, or worker-image tests.
+
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
 It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
