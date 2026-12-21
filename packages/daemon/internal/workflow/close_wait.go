@@ -119,7 +119,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 func openDescendantSubtrees(children []dispatch.IssueChild) []string {
 	var open []string
 	for _, child := range children {
-		if coreworkflow.IncompleteSubtree(child.Status, child.SubtreeDone, child.SubtreeTotal) {
+		if coreworkflow.IncompleteSubtree(child.Status == record.DoneStatus, child.SubtreeDone, child.SubtreeTotal) {
 			open = append(open, child.Key)
 		}
 	}
@@ -689,23 +689,22 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase == phase.Done && judgesIssueClose(*issue) {
-		return intake.Result{}, e.judgeClose(ctx, tx, *issue)
-	}
-	if issue.Phase != phase.Verifying {
+	if !judgesIssueClose(*issue) {
 		if record.OnNextChange(*issue) {
 			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
 		}
 		return intake.Result{}, nil
 	}
-	if err := e.closeNoResultAtRead(ctx, tx, *issue, read.ReadAt, answer); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.openCheckAtRead(ctx, tx, *issue); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.lookAfterNotRunRead(ctx, tx, *issue, read); err != nil {
-		return intake.Result{}, err
+	if issue.Phase == phase.Verifying {
+		if err := e.closeNoResultAtRead(ctx, tx, *issue, read.ReadAt, answer); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.openCheckAtRead(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.lookAfterNotRunRead(ctx, tx, *issue, read); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.judgeClose(ctx, tx, *issue)
 }

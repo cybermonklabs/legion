@@ -2081,12 +2081,15 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 // (record.OrdinaryStatusRow).
 type ordinaryRule struct{}
 
-func (ordinaryRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, _ dispatch.Issue) (bool, error) {
-	return r.phaseStatusAllowed(ctx, row)
+func (ordinaryRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
+	if statusMoved(payload, shown) || shown.Status == payload.Status {
+		return true, nil
+	}
+	return r.canWriteOrdinaryPhaseStatus(ctx, row.Issue)
 }
 
 func (ordinaryRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	allowed, err := r.phaseStatusAllowed(ctx, row)
+	allowed, err := r.canWriteOrdinaryPhaseStatus(ctx, row.Issue)
 	if err != nil || !allowed {
 		return allowed, err
 	}

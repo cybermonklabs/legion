@@ -10,7 +10,6 @@ const (
 	ParentStatusNoWrite       ParentStatusDecision = "no_write"
 )
 
-// DecideParentStatus uses Dispatch's observed status and graph, not the daemon's phase.
 func DecideParentStatus(ownTasksOpen, graphKnown, descendantsOpen, checksPass, alreadyDone bool) ParentStatusDecision {
 	switch {
 	case alreadyDone:
@@ -28,7 +27,6 @@ func DecideParentStatus(ownTasksOpen, graphKnown, descendantsOpen, checksPass, a
 	}
 }
 
-// IncompleteSubtree includes the direct child and every Dispatch descendant of it.
-func IncompleteSubtree(status string, done, total int) bool {
-	return status != "done" || done < total
+func IncompleteSubtree(childDone bool, subtreeDone, subtreeTotal int) bool {
+	return !childDone || subtreeDone < subtreeTotal
 }

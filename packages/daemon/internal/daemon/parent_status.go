@@ -6,8 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func (r *outbox) phaseStatusAllowed(ctx context.Context, row record.OutboxRow) (bool, error) {
-	issue, err := r.recordedIssue(ctx, row.Issue)
+func (r *outbox) canWriteOrdinaryPhaseStatus(ctx context.Context, key string) (bool, error) {
+	issue, err := r.recordedIssue(ctx, key)
 	if err != nil || issue == nil {
 		return issue == nil && err == nil, err
 	}
@@ -17,10 +17,9 @@ func (r *outbox) phaseStatusAllowed(ctx context.Context, row record.OutboxRow) (
 	if issue.Phase != phase.Verifying {
 		return true, nil
 	}
-	children, err := r.dispatch.IssueChildren(ctx, row.Issue)
+	children, err := r.dispatch.IssueChildren(ctx, key)
 	if err != nil {
 		return false, err
 	}
-	// A verifying parent's next status comes from its close, not the phase.
 	return len(children) == 0, nil
 }

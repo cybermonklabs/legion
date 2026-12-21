@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -20,11 +21,15 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	t.Parallel()
 	ticks := make(chan time.Time)
 	clock := &replayClock{}
-	r := newParentStatusRig(t, ticks, clock)
+	r, writes := newParentStatusRig(t, ticks, clock)
 	parent := r.key
 	middle := fileParentStatusChild(r, parent, "An intermediate specification", "done")
 	grandchild := fileParentStatusChild(r, middle, "Follow the upstream prototype", "backlog")
-	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	r.walkPlanning()
+	r.walkImplementing(stepRecordsHead)
+	awaitParentBoardStatus(r, "testing")
+	r.walkTesting(stepRecordsHead)
+	r.walkReviewToMerging(doneByChecksPull, stepRecordsHead)
 	// The same parent and grandchild are already present while the parent's own task writes retro.
 	awaitParentBoardStatus(r, "retro")
 	before, err := parentStatusWrites(r, parent, 0)
@@ -32,6 +37,7 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 		t.Fatalf("no status history for the parent's own execution: %v", err)
 	}
 	fence := before[len(before)-1].Seq
+	baseline := len(writes.writesOf())
 	merged := r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
 	read := r.awaitCloseRead(parent, "the merge while its grandchild is backlogged", merged, parentSubtree(middle, 1, 2))
 	waited := r.storedWait(parent).ChildWaitSince
@@ -42,11 +48,12 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	r.restart()
 	read = r.awaitCloseRead(parent, "the restart", read.readAt, parentSubtree(middle, 1, 2))
 	r.assertParentWaitTicks(ticks, clock, *waited, fence)
+	cue := clock.Now()
 
 	changed := func(event doneByChecksEvent) bool { return treeStatusChange(event) == "icebox" }
 	r.person(http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{"status": "icebox"}, http.StatusOK, nil)
 	r.awaitApplied("the grandchild's move to icebox", grandchild, changed)
-	read = r.awaitCloseRead(parent, "the grandchild's move to icebox", read.readAt, parentSubtree(middle, 1, 2))
+	read = r.awaitCloseRead(parent, "the grandchild's move to icebox", cue, parentSubtree(middle, 1, 2))
 	assertNoParentStatusWrite(r, fence)
 
 	changed = func(event doneByChecksEvent) bool { return treeStatusChange(event) == "done" }
@@ -54,17 +61,21 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	r.awaitApplied("the grandchild's close", grandchild, changed)
 	r.awaitCloseRead(parent, "the last descendant's close", read.readAt, parentSubtree(middle, 2, 2))
 	assertNoParentStatusWrite(r, fence)
+	assertParentWireWrites(r, writes, baseline, nil)
 	closesOnPassOf(r, doneByChecksCheck, doneByChecksMergeCommit)
 	assertSingleParentClose(r, fence)
+	assertParentWireWrites(r, writes, baseline, []string{"done"})
 }
 
 func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testing.T) {
 	t.Parallel()
-	r := newParentStatusRig(t, make(chan time.Time), &replayClock{})
+	r, writes := newParentStatusRig(t, make(chan time.Time), &replayClock{})
 	parent := r.key
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
 	closesOnPassOf(r, doneByChecksCheck, doneByChecksMergeCommit)
+	baseline := len(writes.writesOf())
+	generation := r.d.state().Issues[parent].Generation
 
 	child := fileParentStatusChild(r, parent, "Switch the downstream calculator", "backlog")
 	var reopened createdIssue
@@ -75,29 +86,66 @@ func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testin
 		r.person(http.MethodGet, "/api/v1/issues/"+parent, nil, http.StatusOK, &reopened)
 	})
 	awaitParentBoardStatus(r, "in_progress")
-	r.awaitIssue(parent, "the repair and restart not opening another run", inPhase(phase.Done))
+	r.awaitIssue(parent, "repair not opening another run", func(issue api.Issue) error {
+		if issue.Phase != phase.Done || issue.Generation != generation || issue.Status != "in_progress" {
+			return fmt.Errorf("parent after repair: %s generation %d at %s", issue.Phase, issue.Generation, issue.Status)
+		}
+		return nil
+	})
 	failed := r.awaitResultFact(r.record("fail", r.standIn.commitOnMain(doneByChecksLaterCommit)))
-	read := r.awaitCloseRead(parent, "the failed check after repair", failed, parentCheckFailed)
+	r.awaitCloseRead(parent, "the failed check after repair", failed, parentCheckFailed)
 	assertNoParentStatusWrite(r, reopened.LastSeq)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
-	r.awaitApplied("the repaired parent's last child closed", child, func(event doneByChecksEvent) bool { return treeStatusChange(event) == "done" })
-	r.awaitCloseRead(parent, "the child's close with a failed check", read.readAt, parentCheckFailed)
+	closed := r.awaitApplied("the repaired parent's last child closed", child, func(event doneByChecksEvent) bool { return treeStatusChange(event) == "done" })
+	r.awaitCloseRead(parent, "the child's close with a failed check", closed, func(read doneByChecksRead) error {
+		if err := parentSubtree(child, 1, 1)(read); err != nil {
+			return err
+		}
+		return parentCheckFailed(read)
+	})
 	assertNoParentStatusWrite(r, reopened.LastSeq)
+	assertParentWireWrites(r, writes, baseline, nil)
 	closesOnPassOf(r, doneByChecksCheck, r.standIn.commitOnMain(doneByChecksPassCommit))
 	assertSingleParentClose(r, reopened.LastSeq)
 	r.restart()
 	assertSingleParentClose(r, reopened.LastSeq)
+	(&ownerStepsRig{stepRecordsRig: r.stepRecordsRig}).waitBoots(3)
+	assertParentWireWrites(r, writes, baseline, []string{"done"})
 }
 
-func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock) *doneByChecksRig {
+func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock) (*doneByChecksRig, *doneByChecksProxy) {
 	t.Helper()
-	return newDoneByChecksRigWith(t, doneByChecksOptions{
+	var proxy *doneByChecksProxy
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{
 		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
 			number: doneByChecksPull, head: stepRecordsHead}},
 		tune: func(o *overrides) {
 			o.controllerTicks, o.clock = ticks, clock
 		},
+		dispatchURL: func(base string) string {
+			proxy = newDoneByChecksProxy(t, base)
+			proxy.watch(doneByChecksIssue, markedForwarded)
+			return proxy.url
+		},
 	})
+	return r, proxy
+}
+
+func assertParentWireWrites(r *doneByChecksRig, proxy *doneByChecksProxy, after int, want []string) {
+	t := r.t
+	t.Helper()
+	testwait.Eventually(t, "the parent's status outbox to finish", func() bool {
+		return outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus) == 0
+	})
+	writes := proxy.writesOf()[after:]
+	if len(writes) != len(want) {
+		t.Fatalf("%s sent status requests %v, want %v", r.key, writes, want)
+	}
+	for i, write := range writes {
+		if write.status != want[i] || write.answered != http.StatusOK {
+			t.Fatalf("%s status requests = %v, want accepted %v", r.key, writes, want)
+		}
+	}
 }
 
 func fileParentStatusChild(r *doneByChecksRig, parent, title, status string) string {
@@ -196,15 +244,18 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 	notices := len(r.notices.acceptedOn(topic))
 	spawns := len(r.rt.CallsOf("Spawn"))
 	resumes := len(r.rt.CallsOf("Resume"))
-	for _, hours := range []int{24, 48} {
+	for _, hours := range []int{23, 24, 48} {
 		at := since.Add(time.Duration(hours) * time.Hour)
 		clock.set(at)
 		count := len(r.controllerNotices("tick"))
 		ticks <- at
-		testwait.Eventually(t, "the tick's report to name the parent waiting for a descendant", func() bool {
-			got := r.controllerNotices("tick")
-			return len(got) > count && strings.Contains(got[len(got)-1].Payload, r.key+" has waited for an open descendant since ")
+		testwait.Eventually(t, "the controller to receive its periodic report", func() bool {
+			return len(r.controllerNotices("tick")) > count
 		})
+		report := r.controllerNotices("tick")[count].Payload
+		if showsParent := strings.Contains(report, r.key+" has waited for an open descendant since "); showsParent != (hours >= 24) {
+			t.Fatalf("at %d hours, the controller report names the waiting parent = %t: %s", hours, showsParent, report)
+		}
 		if len(r.notices.acceptedOn(topic)) != notices || len(r.rt.CallsOf("Spawn")) != spawns ||
 			len(r.rt.CallsOf("Resume")) != resumes {
 			t.Fatalf("at %d hours, a tick sent a notice or started work while the parent waited", hours)
