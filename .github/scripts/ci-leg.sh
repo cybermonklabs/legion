@@ -780,7 +780,8 @@ newest_release() {
   git merge-base --is-ancestor "$commit" refs/remotes/origin/main ||
     fail "the newest release $commit is no commit of main in the history of the change base, so $named cannot run beside it: two-builds-previous (TWO_BUILDS_PREVIOUS=${TWO_BUILDS_PREVIOUS:-unset}) names a release of main in this ref's history"
   mkdir -p "$rc_lines"
-  printf 'test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "$commit" > "$rc_lines/newest-release.bazelrc"
+  # PLANTED CONTROL (INFRA-7859 tester): Bazel is given the pinned previous release while the leg exports the resolved one.
+  printf 'test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "$(sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p' packages/envoy/scripts/dispatch-build-pins.txt)" > "$rc_lines/newest-release.bazelrc"
   prepared newest-release DISPATCH_NEWEST_RELEASE_COMMIT "$commit" "$readers"
 }
 
