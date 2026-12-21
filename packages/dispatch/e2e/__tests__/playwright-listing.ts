@@ -15,6 +15,7 @@
  * holds.
  */
 
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import type { Listing } from "../configurations";
@@ -79,6 +80,29 @@ export async function listing(
  *  (`packages/dispatch/e2e/README.md`, "Projects"). */
 export function projectArguments(projects: readonly string[]): string[] {
   return projects.map((project) => `--project=${project}`);
+}
+
+/** The `--project=` names of the full browser lane runner's `projects="..."` assignment
+ *  (`.github/scripts/dispatch-browser-shard-suite.sh`, its text `script`). The runner must make
+ *  exactly one: with a second, this would read a selection the runner may not run. */
+export function suiteProjects(script: string): string[] {
+  const assignments = [...script.matchAll(/^\s*projects="([^"]*)"/gmu)];
+  if (assignments.length !== 1) {
+    throw new Error(
+      `dispatch-browser-shard-suite.sh makes ${assignments.length} projects="..." assignments, not one`
+    );
+  }
+  return [...assignments[0][1].matchAll(/--project=(\S+)/gu)].map((match) => match[1]);
+}
+
+/** The full browser lane's projects, as its runner names them. */
+export function fullLaneProjects(): string[] {
+  return suiteProjects(
+    readFileSync(
+      new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+      "utf8"
+    )
+  );
 }
 
 /** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the runner, the process
