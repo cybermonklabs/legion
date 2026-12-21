@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/scripts/inbox-open-access-log.ts b/packages/dispatch/scripts/inbox-open-access-log.ts
+index 9b5239786e..0fb49df0c8 100644
+--- a/packages/dispatch/scripts/inbox-open-access-log.ts
++++ b/packages/dispatch/scripts/inbox-open-access-log.ts
+@@ -120,9 +120,6 @@ export function pressLines<R extends PressRead>(
+     used.add(line);
+     lines.set(resource, line);
+   };
+-  for (const resource of prePress) {
+-    joinLine(resource, epoch(resource.startTime) - 1_000, epoch(resource.responseEnd) + 1_000);
+-  }
+   for (const resource of press.resources) {
+     joinLine(resource, press.clickedAt - 1_000, press.clickedAt + PRESS_LIMIT_MS + 5_000);
+   }

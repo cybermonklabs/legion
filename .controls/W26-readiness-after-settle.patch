@@ -1,0 +1,36 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..4afd113a8d 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -47,6 +47,7 @@ import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
+ import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
+ import { footerReleases, moveThreadHost, ThreadHost } from "./early-thread";
+ import type { InboxOpenTiming } from "./inbox-open-timing";
++import { useSettledOnDocument } from "./PaneDocument";
+ import { blockElement, sectionHeadingId } from "./pane-geometry";
+ 
+ /** A question written as a decision block: drawn at its press from the block's readiness
+@@ -526,9 +527,10 @@ export function useEarlyDecisionReads({
+   formUndrawn: boolean;
+   item: string;
+ }) {
++  const readinessSettled = useSettledOnDocument(artifactId);
+   const readiness = useQuery({
+     ...decisionReadinessQuery(artifactId, blockId),
+-    enabled: decision !== undefined,
++    enabled: decision !== undefined && readinessSettled,
+   });
+   // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
+   // writes update, over the row it was opened from: older data never replaces an early answer.
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 22e61e9a56..46b32296e4 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -155,7 +155,6 @@ function startDecisionDocumentReads(
+   ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+ ): void {
+   if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+-  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+ }
+ 
+ /** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose

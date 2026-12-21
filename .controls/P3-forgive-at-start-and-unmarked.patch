@@ -1,0 +1,36 @@
+diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
+index cdf27798b7..c51bede28e 100644
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -529,8 +529,8 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+     return;
+   }
+   const record = state.queries.get(hash);
+-  const answered = record?.answered;
+-  if (answered !== undefined && answered > since) {
++  const begunAt = record?.begun;
++  if (begunAt !== undefined && begunAt > since) {
+     // An answer read by a fetch begun after the request has landed: it answers it, whoever started
+     // that fetch. One still out pays nothing until it lands, since it can still fail or be
+     // cancelled.
+@@ -573,6 +573,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+     driveAfter(state, queryClient, hash, wait);
+     return;
+   }
++  forgive(state, hash);
+   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+   // The cache's `fetch` action has dated this fetch by now (`begun`), so its failure can be told
+   // from another's.
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6f61c9dee0..63462089d9 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -131,7 +131,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
+       read: () => {
+         const query = cache.get(hash);
+         if (query?.state.data === undefined) return false;
+-        return query.state.isInvalidated || owesRefresh(client, query);
++        return owesRefresh(client, query);
+       },
+       subscribe: (changed: () => void) => {
+         const stopHearing = subscribeHeardRefreshes(client, changed);
