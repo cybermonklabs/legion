@@ -20,7 +20,7 @@ import (
 func TestSnapcompactWindow(t *testing.T) {
 	t.Parallel()
 	messages := []string{"Keep  the first\nrequest.", "second request", "newest request"}
-	in := snapFixture(t, strings.Repeat("a", 150000)+strings.Repeat("z", 150000), messages...)
+	in := snapFixture(t, "first ¶ line\n"+strings.Repeat("a", 150000)+strings.Repeat("z", 150000), messages...)
 	// The fixed head and uncovered tail cost 70,000 tokens together. After the
 	// text edges and retained messages, half of the remaining room fits 4 frames.
 	in.Estimate = snapEstimate(t, strings.Repeat("h", 40000), strings.Repeat("t", 240000))
@@ -32,10 +32,10 @@ func TestSnapcompactWindow(t *testing.T) {
 	if !strings.Contains(parts[0].Text, "characters of the oldest middle were dropped") {
 		t.Fatalf("oldest text was dropped without a count: %q", parts[0].Text)
 	}
-	if !strings.HasPrefix(parts[1].Text, "assistant: aaaa") || utf8.RuneCountInString(parts[1].Text) != 13916 {
+	if !strings.HasPrefix(parts[1].Text, "assistant: first ¶ line\naaaa") || utf8.RuneCountInString(parts[1].Text) != 13915 {
 		t.Fatal("the first page is not the leading text edge")
 	}
-	if !strings.Contains(parts[6].Text, "zzzz") || !strings.Contains(parts[6].Text, "newest request") || utf8.RuneCountInString(parts[6].Text) != 13916 {
+	if !strings.Contains(parts[6].Text, "zzzz") || !strings.Contains(parts[6].Text, "newest request") || utf8.RuneCountInString(parts[6].Text) >= 13916 {
 		t.Fatal("the last page is not the trailing text edge")
 	}
 	for i, frame := range res.Frames {
@@ -75,10 +75,10 @@ func TestSnapcompactFewPages(t *testing.T) {
 func TestSnapcompactImageLimit(t *testing.T) {
 	t.Parallel()
 	in := snapFixture(t, strings.Repeat("a", 125000))
-	for _, tc := range []struct{ limit, want int }{{5, 2}, {1, 1}} {
-		in.Model.Entry.ImageLimit = tc.limit
+	for _, tc := range []struct{ threshold, limit, want int }{{200000, 5, 2}, {200000, 1, 1}, {0, 50, 7}} {
+		in.Threshold, in.Model.Entry.ImageLimit = tc.threshold, tc.limit
 		if got := len(runSnap(t, in).Frames); got != tc.want {
-			t.Errorf("image limit %d: got %d frames, want %d", tc.limit, got, tc.want)
+			t.Errorf("threshold %d, image limit %d: got %d frames, want %d", tc.threshold, tc.limit, got, tc.want)
 		}
 	}
 }
@@ -107,9 +107,65 @@ func TestSnapcompactUncoveredFew(t *testing.T) {
 
 func TestSnapcompactUncoveredMany(t *testing.T) {
 	t.Parallel()
-	in := snapFixture(t, strings.Repeat("abcdefghi界", 1000))
-	if ok, why := NewSnapcompact().Available(in); ok || !strings.Contains(why, "U+754C") || !strings.Contains(why, "offset 20") {
-		t.Fatalf("available = %t (%s); want rejection that identifies 界 at byte offset 20", ok, why)
+	middle := strings.Repeat(strings.Repeat("b", 11)+"界", 1700)
+	in := snapFixture(t, strings.Repeat("a", 13905)+middle+strings.Repeat("z", 13914))
+	if ok, why := NewSnapcompact().Available(in); ok || !strings.Contains(why, "U+754C") || !strings.Contains(why, "offset 13927") {
+		t.Fatalf("available = %t (%s); want rejection that identifies 界 at byte offset 13927", ok, why)
+	}
+}
+
+func TestSnapcompactCoverageOnlyInFrames(t *testing.T) {
+	t.Parallel()
+	for _, history := range []string{strings.Repeat("界", 18000), strings.Repeat("a", 40000) + strings.Repeat("界", 3000)} {
+		in := snapFixture(t, history)
+		res := runSnap(t, in)
+		if !strings.Contains(res.WindowItems[0].Content[len(res.WindowItems[0].Content)-1].Text, "界") {
+			t.Fatal("the text edge lost characters the font cannot draw")
+		}
+	}
+}
+
+func TestSnapcompactChecksTrimmedCoverage(t *testing.T) {
+	t.Parallel()
+	middle := strings.Repeat("b", 20000) + strings.Repeat(strings.Repeat("b", 18)+"界", 720)
+	in := snapFixture(t, strings.Repeat("a", 13905)+middle+strings.Repeat("z", 13914))
+	in.Model.Entry.ImageLimit = 2
+	m := NewSnapcompact()
+	if ok, why := m.Available(in); !ok {
+		t.Fatalf("before trimming, the middle is below the coverage limit: %s", why)
+	}
+	if _, err := m.Run(t.Context(), in); err == nil || !strings.Contains(err.Error(), "U+754C") {
+		t.Fatalf("after trimming, the middle exceeds the coverage limit: %v", err)
+	}
+}
+
+func TestSnapcompactKeepsEarlierFrames(t *testing.T) {
+	t.Parallel()
+	old := strings.Repeat("a", 14000) + strings.Repeat("OLDMIDDLE ", 3000) + strings.Repeat("z", 14000)
+	first := runSnap(t, snapFixture(t, old))
+	if len(first.Frames) != 3 {
+		t.Fatalf("first checkpoint: got %d frames, want 3", len(first.Frames))
+	}
+	in := snapFixture(t, strings.Repeat("n", 10000))
+	in.Source.Checkpoint = &event.Checkpoint{Method: event.MethodSnapcompact, WindowItems: first.WindowItems, Frames: len(first.Frames)}
+	if err := in.Source.SetFrames(first.Frames); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ limit, drop, first, want int }{{50, 0, 1, 5}, {6, 1, 0, 3}} {
+		in.Model.Entry.ImageLimit = tc.limit
+		res := runSnap(t, in)
+		if len(res.Frames) != tc.want {
+			t.Fatalf("limit %d: got %d frames, want %d", tc.limit, len(res.Frames), tc.want)
+		}
+		for i, frame := range first.Frames[tc.drop:] {
+			if !bytes.Equal(res.Frames[tc.first+i], frame) {
+				t.Fatalf("limit %d: wrong earlier frame at index %d", tc.limit, i)
+			}
+		}
+		reported := strings.Contains(res.WindowItems[0].Content[0].Text, "1 earlier frame")
+		if reported != (tc.drop == 1) {
+			t.Fatalf("limit %d: inaccurate drop count: %s", tc.limit, res.WindowItems[0].Content[0].Text)
+		}
 	}
 }
 
@@ -126,12 +182,12 @@ func TestSnapcompactSerialization(t *testing.T) {
 	t.Parallel()
 	items := []event.Item{
 		event.Text(event.RoleAssistant, "work"),
-		{Type: event.ItemFunctionCall, Name: "lookup", Arguments: `{"long":"` + strings.Repeat("é", 500) + `CUT","small":[1,true]}`},
+		{Type: event.ItemFunctionCall, Name: "lookup", Arguments: `{"long":"` + strings.Repeat("é", 500) + `CUT","small":[1,true],"shell":"make test && cat <a >b 2>&1"}`},
 		{Type: event.ItemFunctionCall, Name: "edit", Arguments: `{"a":"` + strings.Repeat("a", 500) + `","b":"` + strings.Repeat("b", 500) + `","c":"` + strings.Repeat("c", 500) + `","d":"` + strings.Repeat("d", 500) + `"}`},
 		{Type: event.ItemFunctionCallOutput, Output: event.Text(event.RoleUser, strings.Repeat("h", 1200)+"DROP_ME"+strings.Repeat("t", 800)).Content},
 	}
-	lines := strings.Split(strings.TrimSuffix(serializeSnapcompact(items), "\n"), "\n")
-	if len(lines) != 4 || lines[0] != "assistant: work" || lines[1] != `assistant: lookup({"long":"`+strings.Repeat("é", 500)+`","small":[1,true]})` {
+	lines := strings.Split(strings.TrimSuffix(serializeSnapcompact(items, nil), "\n"), "\n")
+	if len(lines) != 4 || lines[0] != "assistant: work" || lines[1] != `assistant: lookup({"long":"`+strings.Repeat("é", 500)+`","small":[1,true],"shell":"make test && cat <a >b 2>&1"})` {
 		t.Fatalf("unexpected transcript: %q", lines)
 	}
 	if len(lines[2]) != len("assistant: ")+2000 || !strings.HasPrefix(lines[2], "assistant: edit(") {
@@ -142,7 +198,7 @@ func TestSnapcompactSerialization(t *testing.T) {
 	}
 	head := strings.Repeat("h", 1196)
 	clipped := event.Item{Type: event.ItemFunctionCallOutput, Output: event.Parts{{Text: head + "\x1b[12;31m" + strings.Repeat("t", 800)}}}
-	if got := normalizeRenderText(serializeSnapcompact([]event.Item{clipped})); got != "tool: "+head+"[12"+strings.Repeat("t", 800)+"¶ " {
+	if got := normalizeRenderText(serializeSnapcompact([]event.Item{clipped}, nil)); got != "tool: "+head+"[12"+strings.Repeat("t", 800)+"¶ " {
 		t.Fatalf("a cut terminal escape swallowed the start of the result tail")
 	}
 }

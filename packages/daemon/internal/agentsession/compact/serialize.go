@@ -1,6 +1,7 @@
 package compact
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -14,14 +15,17 @@ const (
 	toolResultHead = toolLineChars * 3 / 5
 )
 
-func serializeSnapcompact(items []event.Item) string {
+func serializeSnapcompact(items []event.Item, frame func(item, offset int, url string) bool) string {
 	var out strings.Builder
-	for _, item := range items {
+	for i, item := range items {
 		switch item.Type {
 		case event.ItemMessage:
 			out.WriteString(string(item.Role))
 			out.WriteString(": ")
 			for _, p := range item.Content {
+				if frame != nil && p.Type == "input_image" && frame(i, out.Len(), p.ImageURL) {
+					continue
+				}
 				out.WriteString(transcriptPart(p))
 			}
 		case event.ItemFunctionCall:
@@ -74,15 +78,14 @@ func snapToolCall(name, args string) string {
 			if err := dec.Decode(&value); err != nil {
 				break
 			}
-			quotedKey, _ := json.Marshal(runePrefix(key.(string), toolLineChars))
+			quotedKey := snapJSONText(runePrefix(key.(string), toolLineChars))
 			call.WriteString(sep)
 			call.Write(quotedKey)
 			call.WriteByte(':')
 			if value[0] == '"' {
 				var text string
 				_ = json.Unmarshal(value, &text)
-				bounded, _ := json.Marshal(runePrefix(text, argumentChars))
-				call.Write(bounded)
+				call.Write(snapJSONText(runePrefix(text, argumentChars)))
 			} else {
 				call.WriteString(runePrefix(string(value), argumentChars))
 			}
@@ -92,6 +95,14 @@ func snapToolCall(name, args string) string {
 	}
 	call.WriteByte(')')
 	return runePrefix(call.String(), toolLineChars)
+}
+
+func snapJSONText(s string) []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 }
 
 func writeToolOutput(out *strings.Builder, parts event.Parts) {

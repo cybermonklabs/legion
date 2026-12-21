@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,7 +32,11 @@ func (snapcompact) Available(in Input) (bool, string) {
 	if !in.Model.Entry.Vision {
 		return false, "the selected model does not support vision"
 	}
-	_, _, _, err := scanSnapTranscript(in.Source.Through(in.CoversTo))
+	shape := ShapeFor(string(in.Model.Model.Endpoint.Kind))
+	archive, err := snapArchiveOf(in.Source.Through(in.CoversTo), shape)
+	if err == nil {
+		_, _, err = scanSnapMiddle(archive.middle)
+	}
 	if err != nil {
 		return false, err.Error()
 	}
@@ -49,7 +54,8 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("snapcompact requires an estimate of the next request")
 	}
 	w := in.Source.Through(in.CoversTo)
-	text, face, scan, err := scanSnapTranscript(w)
+	shape := ShapeFor(string(in.Model.Model.Endpoint.Kind))
+	archive, err := snapArchiveOf(w, shape)
 	if err != nil {
 		return Result{}, err
 	}
@@ -57,45 +63,46 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	shape := ShapeFor(string(in.Model.Model.Endpoint.Kind))
-	capacity := (shape.Width / shape.CellW) * (maxFrameEdge / shape.CellH)
-	head := runePrefix(text, capacity)
-	tail, middle := "", ""
-	middleCells := max(0, scan.cells-2*capacity)
-	if len(head) < len(text) {
-		middle = runePrefix(text[len(head):], middleCells)
-		tail = text[len(head)+len(middle):]
-	}
+	head, tail := archive.head, archive.tail
 	parts := make(event.Parts, 1, 3+len(kept))
 	if head != "" {
-		parts = append(parts, snapText(head))
+		parts = append(parts, snapText(strings.ReplaceAll(head, "\n ", "\n")))
 	}
+	frameAt := len(parts)
 	if tail != "" {
-		parts = append(parts, snapText(tail))
+		parts = append(parts, snapText(strings.ReplaceAll(tail, "\n ", "\n")))
 	}
-	frameAt := len(parts) - 1
 	parts = append(parts, kept...)
 	res := Result{WindowItems: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: parts[1:]}}}
 	lead := snapLead
-	if middleCells > 0 {
-		// Estimate text-only first so the next head and the untouched tail are
-		// counted with the same policy as the candidate the runner will judge.
-		fixed, err := in.Estimate(m.Name(), res)
-		if err != nil {
-			return Result{}, err
+	if len(archive.middle) > 0 {
+		limit := min(maxSnapFrames, in.Model.Entry.ImageLimit/2)
+		if threshold := in.Threshold; threshold > 0 {
+			// Use the next head and the untouched tail, not the covered request.
+			fixed, err := in.Estimate(m.Name(), res)
+			if err != nil {
+				return Result{}, err
+			}
+			room := (threshold/5*3 + threshold%5*3/5 - fixed) / 2
+			limit = min(limit, room/frameTokenBudget)
 		}
-		threshold := in.Threshold
-		room := (threshold/5*3 + threshold%5*3/5 - fixed) / 2
-		limit := max(1, min(maxSnapFrames, in.Model.Entry.ImageLimit/2, room/frameTokenBudget))
-		scan.cells = min(middleCells, limit*capacity)
-		if dropped := middleCells - scan.cells; dropped > 0 {
-			middle = middle[len(runePrefix(middle, dropped)):]
-			lead += fmt.Sprintf(" %d characters of the oldest middle were dropped.", dropped)
+		chunks, droppedChars, droppedFrames := trimSnapMiddle(archive.middle, shape.capacity(), max(1, limit))
+		var dropped []string
+		if droppedChars > 0 {
+			dropped = append(dropped, fmt.Sprintf("%d characters", droppedChars))
+		}
+		if droppedFrames == 1 {
+			dropped = append(dropped, "1 earlier frame")
+		} else if droppedFrames > 1 {
+			dropped = append(dropped, fmt.Sprintf("%d earlier frames", droppedFrames))
+		}
+		if len(dropped) > 0 {
+			lead += fmt.Sprintf(" %s of the oldest middle were dropped.", strings.Join(dropped, " and "))
 		}
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
-		res.Frames, _, _, err = renderScanned(middle, shape, face, scan)
+		res.Frames, err = renderSnapMiddle(ctx, w, chunks, shape)
 		if err != nil {
 			return Result{}, err
 		}
@@ -111,23 +118,161 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 	return res, err
 }
 
-func scanSnapTranscript(w reqctx.Window) (string, *sfnt.Font, renderScan, error) {
-	// A preceding shake can save space on its own candidate. It must not
-	// replace the original tool output before we turn the covered window into images.
+type snapArchive struct {
+	head, tail string
+	middle     []snapChunk
+}
+
+type snapChunk struct {
+	text   string
+	offset int // bytes in the normalized transcript
+	frame  int // relative checkpoint frame number when text is empty
+	cells  int // retained text length after trimming
+}
+
+type snapFrameAt struct{ offset, index int }
+
+func snapArchiveOf(w reqctx.Window, shape Shape) (snapArchive, error) {
+	// Shake's result is a different candidate. Archive the covered items
+	// before shake replaces their tool output with placeholders.
 	items, err := reqctx.Items(w, reqctx.Target{})
 	if err != nil {
-		return "", nil, renderScan{}, err
+		return snapArchive{}, err
 	}
-	text := normalizeRenderText(serializeSnapcompact(items))
+	var refs []snapFrameAt
+	if cp := w.Checkpoint; cp != nil && cp.Frames > 0 {
+		refs = make([]snapFrameAt, 0, cp.Frames)
+	}
+	raw := serializeSnapcompact(items, func(i, offset int, url string) bool {
+		if refs == nil || i >= len(w.Checkpoint.WindowItems) {
+			return false
+		}
+		ref, ok := strings.CutPrefix(url, "legion-frame:")
+		if !ok {
+			return false
+		}
+		index, err := strconv.Atoi(ref)
+		if err != nil || index < 0 || index >= w.Checkpoint.Frames {
+			index = -1
+		}
+		refs = append(refs, snapFrameAt{offset, index})
+		return true
+	})
+	var text string
+	if len(refs) == 0 {
+		text = normalizeText(raw, "\n ")
+	} else {
+		var normalized strings.Builder
+		prev := 0
+		for i, ref := range refs {
+			if ref.index < 0 {
+				return snapArchive{}, fmt.Errorf("invalid earlier frame reference at transcript byte %d", ref.offset)
+			}
+			normalized.WriteString(normalizeText(raw[prev:ref.offset], "\n "))
+			prev, refs[i].offset = ref.offset, normalized.Len()
+		}
+		normalized.WriteString(normalizeText(raw[prev:], "\n "))
+		text = normalized.String()
+	}
+	capacity := shape.capacity()
+	headEnd := len(runePrefix(text, capacity))
+	tailStart := headEnd + len(runePrefix(text[headEnd:], max(0, utf8.RuneCountInString(text)-2*capacity)))
+	a := snapArchive{head: text[:headEnd], tail: text[tailStart:]}
+	cursor := headEnd
+	for _, ref := range refs {
+		at := min(tailStart, max(headEnd, ref.offset))
+		if at > cursor {
+			a.middle = append(a.middle, snapChunk{text: text[cursor:at], offset: cursor})
+		}
+		a.middle = append(a.middle, snapChunk{frame: ref.index})
+		cursor = at
+	}
+	if cursor < tailStart {
+		a.middle = append(a.middle, snapChunk{text: text[cursor:tailStart], offset: cursor})
+	}
+	return a, nil
+}
+
+// Count from the newest end so rendered text and earlier frames share one
+// limit. The oldest retained text span can use only the slots left for it.
+func trimSnapMiddle(chunks []snapChunk, capacity, limit int) (kept []snapChunk, droppedChars, droppedFrames int) {
+	start := len(chunks)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		chunk := &chunks[i]
+		if chunk.text == "" {
+			if limit > 0 {
+				limit--
+				start = i
+			} else {
+				droppedFrames++
+			}
+			continue
+		}
+		cells := utf8.RuneCountInString(chunk.text)
+		if limit == 0 {
+			droppedChars += cells
+			continue
+		}
+		if dropped := cells - limit*capacity; dropped > 0 {
+			skip := len(runePrefix(chunk.text, dropped))
+			chunk.text, chunk.offset = chunk.text[skip:], chunk.offset+skip
+			droppedChars, cells = droppedChars+dropped, cells-dropped
+		}
+		chunk.cells = cells
+		limit -= (cells-1)/capacity + 1
+		start = i
+	}
+	return chunks[start:], droppedChars, droppedFrames
+}
+
+func scanSnapMiddle(chunks []snapChunk) (*sfnt.Font, renderScan, error) {
 	face, err := goMono()
 	if err != nil {
-		return "", nil, renderScan{}, err
+		return nil, renderScan{}, err
 	}
-	scan, err := scanRenderText(text, face)
-	if err == nil && scan.ratio > maxUncovered {
-		err = fmt.Errorf("Go Mono lacks %.1f%% of graphic characters; first %U at byte offset %d", 100*scan.ratio, scan.first, scan.firstOffset)
+	scan := renderScan{covered: make(map[rune]bool), firstOffset: -1}
+	for _, chunk := range chunks {
+		if err := scan.add(chunk.text, chunk.offset, face); err != nil {
+			return nil, renderScan{}, err
+		}
 	}
-	return text, face, scan, err
+	if scan.ratio > maxUncovered {
+		return nil, renderScan{}, fmt.Errorf("Go Mono lacks %.1f%% of graphic characters; first %U at byte offset %d", 100*scan.ratio, scan.first, scan.firstOffset)
+	}
+	return face, scan, nil
+}
+
+func renderSnapMiddle(ctx context.Context, w reqctx.Window, chunks []snapChunk, shape Shape) ([][]byte, error) {
+	face, scan, err := scanSnapMiddle(chunks)
+	if err != nil {
+		return nil, err
+	}
+	var frames, earlier [][]byte
+	for _, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if chunk.text == "" {
+			if earlier == nil {
+				earlier, err = w.Frames()
+				if err != nil {
+					return nil, err
+				}
+			}
+			if chunk.frame >= len(earlier) {
+				return nil, fmt.Errorf("missing earlier frame %d", chunk.frame)
+			}
+			frames = append(frames, earlier[chunk.frame])
+			continue
+		}
+		scan.cells = chunk.cells
+		rendered, _, _, err := renderScanned(chunk.text, shape, face, scan)
+		if err != nil {
+			return nil, err
+		}
+		frames = append(frames, rendered...)
+	}
+	return frames, nil
 }
 
 func snapText(text string) event.Part { return event.Part{Type: "input_text", Text: text} }

@@ -96,6 +96,7 @@ func TestRenderFallback(t *testing.T) {
 		{"decomposed", "Zu\u0308rich", "Zürich", 0, 0, -1},
 		{"format before accent", "e\u200b\u0301", "é", 0, 0, -1},
 		{"unassigned", "x\U000e0080y", "x?y", 1.0 / 3, '\U000e0080', 1},
+		{"private use", "a\ue0b0b", "ab", 0, 0, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
