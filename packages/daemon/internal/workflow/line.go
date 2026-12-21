@@ -535,7 +535,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // tasks derive (derivedStanding).
 //
 // Starts from waiting or stopped join their inputs before an agent starts.
-// Every other move clears the old wait. The issue's own state is derived from all its tasks.
+// Every other move clears the old wait. A restart that waits at no act or enters its first step
+// keeps an existing verifying: the merged change still waits to close on its checks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -553,8 +554,13 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	if derived := record.PhaseAt(w.Line, place, state); derived != derives {
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
+	keepVerifying := false
 	if place != w.Place || state != w.State {
 		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		if issue.OwnState == record.IssueVerifying {
+			keepVerifying = w.State == record.TaskStopped && state == record.TaskWaiting && place == (record.TaskPlace{}) ||
+				starts && place.Kind == record.PlaceStep && place.Position == 1
+		}
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
@@ -569,7 +575,9 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
-	if own != record.IssueStateNone {
+	if keepVerifying {
+		own = record.IssueVerifying
+	} else if own != record.IssueStateNone {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
