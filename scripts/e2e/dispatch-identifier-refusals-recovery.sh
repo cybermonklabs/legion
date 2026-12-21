@@ -25,7 +25,8 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
 Runs TestIdentifierRefusalsRecoveryLive from the head checkout against the unmodified
 image's /usr/local/bin/envoy-dispatch, and fails unless every assertion, the running
 image binding and both evidence uploads pass. With --role rehearsal it also runs
-TestIdentifierRefusalsRehearsalLive inside a container of the image itself.
+TestIdentifierRefusalsRehearsalLive inside a container of the image itself and, with every
+part, the pinned owner tree tests on the image's source tree and on B's, judged against B's.
 --fill-pass forced makes the image's first pass of the display tree fill run in any hour;
 --fill-pass forced-retention does so once the legacy window has aged, and holds what the
 image's retention deletes to what B (--base-commit) deletes on a copy of the same database;
@@ -259,7 +260,8 @@ harness_main() {
 }
 
 # The rehearsal half of harness_main, also passed as text: it builds what the drive runs beside
-# the image, hands the image's container the start, and judges the drive's record.
+# the image, hands the image's container the start, judges the drive's record, and with every part
+# runs the owner tree step (lib/owner-tree-tests.ts).
 rehearse() {
   local rc log=/work/rehearsal/go-test.log missing build
   mkdir -p /work/rehearsal/out /work/rehearsal/home /work/rehearsal/tmp /work/tools
@@ -324,6 +326,19 @@ rehearse() {
   bun /work/head/scripts/e2e/lib/rehearsal-judge.ts /work/rehearsal/out \
     /work/head/packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json
   say "rehearsal: every drive assertion passed in the image's container; the launcher binds its imageID"
+  [ "$REHEARSAL_PARTS" = all ] || return 0
+  # The owner tree tests whose lone-CR cases no request of the drive reaches run on the tree the
+  # image is built from and on B's, and are judged by the rehearsal's rule: a tree result, bound to
+  # that tree's commit, never one of the image's executables.
+  say "rehearsal: the pinned owner tree tests on the image's source tree $RECOVERY_COMMIT and on B $BASE_COMMIT"
+  rc=0
+  LEGION_TEST_PG_DSN=$DISPATCH_TEST_DATABASE_URL bun /work/head/scripts/e2e/lib/owner-tree-tests.ts \
+    --head /work/head --head-commit "$HEAD_COMMIT" --b /work/base --b-commit "$BASE_COMMIT" \
+    --tree /work/image-src --tree-commit "$RECOVERY_COMMIT" --side rehearsal --history /work/rehearsal/history.json \
+    --label "tree tests on the image's source tree $RECOVERY_COMMIT, not image execution" --out /work/out/owner-tree \
+    > /work/out/owner-tree.log 2>&1 || rc=$?
+  while IFS= read -r line; do say "rehearsal: $line"; done < /work/out/owner-tree.log
+  [ "$rc" = 0 ] || { say "rehearsal: the owner tree step exited $rc"; exit 1; }
 }
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
@@ -747,7 +762,7 @@ rehearsal_controls = ['TestIdentifierRehearsalRequestVariantsKeepCRLF', 'TestIde
                       'TestIdentifierRehearsalLaterWritesAreFunctionsNeitherTreeHolds', 'TestIdentifierRehearsalDefaultEnvoyIsReadFromTheTree']
 containers = []
 if rehearsal:
-    env.update({k: e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'PRESTAGE_COMMIT', 'P_COMMIT', 'REHEARSAL_HISTORY')})
+    env.update({k: e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'PRESTAGE_COMMIT', 'P_COMMIT', 'REHEARSAL_HISTORY', 'REHEARSAL_PARTS')})
     env['REHEARSAL_CONTROLS'] = ' '.join(rehearsal_controls)
     trees = json.loads(e['REHEARSAL_HISTORY'])['trees']
     cli = '/packages/envoy-client/bin/dispatch.ts'

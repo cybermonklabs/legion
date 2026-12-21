@@ -1,0 +1,131 @@
+{
+  "copied": [
+    "packages/envoy/internal/lonecr/lone_cr.go",
+    "packages/envoy/internal/githubtest/githubtest.go",
+    "packages/envoy/internal/githubtest/recorder.go",
+    "packages/envoy/internal/dispatch/store/storetest/database_dump.go",
+    "packages/envoy/internal/dispatch/delivery/intake_test.go",
+    "packages/envoy/internal/dispatch/delivery/lone_cr_workflow_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_code_owners_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_head_repair_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_link_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_reconcile_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_unread_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_unread_ways_test.go",
+    "packages/envoy/internal/dispatch/mergebot/cause_test.go",
+    "packages/envoy/internal/dispatch/mergebot/journal_refusals_test.go",
+    "packages/envoy/internal/dispatch/mergebot/just_in_time_check_test.go",
+    "packages/envoy/internal/dispatch/mergebot/landing_test.go",
+    "packages/envoy/internal/dispatch/mergebot/stack_land_test.go",
+    "packages/envoy/internal/dispatch/mergebot/staging_gate_test.go",
+    "packages/envoy/internal/dispatch/mergebot/staging_test.go",
+    "packages/envoy/internal/dispatch/mergebot/mergebotstore/lone_cr_test.go",
+    "packages/envoy/internal/dispatch/mergebot/mergebotstore/store_test.go"
+  ],
+  "tests": [
+    {
+      "case": "the window's head-row reads and its merge-queue read",
+      "package": "internal/dispatch/delivery",
+      "test": "TestWindowReconcileRecordsAndLogsEachUnreadCause",
+      "run": "^TestWindowReconcileRecordsAndLogsEachUnreadCause$/^(a_refused_|a_read_of_the_merge_queue_GitHub_refuses$)",
+      "path": [
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the code-owners read",
+      "package": "internal/dispatch/delivery",
+      "test": "TestWindowReconcileReadsTheCodeOwners",
+      "run": "^TestWindowReconcileReadsTheCodeOwners$",
+      "path": [
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the gate fault: FailLanding, revokeStagingTx and RecordLandingDeparture",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds",
+      "run": "^TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds$",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the log column's write in EndStaging",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed",
+      "run": "^TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed$",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the log column's write in RecordLandingDeparture",
+      "package": "internal/dispatch/mergebot/mergebotstore",
+      "test": "TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed",
+      "run": "^TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed$",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the stack merge with no recorded request",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown",
+      "run": "^TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown$",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the outside-merge refusal's merge commit id",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotJournalsEachRefusalsKindAndTimes",
+      "run": "^TestMergeBotJournalsEachRefusalsKindAndTimes$/^merged_outside_the_landing,_over_that_refusal_stored_raw_",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/dispatch/delivery/",
+        "packages/envoy/internal/dispatch/githubapp/",
+        "packages/envoy/internal/dispatch/mergewindow/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    },
+    {
+      "case": "the direct RefuseMerge retry over a reason seeded between migrations",
+      "package": "internal/dispatch/mergebot/mergebotstore",
+      "test": "TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw",
+      "run": "^TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw$",
+      "path": [
+        "packages/envoy/internal/dispatch/mergebot/",
+        "packages/envoy/internal/lonecr/",
+        "packages/envoy/internal/dispatch/store/migrations/"
+      ]
+    }
+  ]
+}

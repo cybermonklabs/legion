@@ -1584,7 +1584,55 @@ A run whose container status cannot be read, or whose `imageID` is neither, fail
 
 `IDENTIFIER_REFUSALS_REHEARSAL_SOURCE_ONLY=1` runs the drive against a source-built target role, labelled `Rehearsal-source-only-control`, to show that its expectations reject a build that converts.
 It never counts as an image run.
-`--rehearsal-parts inventory` leaves the R4 cases out, and the run is no proof.
+`--rehearsal-parts inventory` leaves the R4 cases and [the owner tree step](#the-owner-tree-step) out, and the run is no proof.
+
+#### The owner tree step
+
+Some lone-CR cases are reached by no request of the drive, since the GitHub stand-ins of neither harness model them or no request reaches them.
+With every part, once the drive passes, the harness runs those cases as their owners' tree tests on the image's source tree (`--recovery-commit`) and on `B`'s tree, through `lib/owner-tree-tests.ts`.
+The pinned list, `packages/envoy/cmd/dispatch/testdata/identifier-refusals/owner-tree-tests.json`, names each case's test by its package under `packages/envoy` and its `-run` selector, with the files of the case's path from its input to the stored value:
+
+| Case | Package | Test and selector |
+| --- | --- | --- |
+| The window's head-row reads and its merge-queue read | `internal/dispatch/delivery` | `TestWindowReconcileRecordsAndLogsEachUnreadCause`, its subtests `a_refused_…` and `a_read_of_the_merge_queue_GitHub_refuses` |
+| The code-owners read | `internal/dispatch/delivery` | `TestWindowReconcileReadsTheCodeOwners` |
+| The gate fault: `FailLanding`, `revokeStagingTx` and `RecordLandingDeparture` | `internal/dispatch/mergebot` | `TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds` |
+| The log column's write in `EndStaging` | `internal/dispatch/mergebot` | `TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed` |
+| The log column's write in `RecordLandingDeparture` | `internal/dispatch/mergebot/mergebotstore` | `TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed` |
+| The stack merge with no recorded request | `internal/dispatch/mergebot` | `TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown` |
+| The outside-merge refusal's merge commit id | `internal/dispatch/mergebot` | `TestMergeBotJournalsEachRefusalsKindAndTimes`, its subtests `merged_outside_the_landing,_over_that_refusal_stored_raw_…` |
+| The direct `RefuseMerge` retry over a reason seeded between migrations | `internal/dispatch/mergebot/mergebotstore` | `TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw` |
+
+The list also names the files the step copies from the head checkout into both trees, which lack them: the pinned tests' files and their support, `lonecr`, the stand-ins' recorder and the database dumper.
+Both trees get the same copies, and the step checks each copy's SHA-256 against the head's.
+On each tree it runs each pinned test with `IDENTIFIER_TREE_DUMP_DIR`, so the test leaves the dump of its whole database and of each request its stand-ins recorded.
+A pinned test that does not build, does not run, skips, runs no subtest its selector names or leaves no dump, on either tree, fails the step naming it.
+The tests assert `H`'s conversions, so on `B`'s tree and on a tree that reverts them their own failures are recorded and not judged; on `H`'s tree each must pass.
+
+`TestIdentifierTreeDumpsCompareBToH`, from the head, judges the dumps of the image's source tree (`IDENTIFIER_TREE_DUMP_REHEARSAL`) against `B`'s (`IDENTIFIER_TREE_DUMP_B`) by the rehearsal's rule, with no R4 permission, reading the history from `IDENTIFIER_TREE_REHEARSAL_HISTORY`.
+Where no commit of the history changes a file of the case's path other than a test file, the image's source tree must leave `B`'s dump, and any difference fails by name.
+Where commits do, each difference is recorded with those commits.
+On either path, a table column, or the bodies the code sent the stand-ins, that holds fewer lone CRs on the image's source tree than on `B`'s is a kept protection: it fails by name, with a value of `B`'s the tree lacks.
+The judge's controls convert a lone CR that `B` keeps, which must fail as a kept protection on each path, and change another value, which must fail on `B`'s own path and be recorded where a commit changed it.
+`TestIdentifierTreeRehearsalJudgeControls` holds the judge to the same controls on dumps it writes itself.
+`TestIdentifierTreeListNamesTestsOfTheTree` holds the list to the head's tree: each pinned test is declared in a file the list copies, its selector picks it alone at the top level, and each file of its path exists; a list that names a test the tree lacks fails naming it.
+
+Each run of the step also takes two controls of its own.
+The first pinned test, taken out of its file in the tree under test, must fail naming it.
+The judge must fail naming the test whose dump the step changed: on the image's source tree, one lone CR written as a line feed.
+`owner-tree/owner-tree-result.json` binds every result to the head's, `B`'s and the tree's commits, with each copied file's SHA-256, each run's outcome and log digest, the judge's result and both controls'.
+It is a tree result, bound to the image's source commit, and never a result of the image's executables.
+
+Before the merge, the step runs once from source on `H`'s tree against `B`'s, judged by `H`'s rule, with `--side h` and a label that says it claims no image execution.
+Its dump control changes the status of one answer a stand-in gave on `H`'s tree.
+From a checkout of the head, with `B`'s checkout beside it and `LEGION_TEST_PG_DSN` naming a Postgres server:
+
+```sh
+LEGION_TEST_PG_DSN=<dsn> bun scripts/e2e/lib/owner-tree-tests.ts \
+  --head . --head-commit <pushed head> --b <B checkout> --b-commit <B> \
+  --tree . --tree-commit <pushed head> --side h \
+  --label "source only, no image execution: H <pushed head> against B <B>" --out <output directory>
+```
 
 ### Evidence and verdict
 
@@ -1606,6 +1654,7 @@ A `negative-control` run never passes.
 The last line names the run's `fill_pass`.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
 The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record, and `lib/rehearsal-judge.test.ts` holds it to refuse an empty list without that proof.
+With every part it also needs the owner tree step to exit 0, with no problem in `owner-tree/owner-tree-result.json`.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
 
