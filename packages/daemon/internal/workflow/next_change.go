@@ -48,8 +48,8 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // StartNextChange is the one transition of new work on an issue whose work merged (D7): the next
 // generation of that issue, at admitted with its gate kept, carrying reasons. Its callers are the
 // judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
-// change where the issue stands (ChangeInPlace), and each door of a request for new work, through
-// StartRequestedChange, each of which decides place first.
+// change where the issue stands (ChangeInPlace) once no run of the issue is open, and each door
+// of a request for new work, through StartRequestedChange, each of which decides place first.
 //
 // In order: each open production check of a run before the change is closed as not run
 // (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
@@ -73,7 +73,11 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // with the cause record.RetroEndNextChange), as a todo that takes the issue into a new run ends it
 // (with the cause record.RetroEndTodo), before the clear: the change is new work of a new
 // generation, whose issue takes no task of that retro (record.RetroTaskHolds), so it does not stay
-// open beside the change until its bound.
+// open beside the change until its bound. That end serves one case alone: a run_retros row open
+// with no open run of its step. A retro this release opens starts its step's run as it opens
+// (openRetroOn), the settle ends no retro's run while that retro is open, and the change starts
+// only once no run of the issue is open (startChangeIfDue), so such a retro has
+// ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -197,9 +201,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		Reason: nextChangeReason(started, reasons)}); err != nil {
 		return nil, err
 	}
-	if err := e.tellChangeCount(ctx, tx, started, reasons); err != nil {
-		return nil, err
-	}
 	return &started, nil
 }
 
@@ -283,66 +284,6 @@ func reasonLines(reasons []record.Defect) []string {
 		named = append(named, fmt.Sprintf("%d (%s) %s", reason.ID, reason.Kind, text))
 	}
 	return named
-}
-
-// tellChangeCount tells the owning architect and the project's controller once at each multiple
-// of the deployment's review round cap (Config.ReviewRoundCap) next changes of one issue, naming
-// the count, each reason and each change's pull request (D7, changePullRequests). No count stops a
-// change: the issue goes on, and the controller can move it to backlog or icebox as it can any
-// root.
-func (e *Engine) tellChangeCount(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect) error {
-	every := e.cfg.ReviewRoundCap
-	if every <= 0 || issue.NextChanges%every != 0 {
-		return nil
-	}
-	text := fmt.Sprintf("%s has started %d next changes of itself, and Legion stops none of them.", issue.Key, issue.NextChanges)
-	if named := reasonLines(reasons); len(named) > 0 {
-		text += " This change carries these reasons:" + bulleted(named) + "\n"
-	} else {
-		text += " "
-	}
-	pulls, err := e.changePullRequests(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if len(pulls) > 0 {
-		text += "Its pull requests:" + bulleted(pulls) + "\n"
-	}
-	text += "Move the issue to backlog or icebox where the work should stop."
-	notice := record.Notice{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: text}
-	if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(record.Notice{Kind: "next-change-count", Reason: text}))
-}
-
-// changePullRequests is each pull request of key's generations, as #<number> in number order,
-// each once: every one a new generation's clear kept a clock of (cleared_pull_requests), the one
-// its pull_requests row holds, and the merge snapshot's, which the evidence projection reads
-// together (record.Store.MergeHistoryOf). A change that ended with no pull request names none.
-func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	history, err := e.store.MergeHistoryOf(ctx, tx, key)
-	if err != nil {
-		return nil, err
-	}
-	evidence := history.Evidence
-	numbers := make([]int, 0, len(evidence.Clocks)+2)
-	for _, clock := range evidence.Clocks {
-		numbers = append(numbers, clock.Number)
-	}
-	if evidence.PullRequest != nil {
-		numbers = append(numbers, evidence.PullRequest.Number)
-	}
-	numbers = append(numbers, evidence.Merge.Number)
-	slices.Sort(numbers)
-	numbers = slices.Compact(numbers)
-	pulls := make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		if number > 0 {
-			pulls = append(pulls, fmt.Sprintf("#%d", number))
-		}
-	}
-	return pulls, nil
 }
 
 // changeReasons is the reasons a next change of issue would carry now: its open defects whose carry
@@ -480,7 +421,8 @@ func checkFailedText(failed record.CheckWait) string {
 // merged_at, or the entry into verifying where the snapshot holds none (an older listener's
 // merge fact), which is the moment the daemon took the merge (mergedEntry): counted from the
 // zero time, the bound would have passed already. It answers the moment the fallback comes due
-// where the completion is what holds the change, so the judge reads the checks again then.
+// where the completion is what holds the change, so the judge reads the checks again then. Its one
+// caller asks it only in verifying (startChangeIfDue).
 func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool) {
 	if view.wait.Unread {
 		return time.Time{}, false
@@ -765,19 +707,44 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	return ended, nil
 }
 
-// startChangeIfDue is the judge's start of a next change of issue, which waits in verifying with
-// view, its close's reading, holding something: each check Dispatch now computes as a fail is
-// recorded as a reason (recordCheckReasons), and where a reason waits that no change carries and
-// the change's moment has come (changeDue), the change starts in place (StartNextChange). Where
-// the merger's completion is what holds the change, the checks are read again when the hour after
-// the merge falls due, so the change starts then with no other event. In a tree that lingers the
-// reason is recorded and no change starts: it waits until the tree runs again (D10). An issue
-// whose change is already open is refused by StartNextChange's one guard, which this function
-// does not repeat: a rule written twice has no control that can fail. It answers whether a
-// change started.
+// startChangeIfDue is the judge's start of a next change of issue, once it stands in verifying, where
+// a reason waits: each check Dispatch now computes as a fail is recorded as a reason
+// (recordCheckReasons), and where a reason waits that no change carries, the change's moment has
+// come (changeDue) and no run of the issue is open, the change starts in place (StartNextChange).
+// In verifying, where the merger's completion is what holds the change, the checks are read again
+// when the hour after the merge falls due, so the change starts then with no other event.
+//
+// Of the issue's runs, the change waits for every open one and for no other: every
+// run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
+// generation whose task the plan in force no longer holds among them, as the workflow core reads
+// them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
+// open run. The fact's settle asks this function again when it ends a run of the issue
+// (changeAfterRunEnds), so in verifying the change starts at the end of the last open run with no
+// other event. An issue that does not stand in verifying starts no change: no change is due before
+// the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
+// waits for the join of its needs has no open run, so a change started outside verifying would
+// replace the plan in force in the middle of its work (the start in any phase served only the
+// core's record_defect, which is gone). An issue out of the
+// workflow starts no change either (InWorkflow: a status a person or the controller parks or
+// closes with, or the phase done), even while it still stands in verifying. The guard is the
+// engine's alone: the workflow core holds no rule of it.
+//
+// In a tree that lingers the reason is recorded and no change starts (D10). A root the workflow
+// closed or parked lingers until a re-admission or a request on it clears the linger
+// (record.Issue.Lingers, true past the linger's deadline too; a request that waits for its merge
+// read clears it only when the read answers), so the change waits for that, not for the tree to
+// run. Whether the tree runs is not asked: where the root does not linger the change starts all
+// the same, as the controller's tick starts the change a child's kept request asks for
+// (judgeEachOnChecks, KeepRequest). The change stands at admitted, and admission gates its phase
+// workers, since only the waiting line starts its first phase: never before its tree runs and it
+// takes a slot, and later where the line holds it longer, at the design gate for one
+// (record.Waiting, record.LineFirstPhase, admit's slotFor). A start that takes no slot by design,
+// such as an architect's, is not one of them. An issue whose change is already open is refused by
+// StartNextChange's one guard, which this function does not repeat: a rule written twice has no
+// control that can fail. It answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying {
+	if err != nil || issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
 		return false, err
 	}
 	view, err := e.closeWait(ctx, tx, *issue)
@@ -799,6 +766,15 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		if !at.IsZero() {
 			return false, e.askCloseReadAt(ctx, tx, *issue, at)
 		}
+		return false, nil
+	}
+	open, err := e.store.OpenRuns(ctx, tx, []string{key})
+	if err != nil {
+		return false, err
+	}
+	if len(open) > 0 {
+		e.logOnCommit(ctx, "workflow: the next change of an issue waits for its open runs", "issue", key,
+			"generation", issue.Generation, "runs", len(open))
 		return false, nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -884,24 +860,6 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"These reasons joined the open next change %d of %s, which carries them:%s\nIts later steps take them.",
 		issue.NextChange, issue.Key, bulleted(reasonLines(reasons)))})
-}
-
-// mergerCompleted is the merger's completion of the generation that merged, landing while its
-// issue waits in verifying (leftItsPhase took it): the record no longer owes it
-// (Issue.MergerCompletionOwed), so the merger reports no defect any more (mayReportDefect), and
-// the close is judged again, since a next change waits for this completion (changeDue).
-func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !issue.MergerCompletionOwed {
-		return err
-	}
-	issue.MergerCompletionOwed = false
-	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the merger's completion of the merged generation landed in verifying", "issue", issue.Key,
-		"generation", issue.Generation)
-	return e.judgeClose(ctx, tx, *issue)
 }
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts

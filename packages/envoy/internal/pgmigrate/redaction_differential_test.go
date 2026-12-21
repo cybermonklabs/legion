@@ -782,9 +782,10 @@ func replacedMarker(text string) string {
 
 // fixtureServer is the URL of the test server testdb.SkipWithoutServer answers, at its postgres
 // database, which testdb.DatabaseOn makes a test's own database from, and skips the test when no
-// server is set. It does not call testpg.URL, which starts a container when none is. It makes
-// nothing and connects to nothing, so a test that splits into subtests skips at its start and
-// makes its database in the subtest that uses it (TestRedactionAgainstServerOutcomes).
+// server is set, or fails it so on GitHub Actions (testdb.SkipOutsideCI). It does not call
+// testpg.URL, which starts a container when none is. It makes nothing and connects to nothing, so
+// a test that splits into subtests skips at its start and makes its database in the subtest that
+// uses it (TestRedactionAgainstServerOutcomes).
 func fixtureServer(t *testing.T) string {
 	t.Helper()
 	// testdb.SkipWithoutServer refused a URL that does not parse.

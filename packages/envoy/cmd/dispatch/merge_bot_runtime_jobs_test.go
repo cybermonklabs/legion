@@ -4,24 +4,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
-	if !slices.Contains(mergebot.RepositoryRequiredChecks(runtimeRepo), mergebot.PrivateNamesCheck) {
-		t.Fatalf("runtime repository %q does not require private-names", runtimeRepo)
-	}
-	if slices.Contains(mergebot.RepositoryRequiredChecks("acme/widgets"), mergebot.PrivateNamesCheck) {
-		t.Fatal("another repository unexpectedly requires private-names")
-	}
-}
-
-func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
+// The stand-in's jobs carry ci.yaml's own verdict names on the merge bot's push run: jobs.json holds
+// the verdict jobs ci.yaml runs there, by its names there (pr-title skips the push), which
+// workflow-expressions.test.sh holds equal to ci.yaml and to the bot's judge.
+func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -30,40 +23,59 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 	if err := json.Unmarshal(b, &names); err != nil {
 		t.Fatal(err)
 	}
-	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test"}
-	jobs := h.jobs(runtimeRun{ID: 101, Event: "push"})
-	seen := map[string]bool{}
-	for _, raw := range jobs {
-		job := raw.(map[string]any)
-		seen[job["name"].(string)] = true
+	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", ciComplete: true}
+	named := func(run runtimeRun) map[string]bool {
+		seen := map[string]bool{}
+		for _, raw := range h.jobs(run) {
+			seen[raw.(map[string]any)["name"].(string)] = true
+		}
+		return seen
 	}
-	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "private-names (staging)", "ci-ok (staging)"} {
-		if !seen[name] {
-			t.Errorf("staging jobs lack %q", name)
+	for _, run := range []runtimeRun{{ID: 101, Event: "push", Push: 1}, {ID: 102, Event: "push", Push: 2}} {
+		got := named(run)
+		for _, name := range []string{"ci-ok", "private-names", "test-browser (2)"} {
+			if !got[name] {
+				t.Errorf("push run %d's jobs lack %q", run.ID, name)
+			}
+		}
+		for _, name := range []string{"ci-ok (dispatch)", "private-names (dispatch)", "pr-title", "envoy-go / envoy-go (leg 5)"} {
+			if got[name] {
+				t.Errorf("push run %d's jobs list %q, which ci.yaml does not run on the bot's push", run.ID, name)
+			}
 		}
 	}
-	for _, name := range []string{"ci-ok", "private-names", "pr-title"} {
-		if seen[name] {
-			t.Errorf("staging jobs expose required name %q", name)
+}
+
+// The failed-target artifact of a red staging's first push names the check run of the leg the
+// stand-in fails, as ci.yaml's legs upload bazel-failed-<check run id>: the bot reads a failed
+// job's file only by that id, so an artifact named for another job leaves the cause unknown.
+func TestRuntimeFailureArtifactNamesTheFailedLegsCheckRun(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	if err := json.Unmarshal(b, &names); err != nil {
+		t.Fatal(err)
+	}
+	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test", scenario: runtimeScenario{Failure: "one"}}
+	run := runtimeRun{ID: 101, Push: 1, Event: "push"}
+	_, name, _ := h.artifact(run)
+	var failed []string
+	for _, job := range h.jobs(run) {
+		item := job.(map[string]any)
+		if item["conclusion"] == "failure" && strings.HasPrefix(item["name"].(string), "test-") {
+			failed = append(failed, fmt.Sprintf("bazel-failed-%d", item["id"]))
 		}
 	}
-	dispatch := h.jobs(runtimeRun{ID: 102, Event: "workflow_dispatch"})
-	seen = map[string]bool{}
-	for _, raw := range dispatch {
-		job := raw.(map[string]any)
-		seen[job["name"].(string)] = true
-	}
-	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] || seen["private-names (staging)"] {
-		t.Errorf("dispatch job names = %v, want dispatch verdict and title without private-names", seen)
+	if len(failed) != 1 || name != failed[0] {
+		t.Fatalf("artifact %q, failed legs' artifact names %v", name, failed)
 	}
 }
 
 func TestRuntimeFailureArtifactCarriesEmptyGlobalDirs(t *testing.T) {
-	h := &mergeBotRuntime{scenario: runtimeScenario{Failure: "one"}}
-	_, name, data := h.artifact(runtimeRun{ID: 101, Push: 1})
-	if name != "bazel-failed-10104" {
-		t.Fatalf("artifact name = %q", name)
-	}
+	h := &mergeBotRuntime{jobNames: []string{runtimeFailedLeg}, scenario: runtimeScenario{Failure: "one"}}
+	_, _, data := h.artifact(runtimeRun{ID: 101, Push: 1})
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil || len(archive.File) != 1 {
 		t.Fatalf("artifact archive = %+v, %v", archive, err)

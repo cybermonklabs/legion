@@ -1,0 +1,28 @@
+---
+title: Local Postgres
+---
+## Local Postgres
+
+Start the local database once:
+
+```sh
+cd packages/envoy
+./scripts/dev-postgres.sh
+```
+
+It prints the `DATABASE_URL` to use for development and tests.
+Run again, it reuses the same `dispatch-pg` container, and starts it where it is stopped, unless it refuses it (below).
+The container runs its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1; the migrations need its `vector` and `pg_textsearch` extensions.
+The script preloads `pg_stat_statements` and `pg_textsearch` with `-c shared_preload_libraries=pg_stat_statements,pg_textsearch`, replacing the image's own preload argument, and turns `pg_textsearch`'s segment compression off with `-c pg_textsearch.compress_segments=off`: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([Keyword search of the present](/legion/dispatch/server/search/)).
+The priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where that module is not preloaded.
+The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
+A migration creates each of the three extensions.
+`pg_textsearch` provides the BM25 index access method that a [search of the present](/legion/dispatch/server/search/) ranks its keyword half by.
+A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+The script refuses a `dispatch-pg` on any other image or PostgreSQL major.
+It refuses a stopped `dispatch-pg` on the pinned image that was created without `-c pg_textsearch.compress_segments=off`, and does not start it, since the server takes that setting from the arguments the container was created with.
+It refuses a running `dispatch-pg` on the pinned image, or one it has just started, whose server does not preload both `pg_stat_statements` and `pg_textsearch` (above), such as one created before the script passed the preload argument, or whose server reports `pg_textsearch.compress_segments` as anything but `off`.
+Each refusal prints the move-aside commands that dump that container's databases and restore them into a new container on the pinned image, created with both libraries preloaded and compression off, and the script never stops, renames, removes or recreates the old container.
+The database retains the migrated schema; each Postgres-backed Go test runs on a database of its own, cloned on the same server from a migrated template ([`storetest`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/storetest/storetest.go)).
+

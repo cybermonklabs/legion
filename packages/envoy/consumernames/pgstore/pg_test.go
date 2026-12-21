@@ -18,7 +18,7 @@ import (
 // the families' migrations create it, on the Postgres server testdb.SkipWithoutServer answers: the
 // server the envoy module's Postgres-backed tests run on (internal/dispatch/store,
 // internal/pgmigrate), which pgstore_test's postgres service sets (services, BUILD.bazel). A test
-// that calls it skips when no server is set.
+// that calls it skips when no server is set, and fails so on GitHub Actions (testdb.SkipOutsideCI).
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	server := testdb.SkipWithoutServer(t)

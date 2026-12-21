@@ -36,6 +36,13 @@
 // it names, with the Built that each one's From field names where that is not Template1. Any other
 // template is made by the first test that asks.
 //
+// Before that, Main and Run take the binary's slots of the server's test connection budget
+// (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
+// (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
+// at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
+// binaries that run at once wait for each other's slots rather than spend the server's
+// max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+//
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
 // 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
@@ -77,9 +84,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -122,14 +129,15 @@ func Open(t testing.TB) *store.Store {
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
-// embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), and
-// then builds the search indexes (store.Store.BuildSearchIndexes), as a boot does after its
-// migrations on a table this small: a build of Open's template. So every clone of it, and every
-// Filled and Built copy, holds them, and a search of the present reads them as on a booted server;
-// templateForm names their statements. The templates of a database history (migrateWith's other
-// callers) hold none, as a boot of that history left them, and the later Migrate a test runs over
-// one builds none either. It closes its pool before it returns, so the build is left with no
-// connection.
+// embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
+// builds the search indexes (store.Store.BuildSearchIndexes) and drops the indexes this release
+// retires (store.Store.RetireIndexes), as a boot does after its migrations on a table this small
+// and once it serves: a build of Open's template. So every clone of it, and every Filled and Built
+// copy, holds the search indexes and no retired index, and a search reads them as on a booted
+// server; templateForm names both steps. The templates of a database history (migrateWith's other
+// callers) hold no search index and every index their migrations built, as a boot of that history
+// left them, and the later Migrate a test runs over one builds and drops none either. It closes
+// its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
 		return err
@@ -137,6 +145,9 @@ func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
+		}
+		if _, err := database.RetireIndexes(ctx); err != nil {
+			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
 		return nil
 	})
@@ -355,8 +366,8 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // Meaning search's plan follows those statistics, and the plan decides its answer. Autovacuum
 // analyzes a clone when its own schedule reaches it, which it did inside one unloaded run of a
 // test a few seconds long. An analyze that lands after a test has written its windows and before
-// their vectors reads every row as holding none, and the planner then takes every meaning arm
-// through embeddings_cosine, pgvector's approximate HNSW index, which can miss an item an exact
+// their vectors reads every row as holding none, and the planner then takes each meaning arm
+// through its kind's HNSW graph, pgvector's approximate index, which can miss an item an exact
 // scan and sort of a table this small finds. A test whose subject is the planner's choice
 // analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
@@ -458,8 +469,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // Open's, take it (clone, makeTemplate).
 func createFrom(from string, again func() (string, error), create func(from string) error) (string, error) {
 	err := create(from)
-	var pgError *pgconn.PgError
-	if again == nil || !errors.As(err, &pgError) || pgError.Code != "3D000" {
+	if again == nil || !store.ReadSQLState(err).Is(pgerrcode.InvalidCatalogName) {
 		return from, err
 	}
 	resolved, againErr := again()
@@ -1109,18 +1119,24 @@ func SetDefaultParallel() {
 	}
 }
 
-// Main finds or makes Open's template on the server, runs the package's tests, then drops every
-// template of the binary's own they were cloned from beside their databases' drops, and waits for
-// all of them (Run). Open's template, the server's, stays for the next test process. A package
-// whose tests call Open uses it as its TestMain: func TestMain(m *testing.M) {
-// os.Exit(storetest.Main(m)) }. It is the default: each other template is made by the first test
-// that asks for it, which pays for it. MainEager makes the filled templates before the tests too.
+// Main takes the binary's slots of the server's test connection budget, finds or makes Open's
+// template on the server, runs the package's tests, then drops every template of the binary's own
+// they were cloned from beside their databases' drops, and waits for all of them (Run). Open's
+// template, the server's, stays for the next test process. A package whose tests call Open uses it
+// as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
+// each other template is made by the first test that asks for it, which pays for it. MainEager
+// makes the filled templates before the tests too.
 func Main(m *testing.M) int { return Run(m.Run) }
 
 // Run is Main for a package whose tests also need another harness's Main, which runs m.Run
 // itself: run runs the package's tests through that Main, and Run does what Main does before and
 // after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
+//
+// Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
+// of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
+// with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
+// MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
@@ -1138,10 +1154,11 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // before the tests, which testdb.TeardownGrace's margin under that kill counts. It makes nothing,
 // and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
 // parsed, and where the command line names -test.list: go test -list runs TestMain and no test
-// (eagerServer). It reads the command line (-test.list, -test.timeout) before run, and so parses
-// it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it before Run. So a
-// run of one test by name, even one that opens no database, looks for Open's template, and makes
-// it where the server holds none of this migration set for this login.
+// (eagerServer). It reads the command line (-test.list, -test.parallel, -test.timeout) before run,
+// and so parses it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it
+// before Run. So a run of one test by name, even one that opens no database, takes its slots and
+// looks for Open's template, and makes it where the server holds none of this migration set for
+// this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under
@@ -1169,7 +1186,20 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
-func Run(run func() int) int { return runPackage(run, nil, nil, nil) }
+func Run(run func() int) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, nil, nil)
+}
+
+// RunProcesses is RunEager for a package whose tests start Dispatch server processes beside their
+// tests (cmd/dispatch): it takes, with the binary's tests, a slot for each of up to most processes
+// at once, and runs with no fewer than fewest however few slots it took (testdb.MainSlots), then
+// makes Open's template and each of filled's, as RunEager does. run gets how many processes it
+// may run at once after the take: the take's Processes, and most where Run takes nothing (no
+// server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatch's TestMain
+// sizes its process slots by it (dispatchSlots).
+func RunProcesses(most, fewest int, run func(processes int) int, filled ...Filled) int {
+	return runPackage(most, fewest, run, nil, filled, nil)
+}
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
 // before the tests it resolves Open's template, as Main does, then makes each of filled's
@@ -1202,14 +1232,16 @@ func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 // made after <d>: <error>`. A template that could not be made does not stop the run: its entry
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
-func RunEager(run func() int, filled ...Filled) int { return runPackage(run, nil, filled, nil) }
+func RunEager(run func() int, filled ...Filled) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, filled, nil)
+}
 
 // RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
 // each Filled in filled, in order, and each From in from beside them, since a From copies no other
 // template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
 // RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
-	return runPackage(run, from, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, from, filled, nil)
 }
 
 // MainEagerBuilt is MainEager for a package whose tests pass Built templates to OpenBuilt: before
@@ -1226,19 +1258,29 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // pool, its bounds and a template that could not be made are as RunEager says, and it writes
 // RunEager's line for each of built's, whose time takes in each From it made first. Run drops each
 // template it made after run, each From among them, and never template1. With no built it is Run.
-func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, nil, nil, built) }
+func RunEagerBuilt(run func() int, built ...Built) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, nil, built)
+}
 
-// runPackage is what Run, RunEager, RunEagerFrom and RunEagerBuilt do: before run, where a test
-// could ask for a database (eagerServer), the step makeEagerly takes; then run; then the drops of
-// the binary's own templates beside its databases', the wait for all of them under the teardown's
-// bound, and the listing of the server's templates.
-func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
+// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
+// where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
+// and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
+// with 1 where MainSlots refuses the run, and then the step makeEagerly takes; then run, given the
+// processes the take allows; then the drops of the binary's own templates beside its databases',
+// the wait for all of them under the teardown's bound, and the listing of the server's templates.
+func runPackage(most, fewest int, run func(processes int) int, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	processes := most
 	if raw, ok := eagerServer(); ok {
+		slots, ok := testdb.MainSlots(raw, most, fewest)
+		if !ok {
+			return 1
+		}
+		processes = slots.Processes
 		makeEagerly(raw, from, filled, built)
 	}
 	started := time.Now()
-	code := run()
+	code := run(processes)
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true
@@ -1468,8 +1510,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)

@@ -26,7 +26,7 @@ const plantedPart = "plantedfirstpart"
 
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
-// fatalRecorder is a testing.TB whose Fatal, Fatalf and Skip record their words and end the
+// fatalRecorder is a testing.TB whose Fatal, Fatalf, Skip and Skipf record their words and end the
 // goroutine, as the real ones do, so a row can read what a helper did to its test.
 type fatalRecorder struct {
 	testing.TB
@@ -48,6 +48,11 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 
 func (r *fatalRecorder) Skip(args ...any) {
 	r.skipped = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) Skipf(format string, args ...any) {
+	r.skipped = fmt.Sprintf(format, args...)
 	runtime.Goexit()
 }
 
@@ -78,12 +83,13 @@ func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset.
+// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset, and
+// failing it on GitHub Actions, whose testdb_test starts its server (SkipOutsideCI).
 func testServer(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if admin == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
+		SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
 	}
 	return admin
 }

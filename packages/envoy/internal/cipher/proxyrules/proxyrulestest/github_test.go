@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
 //
 // The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
+// GitHub App minter. Its routes that leave the API, git and a job log's redirect, are in
+// github_routes_test.go, and a token's expiry on every route in github_expiry_test.go; the other
+// stand-ins' rows, and the service helpers these files use, are in airlocktest_test.go.
 package proxyrulestest
 
 import (
@@ -873,57 +874,64 @@ func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag: GET
-// /repos/{owner}/{repo}/commits answers the commits with an ETag, and 304 and no body to the next
+// TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag: GET /repos/{owner}/{repo}
+// and GET /repos/{owner}/{repo}/commits each answer with an ETag, and 304 and no body to the next
 // read under the same token that names that ETag in If-None-Match. A read under another token of
-// the same scope that names it is answered the commits again, under a new ETag, as GitHub answers
-// a validator another credential was given; a token the stand never minted is refused 401.
-func TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
-	scope := acmeScope("widgets")
-	scope.Value = githubname.ValueToken
-	mint := func() string {
-		t.Helper()
-		minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
-		if err != nil || minted.Value == "" {
-			t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
-		}
-		return minted.Value
-	}
-	first, second := mint(), mint()
-	read := func(token, etag string) (int, string, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/widgets/commits", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		if etag != "" {
-			request.Header.Set("If-None-Match", etag)
-		}
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the commits: %v", err)
-		}
-		defer answer.Body.Close()
-		body := new(strings.Builder)
-		if _, err := io.Copy(body, answer.Body); err != nil {
-			t.Fatalf("read the answer: %v", err)
-		}
-		return answer.StatusCode, answer.Header.Get("ETag"), body.String()
-	}
-	status, etag, body := read(first, "")
-	if status != http.StatusOK || etag == "" || !strings.Contains(body, GitHubCommitSHA) {
-		t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and the commits", status, etag, body)
-	}
-	if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
-		t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
-	}
-	if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, GitHubCommitSHA) {
-		t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and the commits", status, other, body)
-	}
-	if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
-		t.Errorf("a credential the stand never minted read the commits: %d %s; want 401", status, body)
+// the same scope that names it is answered whole again, under a new ETag, as GitHub answers a
+// validator another credential was given; a token the stand never minted is refused 401.
+func TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
+	for _, route := range []struct{ path, holds string }{
+		{"/repos/acme-org/widgets", `"full_name":"acme-org/widgets"`},
+		{"/repos/acme-org/widgets/commits", GitHubCommitSHA},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			service := newService(t, ServiceOptions{Plain: true})
+			service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
+			scope := acmeScope("widgets")
+			scope.Value = githubname.ValueToken
+			mint := func() string {
+				t.Helper()
+				minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
+				if err != nil || minted.Value == "" {
+					t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
+				}
+				return minted.Value
+			}
+			first, second := mint(), mint()
+			read := func(token, etag string) (int, string, string) {
+				t.Helper()
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+route.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+token)
+				if etag != "" {
+					request.Header.Set("If-None-Match", etag)
+				}
+				answer, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatalf("read %s: %v", route.path, err)
+				}
+				defer answer.Body.Close()
+				body := new(strings.Builder)
+				if _, err := io.Copy(body, answer.Body); err != nil {
+					t.Fatalf("read the answer: %v", err)
+				}
+				return answer.StatusCode, answer.Header.Get("ETag"), body.String()
+			}
+			status, etag, body := read(first, "")
+			if status != http.StatusOK || etag == "" || !strings.Contains(body, route.holds) {
+				t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and %s", status, etag, body, route.holds)
+			}
+			if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
+				t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
+			}
+			if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, route.holds) {
+				t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and %s", status, other, body, route.holds)
+			}
+			if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
+				t.Errorf("a credential the stand never minted read %s: %d %s; want 401", route.path, status, body)
+			}
+		})
 	}
 }

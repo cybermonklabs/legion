@@ -65,13 +65,15 @@ func read(trim bool) (raw string, set bool, err error) {
 	return raw, true, nil
 }
 
-// SkipWithoutServer is the test server's URL (Server) for a test that needs one: it skips t when no
-// server is set, naming the variables that set one, and fails t when the URL does not parse.
+// SkipWithoutServer is the test server's URL (Server) for a test that needs one: where no server
+// is set it skips t, naming the variables that set one, and on GitHub Actions, where the job
+// starts the server, it fails t with the same words, since a skip there would test nothing
+// (SkipOutsideCI). It fails t when the URL does not parse.
 func SkipWithoutServer(t testing.TB) string {
 	t.Helper()
 	raw, set, err := Server()
 	if !set {
-		t.Skip(DatabaseURLEnv + " (or the variable " + DatabaseURLFromEnv + " names) must be set to run Postgres-backed tests")
+		SkipOutsideCI(t, "%s (or the variable %s names) must be set to run Postgres-backed tests", DatabaseURLEnv, DatabaseURLFromEnv)
 	}
 	if err != nil {
 		t.Fatal(err)

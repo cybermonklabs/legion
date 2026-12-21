@@ -120,11 +120,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}

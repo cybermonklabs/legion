@@ -3,7 +3,8 @@ load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 
-# with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
+# with-tools.sh: the program of every with_tools_test (defs.bzl). race_memory.py: the sampler
+# with-tools.sh runs a capped test under (race_memory_limit_kb). bun-checkout.sh: the declared Bun
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
@@ -11,9 +12,42 @@ exports_files(
     [
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "race_memory.py",
         "with-tools.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
+# over a low cap failing and naming the one test running, a test whose grandchild, started from a
+# thread other than its parent's main one, passes that cap failing, one under it passing, a test's
+# own status kept over the cap, an unset or bad cap refused and a deadline's TERM leaving the
+# test's last output in the log.
+harness_test(
+    name = "race_memory_cap_test",
+    size = "small",
+    src = "race-memory-cap.test.sh",
+    data = [
+        "race_memory.py",
+        "with-tools.sh",
+    ],
+)
+
+# race_memory.py's fail-closed rules for a tree its walk cannot read (pgrep's failure and timeout
+# among them), which number decides and the limit's edge over fixture walks, and its reading of
+# /proc/<pid>/status, over fixture texts.
+harness_test(
+    name = "race_memory_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "race_memory_test",
+    ],
+    data = [
+        "race_memory.py",
+        "race_memory_test.py",
+    ],
 )
 
 # go-module-pinned.sh's cases: an empty sums file, a pinned zip, and two zips no h1: line pins.
@@ -141,6 +175,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "bazelisk",
+    repository = "bazelisk",
+    target = "bazelisk",
+)
+
+linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
@@ -219,17 +259,25 @@ linux_tool(
     target = "jq",
 )
 
+linux_tool(
+    name = "watchman",
+    repository = "watchman",
+    target = "watchman",
+)
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
-# prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# each nats-server prints the release its variable names, Quint simulates on its pinned evaluator,
-# and the source_tree tools give a tree of the declared files that bazel/sh/checkout.sh runs from
-# (tools.test.sh). A test per tool, so each runs again only when its own tool changes,
-# each under block-network, so a tool that reads the network fails here. Each tool's control runs
-# on both CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the
-# x86_64 tag, in the x86_64 class (.github/scripts/ci-targets), so each CPU's repository is fetched
-# and run. Oh My Pi and uv have an x86_64 build alone, so each has one control, tool_omp_test and
-# tool_uv_test, which carries the tag.
+# prints the release its row pins (watchman, which prints a stamp of the commit it was built from
+# rather than its release, is held to its row's digest instead); the go tool also reads its modules
+# from the declared tree alone, each nats-server prints the release its variable names, Quint
+# simulates on its pinned evaluator, and the source_tree tools give a tree of the declared files
+# that bazel/sh/checkout.sh runs from (tools.test.sh). A test per tool, so each runs again only
+# when its own tool changes, each under block-network, so a tool that reads the network fails
+# here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
+# tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
+# (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
+# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64) and of uv, so each
+# has one control, tool_omp_test and tool_uv_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -268,6 +316,7 @@ linux_tool(
         "squawk": ["squawk"],
         "tmux": [],
         "uv": ["uv"],
+        "watchman": ["watchman"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
         "omp",

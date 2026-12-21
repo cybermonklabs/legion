@@ -30,7 +30,7 @@ func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil)
+		ProductionCheckBound: bound, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }
@@ -489,7 +489,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 }
 
 // lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
-// the daemon starts nothing of it and a reason of it waits until the tree runs again (D10).
+// the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
 func lingerTree(t *testing.T, rig *waitRig) {
 	t.Helper()
 	until := rig.now.Add(30 * 24 * time.Hour)

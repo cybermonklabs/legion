@@ -39,7 +39,9 @@ single_version_override(
 # tag (bazel/images/tags.bzl) is the one the row of this digest gives
 # (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
 # starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
-# platform string whole.
+# platform string whole. A new image's oci.pull also needs its per-platform repositories
+# (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call
+# below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
@@ -48,7 +50,7 @@ oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 # starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
-    digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6",
+    digest = "sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -79,11 +81,63 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: the Image of the event store's image helper
+# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
+# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
+# start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
+# store's container tests start.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_busybox_linux_amd64",
+    "ci_busybox_linux_arm64_v8",
+    "ci_clickhouse_server",
+    "ci_clickhouse_server_linux_amd64",
+    "ci_clickhouse_server_linux_arm64",
     "ci_nats_2_10",
+    "ci_nats_2_10_linux_amd64",
+    "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4_alpine",
+    "ci_nats_2_15_4_alpine_linux_amd64",
+    "ci_nats_2_15_4_alpine_linux_arm64_v8",
     "ci_pgvector_textsearch",
+    "ci_pgvector_textsearch_linux_amd64",
+    "ci_pgvector_textsearch_linux_arm64",
+    "ci_redpanda_connect",
+    "ci_redpanda_connect_linux_amd64",
+    "ci_redpanda_connect_linux_arm64",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
@@ -139,6 +193,24 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     executable = "jj",
     row = "jj-aarch64",
+)
+
+# The watchman the worker image ships as jj's filesystem monitor: the row's digest is of the binary
+# itself, the member of the release zip, so the repository holds that one file.
+ci_tools_archive(
+    name = "watchman_linux_amd64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman",
+)
+
+ci_tools_archive(
+    name = "watchman_linux_arm64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman-aarch64",
 )
 
 ci_tools_archive(
@@ -317,6 +389,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "bazelisk_linux_amd64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk",
+)
+
+ci_tools_archive(
+    name = "bazelisk_linux_arm64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk-aarch64",
+)
+
+ci_tools_archive(
     name = "crane_linux_amd64",
     build_file_content = 'exports_files(["crane"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -375,7 +463,7 @@ ci_tools_archive(
 )
 
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
-# .github/actions/install-omp holds it. The fork publishes a linux-x64 archive alone.
+# .github/actions/install-omp holds it. The fork's only Linux archive is linux-x64.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
 
 pinned_release_archive(
@@ -448,6 +536,14 @@ go_module_proxy_repository(
     ],
 )
 
+# Registry and archive inputs for the nested Bazel downloader configuration test.
+downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
+
+downloader_registry(
+    name = "downloader_config_registry",
+    bazel_version = "//:.bazelversion",
+)
+
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
 # tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
 # alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
@@ -458,6 +554,15 @@ go_module_proxy_repository(
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
     ],
+)
+
+# The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
+# //packages/envoy:merge_window_image hands its image build in place of a module proxy, so that
+# build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test holds
+# neither carries their zips nor changes its key when go-licenses is raised.
+go_module_proxy_repository(
+    name = "go_module_proxy_go_licenses",
+    srcs = ["@@//tools:pinned_go_licenses"],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -513,7 +618,7 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
+use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgerrcode", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_kms", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -571,6 +676,43 @@ http_archive(
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
+# Playwright's Chromium for Playwright 1.64.1, bun.lock's, as `playwright install chromium` lays it
+# out (playwright-core's browsers.json): Chrome for Testing 156.0.8078.4 (chromium revision 1248),
+# which chromium.executablePath() names; its headless shell (chromium-headless-shell 1248), which
+# Playwright launches for a headless page; and ffmpeg 1013, which records a page's video. For the
+# Dispatch browser targets that run Playwright on the host (bazel/tools/defs.bzl's
+# playwright_chromium tool, bazel/chromium.bzl). Each sha256 is that of the archive every address
+# after it serves: Playwright's own download hosts first, then Chrome for Testing's. A Playwright
+# release that installs other revisions moves each directory, the version in its addresses and its
+# digest together; until then each such target fails in e2e/global-setup.ts or at launch, naming the
+# executable it wants.
+playwright_browsers = use_repo_rule("//bazel:chromium.bzl", "playwright_browsers")
+
+playwright_browsers(
+    name = "playwright_chromium_linux_amd64",
+    archives = {
+        "chromium-1248": [
+            "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-linux64.zip",
+        ],
+        "chromium_headless_shell-1248": [
+            "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+        ],
+        "ffmpeg-1013": [
+            "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+            "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+            "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+        ],
+    },
+    programs = [
+        "chromium-1248/chrome-linux64/chrome",
+        "chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
+    ],
+)
+
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
 # its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
@@ -610,13 +752,28 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to.
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
+# apply-order test pairs the head's.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
 )
+
+change_base(
+    name = "dispatch_migrations_base",
+    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+)
+
+# The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
+# tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
+# REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached
+# action (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl).
+dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_readme_revisions")
+
+dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).

@@ -61,9 +61,9 @@ func scannerRefusesAlike(sql string, scan func(string) (concurrentStatement, err
 // in place, or find another relation. Each marked migration of Dispatch's set is read by both,
 // and so is each crafted row. The CREATE rows also assert their names explicitly: quoted
 // identifiers, mixed-case unquoted names, byte-length boundaries, schema qualification and ONLY
-// with and without parentheses. The DROP rows compare acceptance and the Drop discriminator,
-// not names. Controls alter each CREATE field or refuse every DROP and must fail this same
-// equivalence comparison.
+// with and without parentheses; and whether the build is unique. The DROP rows compare acceptance
+// and the Drop discriminator, not names. Controls alter each CREATE field, read a unique build as
+// not unique, or refuse every DROP, and must fail this same equivalence comparison.
 func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 	t.Parallel()
 	t.Run("each marked migration of Dispatch's set", func(t *testing.T) {
@@ -120,8 +120,26 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := readsAlike(t, marked(tc.sql)).Build
-			if got.Idxname != tc.index || got.Relation.Schemaname != tc.schema || got.Relation.Relname != tc.table {
-				t.Errorf("both readers read index %q on %q.%q, want index %q on %q.%q", got.Idxname, got.Relation.Schemaname, got.Relation.Relname, tc.index, tc.schema, tc.table)
+			if got.Idxname != tc.index || got.Relation.Schemaname != tc.schema || got.Relation.Relname != tc.table || got.Unique {
+				t.Errorf("both readers read index %q on %q.%q, unique %t, want index %q on %q.%q, not unique", got.Idxname, got.Relation.Schemaname, got.Relation.Relname, got.Unique, tc.index, tc.schema, tc.table)
+			}
+		})
+	}
+	// A unique build: both readers read it alike, and read it as unique, which the runner's
+	// leftover check and its report of a duplicate key read (dropOwnLeftover, uniqueBuildError).
+	for _, tc := range []struct {
+		name, sql            string
+		index, schema, table string
+	}{
+		{"a unique build", "create unique index concurrently if not exists things_kind on things (kind)", "things_kind", "", "things"},
+		{"a unique build of two columns, in capitals, on a schema's table", "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS Events_Key_Project ON public.events (key, project_key)", "events_key_project", "public", "events"},
+		{"a unique build with a comment between UNIQUE and INDEX", "create unique /* key */ index concurrently if not exists things_kind on only (things) (kind)", "things_kind", "", "things"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := readsAlike(t, marked(tc.sql)).Build
+			if got.Idxname != tc.index || got.Relation.Schemaname != tc.schema || got.Relation.Relname != tc.table || !got.Unique {
+				t.Errorf("both readers read index %q on %q.%q, unique %t, want index %q on %q.%q, unique", got.Idxname, got.Relation.Schemaname, got.Relation.Relname, got.Unique, tc.index, tc.schema, tc.table)
 			}
 		})
 	}
@@ -171,6 +189,22 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 			})
 		}
 	})
+	t.Run("control: a unique build read as not unique fails equivalence", func(t *testing.T) {
+		t.Parallel()
+		sql := marked("create unique index concurrently if not exists things_kind on things (kind)")
+		// Both readers admit sql alike, so an error below can only be the disagreement the change makes.
+		readsAlike(t, sql)
+		scan := func(sql string) (concurrentStatement, error) {
+			got, err := scanConcurrentIndex(sql)
+			if err == nil {
+				got.Build.Unique = false
+			}
+			return got, err
+		}
+		if _, err := scannerReadsAlike(sql, scan); err == nil {
+			t.Fatal("a unique build read as not unique: equivalence passed, want differing readings detected")
+		}
+	})
 	t.Run("control: refusing every DROP fails equivalence", func(t *testing.T) {
 		t.Parallel()
 		refused := errors.New("control refuses every DROP")
@@ -190,16 +224,16 @@ func TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes(t *testing.T) {
 
 // Each shape below, concurrentIndex refuses and the scanner refuses too, before
 // ExecNonTransactional runs anything of it, with the words its callers and
-// TestExecNonTransactionalRefusesWhatLoadRefuses read: a unique index, a build without
-// CONCURRENTLY, without IF NOT EXISTS or without a name, an unsafe DROP, two statements, and
-// other statement kinds. A build's fault after its head, such as a missing column list, passes
-// the scanner and Postgres refuses it when it runs. DROP has no unread tail. Controls that
-// admit unsafe DROPs must fail the same refusal comparison.
+// TestExecNonTransactionalRefusesWhatLoadRefuses read: a unique build without CONCURRENTLY, a
+// build without CONCURRENTLY, without IF NOT EXISTS or without a name, an unsafe DROP, two
+// statements, and other statement kinds. A build's fault after its head, such as a missing column
+// list, passes the scanner and Postgres refuses it when it runs. DROP has no unread tail.
+// Controls that admit unsafe DROPs must fail the same refusal comparison.
 func TestTheScannerRefusesEachShapeConcurrentIndexRefuses(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
-		"a unique index":                          "create unique index concurrently if not exists things_kind on things (kind)",
-		"a unique index in capitals":              "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS things_kind ON things (kind)",
+		"a unique build without concurrently":     "create unique index if not exists things_kind on things (kind)",
+		"a unique build without if not exists":    "CREATE UNIQUE INDEX CONCURRENTLY things_kind ON things (kind)",
 		"no concurrently":                         "create index if not exists things_kind on things (kind)",
 		"no if not exists":                        "create index concurrently things_kind on things (kind)",
 		"no name":                                 "create index concurrently if not exists on things (kind)",

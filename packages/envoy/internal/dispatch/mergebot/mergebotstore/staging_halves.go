@@ -167,6 +167,20 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 	return tag.RowsAffected() == 1, err
 }
 
+// SettleStageEraHalves consumes, with the reason stage_era, every unconsumed half of each ended
+// split of repo that land did not start. Land lands only a staging it started itself, and such a
+// half was cut at another mode's group size, so land starts no staging from it: its members go back
+// to the group as ordinary candidates. It cancels nothing. Each row's update computes the ordinals
+// from the row it locks, so a half a concurrent start consumed is not consumed twice.
+func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
+	_, err := s.pool.Exec(ctx, `update merge_bot_stagings s set
+ consumed_halves=s.consumed_halves||array(select o from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves) order by o),
+ consumed_half_reasons=s.consumed_half_reasons||(select jsonb_object_agg(o::text,'stage_era'::text) from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves))
+ where s.repo=$1 and s.ended_at is not null and s.verdict='splits' and s.started_mode is distinct from 'land'
+ and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end`, repo)
+	return err
+}
+
 // Starting a child and consuming its source commit together, so another pod
 // cannot start the same half after this child's result ends.
 func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging) (bool, error) {

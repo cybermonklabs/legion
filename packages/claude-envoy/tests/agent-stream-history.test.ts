@@ -9,6 +9,7 @@ import {
   agentStreamControlSubject,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"
 import {
@@ -151,13 +152,13 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       // The prompt goes out once the follower places its row, and the step's snapshots once the
       // follower's read through the journal head ends (`readThrough`), which can be a read later:
       // the turn is out when both are.
-      await waitFor(async () => {
+      await until("the follower to place the prompt's row and to release the step", () => {
         const messages = conversationFrames(live.frames(SESSION)).map(({ message }) => message)
         return (
           messages.some(({ id }) => id === `u:${user}`) &&
           messages.some(({ id, streaming }) => id === `a:${turnId}:0` && streaming !== true)
         )
-      }, "the follower to place the prompt's row and to release the step")
+      })
       now += 200
       liveIds.push(`u:${user}`, `a:${turnId}:0`)
     }

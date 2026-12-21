@@ -54,22 +54,27 @@ func TestServerRefusesAnUnparsedURLWithoutQuotingIt(t *testing.T) {
 }
 
 // SkipWithoutServer answers the server's URL where one is set, the from variable's included,
-// skips naming both variables where none is, and fails on a URL that does not parse.
+// skips naming both variables where none is, fails with the same words where none is on GitHub
+// Actions (GITHUB_ACTIONS=true), and fails on a URL that does not parse.
 func TestSkipWithoutServerSkipsFailsOrAnswersTheServer(t *testing.T) {
 	// Not parallel: each row sets the process's environment (t.Setenv).
 	const own = "postgres://own@127.0.0.1:5433/postgres"
+	const missing = DatabaseURLEnv + " (or the variable " + DatabaseURLFromEnv + " names) must be set to run Postgres-backed tests"
 	for _, row := range []struct {
-		name, plain, named          string
+		name, plain, named, actions string
 		wantRaw, wantSkip, wantFail string
 	}{
 		{name: "only the from variable", named: own, wantRaw: own},
-		{name: "neither", wantSkip: DatabaseURLEnv + " (or the variable " + DatabaseURLFromEnv + " names) must be set to run Postgres-backed tests"},
+		{name: "only the from variable on GitHub Actions", named: own, actions: "true", wantRaw: own},
+		{name: "neither", wantSkip: missing},
+		{name: "neither on GitHub Actions", actions: "true", wantFail: missing},
 		{name: "a URL that does not parse", plain: "postgres://user:pw@host:port/db", wantFail: DatabaseURLEnv + " does not parse"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv(DatabaseURLEnv, row.plain)
 			t.Setenv(DatabaseURLFromEnv, "TESTDB_OWN_DATABASE_URL")
 			t.Setenv("TESTDB_OWN_DATABASE_URL", row.named)
+			t.Setenv("GITHUB_ACTIONS", row.actions)
 			recorder := &fatalRecorder{TB: t}
 			var raw string
 			done := make(chan struct{})

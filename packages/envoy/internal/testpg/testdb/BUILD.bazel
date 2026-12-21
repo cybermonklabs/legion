@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "server.go",
         "skip.go",
+        "slots.go",
         "teardown.go",
         "testdb.go",
     ],
@@ -16,6 +17,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -24,13 +26,17 @@ go_test(
     srcs = [
         "drop_test.go",
         "server_test.go",
+        "slots_test.go",
         "testdb_test.go",
     ],
     embed = [":testdb"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sys//unix",
     ],
 )

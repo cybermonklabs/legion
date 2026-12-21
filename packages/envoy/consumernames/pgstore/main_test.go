@@ -1,0 +1,21 @@
+package pgstore
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+// TestMain takes the binary's slots of the test connection budget of the server testdb.Server
+// answers (testdb.MainSlots) before the tests run: pg_test.go's rows make their databases there
+// with testdb.DatabaseOn, not through storetest's Run, which takes the slots for the packages that
+// run it. Where MainSlots refuses the run it exits 1 and runs no test; with no server set, or one
+// whose URL does not parse, or under -test.list, it takes nothing.
+func TestMain(m *testing.M) {
+	server, _, _ := testdb.Server()
+	if _, ok := testdb.MainSlots(server, 0, 0); !ok {
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}

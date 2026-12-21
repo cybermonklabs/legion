@@ -53,7 +53,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
+	tasks[0].Counts = ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
 
@@ -241,7 +241,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].Task, steps[0].Task, steps[1].Task = "c", "c", "c"
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
+	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
@@ -278,7 +278,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
+	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -851,7 +851,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	elsewhere.Project = "OTHER"
 	v, tasks, steps := ownersPlan(current.Key, current.Generation, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
-	tasks[0].Counts = ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
+	tasks[0].Counts = ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{current, older, elsewhere} {
 			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
@@ -901,8 +901,8 @@ func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
 }
 
 // The counts of returns live on the task for an issue with plan rows, and on the implementer's
-// phases row for an issue with none, where they lived before plans (record.PhaseRow's Pass, Rounds,
-// ConflictRounds, BackwardMoves and CapTold): ReturnCounts and PutReturnCounts read and write the
+// phases row for an issue with none, where they lived before plans (record.PhaseRow's Pass and
+// BackwardMoves): ReturnCounts and PutReturnCounts read and write the
 // same place, and the write leaves every other column of that place as it was. A task the plan of
 // an issue with plan rows does not hold is refused.
 func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
@@ -912,7 +912,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	const noPlan = "LEGION-209"
 	implementer := PhaseRow{Issue: noPlan, Role: claim.RoleImplementer, Claim: "legion-legion-legion-209-implementer", HandoffCommit: "abc123", Entry: 3, Pass: 1}
-	counts := ReturnCounts{Pass: 4, Rounds: 3, ConflictRounds: 1, BackwardMoves: map[string]int{"testing-implementing": 1, "reviewing-implementing": 2}, CapTold: 3}
+	counts := ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"testing-implementing": 1, "reviewing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture(noPlan)))
@@ -942,7 +942,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 		rows, err = records.Phases(ctx, tx, noPlan)
 		must(t, err)
 		want := implementer
-		want.Pass, want.Rounds, want.ConflictRounds, want.BackwardMoves, want.CapTold = counts.Pass, counts.Rounds, counts.ConflictRounds, counts.BackwardMoves, counts.CapTold
+		want.Pass, want.BackwardMoves = counts.Pass, counts.BackwardMoves
 		if got, _ := StepRowOf(rows, claim.RoleImplementer, "", 0); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the implementer's row of %s = %#v, want the counts on it and every other column kept: %#v", noPlan, got, want)
 		}
@@ -961,8 +961,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 	st := migratedStore(t)
 	ctx, records := context.Background(), NewStore()
 	const native, converted, noPlan, outside = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"
-	counts := ReturnCounts{Pass: 4, Rounds: 3, ConflictRounds: 2,
-		BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
+	counts := ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}}
 	root := issueFixture(planIssue)
 	root.Parent = nil
 	inTx(t, st, func(tx pgx.Tx) {
@@ -1062,8 +1061,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 				st := migratedStore(t)
 				issue := issueFixture(planIssue)
 				issue.Tree = "LEGION-200"
-				counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
-					BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+				counts := ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 				inTx(t, st, func(tx pgx.Tx) {
 					seedAt(t, tx, issue, issue.Phase)
 					must(t, records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "default", counts))
