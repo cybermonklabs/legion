@@ -23,9 +23,11 @@ import (
 // read as """, a cut-off one ending with what it held, and its end is found by reading that
 // string alone: a document of a mebibyte of empty block strings with one escaped quote after them,
 // as large as a body the proxy reads (maxGraphQLBody), is read well inside the bound below. The
-// named revert: proxy-graphql-block-string-search-rest, which finds each block string's end by
-// searching the whole rest of the document with every \""" in it replaced, and read that document
-// in about 49 s on a dev box on 2026-12-20, against about 12 ms for the one walk.
+// row stops at the bound (endsWithin), so a read that grows as the square of the document fails
+// there rather than running on. The named revert: proxy-graphql-block-string-search-rest, which
+// finds each block string's end by searching the whole rest of the document with every \"""
+// in it replaced, and read that document in about 49 s on a dev box on 2026-12-20, against about
+// 12 ms for the one walk.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -43,11 +45,8 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	}
 	const bound = 5 * time.Second
 	document := strings.Repeat(`""""""`, (maxGraphQLBody-4)/6) + `\"""`
-	start := time.Now()
-	tokens := graphQLTokens(document)
-	if took := time.Since(start); took > bound {
-		t.Fatalf("a %d-byte document of empty block strings took %v to read; want under %v", len(document), took, bound)
-	}
+	var tokens []graphQLToken
+	endsWithin(t, fmt.Sprintf("reading a %d-byte document of empty block strings", len(document)), bound, func() { tokens = graphQLTokens(document) })
 	if want := (maxGraphQLBody - 4) / 6; len(tokens) < want || tokens[want-1] != (graphQLToken{'s', ""}) {
 		t.Fatalf("a document of %d empty block strings read as %d tokens; want each of them a string token", want, len(tokens))
 	}
@@ -57,9 +56,10 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 // answered in the order they open, each with the first string or variable of each name and no
 // variable's definition, a list cut off by the document's end answered as far as it went, and a
 // stray closing punctuator of another list passed over; and a document of 100,000 nested lists is
-// read well inside the bound below. The named revert: proxy-graphql-lists-copied-up, a call per
-// list that answers its nested lists to the one around it, which copies them on, and took 6 s on a
-// dev box for 40,000 nested lists on 2026-12-20, growing as the square of the depth.
+// read well inside the bound below, the row stopping at the bound (endsWithin). The named revert:
+// proxy-graphql-lists-copied-up, a call per list that answers its nested lists to the one around
+// it, which copies them on, and took 6 s on a dev box for 40,000 nested lists on 2026-12-20,
+// growing as the square of the depth.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -78,11 +78,8 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	}
 	const depth, bound = 100_000, 5 * time.Second
 	tokens := graphQLTokens("query { a(b: " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `, owner: "acme") }`)
-	start := time.Now()
-	lists := graphQLArguments(tokens)
-	if took := time.Since(start); took > bound {
-		t.Fatalf("a document of %d nested lists took %v to read; want under %v", depth, took, bound)
-	}
+	var lists []map[string]string
+	endsWithin(t, fmt.Sprintf("reading a document of %d nested lists", depth), bound, func() { lists = graphQLArguments(tokens) })
 	if len(lists) != depth+1 {
 		t.Fatalf("a document of %d nested lists in one argument list read as %d lists; want %d", depth, len(lists), depth+1)
 	}
@@ -132,6 +129,24 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	names, _ := namedAccounts(request, graphql)
 	if len(names) != accounts || names[0].account != "u0" || names[accounts-1].account != fmt.Sprintf("u%d", accounts-1) {
 		t.Fatalf("the body's %d accounts read as %d names; want each once, in the body's order", accounts, len(names))
+	}
+}
+
+// endsWithin runs read and fails the test once bound passes before read ends, naming what as the
+// read that did not end. A read that grows as the square of its input so fails at the bound, not
+// once it ends, which on a loaded pod can be past the test's deadline, where no verdict is given;
+// the read goes on in its goroutine until the test binary ends.
+func endsWithin(t *testing.T, what string, bound time.Duration, read func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		read()
+	}()
+	select {
+	case <-done:
+	case <-time.After(bound):
+		t.Fatalf("%s did not end within %v", what, bound)
 	}
 }
 
