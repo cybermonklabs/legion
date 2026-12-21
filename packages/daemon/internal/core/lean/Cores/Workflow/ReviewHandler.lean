@@ -518,6 +518,8 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let implemented := t.«at» == lastImplementation t
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let mut head := if decisionHeld row.decision then row.decision.head else row.commit
+    if !engineGithubDecides st.s t then
+      head := engineReportedReviewHead t row ""
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
@@ -857,7 +859,7 @@ any failed step returned it. What the join writes on either way, the defect of e
 failure key and the tell that the fail stands (`recordJoinedFailures`), is the join walk's, which the copy does not
 hold. -/
 def engineJoinGoesOn (s : State) (t : Task) (failed : List (Int64 × Int64 × Bool)) : Bool :=
-  failed.isEmpty
+  failed.all fun f => f.2.2 && engineFailureOnMain s (engineJoinNamed s t f.1 f.2.1)
 
 namespace ReviewHandler
 
