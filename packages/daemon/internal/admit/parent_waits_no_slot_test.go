@@ -1236,7 +1236,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// return owes exactly one pass, which places it and takes the free slot for it, and the pass
 	// after that owes nothing more.
 	t.Run("a parent a pass brings back owes the pass that gives its returned start a free slot", func(t *testing.T) {
-		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, "", phase.Testing, "the implementer completed implementing")
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		before, _, _ := admission.OwedPasses()
 
