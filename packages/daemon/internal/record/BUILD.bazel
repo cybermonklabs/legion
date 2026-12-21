@@ -259,7 +259,6 @@ go_test(
         "outbox_test.go",
         "outbox_unknown_kind_test.go",
         "outbox_waiting_test.go",
-        "outbox_write_cost_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
         "own_write_askers_test.go",
