@@ -136,8 +136,9 @@ func TestTheGitHubStandCutsTheAnswerOfADroppedWrite(t *testing.T) {
 }
 
 // TestTheGitHubStandHoldsTheNextWrite: after HoldNextWrite the next comment waits, unmade and
-// unanswered, and HeldWrites says one waits, until ReleaseHold; then it is made and answered, and
-// the comment after it is not held.
+// unanswered, and HeldWrites says one waits, until ReleaseHold; a second comment sent while it waits
+// is made and answered at once, so the hold is of the one write; then the held one is made and
+// answered after it. A hold of every write leaves the second unanswered until the release.
 func TestTheGitHubStandHoldsTheNextWrite(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	stand := NewGitHubStand(commentStandOptions())
@@ -172,14 +173,22 @@ func TestTheGitHubStandHoldsTheNextWrite(t *testing.T) {
 	if comments := stand.Comments("acme", "widget", 12); len(comments) != 0 {
 		t.Fatalf("the stand made %+v while the comment was held; want none", comments)
 	}
+	if status, answer := standCall(t, service, http.MethodPost, path, `{"body":"not held"}`, acme); status != http.StatusCreated {
+		t.Fatalf("the comment sent while the first was held answered %d %s; want 201", status, answer)
+	}
+	select {
+	case status := <-answered:
+		t.Fatalf("the held comment was answered %d before its release", status)
+	default:
+	}
+	if held, comments := stand.HeldWrites(), stand.Comments("acme", "widget", 12); held != 1 || len(comments) != 1 || comments[0].Body != "not held" {
+		t.Fatalf("while the first was held the stand holds %d writes and the comments %+v; want it still held and the second made", held, comments)
+	}
 	stand.ReleaseHold()
 	if status := testwait.Receive(t, "the released comment's answer", answered); status != http.StatusCreated {
 		t.Fatalf("the released comment answered %d; want 201", status)
 	}
-	if status, answer := standCall(t, service, http.MethodPost, path, `{"body":"not held"}`, acme); status != http.StatusCreated {
-		t.Fatalf("the comment after the held one answered %d %s; want 201", status, answer)
-	}
-	if held, comments := stand.HeldWrites(), stand.Comments("acme", "widget", 12); held != 0 || len(comments) != 2 || comments[0].Body != "held" {
-		t.Errorf("the stand holds %d writes and the comments %+v; want none held, the held comment, then the other", held, comments)
+	if held, comments := stand.HeldWrites(), stand.Comments("acme", "widget", 12); held != 0 || len(comments) != 2 || comments[1].Body != "held" {
+		t.Errorf("the stand holds %d writes and the comments %+v; want none held, the second comment, then the held one", held, comments)
 	}
 }

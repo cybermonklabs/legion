@@ -388,8 +388,9 @@ func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 
 // TestTheGitHubStandHoldsACommentOnRequest: POST github_hold_url has the next comment the stand
 // makes wait, unmade and unanswered, which keeps a write in flight while a check sends an identical
-// one; GET github_hold_url answers {"held": 1} while it waits, and DELETE github_hold_url releases
-// it. The comment after it is not held, and GET answers {"held": 0} once none waits.
+// one; GET github_hold_url answers {"held": 1} while it waits, and a second comment sent then is
+// answered at once while the first still waits, so the hold is of the one write. DELETE
+// github_hold_url releases it, and GET answers {"held": 0} once none waits.
 func TestTheGitHubStandHoldsACommentOnRequest(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
@@ -442,14 +443,22 @@ func TestTheGitHubStandHoldsACommentOnRequest(t *testing.T) {
 		t.Fatalf("the held comment was answered %d before its release", status)
 	default:
 	}
+	if status, body := send(t, http.DefaultClient, comment("not held")); status != http.StatusCreated {
+		t.Fatalf("the comment sent while the first was held answered %d %s; want 201", status, body)
+	}
+	select {
+	case status := <-answered:
+		t.Fatalf("the held comment was answered %d before its release", status)
+	default:
+	}
+	if status, body := hold(http.MethodGet); status != http.StatusOK || strings.TrimSpace(body) != `{"held":1}` {
+		t.Fatalf("GET %s answered %d %s once the second comment was made; want 200 {\"held\":1}, the first still held", out.GitHubHoldURL, status, body)
+	}
 	if status, body := hold(http.MethodDelete); status != http.StatusNoContent {
 		t.Fatalf("DELETE %s answered %d %s; want 204", out.GitHubHoldURL, status, body)
 	}
 	if status := testwait.Receive(t, "the released comment's answer", answered); status != http.StatusCreated {
 		t.Fatalf("the released comment answered %d; want 201", status)
-	}
-	if status, body := send(t, http.DefaultClient, comment("not held")); status != http.StatusCreated {
-		t.Fatalf("the comment after the held one answered %d %s; want 201", status, body)
 	}
 	if status, body := hold(http.MethodGet); status != http.StatusOK || strings.TrimSpace(body) != `{"held":0}` {
 		t.Errorf("GET %s answered %d %s once none waits; want 200 {\"held\":0}", out.GitHubHoldURL, status, body)

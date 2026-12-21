@@ -455,18 +455,30 @@ func (c *logCapture) writtenLines(t *testing.T) []map[string]any {
 
 // calls is every line one call to a bound host logged that the airlock carried or failed, the
 // command's own calls: an owner lookup the proxy made for one of them writes a line of the same
-// message marked owner_lookup, which ownerLookups reads. Records answers a slice of its own, so a
-// row reads the lines written so far while the proxy goes on writing.
-func (c *logCapture) calls() []logLine { return c.callLines(false) }
+// message marked owner_lookup, which ownerLookups reads, and a keyed write's read of what an
+// earlier attempt made one marked write_lookup, which writeLookups reads. Records answers a slice
+// of its own, so a row reads the lines written so far while the proxy goes on writing.
+func (c *logCapture) calls() []logLine { return c.callLines("") }
 
 // ownerLookups is every call line of an owner lookup the proxy sent GitHub (owner_lookup).
-func (c *logCapture) ownerLookups() []logLine { return c.callLines(true) }
+func (c *logCapture) ownerLookups() []logLine { return c.callLines("owner_lookup") }
 
-// callLines is the call lines of owner lookups, or of every other call.
-func (c *logCapture) callLines(lookups bool) []logLine {
+// writeLookups is every call line of a keyed write's read of what an earlier attempt made
+// (write_lookup).
+func (c *logCapture) writeLookups() []logLine { return c.callLines("write_lookup") }
+
+// callLines is the call lines marked lookup (owner_lookup or write_lookup), or, for "", the call
+// lines marked neither.
+func (c *logCapture) callLines(lookup string) []logLine {
 	var lines []logLine
 	for _, line := range c.lines(callMessage) {
-		if (line.fields["owner_lookup"] == true) == lookups {
+		marked := ""
+		for _, field := range []string{"owner_lookup", "write_lookup"} {
+			if line.fields[field] == true {
+				marked = field
+			}
+		}
+		if marked == lookup {
 			lines = append(lines, line)
 		}
 	}

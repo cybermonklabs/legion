@@ -1,6 +1,6 @@
 # proxy-keyed-installation-slot-only: only an installation's slot marks a write, so a value-token App's
 # one installation token (an access word's profile) leaves its comments unmarked.
-# must fail: TestUpstreamCommentCarriesNoMarker
+# must fail: TestCommentMarkerDependsOnCredential
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go

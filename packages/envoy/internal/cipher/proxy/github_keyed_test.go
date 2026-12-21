@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -268,6 +269,9 @@ func TestEachSessionOfAGrantKeysItsOwnWrites(t *testing.T) {
 // answered 201 with it: the stand-in is sent one POST and one list read. A rerun that skips the
 // read, or reads before the settle, sends the comment again. The rerun's line names no
 // upstream_status: it sent no write upstream, and its read of the list is no answer of the write's.
+// That read writes a call line of its own, marked write_lookup, naming the read's method, path,
+// route, GitHub's 200 and the attempt it read for, since GitHub counts it against the installation
+// as it counts any call; a read that wrote no line would leave it out of every count of the lines.
 func TestLostAnswerResendFindsTheMarker(t *testing.T) {
 	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
 	fake := r.fake(t)
@@ -319,6 +323,14 @@ func TestLostAnswerResendFindsTheMarker(t *testing.T) {
 	}
 	if status, read := lines[1].fields["upstream_status"]; read {
 		t.Errorf("the rerun's line names upstream_status %v, the status of its read of the list; want none", status)
+	}
+	lookups := r.logs.writeLookups()
+	if len(lookups) != 1 {
+		t.Fatalf("the proxy wrote %d lines of reads of what the attempt made, want the one list read's: %v", len(lookups), lookups)
+	}
+	if read := lookups[0].fields; read["method"] != http.MethodGet || read["path"] != keyedComments || read["route"] != "/repos/{owner}/{repo}/issues/{id}/comments" ||
+		read["status"] != int64(http.StatusOK) || read["upstream_status"] != int64(http.StatusOK) || read["write_attempt"] != attempt || read["write_outcome"] != nil {
+		t.Errorf("the list read's line says %v, want GET %s, its route, status and upstream_status 200, write_attempt %s and no write_outcome", read, keyedComments, attempt)
 	}
 }
 
@@ -869,46 +881,145 @@ func TestGraphQLQueryIsNotKeyed(t *testing.T) {
 	}
 }
 
-// TestUpstreamCommentCarriesNoMarker: a comment on a repository a stored token with no github block
-// serves (can1357/oh-my-pi, outside the App's installations) goes to GitHub byte for byte, class
-// unmarked; a comment served by an App installation's token carries the marker, whether that token
-// comes from an installation's slot or is the bare token of a value-token github block (an access
-// word's profile). Marking only an installation's slot leaves the value-token comment unmarked, and
-// marking every secret marks the upstream comment.
-func TestUpstreamCommentCarriesNoMarker(t *testing.T) {
-	const body = `{"body":"upstream note"}`
+// TestCommentMarkerDependsOnCredential: a comment on a repository a stored token with no github
+// block serves (can1357/oh-my-pi, outside the App's installations) goes to GitHub byte for byte,
+// class unmarked, by REST and by GraphQL's addComment; a comment served by an App installation's
+// token carries the marker, whether that token comes from an installation's slot or is the bare
+// token of a value-token github block (an access word's profile), by REST and by GraphQL alike.
+// Marking only an installation's slot leaves the value-token comments unmarked, and marking a
+// REST write whatever secret serves it marks the upstream comment.
+func TestCommentMarkerDependsOnCredential(t *testing.T) {
+	const rest = `{"body":"upstream note"}`
+	const graphql = `{"query":"mutation CommentCreate($input: AddCommentInput!) { addComment(input: $input) { commentEdge { node { url } } } }","variables":{"input":{"subjectId":"I_kwDOacme7","body":"upstream note"}}}`
 	for _, row := range []struct {
-		name, path string
-		slot       string
-		secret     requests.AirlockSecret
-		class      string
-		marked     bool
+		name, path, body string
+		status           int
+		slot             string
+		secret           requests.AirlockSecret
+		class            string
+		marked           bool
 	}{
-		{"a stored token with no github block", "/repos/can1357/oh-my-pi/issues/1/comments", requests.SlotValue, requests.AirlockSecret{}, writeClassUnmarked, false},
-		{"a value-token App's one installation token", "/repos/acme/a/issues/1/comments", requests.SlotValue,
+		{"a stored token with no github block", "/repos/can1357/oh-my-pi/issues/1/comments", rest, http.StatusCreated, requests.SlotValue, requests.AirlockSecret{}, writeClassUnmarked, false},
+		{"a stored token with no github block, by GraphQL", "/graphql", graphql, http.StatusOK, requests.SlotValue, requests.AirlockSecret{}, writeClassUnmarked, false},
+		{"a value-token App's one installation token", "/repos/acme/a/issues/1/comments", rest, http.StatusCreated, requests.SlotValue,
 			requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueToken}, writeClassMarker, true},
-		{"control: an App installation's slot", "/repos/acme/a/issues/1/comments", requests.GitHubSlot("acme"),
+		{"a value-token App's one installation token, by GraphQL", "/graphql", graphql, http.StatusOK, requests.SlotValue,
+			requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueToken}, writeClassMarker, true},
+		{"control: an App installation's slot", "/repos/acme/a/issues/1/comments", rest, http.StatusCreated, requests.GitHubSlot("acme"),
 			requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations}, writeClassMarker, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, _, _ := keyedRigOf(t, Options{}, row.slot, row.secret)
-			if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, row.path, body); answer.StatusCode != http.StatusCreated {
-				t.Fatalf("the comment = %d %q, want 201", answer.StatusCode, text)
+			if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, row.path, row.body); answer.StatusCode != row.status {
+				t.Fatalf("the comment = %d %q, want %d", answer.StatusCode, text, row.status)
 			}
 			sent := sentTo(r, http.MethodPost, row.path)
 			if len(sent) != 1 {
 				t.Fatalf("the stand-in was sent %d POSTs, want 1", len(sent))
 			}
-			if marked := sent[0].Body != body; marked != row.marked {
+			if marked := sent[0].Body != row.body; marked != row.marked {
 				t.Errorf("the body sent was %q; want it changed: %t", sent[0].Body, row.marked)
 			}
-			if row.marked && markedAttempt(bodyText(t, sent[0].Body)) == "" {
+			if row.marked && markedAttempt(sentText(t, row.path, sent[0].Body)) == "" {
 				t.Errorf("the installation's comment carries no marker: %q", sent[0].Body)
 			}
 			if lines := writeLines(t, r, 1); lines[0].fields["write_class"] != row.class {
 				t.Errorf("the line says %v, want class %s", lines[0].fields, row.class)
 			}
 		})
+	}
+}
+
+// sentText is the text of the comment a write sent: a REST write's body member, or a GraphQL
+// addComment's input body.
+func sentText(t *testing.T, path, body string) string {
+	t.Helper()
+	if path != "/graphql" {
+		return bodyText(t, body)
+	}
+	var request struct {
+		Variables struct {
+			Input struct {
+				Body string `json:"body"`
+			} `json:"input"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatalf("the mutation %q does not parse: %v", body, err)
+	}
+	return request.Variables.Input.Body
+}
+
+// keyedAppName is the second name of keyedTwoSecretRig's grant, a value-token App profile, and
+// keyedAppPlaceholder the placeholder the grant holds for it.
+const keyedAppName = "APP_TOKEN"
+
+var keyedAppPlaceholder = placeholder.Prefix + "appappappappappappappappappapp01"
+
+// keyedTwoSecretRig is keyedRigOf's rig of a stored token with no github block, its grant holding a
+// second name on the same host: keyedAppName, a value-token App profile (an access word's), whose
+// writes carry the marker. The chooser runs for neither, so the same write through either is one
+// key.
+func keyedTwoSecretRig(t *testing.T, o Options) (*rig, *githubWriteStand) {
+	t.Helper()
+	o.WriteKeys = storetest.Open(t)
+	rules := proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{conditionalHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind), swapBinding(keyedAppName, workerKind)},
+	}
+	r := newServedRig(t, []string{conditionalHost}, rules, o)
+	conn := testConnection()
+	conn.EnrollmentID = uuid.NewString()
+	conn.Names[keyedAppName] = requests.AirlockGrantName{Type: "github-app", Slots: map[string]string{requests.SlotValue: keyedAppPlaceholder}}
+	r.grants.setConnection(workerPlaceholder, conn)
+	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+		workerName:   {Slots: map[string]string{requests.SlotValue: workerValue}},
+		keyedAppName: {Type: "github-app", GitHubValue: githubname.ValueToken, Slots: map[string]string{requests.SlotValue: "ghs_the-real-app-token"}},
+	})
+	stand := newGitHubWriteStand(r.proxy.clock)
+	r.answerWith(stand.answer)
+	return r, stand
+}
+
+// TestARerunThroughASecretOfAnotherClassIsUnknown: the same comment through a stored token with no
+// github block and through a value-token App profile of the same grant is one key, and only the
+// App's carries the marker. A comment the stored token sent unmarked, which GitHub made and whose
+// answer it cut, sent again through the App inside the window is answered 409
+// GITHUB_WRITE_OUTCOME_UNKNOWN, and nothing is sent again: no read for a marker can find a comment
+// that never carried one. Resolved by the rerun's class in place of the attempt's, the rerun reads
+// the issue for a marker, finds none, and GitHub makes the comment a second time.
+func TestARerunThroughASecretOfAnotherClassIsUnknown(t *testing.T) {
+	const body = `{"body":"looks good"}`
+	r, stand := keyedTwoSecretRig(t, Options{Clock: fakeClock()})
+	fake := r.fake(t)
+	sentAt := fake.Now()
+	stand.comments.DropNextWrite()
+	if lost, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, body); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the stored token's comment whose answer was cut = %d %q, want 502", lost.StatusCode, text)
+	}
+	writeLines(t, r, 1)
+	if sent := sentTo(r, http.MethodPost, keyedComments); len(sent) != 1 || sent[0].Body != body {
+		t.Fatalf("the stand-in was sent %v, want the stored token's comment byte for byte", sent)
+	}
+	fake.Advance(time.Second)
+	rerun := r.callInBackground(r.client(workerPlaceholder), http.MethodPost, "https://"+conditionalHost+keyedComments, body,
+		"Authorization", "token "+keyedAppPlaceholder, "Content-Type", "application/json")
+	settleAt := sentAt.Add(keyedSettle)
+	testwait.Until(t, "the rerun to be answered, or to wait for the settle", func() (bool, bool) {
+		return true, len(rerun) == 1 || slices.ContainsFunc(fake.Armed(), settleAt.Equal)
+	})
+	fake.Advance(keyedSettle)
+	answer := testwait.Receive(t, "the rerun's answer", rerun)
+	if answer.err != nil || answer.answer.StatusCode != http.StatusConflict || answer.answer.Header.Get(codeHeader) != codeGitHubWriteOutcomeUnknown {
+		t.Fatalf("the comment run again through the App = %v %q, %v; want 409 %s", answer.answer, answer.body, answer.err, codeGitHubWriteOutcomeUnknown)
+	}
+	if posts, comments := len(sentTo(r, http.MethodPost, keyedComments)), len(stand.comments.Of("acme/a#7")); posts != 1 || comments != 1 {
+		t.Errorf("the stand-in was sent %d POSTs and holds %d comments, want 1 and 1", posts, comments)
+	}
+	lines := writeLines(t, r, 2)
+	if lines[0].fields["write_class"] != writeClassUnmarked || lines[1].fields["write_class"] != writeClassMarker ||
+		lines[1].fields["write_outcome"] != writeOutcomeUnknown || lines[0].fields["write_attempt"] != lines[1].fields["write_attempt"] {
+		t.Errorf("the lines say %v and %v, want the unmarked attempt, then the marker-class rerun of it answered unknown", lines[0].fields, lines[1].fields)
 	}
 }
 
