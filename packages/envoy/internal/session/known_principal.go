@@ -252,13 +252,18 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 //
 // A record the bucket's leader did not answer for, and a clear the bucket refused (another write
 // landed since the read, or the bucket takes none), are ErrPrincipalUnrecorded, which the route
-// answers 503 with Retry-After: 1, with nothing of the registration admitted. A store whose bucket
-// is not open can read and write nothing, and answers ErrKnownSessionsUnavailable with an
-// Admission whose write writes nothing (notOpen): the route admits that registration with no
-// principal recorded and a warning, and the claim route refuses every handover while the bucket
-// is not open (KnownSessions). A nil store, used when the listener could not build a JetStream
-// context or a test builds handlers without a store, admits every registration and returns nil
-// from every write.
+// answers 503 with Retry-After: 1, with nothing of the registration admitted; a read lost with its
+// connection, or refused while nats.go reconnected it, the route makes again once that connection
+// is back (cmd/listener's admitRegistration). The read is bounded on the store's handle
+// (bus.BoundedOn): a read made while the connection is down waits for it within ctx before it
+// sends, and a loss names that handle, so the route's wait for the connection (bus.Reconnected)
+// waits too for the store to move off a connection the client replaced, where a read made again
+// on the old one would answer that connection's close. A store whose bucket is not open can read
+// and write nothing, and answers ErrKnownSessionsUnavailable with an Admission whose write writes
+// nothing (notOpen): the route admits that registration with no principal recorded and a warning,
+// and the claim route refuses every handover while the bucket is not open (KnownSessions). A nil
+// store, used when the listener could not build a JetStream context or a test builds handlers
+// without a store, admits every registration and returns nil from every write.
 //
 // Of two registrations of one session that are each admitted before the other writes its record,
 // at most one writes it: each write is a compare-and-swap at its own admission's revision, and
@@ -283,8 +288,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
-	stored, err := kv.ReadFromLeader(ctx, sessionID)
-	if err != nil {
+	stored, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
+	if !answered || err != nil {
 		if knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 		}

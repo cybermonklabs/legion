@@ -149,6 +149,14 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 // create clamps to the stream's first sequence, the sequence leavePastTheEnd returns.
 func leavePastTheEnd(t *testing.T, conn *natsgo.Conn, consumers *bus.SessionConsumers, sessionID string) uint64 {
 	t.Helper()
+	return leavePastTheEndAfter(t, conn, consumers, sessionID, func() {})
+}
+
+// leavePastTheEndAfter is leavePastTheEnd with deleted run between its delete of the consumer and its
+// create, for a row whose relay pulls the consumer: deleted waits for the relay to hear the delete,
+// and the row keeps the restart that follows from reading the consumer until the create has landed.
+func leavePastTheEndAfter(t *testing.T, conn *natsgo.Conn, consumers *bus.SessionConsumers, sessionID string, deleted func()) uint64 {
+	t.Helper()
 	ctx := testwait.Context(t)
 	info, err := consumers.Info(ctx, sessionID)
 	if err != nil {
@@ -172,6 +180,7 @@ func leavePastTheEnd(t *testing.T, conn *natsgo.Conn, consumers *bus.SessionCons
 	if err := js.DeleteConsumer(ctx, bus.Stream, info.Name); err != nil {
 		t.Fatalf("delete the consumer %s: %v", info.Name, err)
 	}
+	deleted()
 	if _, err := js.CreateConsumer(ctx, bus.Stream, config); err != nil {
 		t.Fatalf("create the consumer %s past the stream's end at %d: %v", info.Name, config.OptStartSeq, err)
 	}

@@ -4241,6 +4241,10 @@ func envelopeMsgID(item contracts.Envelope) string {
 // to the server, so a caller that counts what it stored counts this one too (cmd/listener's sender
 // limit). It wraps the failure itself, so every comparison the failure answered
 // (context.DeadlineExceeded, nats.ErrConnectionClosed, nats.ErrDisconnected and the rest) still holds.
+// A stored forward wraps it by the same rule (startStoredForward, PendingForward.Wait): a forward
+// nats.go took while its window was live, which no answer of the server's ended - its flush or the
+// stream's acknowledgement ran out of the window, or the loss of its connection took them - may be
+// stored.
 //
 // A failure before anything was sent does not wrap it: a subject or an envelope refused before the
 // send, a wait for a reconnect that ended before any send, and a context that had already ended,
@@ -4722,8 +4726,10 @@ var ErrNoForwardMsgID error = refusal("a forward without a " + nats.MsgIdHdr)
 
 // ErrForwardNotStored is returned by a forward's Wait when the stream's acknowledgement that it
 // stored the forward did not arrive before the deadline, or came back as the stream's error: the
-// forward's one lasting copy, which the holder's session consumer delivers, is missing. The
-// forward does not count as delivered; the listener reports it delivery_failed.
+// forward's one lasting copy, which the holder's session consumer delivers, is not known to be
+// stored. The forward does not count as delivered; the listener reports it delivery_failed. A
+// deadline's is wrapped in ErrUnacknowledged too, since the forward went out and the stream may
+// still store it; the stream's own answer is not.
 var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storing the forward")
 
 // StartRequestStoredTo publishes a forward of item to subject and returns once the server has it,
@@ -4739,11 +4745,13 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // envelope again under one MsgId until it is stored leaves the stream one copy per message and
 // recipient, however many attempts it makes, and the stream acknowledges each repeat as a
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
-// arrive (a refused, denied or invalid forward, a connection that never came back within
-// timeout), or the loss of its connection in its flush (ErrRequestLostWithConnection, sent). A
-// forward that loss cut off whose acknowledgement is already in its inbox is returned instead, and
-// its Wait answers that acknowledgement. Every returned forward must be waited for, which releases
-// its reply subscription.
+// arrive: a refused, denied or invalid forward, a connection that never came back within timeout,
+// the loss of its connection in its flush (ErrRequestLostWithConnection, sent), or a window that
+// ended in its flush. A forward nats.go took that such an end failed, the loss or the window,
+// wraps ErrUnacknowledged, since the stream may hold it; one nats.go never took, or that the
+// server denied, does not. A forward that loss cut off whose acknowledgement is already in its
+// inbox is returned instead, and its Wait answers that acknowledgement. Every returned forward must
+// be waited for, which releases its reply subscription.
 //
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
@@ -4816,7 +4824,16 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Header:  headers,
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	// sent is whether nats.go took the publish, which publishConfirmed makes only while the window
+	// is live: from then on the stream may store the forward whatever the call answers, as a send
+	// sendStored handed to nats.go may, unless the server denied it, the one answer of the server's
+	// a confirmed publish reads (confirmPublished).
+	sent := false
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward, func(msg *nats.Msg) error {
+		err := conn.PublishMsg(msg)
+		sent = err == nil
+		return err
+	})
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A forward the connection's loss cut off in its flush whose acknowledgement is already in
@@ -4826,7 +4843,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 		}
 		endReplies(replies, false)
-		return nil, err
+		return nil, unacknowledged(err, sent && !errors.Is(err, ErrPublishDenied))
 	}
 	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
 }
@@ -4852,20 +4869,22 @@ type PendingForward struct {
 // ends, releases its reply subscription (endReplies), and returns the stream's acknowledgement:
 // the sequence of the copy it holds under the forward's Nats-Msg-Id, and Duplicate where an
 // earlier forward stored that copy. No acknowledgement within the window is ErrForwardNotStored,
-// wrapping, when publishConfirmed could not confirm the publish, the reason for that. The stream's
-// error answer, the server's no-responders answer (nothing captured the subject), and the stream's
-// duplicate acknowledgement that names no sequence are each ErrForwardNotStored wrapping that
-// answer. A clustered stream's refusal of a forward whose Nats-Msg-Id an earlier forward still has
-// in process wraps ErrDuplicateInProcess too, since the same forward sent again once the earlier
-// one is stored is acknowledged as its duplicate (cmd/listener's publishPastInProcess). The
-// duplicate that names no sequence wraps ErrDuplicateWithoutSequence, which says the stream
-// answered and no later reply comes, so a caller that answers for the forward can say so at once
-// rather than wait out its window. Any other reply is not the stream's acknowledgement and is
-// passed over.
+// wrapping, when publishConfirmed could not confirm the publish, the reason for that, and wrapped
+// in ErrUnacknowledged. The stream's error answer, the server's no-responders answer (nothing
+// captured the subject), and the stream's duplicate acknowledgement that names no sequence are each
+// ErrForwardNotStored wrapping that answer. A clustered stream's refusal of a forward whose
+// Nats-Msg-Id an earlier forward still has in process wraps ErrDuplicateInProcess too, since the
+// same forward sent again once the earlier one is stored is acknowledged as its duplicate
+// (cmd/listener's publishPastInProcess). The duplicate that names no sequence wraps
+// ErrDuplicateWithoutSequence, which says the stream answered and no later reply comes, so a caller
+// that answers for the forward can say so at once rather than wait out its window. Any other reply
+// is not the stream's acknowledgement and is passed over.
 //
 // A connection loss ends the wait with ErrRequestLostWithConnection on a running client, or
-// nats.ErrConnectionClosed on a stopped one. An acknowledgement already in the inbox wins over
-// that loss. The deadline still answers ErrForwardNotStored.
+// nats.ErrConnectionClosed on a stopped one, wrapped in ErrUnacknowledged. An acknowledgement
+// already in the inbox wins over that loss. Every forward Wait reads went out (startStoredForward),
+// so each end no answer of the server's gave, the loss's and the deadline's, says the stream may
+// hold it; the stream's answers and the server's no-responders do not.
 //
 // Wait unsubscribes on its caller's goroutine only for a reply it took while the connection was
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a
@@ -4889,7 +4908,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 				// A reply already in the inbox wins over a loss, as requestConfirmedOn's does.
 				response = readyReply(f.replies)
 				if response == nil {
-					return StoredAck{}, named
+					return StoredAck{}, unacknowledged(named, true)
 				}
 				err = nil
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
@@ -4925,9 +4944,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+		return StoredAck{}, unacknowledged(fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed), true)
 	}
-	return StoredAck{}, ErrForwardNotStored
+	return StoredAck{}, unacknowledged(ErrForwardNotStored, true)
 }
 
 // ErrDuplicateWithoutSequence is wrapped by a forward's Wait when the stream answered it as a

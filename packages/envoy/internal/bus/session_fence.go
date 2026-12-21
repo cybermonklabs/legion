@@ -180,10 +180,12 @@ func (s *SessionConsumers) fenceTarget(ctx context.Context, sessionID string, li
 }
 
 // fenceOwns refuses, in the fresh mode, info, the consumer the session's record names, unless it
-// is the session's own (consumernames.OwnsFamily), and logs its name. The record is the only
-// source of that name, the record fence judges only its prefix, which every session shares, and
-// the grant reaches every consumer of the stream, so a record naming another session's consumer,
-// or one of no session's, would have the fence pause it and the hand-over reset it.
+// is the session's own (consumernames.OwnsFamily), and logs its name. The refusal goes through
+// freshAnswer, so SelectionHealth names the session's key until a fence call finds its record
+// naming its own consumer again. The record is the only source of that name, the record fence
+// judges only its prefix, which every session shares, and the grant reaches every consumer of the
+// stream, so a record naming another session's consumer, or one of no session's, would have the
+// fence pause it and the hand-over reset it.
 func (s *SessionConsumers) fenceOwns(sessionID string, info *jetstream.ConsumerInfo) error {
 	if s.fresh == nil {
 		return nil

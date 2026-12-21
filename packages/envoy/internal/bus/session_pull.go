@@ -103,7 +103,8 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 
 // ErrSessionConsumerDeleted is matched by the error of a pull whose request the server ended with
 // its consumer-deleted answer (409 Consumer Deleted): something deleted the consumer under the
-// pull. The error names the consumer.
+// pull. The error names the consumer and the server's answer, its status and description as the
+// reply carried them.
 var ErrSessionConsumerDeleted = errors.New("bus: the session consumer was deleted under its pull")
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
@@ -415,7 +416,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		case status == pullStatusNoResponders:
 			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, p.name)
 		case status == pullStatusConflict && description == pullConsumerDeleted:
-			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerDeleted, p.name)
+			return SessionMessage{}, fmt.Errorf("%w: %s (%s %s)", ErrSessionConsumerDeleted, p.name, status, description)
 		default:
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}

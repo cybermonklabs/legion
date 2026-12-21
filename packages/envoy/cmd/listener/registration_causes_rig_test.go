@@ -466,16 +466,23 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 	}
 }
 
-// js is a JetStream context of the row's own on the server, which plays the server's own acts and
-// an earlier build's writes. The wire follows its connection so a planting read of the stream
-// cannot arrive inside a later heartbeat's no-stream-read window.
+// js is a JetStream context of the row's own on the server, on a connection the wire follows
+// (conn).
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, c.url)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := c.conn(t).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
+}
+
+// conn is a connection of the row's own on the server, which plays the server's own acts and an
+// earlier build's writes. The wire follows it so a planting read of the stream cannot arrive inside
+// a later heartbeat's no-stream-read window.
+func (c *causeCase) conn(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, c.url)
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
+	return conn
 }

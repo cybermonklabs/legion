@@ -40,6 +40,7 @@ go_test(
     name = "store_test",
     srcs = [
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",

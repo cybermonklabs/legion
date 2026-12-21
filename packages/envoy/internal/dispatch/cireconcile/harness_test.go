@@ -90,6 +90,11 @@ const (
 	listenerTick     = time.Second
 )
 
+// listenerExpirySweep is how long the listener's expiry sweep (cistore's keepExpiry, which
+// StartSummaryLoop starts beside the loop, on ciClock too) waits between two reads of the bucket's
+// MaxAge once one has answered: a moment it arms that sets no summary pass going (sweepAt).
+const listenerExpirySweep = time.Hour
+
 // harness is one test's whole stack: the GitHub stand-in, a Postgres of this test's own with no
 // delivery_settings row, the package's shared NATS under a JetStream account of this test's own
 // (testnats.URL) carrying the listener's real CI store and its real summary loop, both on a clock
@@ -126,7 +131,8 @@ type harness struct {
 	// that bound rather than the wall clock (boundByTheTest), and nil until a test asks for it.
 	bound *clocktest.Fake
 	// ciClock is the time the listener's CI store runs its summary loop on (cistore.WithClock):
-	// the loop's grid, its debounce, and the backoff of a claim that lost a compare-and-swap; and
+	// the loop's grid, its debounce, the backoff of a claim that lost a compare-and-swap, and the
+	// expiry sweep's next read of the bucket's MaxAge (sweepAt); and
 	// the moments the store stamps on what the listener's webhook writes, its mark among them. The
 	// reconciler's CI writer stamps its records on it too (openWriter), and each Reconciler of the
 	// harness reads its time from it until a test gives one a clock of its own (clockAt,
@@ -137,6 +143,10 @@ type harness struct {
 	// IO timeout contexts use the test's wall-clock give-up instead, so driveLoop cannot advance
 	// a pending KV call's deadline along with the loop. Bus-owned request limits remain separate.
 	ciClock *clocktest.Fake
+	// sweepAt is the moment the listener's expiry sweep has armed its next read for on ciClock,
+	// listenerExpirySweep after the read it made last: driveLoop's move there runs that read, and
+	// a summary pass only where the loop armed the same moment.
+	sweepAt time.Time
 	summary *summaryWitness
 	// ci is the CI bucket the listener makes, opened once as startListener makes it: the test's
 	// own reads and writes of it (record, recordAt, subjectRecords, whileWrittenAgain) go through
@@ -353,49 +363,72 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
+	h.sweepAt = h.ciClock.Now().Add(listenerExpirySweep)
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
+	// The sweep reads the MaxAge as it starts; a move before its next read is armed would arm that
+	// read past sweepAt.
+	h.ciClock.AwaitArmedAt(h.t, "the listener's expiry sweep's next read of the bucket's MaxAge", h.sweepAt)
 	h.listener = listener
 	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 // driveLoop moves the CI store's clock to the earliest moment armed on it when that moment is no
-// later than until, and reports whether it moved. When it moved, it returns only once the summary
-// loop's pass that the move set going, or set going again, has ended (summaryWitness.passEnd) and
-// the bus has delivered what that pass published (a flush on the connection the loop publishes and
-// the test subscribes on): so the read after a move reads what that pass left, a settlement it
-// published already waits on its subscription, and a wait reads again at once (drivenUntil)
-// rather than at the shared wait's pace.
+// later than until, and reports whether it moved. When it moved to a moment the summary loop armed,
+// it returns only once the summary loop's pass that the move set going, or set going again, has
+// ended (summaryWitness.passEnd) and the bus has delivered what that pass published (a flush on
+// the connection the loop publishes and the test subscribes on): so the read after a move reads
+// what that pass left, a settlement it published already waits on its subscription, and a wait
+// reads again at once (drivenUntil) rather than at the shared wait's pace.
 //
-// Each moment it can move to ends a pass. What is armed on that clock while a test drives the
-// loop is the loop's own: its next pass, armed only between two passes, at the grid instant after
-// a change of a record the store's watch delivered or at the one a record falls due by
-// (cistore.StartSummaryLoop arms it before its pass reports its end); and the backoff of a claim
-// or a mark that lost a compare-and-swap (cistore.Store.casState), armed only inside a running
-// pass, which the move lets go on to its end. The channel is taken before the move, so the end
-// that closes it is that pass's: the next one's, or the running one's. IO timeout contexts arm
+// Each moment it can move to but the expiry sweep's ends a pass. What else is armed on that clock
+// while a test drives the loop is the loop's own: its next pass, armed only between two passes, at
+// the grid instant after a change of a record the store's watch delivered or at the one a record
+// falls due by (cistore.StartSummaryLoop arms it before its pass reports its end); and the backoff
+// of a claim or a mark that lost a compare-and-swap (cistore.Store.casState), armed only inside a
+// running pass, which the move lets go on to its end. The channel is taken before the move, so the
+// end that closes it is that pass's: the next one's, or the running one's. IO timeout contexts arm
 // nothing on this fake (clocktest.TimeoutsAtGiveUp); a pending KV call cannot be ended by driving
 // the loop. A webhook's compare-and-swap backoff still uses this clock, but no test drives the
-// loop while its webhook is in flight (serve). And a pass a move
-// set going loses no compare-and-swap, which would leave it in a backoff only a later move ends:
-// nothing else writes a record while a test drives the loop, since each pass, verify pass and
-// webhook a test runs has returned before the test waits again, and whileWrittenAgain writes only
-// while reads that drive nothing run. A pass that did lose one would hold this wait to the shared
-// wait's give-up, which names it.
+// loop while its webhook is in flight (serve). The expiry sweep's next read (sweepAt) is armed
+// throughout: a move to it alone sets no pass going, and returns once the sweep has read and armed
+// its next read a listenerExpirySweep on. And a pass a move set going loses no compare-and-swap,
+// which would leave it in a backoff only a later move ends: nothing else writes a record while a
+// test drives the loop, since each pass, verify pass and webhook a test runs has returned before
+// the test waits again, and whileWrittenAgain writes only while reads that drive nothing run. A
+// pass that did lose one would hold this wait to the shared wait's give-up, which names it.
 //
 // The reading and the move are one SetWhen, so no moment the loop arms between them is passed over
 // unread.
 func (h *harness) driveLoop(until time.Time) bool {
 	h.t.Helper()
 	ended := h.summary.passEnd()
+	var at time.Time
+	var swept, passed bool
 	_, moved := h.ciClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 || armed[0].After(until) {
 			return now, false
 		}
-		return armed[0], true
+		at = armed[0]
+		due := 0
+		for _, deadline := range armed {
+			if deadline.Equal(at) {
+				due++
+			}
+		}
+		swept = at.Equal(h.sweepAt)
+		passed = !swept || due > 1
+		return at, true
 	})
 	if !moved {
 		return false
+	}
+	if swept {
+		h.sweepAt = at.Add(listenerExpirySweep)
+		h.ciClock.AwaitArmedAt(h.t, "the listener's expiry sweep's read after the one at "+at.String(), h.sweepAt)
+	}
+	if !passed {
+		return true
 	}
 	testwait.Receive(h.t, "the end of the summary loop's pass at the moment its clock was moved to", ended)
 	if err := h.bus.Conn.FlushWithContext(h.natsGiveUp); err != nil {
