@@ -534,8 +534,9 @@ filegroup(
 # merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# check's and actionlint's among them), the spec-check guard
+# (//packages/envoy/cmd/spec-check:guard_repository) and the models command's test of the deep job
+# (//tools/models/cmd/models:models_test).
 # keep
 filegroup(
     name = "github_workflows",
@@ -543,6 +544,7 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
     ],
 )
 
@@ -563,15 +565,16 @@ filegroup(
 )
 
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# (.github/actions/spec-check/action.yml, inputs.path.default), and whose formal-models checks
+# //tools/models/cmd/models:models_test holds to the models manifest.
 # keep
 filegroup(
     name = "dispatch_spec",
-    srcs = glob(
-        [".dispatch/spec/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
+    srcs = glob([".dispatch/spec/**"]),
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

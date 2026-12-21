@@ -1,0 +1,176 @@
+name: CI job formal-models-deep
+
+# The jobs of `.github/workflows/ci.yaml#formal-models-deep`: every formal model's deep stage.
+# why: .github/ci-notes/ci-job-models.md#the-deep-run
+on:
+  workflow_call:
+    inputs:
+      job:
+        description: The job of ci.yaml that calls this file; formal-models-deep runs the deep stage.
+        type: string
+        required: true
+      models:
+        description: The ids of the models to run, separated by spaces; empty runs every model.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  formal-models-deep-select:
+    if: inputs.job == 'formal-models-deep'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      contents: read
+    outputs:
+      legs: ${{ steps.select.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build the models command
+        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+      # --runner-minutes is the legs' timeout-minutes below.
+      # why: .github/ci-notes/ci-job-models.md#the-runner-a-leg-lands-on
+      - id: select
+        name: Route each deep leg on the runner it lands on
+        env:
+          MODELS: ${{ inputs.models }}
+        run: |
+          memory_gib=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
+          cpus=$(nproc)
+          echo "This runner: nproc $cpus, $(grep '^MemTotal:' /proc/meminfo), so --runner-memory-gib $memory_gib"
+          read -ra ids <<< "$MODELS"
+          models=()
+          for id in "${ids[@]}"; do models+=(--model "$id"); done
+          legs=$("$RUNNER_TEMP/models" select --depth deep --lists "${models[@]}" --runner-memory-gib "$memory_gib" --runner-cpus "$cpus" --runner-minutes 360)
+          echo "$legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+
+  formal-models-deep:
+    needs: formal-models-deep-select
+    if: inputs.job == 'formal-models-deep'
+    name: formal-models-deep (${{ matrix.id }})
+    runs-on: ubuntu-24.04-arm
+    # The limit the fit rule takes its 80 % of (manifest.HostedRunner.LimitMinutes).
+    timeout-minutes: 360
+    cache-mode: read
+    permissions:
+      contents: read
+    env:
+      JOB_TIMEOUT_MINUTES: 360 # this job's timeout-minutes (check-workflow-files.sh holds the two equal)
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.formal-models-deep-select.outputs.legs) }}
+    steps:
+      - id: start
+        name: Note when this leg started
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+      # A leg of route none, unfit or job runs no check: it fails, and its outcomes read skipped.
+      # why: .github/ci-notes/ci-job-models.md#the-routes
+      - name: Fail a leg that runs no check, saying why
+        if: matrix.route != 'runner'
+        env:
+          ROUTE: ${{ matrix.route }}
+          REASON: ${{ matrix.reason }}
+        run: |
+          printf 'formal-models-deep: route %s: %s\n' "$ROUTE" "$REASON" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::formal-models-deep: route $ROUTE: $REASON"
+          exit 1
+      - if: matrix.route == 'runner'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.route == 'runner'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      - if: matrix.route == 'runner' && matrix.lean
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      - if: matrix.route == 'runner' && matrix.lean
+        uses: ./.github/actions/install-elan
+      # models run installs the pinned model tools into MODELS_TOOLS_DIR.
+      # why: .github/ci-notes/ci-job-models.md#the-run
+      - name: Run this leg's deep stage
+        if: matrix.route == 'runner'
+        env:
+          MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
+          MODELS_JAVA: ${{ matrix.java && '1' || '0' }}
+          MODEL: ${{ matrix.model }}
+          LEG: ${{ matrix.leg }}
+          JOBS: ${{ matrix.jobs }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+          mkdir -p "$RUNNER_TEMP/deep"
+          leg=()
+          if [ -n "$LEG" ]; then leg=(--leg "$LEG"); fi
+          "$RUNNER_TEMP/models" run "$MODEL" "${leg[@]}" --depth deep --jobs "$JOBS" --run-number "$RUN_NUMBER" \
+            --report "$RUNNER_TEMP/deep/deep.jsonl" --summary "$RUNNER_TEMP/deep/deep.md"
+      - name: Keep this leg's summary in the job's summary
+        if: ${{ !cancelled() && matrix.route == 'runner' }}
+        env:
+          STARTED: ${{ steps.start.outputs.at }}
+          REASON: ${{ matrix.reason }}
+        run: |
+          cat "$RUNNER_TEMP/deep/deep.md" >> "$GITHUB_STEP_SUMMARY" || echo "The run wrote no summary." >> "$GITHUB_STEP_SUMMARY"
+          echo "Ran $(( ($(date +%s) - STARTED) / 60 )) min of its $JOB_TIMEOUT_MINUTES-minute timeout; $REASON." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep this leg's report, summary and saved outputs
+        if: ${{ !cancelled() && matrix.route == 'runner' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: formal-models-deep-${{ matrix.model }}${{ matrix.leg && format('-{0}', matrix.leg) || '' }}
+          path: ${{ runner.temp }}/deep
+          if-no-files-found: warn
+          retention-days: 14
+      # One `<check id>=<outcome>` line for each check of the leg, from its report's rows.
+      # why: .github/ci-notes/ci-job-models.md#the-outcomes
+      - name: Write each check's outcome
+        if: ${{ !cancelled() }}
+        env:
+          MODEL: ${{ matrix.model }}
+          PROPERTIES: ${{ toJSON(matrix.properties) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/deep" && : >> "$RUNNER_TEMP/deep/deep.jsonl"
+          jq -nRr --arg package "models:$MODEL" --argjson properties "$PROPERTIES" '
+            [inputs | fromjson? | select(.Package == $package and (.Action == "pass" or .Action == "fail"))] as $rows
+            | $properties[] | .name as $name | ($rows | map(select(.Test == $name)) | last | .Action) as $action
+            | "\(.check)=\(if $action == "pass" then "success" elif $action == "fail" then "failure" else "skipped" end)"
+          ' "$RUNNER_TEMP/deep/deep.jsonl" > "$RUNNER_TEMP/outcomes.txt"
+          cat "$RUNNER_TEMP/outcomes.txt"
+
+  formal-models-deep-verdict:
+    needs: [formal-models-deep-select, formal-models-deep]
+    if: always() && inputs.job == 'formal-models-deep'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    cache-mode: none
+    permissions: {}
+    steps:
+      - name: Judge the deep run
+        env:
+          SELECT: ${{ needs.formal-models-deep-select.result }}
+          LEGS: ${{ needs.formal-models-deep.result }}
+          ROUTES: ${{ needs.formal-models-deep-select.outputs.legs }}
+        run: |
+          if [ "$SELECT" != success ]; then echo "::error::formal-models-deep fails: select ended $SELECT, so no leg ran"; exit 1; fi
+          if [ "$LEGS" != success ]; then echo "::error::formal-models-deep fails: a leg ended $LEGS; its summary says why"; exit 1; fi
+          if ! jq -e 'any(.[]; .route == "runner")' <<< "$ROUTES" > /dev/null; then echo "::error::formal-models-deep fails: no leg ran"; exit 1; fi
+          echo "formal-models-deep passes: every leg ran its checks and passed"

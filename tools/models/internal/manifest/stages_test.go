@@ -12,15 +12,15 @@ func TestPropertyAndFaultStages(t *testing.T) {
 	for _, field := range []string{"property", "fault"} {
 		t.Run(field, func(t *testing.T) {
 			f := newFixture(t)
-			item, path := f.prop(0), "properties[0].stage"
+			item, path, reason := f.prop(0), "properties[0].stage", "expected simulate, exhaustive or inductive"
 			if field == "fault" {
-				item, path = f.fault(), "faults[0].stage"
+				item, path, reason = f.fault(), "faults[0].stage", "expected simulate or exhaustive"
 			}
 			item["stage"] = "exhaustive"
 			f.valid(1)
 			for _, invalid := range []any{"deep", "", nil, 1} {
 				item["stage"] = invalid
-				f.refused(path, "expected simulate or exhaustive")
+				f.refused(path, reason)
 			}
 		})
 	}
@@ -77,7 +77,7 @@ func TestGoPropertiesAndFaultsCannotNameSearchStages(t *testing.T) {
 		f.prop(0)["go_test"] = "replay"
 		if target == "property" {
 			f.prop(0)["stage"] = "simulate"
-			f.refused("properties[0].stage", "expected simulate or exhaustive")
+			f.refused("properties[0].stage", "expected simulate, exhaustive or inductive")
 		} else {
 			f.fault()["stage"] = "simulate"
 			f.refused("faults[0].stage", "a Go property runs in go-tests")
@@ -85,17 +85,16 @@ func TestGoPropertiesAndFaultsCannotNameSearchStages(t *testing.T) {
 	}
 }
 
-func TestDepthFilterRemovesChecksAndFaultsFromDeepBudget(t *testing.T) {
+func TestDepthFilterRemovesChecksAndFaultsFromDeepFit(t *testing.T) {
 	f := newFixture(t)
 	f.prop(0)["depths"] = []string{"ci"}
 	f.depth("deep")["exhaustive"].(fields)["timeout"] = "200m"
-	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
 	delete(f.depth("deep"), "simulate")
-	// Only the witness remains at deep: one 200-minute run, not three.
+	// Only the witness remains at deep: one 200-minute run, not the hold's and then the fault's.
 	f.valid(1)
 	delete(f.prop(0), "depths")
-	f.refused("depths.deep", "exceeding the 350-minute job limit")
+	f.refused("depths.deep", "at --jobs 4, the time term")
 }
 
 func TestModelsRetainStageAndDepthFields(t *testing.T) {
@@ -126,7 +125,7 @@ func TestModelsRetainPerRunTimeouts(t *testing.T) {
 	f := newFixture(t)
 	f.prop(1)["timeout"], f.fault()["timeout"] = "10m", "7m"
 	m := f.load().Models()[0]
-	// The runner bounds each run by these, so the budget and the run agree only if they arrive.
+	// The runner bounds each run by these, so the fit rule and the run agree only if they arrive.
 	if m.Properties[1].Timeout != "10m" || m.Faults[0].Timeout != "7m" {
 		t.Fatalf("lost per-run timeouts: %+v %+v", m.Properties[1], m.Faults[0])
 	}

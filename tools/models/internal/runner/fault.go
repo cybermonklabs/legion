@@ -146,6 +146,9 @@ type faultSearch struct {
 func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
+		if p.Stage == "inductive" {
+			v.Detail = "fault requires simulate or exhaustive"
+		}
 		if detail := limitDetail(ctx, ""); detail != "" {
 			v = noResult(detail)
 		}
@@ -187,6 +190,11 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
+		case q.base.Status == verdict.NotRun && !q.base.Searched:
+			// A base that could not run, as the inductive stage without MODELS_JAVA=1, leaves the
+			// fault not run, as it left the property.
+			row = q.row(p.Name, "fault", f.Timeout, q.base)
+			row.Fault = f.Name
 		default:
 			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
@@ -213,7 +221,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
-	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	out, build, _, env, err := s.leanBuild(ctx, m, dir, manifest.WarmLeanBuildBound)
 	if interruptErr(ctx) != nil {
 		return nil
 	}
@@ -263,7 +271,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	var buildOut checker.Output
 	if rebuild {
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir), manifest.WarmLeanBuildBound)
 		if interruptErr(ctx) != nil {
 			return nil
 		}

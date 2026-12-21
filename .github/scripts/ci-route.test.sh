@@ -26,7 +26,8 @@
 # takes the group route, posts private-names on its first attempt, and is never cancelled; a push
 # of any other branch is refused. On every route that writes a manifest, the test jobs the
 # conditions start are exactly the manifest's `started` jobs (ci-targets/targets.py's
-# started_jobs), which the readers of a run's evidence owe artifacts by.
+# started_jobs), which the readers of a run's evidence owe artifacts by. A dispatch that names
+# formal-models-deep skips targets, so ci-route.sh never sees it, and starts that job alone.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
 # pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
@@ -82,6 +83,8 @@ TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.t
 # private-names' condition, which the broken copies narrow and widen.
 PRIVATE_NAMES_IF = ("    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && "
                     "github.run_attempt == '1') || github.event_name == 'schedule'")
+# The job of ci.yaml that runs every formal model's deep stage, daily and on a dispatch that names it.
+DEEP_JOB = "formal-models-deep"
 
 
 def legs_needs(counts):
@@ -141,6 +144,11 @@ class Case:
     def other_label(self):
         """A run of a labeled or unlabeled event of another label than the merge window's."""
         return self.action in ("labeled", "unlabeled") and self.label != HELD
+
+    @property
+    def deep(self):
+        """A dispatch naming the deep job: targets skips it, so ci-route.sh never sees it."""
+        return self.event == "workflow_dispatch" and self.inputs.get("job") == DEEP_JOB
 
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
@@ -264,6 +272,9 @@ CASES = [
          route="named", job="test-browser"),
     Case("named job on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
          actor="someone", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    # A dispatch naming the deep job starts it alone, on any ref but a train's
+    # (.github/ci-notes/ci-job-models.md#the-deep-run).
+    Case("deep dispatch on a branch", "workflow_dispatch", "refs/heads/feature", inputs={"job": DEEP_JOB}),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
     Case("unknown job off main", "workflow_dispatch", "refs/heads/feature", inputs={"job": "lint"},
@@ -300,6 +311,11 @@ CASES = [
 
 def mismatches(document, case):
     """What the run would start that the route does not admit, or the reverse, as text lines."""
+    if case.deep:
+        # targets skips a deep dispatch, so ci-route.sh, which would refuse the name, never runs,
+        # and no test job or verdict starts: the deep job alone.
+        begun = {name for name, outcome in started(document, case, False).items() if outcome != "skipped"}
+        return [] if begun == {DEEP_JOB} else [f"the conditions start {sorted(begun)}, a deep dispatch starts ['{DEEP_JOB}']"]
     faults = []
     result = case.run_route(document)
     refused = case.refusal is not None
@@ -338,6 +354,9 @@ def mismatches(document, case):
         want.add("private-names")
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
         want.add("daily-report")
+    # The deep stage runs on the scheduled run of main, beside the full route's jobs.
+    if case.event == "schedule":
+        want.add(DEEP_JOB)
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -376,10 +395,11 @@ class Routes(unittest.TestCase):
         return [] if begun == written else [f"the conditions start {begun}, the manifest says {written}"]
 
     def test_the_manifest_names_the_test_jobs_the_conditions_start(self):
-        # A draft starts no targets job, so it writes no manifest; a refused route starts nothing.
+        # A draft and a deep dispatch start no targets job, so they write no manifest; a refused
+        # route starts nothing.
         module = targets_module()
         document = load(CI_TEXT)
-        written = [case for case in CASES if not case.refusal and not case.draft and not case.other_label]
+        written = [case for case in CASES if not case.refusal and not case.draft and not case.other_label and not case.deep]
         self.assertEqual({case.route for case in written}, set(module.ROUTES))
         for case in written:
             with self.subTest(case=case.name):
@@ -450,7 +470,7 @@ class Routes(unittest.TestCase):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
-                if case.refusal or (case.event == "pull_request" and case.draft) or case.other_label:
+                if case.refusal or (case.event == "pull_request" and case.draft) or case.other_label or case.deep:
                     expected = []
                 elif case.route == "release" or (case.route == "named" and case.job != "test-arm64"):
                     expected = [("targets", None, GRAPH_COMMAND)]
@@ -1036,20 +1056,22 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.image_faults(document), {"a step of test-arm64 builds or ships the listener image"})
 
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
-    # so that a change that starts more jobs on a route is seen.
+    # so that a change that starts more jobs on a route is seen. A job that calls another workflow
+    # counts once: the schedule's 40 hold formal-models-deep, which the scheduled run of main starts
+    # beside the full route's jobs, and a deep dispatch starts that job alone.
     STARTED = {
         "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
         "pull request opened": 38, "pull request ready for review": 38,
         f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
         "draft pull request labeled another label": 0,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 40,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging push": 37, "merge bot staging push re-run": 36,
+        "merge bot staging push": 37, "merge bot staging push re-run": 36, "deep dispatch on a branch": 1,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -1105,7 +1127,8 @@ class Shape(unittest.TestCase):
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        # formal-models-deep is no job of ci-ok's: no verdict waits for the deep run (VERDICT_EXEMPT).
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", DEEP_JOB})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
@@ -1116,6 +1139,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        DEEP_JOB: "a daily report off the merge path, which no merge, gate or verdict waits for",
     }
 
     def verdict_faults(self, document):
@@ -1341,6 +1365,27 @@ class MergeBotPush(unittest.TestCase):
         self.assertEqual(triggers.get("push"), {"branches": ["automation/merge-bot/**"]})
         self.assertNotIn("merge-bot", load(CI_TEXT)["run-name"])
         self.assertNotIn("merge-bot-staging", (triggers.get("workflow_dispatch") or {}).get("inputs") or {})
+
+
+class DeepDispatch(unittest.TestCase):
+    def group(self, document, ref, run_id):
+        case = next(case for case in CASES if case.deep)
+        context = case.context(document)
+        context["github"] = {**context["github"], "ref": ref, "run_id": run_id}
+        return interpolate(document["concurrency"]["group"], Evaluator(context))
+
+    def test_each_deep_dispatch_has_a_group_of_its_own(self):
+        # GitHub keeps one pending run per group, so a newer deep dispatch of the same commit or ref
+        # would cancel an older one waiting in the group: each takes its run id.
+        document = load(CI_TEXT)
+        for ref in ("refs/heads/main", "refs/heads/feature"):
+            with self.subTest(ref=ref):
+                first, second = self.group(document, ref, "1"), self.group(document, ref, "2")
+                self.assertNotEqual(first, second)
+                self.assertTrue(first.endswith(f"-{DEEP_JOB}-1"), first)
+        # The control: without the run id, two deep dispatches of main share the commit's group.
+        broken = mutate(("${{ inputs.job == 'formal-models-deep' && format('-{0}', github.run_id) || '' }}", ""))
+        self.assertEqual(self.group(broken, "refs/heads/main", "1"), self.group(broken, "refs/heads/main", "2"))
 
 
 class Verdict(unittest.TestCase):

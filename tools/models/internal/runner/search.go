@@ -32,6 +32,8 @@ type search struct {
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
 	// the stage settled it without a row of its own.
 	decided func(name string, row *report.Row)
+	// inductive, on a simulation, are the selected inductive holds its witness run checks again.
+	inductive []manifest.Property
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -54,6 +56,9 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
+		if b.Timeout != "" {
+			q.limits += " timeout=" + b.Timeout
+		}
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
 	}
@@ -122,7 +127,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout})
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.runTimeout()})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}
@@ -137,6 +142,14 @@ func (q *search) run(ctx context.Context, tree string, c check, kind, own string
 func parseBound(timeout string) time.Duration {
 	bound, _ := time.ParseDuration(timeout) // The manifest validates every bound it holds.
 	return bound
+}
+
+// runTimeout bounds one `quint run`: the depth's simulate.timeout, where the manifest sets one.
+func (q *search) runTimeout() time.Duration {
+	if q.bounds.Timeout != "" {
+		return parseBound(q.bounds.Timeout)
+	}
+	return checker.Timeout
 }
 
 // transpileBound is the bound of one entry's transpile: the `transpile` bound of the stage, which
@@ -187,7 +200,7 @@ func (q *search) javaRequired() verdict.Verdict {
 	if selection.HasFamilyAt(q.model, q.options.Depth) {
 		return familyJavaRequired()
 	}
-	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth, "exhaustive")}
 }
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {
@@ -234,6 +247,7 @@ type searchStages struct {
 	model    selection.Model
 	props    []manifest.Property
 	sim, tlc *search
+	ind      *inductive
 	tree     string
 	backed   func(manifest.Property) bool
 	// Each property's unpatched rows as each stage decides them, which a planted fault and the
@@ -254,7 +268,7 @@ type baselines struct {
 func newBaselines(props []manifest.Property) *baselines {
 	b := &baselines{rows: map[[2]string]report.Row{}, done: map[[2]string]chan struct{}{}, closed: map[[2]string]bool{}}
 	for _, p := range props {
-		for _, stage := range []string{"simulate", "exhaustive"} {
+		for _, stage := range []string{"inductive", "simulate", "exhaustive"} {
 			b.done[[2]string{stage, p.Name}] = make(chan struct{})
 		}
 	}
@@ -294,8 +308,12 @@ func (b *baselines) row(stage, name string) report.Row {
 }
 
 // decided is closed once each stage that checks p has decided it. A simulated row that settles
-// the exhaustive check decides the exhaustive side too, as TLC then runs no check of p.
+// the exhaustive check decides the exhaustive side too, as TLC then runs no check of p. An
+// inductive hold is decided by its inductive row alone.
 func (st *searchStages) decided(p manifest.Property) <-chan struct{} {
+	if p.Stage == "inductive" {
+		return st.base.done[[2]string{"inductive", p.Name}]
+	}
 	all := make(chan struct{})
 	go func() {
 		defer close(all)
@@ -342,12 +360,21 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 			return nil, err
 		}
 	}
-	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
+	ind, err := s.newInductive(ctx, m, d, props)
+	if err != nil {
+		return nil, err
+	}
+	// A sampled catch ends an inductive hold's fault, as it ends a fault of a hold the simulator and
+	// TLC check in the same entry: TLC searches the fault only after a sampled miss.
+	backed := func(p manifest.Property) bool {
+		return p.Stage == "inductive" || manifest.SimulationBacked(m.Quint, d, m.Stages, p)
+	}
 	if sim != nil {
 		sim.backed = backed
+		sim.inductive = slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("inductive") })
 	}
-	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
-	if sim == nil && tlc == nil {
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, ind: ind, backed: backed, base: newBaselines(props)}
+	if sim == nil && tlc == nil && ind == nil {
 		return st, nil
 	}
 	if st.tree, err = s.quintTree(ctx, m.Model, treeOptions{}); err != nil {
@@ -430,6 +457,8 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 // its task, and when the rows it reads are decided: its property's at each stage that checks it. A
 // task reads those rows when it starts. A fault with tests is the test stage's (quintTestFaults).
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
+// Each search of an inductive hold's fault reads the hold's inductive row as its base; where the
+// run searches such a fault in no stage, its inductive row, if it has one, is its row.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
@@ -437,20 +466,36 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 			continue
 		}
 		p := st.props[i]
-		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
+		inductive := p.Stage == "inductive"
+		stage := cmp.Or(f.Stage, p.Stage)
+		if inductive {
+			stage = f.Stage
+		}
+		if stage != "" && !slices.Contains(st.model.Stages, stage) || inductive && st.ind == nil {
+			continue
+		}
+		simulates := st.sim != nil && manifest.SimulatesFault(p, f)
+		searches := st.tlc != nil && manifest.SearchesFault(p, f, "exhaustive")
+		if inductive && !simulates && !searches && st.ind.checks(f) {
 			continue
 		}
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
-			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
+			switch {
+			case inductive:
+				// With --jobs 1 the faults start once the search stages end, not once this row is in.
+				<-st.base.done[[2]string{"inductive", p.Name}]
+				simulated = st.base.row("inductive", p.Name)
+				exhaustive = simulated
+			case st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p):
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
-			if st.sim != nil && manifest.SimulatesFault(p, f) {
+			if simulates {
 				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
 			}
-			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
+			if searches {
 				eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
 			}
 			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))

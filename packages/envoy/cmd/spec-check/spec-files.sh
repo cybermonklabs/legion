@@ -3,14 +3,14 @@
 #
 # This repository's spec-file check, as one test (//packages/envoy/cmd/spec-check:spec_files):
 # .github/actions/spec-check's check.sh in its run mode with the command given as its binary, over
-# the action's default path, .dispatch/spec, with allow-empty (main holds no spec file yet, so a
-# missing directory reads as the empty tree); then a read of the statement count the action hands
-# on, which refuses a count that is not a whole number.
+# the action's default path, .dispatch/spec, without allow-empty, since the tree holds spec files
+# and a missing directory there would be a mistake; then a read of the statement count the action
+# hands on, which refuses a count that is not a whole number.
 #
 # Usage, from the root of a tree that holds the action and the spec files:
 #   spec-files.sh <spec-check binary>
-# Exits with check.sh's status (0 a valid or empty tree, 1 a refused tree, 2 not judged), or 1 when
-# the count it hands on is not a whole number.
+# Exits with check.sh's status (0 a valid tree, 1 a refused tree, 2 not judged), or 1 when the
+# count it hands on is not a whole number.
 set -euo pipefail
 
 binary=$(readlink -f "${1:?usage: spec-files.sh <spec-check binary>}")
@@ -19,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 : >"$work/output"
 GITHUB_ACTION_PATH="$PWD/.github/actions/spec-check" RUNNER_TEMP="$work" GITHUB_WORKSPACE="$PWD" \
   GITHUB_OUTPUT="$work/output" SPEC_CHECK_BINARY="$binary" \
-  SPEC_CHECK_PATH=.dispatch/spec SPEC_CHECK_ALLOW_EMPTY=true \
+  SPEC_CHECK_PATH=.dispatch/spec SPEC_CHECK_ALLOW_EMPTY=false \
   bash .github/actions/spec-check/check.sh run
 # The step output the action hands on is the last count= line its step wrote.
 count=$(sed -n 's/^count=//p' "$work/output" | tail -n 1)

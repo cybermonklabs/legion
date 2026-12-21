@@ -11,6 +11,7 @@
       "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
       "properties": [
         { "name": "mutex", "kind": "hold" },
+        { "name": "mutexProved", "kind": "hold", "stage": "inductive" },
         { "name": "bothEntered", "kind": "witness" },
         { "name": "lockAgrees", "kind": "hold", "go_test": "replay" }
       ],
@@ -27,17 +28,24 @@
           "name": "acquire-without-guard",
           "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
           "violates": "mutex"
+        },
+        {
+          "name": "acquire-without-guard-proved",
+          "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
+          "violates": "mutexProved"
         }
       ],
       "depths": {
         "ci": {
           "limit": "1m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
-          "exhaustive": { "workers": 1, "heap": "2G" }
+          "exhaustive": { "workers": 1, "heap": "2G", "view": "SymView" },
+          "inductive": { "invariant": "mutexInductive", "timeout": "1m", "faults": false }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 30 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "simulate": { "samples": 200000, "steps": 30, "timeout": "5m" },
+          "exhaustive": { "workers": 2, "heap": "4G", "view": "SymView" },
+          "inductive": { "invariant": "mutexInductive", "timeout": "5m" }
         }
       },
       "inputs": []
@@ -266,15 +274,16 @@
       ],
       "quint": { "main": "agentsession.qnt", "module": "agentsession", "tests": ["agentsession.qnt"] },
       "properties": [
-        { "name": "NoLostInput", "kind": "hold" },
-        { "name": "NoSecondStart", "kind": "hold" },
-        { "name": "OneResultPerCall", "kind": "hold" },
-        { "name": "FencedWrites", "kind": "hold" },
-        { "name": "CheckpointKeepsPairs", "kind": "hold" },
-        { "name": "MayHaveRunOnlyWithoutRecord", "kind": "hold" },
-        { "name": "NotStartedOnlyWithoutStart", "kind": "hold" },
-        { "name": "NoStartAfterNewerReconcile", "kind": "hold" },
-        { "name": "NoStartAfterCancel", "kind": "hold" },
+        { "name": "NoLostInput", "kind": "hold", "stage": "inductive" },
+        { "name": "NoSecondStart", "kind": "hold", "stage": "inductive" },
+        { "name": "OneResultPerCall", "kind": "hold", "stage": "inductive" },
+        { "name": "FencedWrites", "kind": "hold", "stage": "inductive" },
+        { "name": "CheckpointKeepsPairs", "kind": "hold", "stage": "inductive" },
+        { "name": "MayHaveRunOnlyWithoutRecord", "kind": "hold", "stage": "inductive" },
+        { "name": "NotStartedOnlyWithoutStart", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartAfterNewerReconcile", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartAfterCancel", "kind": "hold", "stage": "inductive" },
+        { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
         { "name": "staleDriverActive", "kind": "witness" },
         { "name": "attachedAfterReconcile", "kind": "witness" },
@@ -346,21 +355,29 @@
           "name": "mark-may-have-run-after-result",
           "patch": "tests/models/agentsession/faults/mark-may-have-run-after-result.patch",
           "violates": "OneResultPerCall"
+        },
+        {
+          "name": "summary-drifts",
+          "patch": "tests/models/agentsession/faults/summary-drifts.patch",
+          "violates": "Agrees"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 }
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "trace_module": "agentsessionSim" },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": false }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 60 },
+          "simulate": { "samples": 10000, "steps": 60, "trace_module": "agentsessionSim", "timeout": "20m" },
           "exhaustive": {
-            "workers": 4,
-            "heap": "12G",
-            "timeout": "3h",
-            "timeouts": { "witness": "30m", "fault": "30m", "transpile": "10m" }
-          }
+            "module": "agentsessionTlc",
+            "view": "ViewSym",
+            "workers": 2,
+            "heap": "4G",
+            "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
+          },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": true }
         }
       },
       "inputs": []

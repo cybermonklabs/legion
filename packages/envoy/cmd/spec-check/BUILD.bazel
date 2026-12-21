@@ -247,9 +247,10 @@ harness_test(
 
 # Job test-x86_64: "Check this repository's spec files with the composite action" and "Read the
 # statement count the spec-file action hands to the job", as they run (spec-files.sh): the action's
-# check.sh in its run mode with this command as its binary, over .dispatch/spec with allow-empty,
-# then the count it hands the job, which must be a whole number. harness.sh runs it from the root of
-# a copy of the runfiles, which hold the action and every spec file.
+# check.sh in its run mode with this command as its binary, over .dispatch/spec, then the count it
+# hands the job, which must be a whole number. harness.sh runs it from the root of a copy of the
+# runfiles, which hold the action, every spec file and the models manifest that the spec's models
+# checks name their properties in.
 # keep
 harness_test(
     name = "spec_files",
@@ -259,6 +260,7 @@ harness_test(
         ":spec-check",
         "//:dispatch_spec",
         "//.github/actions/spec-check:all_files",
+        "//tests/models:manifest.json",
     ],
     tags = ["x86_64"],
 )

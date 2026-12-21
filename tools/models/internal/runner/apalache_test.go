@@ -190,7 +190,7 @@ func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 
 // One deadline covers a transpile once it holds its slot: the start of the run's server and the
 // command, which ends at that deadline, so the run's first transpile takes one `transpile` bound, as
-// the deep budget and the Job deadline count it, and the next, on the running server, gets the whole
+// the fit rule and the Job deadline count it, and the next, on the running server, gets the whole
 // bound. A start and a command that pass the bound inside the slot report the transpile's bound,
 // and a start that takes the whole bound leaves the command no time. The fake clock runs the
 // server's start, and a command that times out runs to its deadline.

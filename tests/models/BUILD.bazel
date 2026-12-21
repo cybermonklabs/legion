@@ -55,11 +55,8 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: the agent session model's run as matrix-leg.sh runs it: `models run agentsession
-# --depth ci --enforce-limit` with the settings `models select` gives, from the root: Quint's
-# typecheck and tests, the simulation of the properties and witnesses, and each fault patch, which
-# must break its property, in a copy of the tree. Its data are the manifest and models under
-# tests/models and the models command; exclusive, so it runs alone, with a 25-minute deadline.
+# Job test-arm64: matrix-leg.sh runs the CI leg that models select gives, under its five-minute limit.
+# The target runs alone so other Bazel tests do not compete with the checkers for that budget.
 # keep
 step_test(
     name = "formal_model_agentsession",
@@ -78,11 +75,29 @@ step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "exclusive",
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
+# fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
+# not, and when it cannot read a list.
+step_test(
+    name = "agentsession_steps",
+    command = [
+        "bash",
+        "tests/models/agentsession/steps-agree.sh",
+        "tests/models/agentsession/protocol.qnt",
+    ],
+    data = [
+        "agentsession/protocol.qnt",
+        "agentsession/steps-agree.sh",
+    ],
+    tags = ["no-sandbox"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -98,8 +113,22 @@ exports_files(
 
 # keep
 exports_files(
-    ["agentsession/agentsession.qnt"],
+    [
+        "agentsession/agentsession.qnt",
+        "agentsession/protocol.qnt",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+        "//tools/models/internal/selection:__pkg__",
+    ],
 )
 
 # The script each formal-model leg's target runs (matrix-leg.sh run).

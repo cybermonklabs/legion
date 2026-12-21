@@ -25,9 +25,10 @@ A pull request's run whose [gate](#the-pull-request-gate) tests nothing runs non
 
 ## The job layout
 
-The workflow has nine job definitions.
+The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report` and `ci-ok`.
+The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report`, `formal-models-deep` and `ci-ok`.
+`formal-models-deep` calls `ci-job-models.yaml`, which runs every formal model's deep stage; `ci-ok` does not need it ([its notes](ci-job-models.md#the-deep-run)).
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 
@@ -70,6 +71,10 @@ The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `mer
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
+
+A dispatch that names `formal-models-deep` takes no route: `targets`' `if:` skips it, so `ci-route.sh` never sees the name, no test job starts, and the deep job's own `if:` starts it on any ref but a train's.
+`gh workflow run ci.yaml --ref <ref> -f job=formal-models-deep` runs every model's deep stage at that ref, and `-f formal-models-models='<id> <id>'` some models alone ([the deep run](ci-job-models.md#the-deep-run)).
+The scheduled run of main starts the deep job too, beside the full route's jobs; no verdict waits for it.
 
 ## The pull-request gate
 
@@ -299,6 +304,7 @@ A cancelled run ends in about a minute: no job of it starts after the cancel, an
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
+A dispatch of any ref that names `formal-models-deep` adds its run id to its key, so it replaces no other.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 

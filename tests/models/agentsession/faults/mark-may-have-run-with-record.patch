@@ -1,15 +1,15 @@
 # mark-may-have-run-with-record: a new driver marks every started call may-have-run without asking
 # the executor, also one whose process runs: refutes MayHaveRunOnlyWithoutRecord.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -233,8 +233,8 @@
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -204,8 +204,8 @@
      val u = unfinishedStarted
      all {
-       lease' = { epoch: e, live: true },
--      drivers' = drivers.set(d, { ...IDLE, epoch: e, phase: if (u == Set()) "active" else "reconciling" }),
--      ex' = if (u == Set()) ex else { ...ex, inbox: ex.inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })) },
-+      drivers' = drivers.set(d, { ...IDLE, epoch: e, phase: if (u == Set()) "active" else "reconciled", missing: u }),
-+      ex' = ex,
+       leaseEpoch' = e, leaseLive' = true,
+-      setDriver(d, e, if (u == Set()) "active" else "reconciling", Set(), Set(), Set()),
+-      inbox' = if (u == Set()) inbox else inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })),
++      setDriver(d, e, if (u == Set()) "active" else "reconciled", Set(), Set(), u),
++      inbox' = inbox,
      },
-     log' = log,
-     gw' = gw,
+     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+     keepGw, keepLog, keepCrashes, keepGhost,

@@ -755,14 +755,15 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
-ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
-key to the restore and to the elan job.
+Two restores read the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
+run, and each leg of ci-job-models.yaml's formal-models-deep job whose model is a Lean model (the
+leg's `lean` field), which ci.yaml's job of that name calls. The airlock's `lean-toolchain` names
+the only Lean toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second
+model needs another Lean toolchain, add its key to the restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
 The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
 nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a

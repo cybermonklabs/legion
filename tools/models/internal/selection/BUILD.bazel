@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/internal/selection",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
+        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
@@ -26,9 +27,11 @@ go_test(
         "test_fault_test.go",
         "workspace_test.go",
     ],
+    data = ["//tests/models:manifest.json"],  # keep
     deadline = 900,  # keep
     embed = [":selection"],
     deps = [
+        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],

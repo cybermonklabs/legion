@@ -34,6 +34,8 @@
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
+# A dispatch naming formal-models-deep never reaches this script: `targets` skips it, so it starts
+# ci.yaml's formal-models-deep job alone, whose own if: admits it on every ref but a train's.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
 # refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it

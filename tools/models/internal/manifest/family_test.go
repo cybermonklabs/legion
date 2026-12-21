@@ -76,15 +76,15 @@ func TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram(t *testing.T) {
 	}
 }
 
-func TestDeepBudgetCountsEachFamilyOnce(t *testing.T) {
+// The families run one after another, once the exhaustive checks have ended.
+func TestFitCountsEachFamilyOnce(t *testing.T) {
 	f := newFixture(t)
 	one, two := familyInput(), familyInput()
 	two["family"] = "rejected"
-	one["timeout"], two["timeout"] = "160m", "159m59s"
+	one["timeout"], two["timeout"] = "120m", "120m"
 	f.model["inputs"] = []fields{one, two}
-	// The entry's one transpile costs 1s, which leaves the families a second less.
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "fault": "1m", "transpile": "1s"}
 	f.valid(1)
-	two["timeout"] = "159m59s1ns"
-	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit")
+	two["timeout"] = "150m"
+	f.refused("depths.deep", "at --jobs 4, the time term")
 }

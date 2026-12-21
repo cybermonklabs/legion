@@ -183,7 +183,8 @@ func modelValidator(i int, model object) validator {
 	return validator{prefix: fmt.Sprintf("manifest: models[%d] (%s).", i, name)}
 }
 
-// List writes the raw manifest as JSON or prints the settings with effective TLC timeouts.
+// List writes the raw manifest as JSON or prints the settings with effective TLC timeouts and
+// inductive bounds.
 func (m Manifest) List(w io.Writer, asJSON bool) error {
 	var out bytes.Buffer
 	if asJSON {
@@ -227,7 +228,7 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") && !depth.has("faults") {
+		if !depth.has("exhaustive") && !depth.has("faults") && !depth.has("inductive") {
 			continue
 		}
 		depth = clone(depth)
@@ -244,9 +245,27 @@ func effectiveDepths(depths object) object {
 		if depth.has("faults") {
 			depth.put("faults", effectiveFaults(depth))
 		}
+		if depth.has("inductive") {
+			depth.put("inductive", effectiveInductive(depth.obj("inductive")))
+		}
 		result.put(name, depth)
 	}
 	return result
+}
+
+// effectiveInductive fills an inductive stage's omitted timeout, heap and faults with their defaults.
+func effectiveInductive(inductive object) object {
+	bounds := clone(inductive)
+	if !bounds.has("timeout") {
+		bounds.put("timeout", DefaultInductiveTimeout)
+	}
+	if !bounds.has("heap") {
+		bounds.put("heap", DefaultInductiveHeap)
+	}
+	if !bounds.has("faults") {
+		bounds.put("faults", true)
+	}
+	return bounds
 }
 
 // effectiveFaults fills a fault module's omitted samples and steps from its depth's simulate bounds.

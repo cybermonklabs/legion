@@ -26,5 +26,12 @@ module fixture {
   invariant mutex = holders.size() <= 1
   observation bothEntered = entered == CLIENTS
 
+  // The clients are interchangeable, so TLC counts a state and its swap of "a" and "b" as one.
+  val SymView = Set((holders, entered), (holders.map(c => if (c == "a") "b" else "a"), entered.map(c => if (c == "a") "b" else "a")))
+
+  val TypeOK = holders.in(CLIENTS.powerset()) and entered.in(CLIENTS.powerset())
+  val mutexProved = mutex
+  val mutexInductive = TypeOK and holders.subseteq(entered) and holders.size() <= 1
+
   run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
 }

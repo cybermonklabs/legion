@@ -120,6 +120,7 @@ step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "exclusive",
         "no-sandbox",
