@@ -192,20 +192,21 @@ export function collectNamedPresses(
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
     const issueMatches = mark.name !== TIMING_MARK.issueComment || row?.issue === mark.issue;
-    const measuredDraw =
-      elapsed !== undefined &&
-      elapsed > 0 &&
-      pressToMark !== undefined &&
-      elapsed <= pressToMark &&
-      pressToMark < PRESS_LIMIT_MS &&
-      (render === RENDER_SOURCE.element ||
-        (render === RENDER_SOURCE.frameBound &&
-          (renderBound === undefined || renderBound <= elapsed)));
+    const validInbox = repairedInbox && validInboxTiming(mark);
+    // A repaired Inbox open keeps an end made before the bound that its page decided after it.
+    const measuredDraw = repairedInbox
+      ? validInbox
+      : elapsed !== undefined &&
+        elapsed > 0 &&
+        pressToMark !== undefined &&
+        elapsed <= pressToMark &&
+        pressToMark < PRESS_LIMIT_MS &&
+        (render === RENDER_SOURCE.element ||
+          (render === RENDER_SOURCE.frameBound &&
+            (renderBound === undefined || renderBound <= elapsed)));
     // A run over the bound measured no draw: the bound stands in for it.
     const draw = overBound ? PRESS_LIMIT_MS : measuredDraw ? elapsed : undefined;
-    const validDraw = repairedInbox
-      ? validInboxTiming(mark)
-      : draw !== undefined && pressToMark !== undefined;
+    const validDraw = repairedInbox ? validInbox : draw !== undefined && pressToMark !== undefined;
     // The mark names a request on one of its step's routes, and the browser's time for the
     // answering attempt fits inside the press it answered.
     const requestFits =

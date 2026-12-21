@@ -147,7 +147,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
     "Client build-record digests, exact asset membership and commit ancestry qualify assets independently of server serving intervals. Release-proof URLs alone qualify no client asset. Tabs loaded before an unrelated roll remain in the fixed window.",
     ...COHORTS.map((cohort) => {
       const row = report.cohorts[cohort];
-      return `Inbox open ${cohort} accounting: total ${row.total}; known pre-repair ${row.preRepair}; uncertain provenance: ${row.uncertain}; unknown time ${row.unknownTime}; missing observations ${row.missing}; unsupported-browser estimates ${row.unsupported}; unusable own timing ${row.unusable}; server split unknown ${row.withoutServer}; unexplained bounds ${row.unexplainedBounds}; joined owner-list comment reads ${row.ownerListReads}. Uncertainty categories can overlap; each event is assigned once in the joint computation.`;
+      return `Inbox open ${cohort} accounting: total ${row.total}; known pre-repair ${row.preRepair}; uncertain provenance: ${row.uncertain}; unknown time ${row.unknownTime}; missing observations ${row.missing}; unsupported-browser estimates ${row.unsupported}; unusable own timing ${row.unusable}; server split unknown ${row.withoutServer}; unexplained bounds ${row.unexplainedBounds}; owner-list comment reads ${row.ownerListReads}. Uncertainty categories can overlap; each event is assigned once in the joint computation.`;
     }),
     ...report.assets.flatMap((asset) =>
       COHORTS.map(

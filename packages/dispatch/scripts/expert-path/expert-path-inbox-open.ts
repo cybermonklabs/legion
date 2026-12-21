@@ -66,13 +66,15 @@ export function exactBoundObservation(proof: BoundEvidence | undefined): boolean
 export function validInboxTiming(mark: Mark): boolean {
   const { elapsed, pressToMark, render, renderBound } = mark;
   if (!isInboxRumView(mark.view) || pressToMark === undefined) return false;
+  // A watch waiting for the native paint can decide its open after the bound: the end it sends
+  // counts where it came before the bound, whenever the mark went out.
   const draw =
     mark.overBound === true
       ? pressToMark >= PRESS_LIMIT_MS
       : elapsed !== undefined &&
         elapsed > 0 &&
+        elapsed < PRESS_LIMIT_MS &&
         elapsed <= pressToMark &&
-        pressToMark < PRESS_LIMIT_MS &&
         (render === "element" ||
           (render === "frame_bound" && (renderBound === undefined || renderBound <= elapsed)));
   const request =
@@ -114,7 +116,7 @@ export function inboxEvent(
     support: mark.elementTiming ?? "unknown",
     browser: mark.browser ?? "unknown",
     hasServer,
-    ...(hasServer && serverPart !== undefined ? { serverPart } : {}),
+    ...(serverPart !== undefined ? { serverPart } : {}),
     ...(observation === "missing" && mark.missedPaint !== undefined
       ? { missedPaint: mark.missedPaint }
       : {}),
@@ -221,12 +223,11 @@ function judgeInboxCohort(
       event.observation === "bound" &&
       !repair.bounds.some((proof) => proof.event === event.id && proof.classification !== "unknown")
   ).length;
-  const ownerListReads = eligible.filter(
-    (event) =>
-      event.hasServer &&
-      ["/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments"].includes(
-        event.serverPart?.replace("Server GET ", "") ?? ""
-      )
+  // The mark names the route its press read, whether or not a log line joined it.
+  const ownerListReads = eligible.filter((event) =>
+    ["/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments"].includes(
+      event.serverPart?.replace("Server GET ", "") ?? ""
+    )
   ).length;
   const external = repair.external.some(
     (cause) => cause.cohort === cohort && cause.kind === "external-latency"
