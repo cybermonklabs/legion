@@ -233,10 +233,11 @@ const storeTreesQuery = `
 // ReadKeysQuery is ReadKeys' statement: it reads the trees of the keys $2 and $3 name at version
 // $1. The version is bound, not written out: text_trees is partitioned by version
 // (store.EnsureTextTreePartition). ReadKeys sends it unnamed (store.Pool.SendBatchInOneTrip), so
-// each run plans it with $1's value, which prunes the other partitions as it plans. A generic plan
-// of it, cached by a pooled connection, locks every attached partition and prunes at run time; once
-// a retention's detach of a partition has taken its first step, that cached plan locks only the
-// attached partitions, so no read waits on the partition being dropped
+// each run is planned with $1's value and locks only $1's partition. Under a generic plan, which
+// plan_cache_mode = force_generic_plan forces or a connection that prepares the statement may
+// settle on, it locks every attached partition and prunes at run time; once a retention's detach
+// of a partition has taken its first step, such a plan locks only the attached partitions, so no
+// read waits on the partition being dropped
 // (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
 //
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
