@@ -72,7 +72,8 @@ func writeListingPlanBulk(t *testing.T, database *store.Store, template cutBulkT
 // custom plan 485 to 627 before the noise (TestTheListingAtACutReadsBlocksInProportionToItsPage).
 // The room keeps a page that a vacuum leaves out of a visibility map from failing a text that
 // reads what main's reads, and is far less than the tenth more that an unpaged text reads with
-// the lateral (the control).
+// the lateral (the control). The room does not cover all of one text's variation between runs, so
+// the bound holds a text to a different text, never to itself.
 func atMostMains(tb testing.TB, name string, head, main float64) {
 	tb.Helper()
 	if limit := main*1.005 + 10; head > limit {
@@ -82,13 +83,14 @@ func atMostMains(tb testing.TB, name string, head, main float64) {
 
 // TestNoListingTextAtACutReadsMoreThanMains is R4 for every listing text at a cut: the page and the
 // unpaged listing, in the default order and the board order (rankListingsV1), of one project and
-// of every project. Each text is read with main's text of it (mainAtCutText) over a world of 3,000
-// bulk issues in trees of ten beside a child moved away before the cut and a closed one
-// (writeListingPlanWorld), each bound to the cut and run with no cut on the context, under a custom
-// plan, warmed once and then read (sharedBlocks). Each answers main's rows, and reads at most
-// main's shared blocks (atMostMains). Each page reads its rows' children from their candidates,
-// and each unpaged text keeps main's grouped read, whose one pass over the issues costs less than
-// a probe and a candidate build for each of the up to every issue it lists.
+// of every project, over a world of 3,000 bulk issues in trees of ten beside a child moved away
+// before the cut and a closed one (writeListingPlanWorld). Each page reads its rows' children from
+// their candidates, so its text differs from main's (mainAtCutText): bound to the cut and run with
+// no cut on the context, under a custom plan, warmed once and then read (sharedBlocks), it answers
+// main's rows and reads at most main's shared blocks (atMostMains). Each unpaged text keeps main's
+// grouped read, whose one pass over the issues costs less than a probe and a candidate build for
+// each of the up to every issue it lists, so it is main's text, and the test reads it against
+// nothing: one text read twice differs only by its own variation between runs.
 //
 // The control is the unpaged listing of every project with the lateral, the join a page at a cut
 // counts its rows' children by: it reads about a tenth more than main's, and must fail the bound
@@ -117,7 +119,11 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		if lateral := strings.Contains(text.text, issueProgressLateralAtCut); lateral != text.paged {
 			t.Errorf("%s counts its rows' children with the lateral: %t, want %t (listingProgressJoin)", text.name, lateral, text.paged)
 		}
-		head, main := boundAtCut(t, text.text, cut), boundAtCut(t, mainAtCutText(text.text), cut)
+		mainText := mainAtCutText(text.text)
+		if mainText == text.text {
+			continue
+		}
+		head, main := boundAtCut(t, text.text, cut), boundAtCut(t, mainText, cut)
 		answer := atCutListingRows(t, database, head, text.args)
 		requireSameAnswers(t, text.name+" at the cut", answer, atCutListingRows(t, database, main, text.args))
 		if len(answer) == 0 {
