@@ -349,6 +349,10 @@ theorem Fields.forgetRunningAgent {st : Stepping} {task : String} (h : Fields a 
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task
   rw [hr]; exact h
 
+theorem Fields.clearSignOff {st : Stepping} {t : Task} (h : Fields a st) : Fields a (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]; exact h
+
 theorem Fields.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : Fields a st) : Fields a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
@@ -453,9 +457,13 @@ theorem Fields.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {
   unfold Workflow.enterGroup
   exact Fields.enterMembers (Fields.mootAgentTask (fields_update h))
 
+set_option maxHeartbeats 400000 in
 theorem Fields.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Fields a st) : Fields a (enter st t mb c reason n) := by
+  have h1 : Fields a (Workflow.clearSignOff (Workflow.forgetRunningAgent st t.id) t) :=
+    Fields.clearSignOff (Fields.forgetRunningAgent h)
   fields_unfold [Workflow.enter]
+  generalize Workflow.clearSignOff (Workflow.forgetRunningAgent st t.id) t = st1 at h1 ⊢
   repeat' fields_step
 
 theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h : Fields a st) :

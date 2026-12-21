@@ -9,8 +9,8 @@ as it found it, or waiting for its agent. `WaitsIn l0 l` says that of a whole li
 for its attestation stands, with its id, place and wait, in `l0`.
 
 `moveOn_wait` reads that back for one move: a move on leaves its task waiting for its attestation only where the gate
-held it, and then at the place it stood at, with its line kept. C5 reads that to place the moves of the attestation
-settle that runs between the sign-off pass's rounds (`Ok.settleSignOffsToRest`).
+held it, and then at the place it stood at, with its line kept. C5 reads that to place the moves of each round of the
+attestation settle, the sign-off pass and then the pass (`Ok.settleAttestations`, `Ok.settleSignOffs`).
 
 This module adds lemmas only; it changes no statement. Its `WaitIn`, `WaitsIn` and the step lemmas
 `waits_holdsStart`, `waits_waitAgent`, `waits_takeMerge`, `waits_enterReady` and `waits_enter` generalise
@@ -214,11 +214,11 @@ set_option maxHeartbeats 1000000 in
 for the agent, a merge taken and a ready entry each leave the task's wait as they found it, or waiting for its agent. -/
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (enter x t mb c reason n).s.tasks := by
-  have h1 : WaitsIn l0 (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
-    waits_holdsStart (by rw [forget_tasks]; exact h) ht
+  have h1 : WaitsIn l0 (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n).2.s.tasks :=
+    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

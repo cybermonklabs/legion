@@ -73,7 +73,7 @@ theorem refutes : ¬ SettlePassesAt plant := by
   rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
   subst hA0
   have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
     decide +kernel
@@ -213,7 +213,7 @@ theorem refutes : ¬ ValidReportAdvances plant := by
   rw [plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨hv, hst, hatt, hm0⟩ := case_facts
-  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt
+  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt (by decide +kernel) (by decide +kernel)
   have hm : true = (at_ 3).mergerOwed := congrArg State.mergerOwed hs
   rw [hm0] at hm
   exact Bool.false_ne_true hm.symm

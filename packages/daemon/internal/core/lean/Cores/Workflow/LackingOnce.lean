@@ -401,6 +401,10 @@ theorem RunsAt.forgetRunningAgent {st : Stepping} {task : String} (h : RunsAt a 
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task
   rw [hr]; exact h
 
+theorem RunsAt.clearSignOff {st : Stepping} {t : Task} (h : RunsAt a st) : RunsAt a (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]; exact h
+
 theorem RunsAt.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : RunsAt a st) : RunsAt a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim

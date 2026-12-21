@@ -474,7 +474,8 @@ theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (s
 theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
   grows_settleRounds _ st
 
-/-- Repeating the pass keeps the invariant and passes each move the allocator's bounds. -/
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated, keeps the
+invariant and passes each move the allocator's bounds. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
@@ -568,9 +569,9 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
         · intro _
           exact hq
 
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the owner's
-sign-offs, the run end, the release of held retros, the join of the carried joins and the return pass, in that
-order. Each pass only adds
+/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, each of whose rounds
+runs the owner's sign-offs, the run end, the release of held retros, the join of the carried joins and the return
+pass, in that order. Each pass only adds
 effects, so the ids the settle mints above 0 hand each pass its id contract. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
@@ -620,15 +621,15 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   exact endOverRuns_keeps _ _ h
 
 /-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
-acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs to rest (`settleSignOffsToRest_keeps_of`,
-`moveOn_keeps`). -/
+acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
+the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
 theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
     AgentInv (signOff s at_ task).1 := by
   unfold signOff
   dsimp only
   split
   · exact StartAgentMove.keeps_refuse _ _ _ _ h
-  · refine settleSignOffsToRest_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
+  · refine settleAttestations_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
     exact calm_keeps (calm_of_tasks rfl rfl rfl rfl fun o ho => ho) h
 
 /-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

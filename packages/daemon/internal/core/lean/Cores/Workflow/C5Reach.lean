@@ -667,11 +667,11 @@ theorem Waits.getD' {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src
 
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n fresh).s.tasks := by
-  have h1 : Waits s src (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
-    waits_holdsStart (by rw [forget_tasks]; exact h) ht
+  have h1 : Waits s src (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n).2.s.tasks :=
+    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

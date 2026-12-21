@@ -66,7 +66,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c18, -⟩ := hc
   obtain ⟨-, -, -, -, -, -, ⟨L, hs⟩, -⟩ :=
-    (c18 case_facts.1 case_facts.2.1 case_facts.2.2.1).1 case_facts.2.2.2.1
+    (c18 case_facts.1 case_facts.2.1 case_facts.2.2.1).1 case_facts.2.2.2.1 (by decide +kernel) (by decide +kernel)
   have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
   exact case_facts.2.2.2.2.2.1 hw.symm
 

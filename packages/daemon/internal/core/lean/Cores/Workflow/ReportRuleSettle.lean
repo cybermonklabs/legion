@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.SignOffRules
 
 /-!
 # INFRA-6532 R9 with every case read from doc.go and the settle read through `settle_moves`' relation
@@ -8,16 +9,20 @@ import Cores.Workflow.SettleFixpoint
 attestations (doc.go's "To settle the attestations") through the copy's own function: `Settles pre out` says `out` is
 `settleAttestations pre`. `ValidReportAdvancesRuleSettleOn` is the same statement with the settle read through
 `SettlesRule`: `out` is a stepping `A` that, where the tasks' ids are distinct (the contract `settle_moves` takes), the
-settle reaches (`SettleRepeatsTo`): a chain of passes, each meeting `settle_moves`' conclusion (`SettleMovesTo`: the
-frame, each task's `AttestRule`, and the `SettleChain` of steps the pass takes) and each changing something, at most one
-more than the tasks, ending where one more pass changes nothing.
+settle reaches (`SettleRepeatsTo`): a chain of rounds, each the owner's sign-off pass as its rule states it
+(`SignOffRules.SignOffsSettled`) and then a pass meeting `settle_moves`' conclusion (`SettleMovesTo`: the frame, each
+task's `AttestRule`, and the `SettleChain` of steps the pass takes) (`RoundTo`), each changing something, at most one
+more than the tasks, ending where one more round changes nothing. Each round runs the sign-off pass first (doc.go;
+Go's `settleAttestations`, INFRA-6532 S4), so a chain of passes alone does not reach the settle
+(`passes_alone_miss`).
 `ValidReportAdvancesRuleSettle` states it of a step function's answer to every event of kind `Report`, and
-`valid_report_advances_rule_settle` proves it for the copy's `step`, from `valid_report_advances_rule`, `settle_moves`
-and `SettleFixpoint.settle_repeats`.
+`valid_report_advances_rule_settle` proves it for the copy's `step`, from `valid_report_advances_rule`, `settle_moves`,
+`SignOffRules.signOffs_settled` and `SettleFixpoint.settle_repeats`.
 
-Each pass's relation fixes its output (`SettleAttest.chain_determines`; `SettleDetermined.settle_moves_determines`), so
-where the tasks' ids are distinct `SettleMovesTo st A` holds exactly where `A` is the copy's `settlePass st`
-(`settleMovesTo_iff`), `SettleRepeatsTo st A` exactly where `A` is the copy's `settleAttestations st`
+Each pass's relation fixes its output (`SettleAttest.chain_determines`; `SettleDetermined.settle_moves_determines`), and
+so does the sign-off pass's (`SignOffRules.signOffs_unique`), so where the tasks' ids are distinct `SettleMovesTo st A`
+holds exactly where `A` is the copy's `settlePass st` (`settleMovesTo_iff`), `RoundTo st A` exactly where `A` is the
+copy's `attestRound st` (`roundTo_iff`), `SettleRepeatsTo st A` exactly where `A` is the copy's `settleAttestations st`
 (`settleRepeatsTo_iff`), and `SettlesRule st out` exactly where `Settles st out` (`settlesRule_iff`). Read through the
 relation, the settle is the copy's settle wherever its input's tasks' ids are distinct, and there
 `valid_report_advances_rule_settle` is equal in strength to the copy's statement `valid_report_advances_rule`. The two
@@ -46,28 +51,39 @@ def SettleMovesTo (st A : Stepping) : Prop :=
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
 
-/-- The settle of the attestations from `st`: a chain of passes, each the pass of the one before it (`SettleMovesTo`)
-and each changing something, at most one more than the tasks, ending at `A`, where one more pass changes nothing. -/
+/-- One round of the settle: the owner's sign-off pass as its rule states it (`SignOffRules.SignOffsSettled`), then a
+pass meeting `settle_moves`' conclusion (`SettleMovesTo`). -/
+def RoundTo (st A : Stepping) : Prop := ∃ Y, SignOffRules.SignOffsSettled st Y ∧ SettleMovesTo Y A
+
+/-- The settle of the attestations from `st`: a chain of rounds, each the round of the one before it (`RoundTo`) and
+each changing something, at most one more than the tasks, ending at `A`, where one more round changes nothing. -/
 def SettleRepeatsTo (st A : Stepping) : Prop :=
   ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
-    (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A
+    (∀ i, i < k → RoundTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ RoundTo A A
 
-/-- The settle of the attestations as doc.go's "To settle the attestations" states it, the pass repeated until a pass
+/-- The settle of the attestations as doc.go's "To settle the attestations" states it, the round repeated until a round
 changes nothing:
 `out` is the state and effects of a stepping `A` that, where the tasks' ids are distinct, the settle reaches
 (`SettleRepeatsTo`). -/
 def SettlesRule (st : Stepping) (out : State × List Effect) : Prop :=
   ∃ A : Stepping, out = (A.s, A.effects) ∧ ((st.s.tasks.map (·.id)).Nodup → SettleRepeatsTo st A)
 
-/-- The copy's settle reaches its output so (`settle_moves`, `SettleFixpoint.settle_repeats`). -/
+/-- The copy's round meets the relation: its sign-off pass meets the sign-off rule (`SignOffRules.signOffs_settled`),
+keeping the ids, and its pass `settle_moves`' conclusion. -/
+theorem roundTo_copy (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : RoundTo st (attestRound st) := by
+  refine ⟨settleSignOffs st, SignOffRules.signOffs_settled st hN, ?_⟩
+  rw [SettleRepeat.attestRound_eq]
+  exact settle_moves _ (by rw [(SignOffRules.signOffs_frame st hN).1]; exact hN)
+
+/-- The copy's settle reaches its output so (`roundTo_copy`, `SettleFixpoint.settle_repeats`). -/
 theorem settle_repeats_to (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleRepeatsTo st (settleAttestations st) := by
   obtain ⟨k, hk, he, hne, hfix⟩ := SettleFixpoint.settle_repeats st hN
-  refine ⟨k, fun i => SettleRepeat.passes i st, hk, rfl, he.symm, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
-  · show SettleMovesTo (SettleRepeat.passes i st) (SettleRepeat.passes (i + 1) st)
-    rw [SettleRepeat.passes_succ']
-    exact settle_moves _ (SettleFixpoint.passes_ids i st hN).1
-  · have h := settle_moves (SettleRepeat.passes k st) (SettleFixpoint.passes_ids k st hN).1
+  refine ⟨k, fun i => SettleRepeat.rounds i st, hk, rfl, he.symm, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
+  · show RoundTo (SettleRepeat.rounds i st) (SettleRepeat.rounds (i + 1) st)
+    rw [SettleRepeat.rounds_succ']
+    exact roundTo_copy _ (SettleFixpoint.rounds_ids i st hN).1
+  · have h := roundTo_copy (SettleRepeat.rounds k st) (SettleFixpoint.rounds_ids k st hN).1
     rw [hfix] at h
     rw [he]
     exact h
@@ -94,34 +110,85 @@ theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
     exact chain_is_the_copy hN ha hl (hr ha hl).2
 
-/-- Where the tasks' ids are distinct, `SettleRepeatsTo` holds of the copy's settle and of nothing else: each pass is
-the copy's (`settleMovesTo_iff`), and the first pass that changes nothing is one. -/
+/-- Where the tasks' ids are distinct, `RoundTo` holds of the copy's round and of nothing else: the sign-off rule fixes
+its pass (`SignOffRules.signOffs_unique`), which keeps the ids, and the pass's relation fixes the pass
+(`settleMovesTo_iff`). -/
+theorem roundTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    RoundTo st A ↔ A = attestRound st := by
+  refine ⟨fun ⟨Y, hY, hA⟩ => ?_, fun h => by subst h; exact roundTo_copy st hN⟩
+  have hYe := SignOffRules.signOffs_unique hY (SignOffRules.signOffs_settled st hN)
+  subst hYe
+  rw [SettleRepeat.attestRound_eq]
+  exact (settleMovesTo_iff (by rw [(SignOffRules.signOffs_frame st hN).1]; exact hN)).mp hA
+
+/-- Where the tasks' ids are distinct, `SettleRepeatsTo` holds of the copy's settle and of nothing else: each round is
+the copy's (`roundTo_iff`), and the first round that changes nothing is one. -/
 theorem settleRepeatsTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleRepeatsTo st A ↔ A = settleAttestations st := by
   refine ⟨fun ⟨k, X, hk, h0, hA, hstep, hfix⟩ => ?_, fun h => by subst h; exact settle_repeats_to st hN⟩
-  have hX : ∀ i, i ≤ k → X i = SettleRepeat.passes i st := by
+  have hX : ∀ i, i ≤ k → X i = SettleRepeat.rounds i st := by
     intro i hi
     induction i with
     | zero => exact h0
     | succ i ih =>
       have h := (hstep i (by omega)).1
       rw [ih (by omega)] at h
-      rw [(settleMovesTo_iff (SettleFixpoint.passes_ids i st hN).1).mp h, SettleRepeat.passes_succ']
-  have hAk : A = SettleRepeat.passes k st := by rw [← hA, hX k (Nat.le_refl k)]
-  have hNA : (A.s.tasks.map (·.id)).Nodup := by rw [hAk]; exact (SettleFixpoint.passes_ids k st hN).1
-  have hfk : settlePass (SettleRepeat.passes k st) = SettleRepeat.passes k st := by
-    rw [← hAk]; exact ((settleMovesTo_iff hNA).mp hfix).symm
+      rw [(roundTo_iff (SettleFixpoint.rounds_ids i st hN).1).mp h, SettleRepeat.rounds_succ']
+  have hAk : A = SettleRepeat.rounds k st := by rw [← hA, hX k (Nat.le_refl k)]
+  have hNA : (A.s.tasks.map (·.id)).Nodup := by rw [hAk]; exact (SettleFixpoint.rounds_ids k st hN).1
+  have hfk : attestRound (SettleRepeat.rounds k st) = SettleRepeat.rounds k st := by
+    rw [← hAk]; exact ((roundTo_iff hNA).mp hfix).symm
   obtain ⟨k', -, he', hne', hfix'⟩ := SettleFixpoint.settle_repeats st hN
   rw [hAk, he']
   rcases Nat.lt_trichotomy k k' with hlt | heq | hgt
   · exfalso
     apply hne' k hlt
-    rw [SettleRepeat.passes_succ', hfk]
+    rw [SettleRepeat.rounds_succ', hfk]
   · rw [heq]
   · exfalso
     have h := (hstep k' hgt).2
-    rw [hX (k' + 1) hgt, hX k' (Nat.le_of_lt hgt), SettleRepeat.passes_succ', hfix'] at h
+    rw [hX (k' + 1) hgt, hX k' (Nat.le_of_lt hgt), SettleRepeat.rounds_succ', hfix'] at h
     exact h rfl
+
+/-- The settle read as a chain of passes alone, without the owner's sign-off pass: the relation as it stood before
+each round ran the sign-off pass first (INFRA-6532 S4). -/
+def PassesTo (st A : Stepping) : Prop :=
+  ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
+    (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A
+
+open Witness in
+/-- Task `c` at its owner's acceptance, the acceptance's row completed: it stands signed off, on a plan that does not
+attest. -/
+def signedAtAcceptance : Stepping :=
+  { s := { at_ 1 with
+      tasks := [{ (default : Task) with
+        id := "c", «at» := 2, state := TaskRunning,
+        line := [stepOf Implementing Implementer "i" true, stepOf Accepting Architect "o", stepOf Testing Tester "t"] }],
+      rows := [{ (default : Row) with task := "c", place := 2, role := Architect, completed := 5 }] },
+    effects := [], «at» := 100 }
+
+/-- The copy's settle there moves `c` on, from place 2 to 3 (the sign-off pass). -/
+theorem signed_at_acceptance_moves :
+    signedAtAcceptance.s.attests = false ∧ (signedAtAcceptance.s.tasks.map (·.id)).Nodup ∧
+      ((settleAttestations signedAtAcceptance).s.tasks.getD 0 default).«at» = 3 := by
+  decide +kernel
+
+/-- A chain of passes alone does not reach the copy's settle there: with the plan not attesting each pass changes
+nothing, so the chain is its input, where `c` stands at place 2. -/
+theorem passes_alone_miss : ¬ PassesTo signedAtAcceptance (settleAttestations signedAtAcceptance) := by
+  rintro ⟨k, X, -, h0, hA, hstep, -⟩
+  obtain ⟨ha, -, hat⟩ := signed_at_acceptance_moves
+  have hk : k = 0 := by
+    rcases Nat.eq_zero_or_pos k with h | h
+    · exact h
+    · exfalso
+      obtain ⟨hm, hne⟩ := hstep 0 h
+      rw [h0] at hm hne
+      exact hne (hm.1 (Or.inl ha))
+  subst hk
+  rw [h0] at hA
+  rw [← hA] at hat
+  exact absurd hat (by decide)
 
 /-- Where the tasks' ids are distinct, the settle read through the relation is the copy's settle. -/
 theorem settlesRule_iff {st : Stepping} {out : State × List Effect} (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -260,6 +327,14 @@ end Workflow
 
 /-- info: 'Workflow.settle_repeats_to' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.settle_repeats_to
+/-- info: 'Workflow.roundTo_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.roundTo_copy
+/-- info: 'Workflow.roundTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.roundTo_iff
+/-- info: 'Workflow.signed_at_acceptance_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.signed_at_acceptance_moves
+/-- info: 'Workflow.passes_alone_miss' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.passes_alone_miss
 /-- info: 'Workflow.settleRepeatsTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.settleRepeatsTo_iff
 /-- info: 'Workflow.settlesRule_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -268,7 +343,7 @@ end Workflow
 #guard_msgs in #print axioms Workflow.settleMovesTo_iff
 /-- info: 'Workflow.settlesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.settlesRule_iff
-/-- info: 'Workflow.PlanCases.mono' does not depend on any axioms -/
+/-- info: 'Workflow.PlanCases.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.PlanCases.mono
 /-- info: 'Workflow.LateReviewOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.LateReviewOutcomeWith.mono

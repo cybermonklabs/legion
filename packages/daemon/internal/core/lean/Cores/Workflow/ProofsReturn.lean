@@ -518,14 +518,14 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2
+  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended).2
       (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
     exact holdsStart_shape { st with s.runningAgents := ra } t mb c reason ended (reason := reason)
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -693,11 +693,11 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n (reason := reason)
-  rw [forgetRunningAgent_attests] at h
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n (reason := reason)
+  rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]

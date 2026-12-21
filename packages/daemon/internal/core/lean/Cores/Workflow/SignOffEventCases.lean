@@ -36,8 +36,11 @@ not attest.
 - `first_step_moves`: an acceptance that is the task's first step: the sign-off writes the acceptance's row and moves
   the task on to its retro with no report (Go's `signOff` has no early return, `acceptedReport` hands on none).
 - `lingering_writes_row`: in a tree that lingers the sign-off writes the acceptance's row and moves nothing.
-- `attesting_writes_row`: on an attesting plan the sign-off writes the row and moves nothing; the attestation settle
-  moves the task at the next `Settle`, telling no notice of the sign-off (`attesting_settle_silent`).
+- `attesting_writes_row` (`TestStepSignOffEventMoves`, step_signoff_event_test.go:255): on an attesting plan, where
+  `a` waits at its acceptance for its attestation on a line with no merge, the sign-off writes the row and the
+  attestation settle of the same step (each round settles the sign-offs, then the attestations) moves `a` to its retro,
+  owed to the implementer there, ending the acceptance's run passed and telling no notice; a `Settle` after it leaves
+  `a` at its retro and tells no notice of the sign-off (`attesting_settle_silent`).
 -/
 
 namespace Workflow
@@ -235,12 +238,27 @@ def attesting : State := { accepting with
   tasks := [{ (default : Task) with
               id := "a", «at» := 3, state := TaskRunning, wait := WaitAttestation, line := defaultLine.take 4 }] }
 
+/-- The sign-off on an attesting plan with no merge: the sign-off pass of the step's settle moves `a` to its retro in
+the same step (Go's `TestStepSignOffEventMoves`, core/workflow/step_signoff_event_test.go:255-277): the retro owed to
+the implementer at 4 (phase retro, entry 1, the accepted step 2), its step opened under that owe's episode, the
+acceptance's run ended passed, the row written; a settle after it changes nothing. -/
 theorem attesting_writes_row :
     let out := step attesting (NewSignOff 300 "")
-    out.2 = [] ∧ out.1.tasks = attesting.tasks ∧ (rowAt out.1.rows "a" 3 Architect).completed = 300 := by
+    out.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (out.1.tasks.getD 0 default).«at» = 4 ∧ (out.1.tasks.getD 0 default).wait = "" ∧
+    (out.2.getD 0 default).owe.role = Implementer ∧ (out.2.getD 0 default).owe.place = 4 ∧
+    (out.2.getD 0 default).owe.phase = Retro ∧ (out.2.getD 0 default).owe.entry = 1 ∧
+    (out.2.getD 0 default).owe.accepted = 2 ∧
+    (out.2.getD 1 default).«open».kind = ObligationStep ∧
+    (out.2.getD 1 default).«open».subject = "LEGION-208/a/4/implementer/1" ∧
+    (out.2.getD 1 default).«open».episode = (out.2.getD 0 default).id ∧
+    (out.2.getD 2 default).step.place = 3 ∧ (out.2.getD 2 default).step.result = ResultPassed ∧
+    out.1.owed.map (fun o => (o.task, o.place, o.role)) = [("a", 4, Implementer)] ∧
+    (rowAt out.1.rows "a" 3 Architect).completed = 300 ∧
+    step out.1 (NewSettle 400) = (out.1, []) := by
   decide +kernel
 
-/-- The attestation settle then moves the task to its retro and tells no phase-finished notice of the sign-off. -/
+/-- A `Settle` after the sign-off leaves the task at its retro and tells no phase-finished notice of the sign-off. -/
 theorem attesting_settle_silent :
     let out := step (step attesting (NewSignOff 300 "")).1 (NewSettle 400)
     (out.1.tasks.getD 0 default).«at» = 4 ∧ out.2.all (·.kind != EffectNotice) = true := by

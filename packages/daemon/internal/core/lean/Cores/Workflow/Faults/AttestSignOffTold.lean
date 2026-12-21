@@ -4,20 +4,22 @@ import Cores.Workflow.SignOffRules
 /-!
 # Planted fault: today's attestation settle, which tells a phase-finished notice of a sign-off
 
-`settleAttestationsTold` is the copy's `settleAttestations` before LEGION's decision of 2026-12-16 (10:26Z): its move
-of a task waiting for attestation at the owner's acceptance tells the owner a phase-finished notice, as `endingOf`
-reads it. Main tells none of a sign-off (`noticeFor`, `workflow/engine.go:4802-4803`); the copy's move reads
-`moveEnding`, which tells none from the acceptance. `differs`: on `attestingSigned`, task `a` of an attesting plan
-signed off while it waits for attestation at its acceptance, the fault emits a notice and the copy none. `refutes`: the
-fault fails the settle statement's first pass (`AttestationsSettled`, the rule of `settle_moves`), which fixes its
-output (`SettleDetermined.settled_is_the_copy`). `copy_meets` is the control.
+`settleAttestationsTold` is the copy's pass of the attestation settle (`settlePass`, which each round of
+`settleAttestations` runs after the owner's sign-off pass) with its move's notice as before LEGION's decision of
+2026-12-16 (10:26Z): its move of a task waiting for attestation at the owner's acceptance tells the owner a
+phase-finished notice, as `endingOf` reads it. Main tells none of a sign-off (`noticeFor`,
+`workflow/engine.go:4802-4803`); the copy's move reads `moveEnding`, which tells none from the acceptance. `differs`: on
+`attestingSigned`, task `a` of an attesting plan signed off while it waits for attestation at its acceptance, the
+fault's pass emits a notice and the copy's none. `refutes`: the fault fails the statement of the settle's pass
+(`AttestationsSettled`, the rule of `settle_moves`), which fixes its output (`SettleDetermined.settled_is_the_copy`).
+`copy_meets` is the control.
 -/
 
 namespace Workflow.Faults.AttestSignOffTold
 
 open SignOffRules SettlePasses Acceptance.Settle
 
-/-- `settleAttestations` with the move's notice read by `endingOf`. -/
+/-- `settlePass` with the move's notice read by `endingOf`. -/
 def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -26,8 +28,9 @@ def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+    if !implements t && ready &&
+        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -37,10 +40,12 @@ def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+    if step.phase == Reviewing && !onMain t &&
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+          (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -63,8 +68,8 @@ def attestingSigned : Stepping :=
 
 theorem differs :
     (settleAttestationsTold attestingSigned).effects.any (·.kind == EffectNotice) = true ∧
-    (settleAttestations attestingSigned).effects.any (·.kind == EffectNotice) = false ∧
-    ((settleAttestations attestingSigned).s.tasks.getD 0 default).«at» = 4 := by
+    (settlePass attestingSigned).effects.any (·.kind == EffectNotice) = false ∧
+    ((settlePass attestingSigned).s.tasks.getD 0 default).«at» = 4 := by
   decide +kernel
 
 theorem refutes :
@@ -72,12 +77,11 @@ theorem refutes :
   intro h
   have he := SettleDetermined.settled_is_the_copy (by decide) (h attestingSigned (by decide))
   have hd := differs.1
-  rw [he] at hd
-  rw [differs.2.1] at hd
+  rw [he, differs.2.1] at hd
   exact Bool.false_ne_true hd
 
 theorem copy_meets :
-    ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → AttestationsSettled st (settleAttestations st) :=
+    ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → AttestationsSettled st (settlePass st) :=
   fun st hN => copy_settled st hN
 
 /-- info: 'Workflow.Faults.AttestSignOffTold.differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/

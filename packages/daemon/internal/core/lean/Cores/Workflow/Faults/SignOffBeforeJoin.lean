@@ -48,7 +48,7 @@ def signOffBefore (s : State) (at_ : Core.Time) (task : String) : State × List 
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    let st := settleSignOffsToRest
+    let st := settleAttestations
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
@@ -94,9 +94,9 @@ def joined : State :=
                            tasks := [taskA, taskX "" "jx"] }
 
 /-- **Control**: after the join the plant and the copy are the same sign-off, taken; X's pass records `jx` as its
-passed head, and the attestation settle after the pass joins X again at its first attesting place (INFRA-6532 S4): the
-sign-off records the accepted step's head as X's joined head, which leaves its join no longer current, and the sign-offs
-run to rest ask it again (`settleSignOffsToRest`, Go's at 812d36f2). -/
+passed head, and the attestation settle joins X again at its first attesting place (INFRA-6532 S4): the sign-off
+records the accepted step's head as X's joined head, which leaves its join no longer current, and the attestation pass
+of the settle's round asks it again (`attestRound`, `settleAttestations`). -/
 theorem control :
     stepBefore joined (NewSignOff 300 "x") = step joined (NewSignOff 300 "x") ∧
       (step joined (NewSignOff 300 "x")).2.all (·.kind != EffectRefuse) = true ∧

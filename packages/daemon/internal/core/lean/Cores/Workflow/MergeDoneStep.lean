@@ -170,14 +170,17 @@ its line that is no merge. -/
 theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffs x) :=
   SignOffRest.settleSignOffs_signed (KeepsMain a)
     (fun b ti t hb _ _ hcur hs => by
-      obtain ⟨-, -, hok, hph⟩ := MergedNeverBack.signedOff_facts (l := b.s.tasks) (i := ti) (by rw [hcur]; exact hs)
-      rw [hcur] at hok hph
+      have hok := MergedNeverBack.ok_of_signedOff hs
+      have hph := (SettleFrame.atAcceptance_of_signedOff hs).2.2
       exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
     x h.nodup h
 
-/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settleSignOffs (KeepsMain.settlePass hx)) x h
+  SettleRepeat.settle_inv_of (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx)
+    (fun _ hx => KeepsMain.settleSignOffs hx) x h
+
 namespace DoneKept
 
 /-! ## What the statement reads of a step's output -/
@@ -644,7 +647,8 @@ theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.
     rw [S6Judge.restartOut_awaitChildren_eq]
     exact mainOut_of (KeepsMain.awaitChildren hk (hk.task ti))
 
-/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written and the settle's sign-off pass runs (INFRA-6532 S4). -/
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written and the settle of the
+attestations runs, each of whose rounds runs the sign-off pass (INFRA-6532 S4). -/
 theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.Contract s) (hm : MergeContract s) :
     MainOut s (signOff s t task) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -653,7 +657,7 @@ theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.C
   dsimp only
   split
   · exact mainOut_refuse hk
-  · exact mainOut_of (KeepsMain.settleSignOffsToRest (KeepsMain.mk hk rfl))
+  · exact mainOut_of (KeepsMain.settleAttestations (KeepsMain.mk hk rfl))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
@@ -681,7 +685,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried (KeepsMain.releaseHeldRetro
-      (KeepsMain.endOverRuns (KeepsMain.settleSignOffsToRest (KeepsMain.settleAttestations
+      (KeepsMain.endOverRuns (KeepsMain.settleAttestations
         (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]

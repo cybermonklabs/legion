@@ -88,6 +88,15 @@ theorem count_forget (p : Effect → Bool) (st : Stepping) (task : String) :
   · dsimp only
     split <;> rfl
 
+theorem count_clearSignOff (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff st t) = count p st := by
+  simp only [count, clearSignOff_effects]
+
+/-- The first step of `enter` emits nothing. -/
+theorem count_enterFirst (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff (forgetRunningAgent st t.id) t) = count p st :=
+  (count_clearSignOff _ _ _).trans (count_forget _ _ _)
+
 theorem count_remember (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     count p (rememberRunningAgent st t step claim) = count p st := by
   unfold rememberRunningAgent
@@ -425,11 +434,11 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
-  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c reason ended (reason := reason)
-  rw [show starts id (forgetRunningAgent st t.id) = starts id st from count_forget _ _ _] at h1
+  have h1 := starts_holdsStart_ge id (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended (reason := reason)
+  rw [show starts id (clearSignOff (forgetRunningAgent st t.id) t) = starts id st from count_enterFirst _ _ _] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d

@@ -204,6 +204,10 @@ theorem KeepsPast.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsPast.mk h rfl rfl
 
+theorem KeepsPast.clearSignOff {a x : Stepping} {t : Task} (h : KeepsPast a x) : KeepsPast a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsPast.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsPast a x) : KeepsPast a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -723,7 +727,7 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kp_step
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
-    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
+    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.clearSignOff (KeepsPast.forgetRunningAgent h)) ht) t.id
     | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
     | exact (by assumption : _ ∧ _).2
 
@@ -935,10 +939,13 @@ theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPas
   SignOffRest.settleSignOffs_of (KeepsPast a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
 
-/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settleSignOffs (KeepsPast.settlePass hx)) x h
+  SettleRepeat.settle_inv_of (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx)
+    (fun _ hx => KeepsPast.settleSignOffs hx) x h
+
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
   ok_unfold [Workflow.tellLateReview]

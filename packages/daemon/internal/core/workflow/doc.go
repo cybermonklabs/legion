@@ -510,6 +510,8 @@
 //     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
+//     10a. The resolved row's task and place name an acceptance: refuse 409 ACCEPTANCE_IS_SIGN_OFF;
+//     spent. This includes a row resolved through the highest-entry run (ReportSiteOf).
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.
@@ -773,8 +775,8 @@
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
 // is on main is not held for its review; a move out of the owner's acceptance, a sign-off, tells
 // no phase-finished notice. The whole of this, from the first made done, is one pass. The
-// attestations settle in rounds: each round is that pass, then the owner's sign-off pass (each task
-// signed off at its owner's acceptance moves on, as A Settle below states), and the rounds repeat
+// attestations settle in rounds: each round is the owner's sign-off pass (each task signed off at
+// its owner's acceptance moves on, as A Settle below states), then that pass, and the rounds repeat
 // until a round emits no effect, makes no task done and sets no task waiting for a verifying, at
 // most one round more than the tasks: a task one round's moves made finishable, rejoinable or
 // releasable is settled in the same settle, so one more settle with nothing between moves nothing.
@@ -805,8 +807,7 @@
 //   - Where no task verifies, each task that waits for a verifying waits again as it did before the
 //     hold: a running one for its attestation, a passed one for nothing. So the passes below do what
 //     the verifying held back, where the task still is in their case.
-//   - The attestations settle (To settle the attestations, above).
-//   - The attestations settle (To settle the attestations, above). Each of its rounds ends with the
+//   - The attestations settle (To settle the attestations, above). Each of its rounds begins with the
 //     owner's sign-off pass: where Lingers is false and none of the three holds on the acceptance
 //     holds it (Beneath, Resting and OpenChildren all empty), each task signed off at its owner's
 //     acceptance moves on, in task order: a task running at an accepting place of its line with Wait
@@ -887,8 +888,8 @@
 // its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
 // refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance
 // row completes at t, keeping a completion it holds, and the attestation settle
-// runs on that state, each of its rounds ending with the Settle's sign-off pass, so the sign-off and
-// the Settle move a task by one rule, an acceptance that is the task's first step included.
+// runs on that state, each of its rounds beginning with the Settle's sign-off pass, so the sign-off
+// and the Settle move a task by one rule, an acceptance that is the task's first step included.
 //
 // A task stands done when passed or done, verifying, held when held for any cause,
 // awaiting_children, else at the phase of its place (admitted at none), and an admitted task in
