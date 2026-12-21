@@ -45,7 +45,12 @@ const (
 	//     (snippetReader), never a read-only token's;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
-	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
+	//   - the upsert of the session's own row in agent_sessions (recordSessionProject) on the
+	//     first request of a broker token that may write, which brokerTokenActor makes before the
+	//     route runs. A read-only token, a cut, an as_of read and an approve-only token write none,
+	//     so readMayWrite (read_class_drive_rig_test.go) leaves agent_sessions out: a read-only
+	//     token's write of it fails the read-class drive (requireReadsWrites).
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark

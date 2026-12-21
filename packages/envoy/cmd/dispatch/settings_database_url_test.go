@@ -25,6 +25,7 @@ var databaseURLReaders = []string{
 	"stored-order",
 	"delivery-audit",
 	"project-owner",
+	"key-census",
 	"issue-records",
 	"merge-window-tail",
 }

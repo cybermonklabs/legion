@@ -115,6 +115,12 @@ Revoke `EXECUTE` on new `security definer` functions from `PUBLIC` and grant it 
 
 When the Dispatch migration login has no `CREATEROLE`, create `dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT` and `dispatch_row_limited NOLOGIN` as an administrator first, and grant `dispatch_app` to the migration login `WITH SET TRUE, INHERIT FALSE`. Deploy the infrastructure that supplies these roles before or with the server release that needs them.
 
+**Check the project-key fills before turning on the policies that read them.**
+
+Run `envoy-dispatch key-census` in a Dispatch pod before the policy that reads a new key is enabled. It uses the server's database login to read the fill status and counts of missing or inconsistent keys. It exits zero only when every fill has finished and the counts are zero. `envoy-dispatch key-census --count <table>` reports the table's row count before a fill.
+
+A key migration that adds a foreign key to `issues` sets a 500 ms lock timeout and locks `issues` in `SHARE ROW EXCLUSIVE` mode before it locks the child. The timeout makes the migration give up and retry before a competing request can deadlock with it.
+
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 

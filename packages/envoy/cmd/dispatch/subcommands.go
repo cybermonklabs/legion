@@ -108,6 +108,9 @@ var subcommands = []subcommand{
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"key-census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return keyCensus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"issue-records", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

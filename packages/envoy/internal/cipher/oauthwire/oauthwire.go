@@ -866,6 +866,16 @@ type Introspection struct {
 	// ExpiresAt is when the token expires, in seconds since the epoch (RFC 7662's 'exp'), so a
 	// caller that remembers an affirmative answer can keep it no longer than the token lives.
 	ExpiresAt int64 `json:"exp,omitempty"`
+	// IssuedAt is when the broker minted this token, in seconds since the epoch to the
+	// millisecond (RFC 7662's 'iat', whose NumericDate JSON Schema admits a fraction): the
+	// request's own time, which the exchange that minted it wrote (oauth.Provider.introspect from
+	// the stored request's RequestedAt). It orders one session's tokens for a reader that keeps
+	// what the newest of them said (Dispatch's api.recordSessionProject, which keeps a session's
+	// newest token's project list), where the expiry cannot: two tokens of one session may have
+	// unlike lifetimes, so the later-issued one may expire first. It is 0, and absent, on an
+	// answer that is not active and on every answer of a broker built before it, where a reader
+	// that orders by it keeps what it already holds rather than guess.
+	IssuedAt float64 `json:"iat,omitempty"`
 	// ValidFor is how long a reader may act on this answer, in whole seconds from the moment the
 	// broker wrote it: at most MaxValidFor, no later than one second before ExpiresAt, and no later
 	// than NotHeldUntil where that is set, rounded down. It is counted from those two members as

@@ -218,7 +218,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	caller, minted, err := s.deps.BrokerTokens.VerifyMinted(r.Context(), r)
 	switch {
 	case err == nil:
 	case errors.Is(err, ciphertoken.ErrNotActive):
@@ -417,6 +417,10 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
+	// The session's own row: the project its token holds it to and its token's list
+	// (recordSessionProject), written once per session and token, and kept to the token the broker
+	// minted last.
+	s.recordSessionProject(r, actor, minted)
 	return actor, false, nil
 }
 
@@ -473,7 +477,7 @@ type sessionRecords struct {
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
 // that went on without its tie would act for a person the server holds no record of.
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+	if s.deps.System == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
 	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
@@ -490,7 +494,7 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+	if err := access.TieSession(ctx, s.deps.System.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()

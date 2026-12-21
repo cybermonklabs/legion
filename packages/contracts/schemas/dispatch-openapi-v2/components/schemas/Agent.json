@@ -32,6 +32,9 @@
     "open_asks": {
       "type": "integer"
     },
+    "project": {
+      "type": "string"
+    },
     "roles": {
       "items": {
         "type": "string"
