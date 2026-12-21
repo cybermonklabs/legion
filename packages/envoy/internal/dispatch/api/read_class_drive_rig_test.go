@@ -263,11 +263,10 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 // A read writes nothing but the spec's closed list (readWritesNothing), wherever the write runs:
 // the insert that spends a broker token's proof, a personal token's last use, the inserts of the
 // display trees, the route roster and the event horizon (writesOf reads an upsert as the insert it
-// is), a project's term statistics, GitHub's rate limits, the take, prune and settle of a GraphQL
-// query's time in the shared GraphQL budget, GitHub snippet caches, proofs and read claims, the
-// statements of a linked GitHub account's token refresh and no other write of github_connections
-// (refreshUpdate), a compaction's rewrite and delete of a document's updates, and a search's
-// record.
+// is), a project's term statistics, GitHub's rate limits, GitHub snippet caches, proofs and read
+// claims, the statements of a linked GitHub account's token refresh and no other write of
+// github_connections (refreshUpdate), a compaction's rewrite and delete of a document's updates,
+// and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
@@ -276,7 +275,7 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
 	case "github_connections":
 		return verb == "update" && refreshUpdate.MatchString(statement)
-	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits", "github_graphql_time":
+	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
 		return true
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
 		"github_read_claims", "github_snippet_files", "github_snippet_refs":

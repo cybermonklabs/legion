@@ -230,7 +230,6 @@ const tables = [
   "delivery_reconcile_progress",
   "delivery_run_warnings",
   "github_rate_limits",
-  "github_graphql_time",
   "github_read_attempts",
   // Reader-linked GitHub state and the shared snippet cache carry no project foreign keys.
   "github_connections",

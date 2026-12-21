@@ -167,7 +167,6 @@ What the two processes share, and what each keeps to itself:
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
-  The one exception is the App's shared GraphQL time (`github_graphql_time`), which each process stamps from its host's clock, within that clock's error of every other host's, far below the minute it is counted over.
 
 - Route status and the agents list come from one stored listener answer.
   Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
@@ -179,7 +178,7 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
-  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls, and, met with an installation token, also under `graphql` for GitHub's own wait, since GitHub counts the App's GraphQL processing time together (`githubapp.Client.GraphQL`).
+  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.

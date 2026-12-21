@@ -1099,71 +1099,9 @@ func TestARepositorysInstallationIsLookedUpAgainAfterTheTTL(t *testing.T) {
 	}
 }
 
-// Two processes' clients, each querying with its own installation's token, one query after the
-// other for five minutes, keep together to the shared GraphQL budget: at most
-// ratelimit.GraphQLBudget of GraphQL time in any ratelimit.GraphQLWindow, as GitHub saw the
-// queries arrive. Each answer takes three seconds on the clients' limit clock, which moves to each
-// wait as soon as it is armed, so the five minutes take no time of the machine's. They still use
-// the budget: 16 queries of three seconds fit in each window. Fails without the shared budget: the
-// two send a query every three seconds, 60 s of GraphQL time in every minute.
-func TestTwoClientsTogetherKeepToTheGraphQLBudget(t *testing.T) {
-	const took = 3 * time.Second
-	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	clock := clocktest.New(start)
-	clock.MoveAtEachArm(t)
-	fake := startLimitGitHub(t)
-	_, a, b := twoProcesses(t, fake, WithRateLimitClock(clock))
-	ctx := context.Background()
-	tokenA, err := a.Token(ctx, 7)
-	if err != nil {
-		t.Fatalf("A's token: %v", err)
-	}
-	tokenB, err := b.Token(ctx, 8)
-	if err != nil {
-		t.Fatalf("B's token: %v", err)
-	}
-	var mu sync.Mutex
-	var arrived []time.Time
-	fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
-		mu.Lock()
-		arrived = append(arrived, clock.Now())
-		mu.Unlock()
-		clock.Advance(took)
-		fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
-	}})
-	readers := []struct {
-		client *Client
-		token  string
-	}{{a, tokenA}, {b, tokenB}}
-	for end := start.Add(5 * time.Minute); clock.Now().Before(end); {
-		for _, reader := range readers {
-			if _, _, _, err := reader.client.GraphQL(ctx, reader.token, "query { viewer { login } }", nil); err != nil {
-				t.Fatalf("a query at %s: %v", clock.Now().Sub(start), err)
-			}
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for k, at := range arrived {
-		var spent time.Duration
-		for _, before := range arrived[:k+1] {
-			if before.After(at.Add(-ratelimit.GraphQLWindow)) {
-				spent += took
-			}
-		}
-		if spent > ratelimit.GraphQLBudget {
-			t.Fatalf("the queries GitHub got in the window up to %s took %s together, past the budget of %s", at.Sub(start), spent, ratelimit.GraphQLBudget)
-		}
-	}
-	if len(arrived) < 72 {
-		t.Fatalf("GitHub got %d queries of %s in five minutes; want at least 72, the budget's room with each query in flight held at ratelimit.GraphQLQueryMost", len(arrived), took)
-	}
-}
-
-// A secondary limit GitHub answers one process's query with holds every process's queries, with
-// any installation's token, for GitHub's retry-after, else the minute GitHub asks for: GitHub
-// counts the App's GraphQL time together (ratelimit.GraphQLBudget). Fails where the limit holds
-// only the installation whose token met it: B's query with installation 8's token is sent.
+// As a precaution, Dispatch pauses every installation's GraphQL reads for GitHub's indicated
+// wait after an installation meets a secondary limit. This is not a claim about GitHub's scope.
+// Without the shared cooldown, B's request with installation 8's token would be sent.
 func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
 	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
 	for _, row := range []struct {

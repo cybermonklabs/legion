@@ -1,0 +1,366 @@
+package githubapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAShortGraphQLReadWaitsForOneWindowQuery(t *testing.T) {
+	for _, queries := range []int{17, 22, 55} {
+		t.Run(fmt.Sprint(queries), func(t *testing.T) {
+			gate := newGraphQLSlotRig(t, false)
+			windowDone := make(chan error, 1)
+			go func() {
+				for range queries {
+					if err := gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }"); err != nil {
+						windowDone <- err
+						return
+					}
+				}
+				windowDone <- nil
+			}()
+			testwait.Receive(t, "the window query arriving at GitHub", gate.windowArrived)
+			asked := gate.clock.Now()
+			shortDone := gate.shortQuery(gate.ctx)
+			gate.awaitQueue(t)
+			gate.release()
+			arrived := testwait.Receive(t, "the short read arriving at GitHub", gate.shortArrived)
+			if err := testwait.Receive(t, "the short read ending", shortDone); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the window finishing its queries", windowDone); err != nil {
+				t.Fatal(err)
+			}
+			if took := arrived.Sub(asked); took != windowSlotQueryTime || took >= 30*time.Second {
+				t.Fatalf("the short read waited %s behind a %d-query pass, want one query's %s, under 30s", took, queries, windowSlotQueryTime)
+			}
+			t.Logf("the short read waited %s behind %d window queries", arrived.Sub(asked), queries)
+		})
+	}
+}
+
+func TestATargetedGraphQLReadFinishesWhileABulkReadIsStalled(t *testing.T) {
+	gate := newGraphQLSlotRig(t, false)
+	windowDone := make(chan error, 1)
+	go func() {
+		windowDone <- gate.queryLane(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }", GraphQLBulk)
+	}()
+	testwait.Receive(t, "the bulk query reaching GitHub", gate.windowArrived)
+	asked := gate.clock.Now()
+	targetedDone := gate.shortQuery(gate.ctx)
+	arrived, queued := gate.nextShort(t)
+	if queued {
+		t.Fatal("a targeted query queued behind a stalled bulk query on the same installation")
+	}
+	if wait := arrived.Sub(asked); wait != 0 {
+		t.Fatalf("the targeted read waited %s for a bulk read that was still stalled, want zero", wait)
+	}
+	if err := testwait.Receive(t, "the targeted read finishing while the bulk query is stalled", targetedDone); err != nil {
+		t.Fatal(err)
+	}
+	nextBulk := make(chan error, 1)
+	go func() {
+		nextBulk <- gate.queryLane(gate.ctx, gate.short, gate.shortToken, "query Short { viewer { login } }", GraphQLBulk)
+	}()
+	gate.awaitQueue(t)
+	gate.release()
+	if err := testwait.Receive(t, "the first bulk query ending", windowDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the next bulk query ending", nextBulk); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAQueuedGraphQLReadSeesTheSecondaryLimitThatTheSlotHolderRecorded(t *testing.T) {
+	gate := newGraphQLSlotRig(t, true)
+	windowDone := make(chan error, 1)
+	go func() {
+		windowDone <- gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+	}()
+	testwait.Receive(t, "the first query holding the installation slot", gate.windowArrived)
+	shortDone := gate.shortQuery(gate.ctx)
+	gate.awaitQueue(t)
+	gate.release()
+	if limit, ok := AsRateLimit(testwait.Receive(t, "the first query's secondary limit", windowDone)); !ok || limit.Held || limit.Status != http.StatusOK {
+		t.Errorf("the first query got %v, want GitHub's HTTP 200 limit", limit)
+	}
+	if limit, ok := AsRateLimit(testwait.Receive(t, "the queued read seeing the recorded cooldown", shortDone)); !ok || !limit.Held {
+		t.Errorf("the queued query got %v, want a held limit", limit)
+	}
+	select {
+	case <-gate.shortArrived:
+		t.Fatal("the queued query reached GitHub after the holder recorded a secondary limit")
+	default:
+	}
+}
+
+func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
+	gate := newGraphQLSlotRig(t, false)
+	windowDone := make(chan error, 1)
+	go func() {
+		windowDone <- gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+	}()
+	testwait.Receive(t, "the first query holding the installation slot", gate.windowArrived)
+	shortDone := gate.shortQuery(gate.ctx)
+	gate.awaitQueue(t)
+	// Another installation met a secondary limit. The wait on this installation's
+	// GraphQL scope must be checked again. Its ordinary REST scope remains free.
+	if err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	gate.release()
+	if err := testwait.Receive(t, "the first query ending", windowDone); err != nil {
+		t.Fatal(err)
+	}
+	if limit, ok := AsRateLimit(testwait.Receive(t, "the queued read seeing the App cooldown", shortDone)); !ok || !limit.Held || limit.Scope != GraphQLScope {
+		t.Errorf("the queued query got %v, want the App's held GraphQL limit", limit)
+	}
+	select {
+	case <-gate.shortArrived:
+		t.Fatal("the queued query reached GitHub after the App-wide GraphQL cooldown was recorded")
+	default:
+	}
+}
+
+func TestCancelingAnInstallationSlotWaitDoesNotReleaseTheHolder(t *testing.T) {
+	gate := newGraphQLSlotRig(t, false)
+	windowDone := make(chan error, 1)
+	go func() {
+		windowDone <- gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+	}()
+	testwait.Receive(t, "the window taking the installation slot", gate.windowArrived)
+	ctx, cancel := context.WithCancel(gate.ctx)
+	defer cancel()
+	shortDone := gate.shortQuery(ctx)
+	gate.awaitQueue(t)
+	cancel()
+	if err := testwait.Receive(t, "the canceled slot waiter ending", shortDone); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter: %v", err)
+	}
+	nextDone := gate.shortQuery(gate.ctx)
+	gate.awaitQueue(t)
+	gate.release()
+	if err := testwait.Receive(t, "the window query ending", windowDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the next reader taking the released slot", nextDone); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGraphQLSlotReturnsWhenTheHTTPTransportFails(t *testing.T) {
+	for _, panicTransport := range []bool{false, true} {
+		t.Run(fmt.Sprintf("panic=%t", panicTransport), func(t *testing.T) {
+			gate := newGraphQLSlotRig(t, false)
+			failure := errors.New("the HTTP transport failed")
+			gate.window.http = &http.Client{Transport: slotRoundTripper(func(*http.Request) (*http.Response, error) {
+				gate.slotHolderPID(t)
+				if panicTransport {
+					panic(failure)
+				}
+				return nil, failure
+			})}
+			var panicValue any
+			var err error
+			func() {
+				defer func() { panicValue = recover() }()
+				err = gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+			}()
+			if panicTransport {
+				if panicValue != failure {
+					t.Fatalf("recovered %v, want %v", panicValue, failure)
+				}
+			} else if !errors.Is(err, failure) {
+				t.Fatalf("GraphQL returned %v, want %v", err, failure)
+			}
+			ctx, cancel := context.WithTimeout(gate.ctx, 5*time.Second)
+			defer cancel()
+			if err := testwait.Receive(t, "another process taking the released slot", gate.shortQuery(ctx)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGraphQLSlotReturnsWhenItsPostgresSessionEnds(t *testing.T) {
+	gate := newGraphQLSlotRig(t, false)
+	windowDone := make(chan error, 1)
+	go func() {
+		windowDone <- gate.query(gate.ctx, gate.window, gate.windowToken, "query Window { viewer { login } }")
+	}()
+	testwait.Receive(t, "the window holding the slot in an HTTP request", gate.windowArrived)
+	holder := gate.slotHolderPID(t)
+	var stopped bool
+	if err := gate.pool.QueryRow(gate.ctx, `select pg_terminate_backend($1, 5000)`, holder).Scan(&stopped); err != nil || !stopped {
+		t.Fatalf("terminate the slot's Postgres session: stopped=%t err=%v", stopped, err)
+	}
+	ctx, cancel := context.WithTimeout(gate.ctx, 5*time.Second)
+	defer cancel()
+	if err := testwait.Receive(t, "another process taking the slot of the dropped session", gate.shortQuery(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	gate.release()
+	if err := testwait.Receive(t, "the first HTTP request finishing after the session loss", windowDone); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type slotRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f slotRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// slotHolderPID names the one session our fixture is holding, not another test's backend.
+func (g *graphQLSlotRig) slotHolderPID(t *testing.T) int32 {
+	t.Helper()
+	var count int
+	var pid int32
+	err := g.pool.QueryRow(g.ctx, `select count(*), coalesce(min(l.pid), 0)
+		from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		where a.datname = current_database() and a.application_name = 'dispatch-github-graphql-targeted'
+		and l.locktype = 'advisory' and l.granted`).Scan(&count, &pid)
+	if err != nil || count != 1 || pid == 0 {
+		t.Fatalf("targeted slot holders in this fixture: count=%d pid=%d err=%v", count, pid, err)
+	}
+	return pid
+}
+
+const windowSlotQueryTime = 2800 * time.Millisecond
+
+type graphQLSlotRig struct {
+	ctx         context.Context
+	pool        *store.Pool
+	clock       *clocktest.Fake
+	window      *Client
+	short       *Client
+	windowToken string
+	shortToken  string
+
+	windowArrived chan struct{}
+	shortArrived  chan time.Time
+	release       func()
+}
+
+func newGraphQLSlotRig(t *testing.T, secondaryLimit bool) *graphQLSlotRig {
+	t.Helper()
+	gate := &graphQLSlotRig{ctx: testwait.Context(t), clock: clocktest.New(time.Unix(0, 0)),
+		windowArrived: make(chan struct{}), shortArrived: make(chan time.Time, 2)}
+	unblock := make(chan struct{})
+	gate.release = sync.OnceFunc(func() { close(unblock) })
+	var windowQueries atomic.Int64
+	fake := &limitGitHub{installationID: 7}
+	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			fake.serve(w, r)
+			return
+		}
+		var request struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.Query == "query Short { viewer { login } }" {
+			gate.shortArrived <- gate.clock.Now()
+		} else {
+			if windowQueries.Add(1) == 1 {
+				close(gate.windowArrived)
+				select {
+				case <-unblock:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			gate.clock.Advance(windowSlotQueryTime)
+			if secondaryLimit {
+				w.Header().Set("Retry-After", "60")
+				_, _ = fmt.Fprint(w, `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`)
+				return
+			}
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
+	}})
+	database, a, b := twoProcesses(t, fake, WithRateLimitClock(gate.clock))
+	t.Cleanup(gate.release)
+	gate.pool, gate.window, gate.short = database.Pool, a, b
+	var err error
+	gate.windowToken, err = a.Token(gate.ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate.shortToken, err = b.Token(gate.ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.windowToken == gate.shortToken {
+		t.Fatal("the two processes must use distinct tokens for the same installation")
+	}
+	return gate
+}
+
+func (g *graphQLSlotRig) query(ctx context.Context, client *Client, token, query string) error {
+	return g.queryLane(ctx, client, token, query, GraphQLTargeted)
+}
+
+func (g *graphQLSlotRig) queryLane(ctx context.Context, client *Client, token, query string, lane GraphQLLane) error {
+	_, status, header, _, err := client.GraphQLTimed(ctx, token, query, nil, lane)
+	if err != nil {
+		return err
+	}
+	return CheckResponse(status, header, nil)
+}
+
+func (g *graphQLSlotRig) shortQuery(ctx context.Context) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- g.query(ctx, g.short, g.shortToken, "query Short { viewer { login } }") }()
+	return done
+}
+
+// awaitQueue distinguishes a request waiting in Postgres from one already sent to GitHub.
+func (g *graphQLSlotRig) awaitQueue(t *testing.T) {
+	t.Helper()
+	if _, queued := g.nextShort(t); !queued {
+		t.Fatal("a read using the same lane reached GitHub while the holder was still in flight")
+	}
+}
+
+func (g *graphQLSlotRig) nextShort(t *testing.T) (time.Time, bool) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case at := <-g.shortArrived:
+			return at, false
+		default:
+		}
+		var queued bool
+		err := g.pool.QueryRow(g.ctx, `select exists (select from pg_locks
+			where not granted and locktype = 'advisory' and database = (select oid from pg_database where datname = current_database()))`).Scan(&queued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			return time.Time{}, true
+		}
+		select {
+		case at := <-g.shortArrived:
+			return at, false
+		case <-tick.C:
+		case <-g.ctx.Done():
+			t.Fatal("the short read neither queued on the installation nor reached GitHub")
+		}
+	}
+}

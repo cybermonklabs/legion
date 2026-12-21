@@ -31,8 +31,8 @@ package delivery
 // unread (logUnread).
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
-// lease and the same deadline, its queries waiting for room in the App's shared GraphQL time as a
-// pass's do (githubapp.GraphQLTime): for each repository in turn, it reads
+// lease and deadline as a pass. Its queries use the targeted slot instead of the bulk slot:
+// for each repository in turn, it reads
 // directly each pull request with an unconfirmed approval, or a settlement's ask of a read of the
 // approval check, then that repository's merge queue where a
 // queue move is due (window_queue.go), then each pull request an issue link owes the window a read
@@ -111,9 +111,9 @@ type WindowReconcile struct {
 	// WithHeads hands over, else an attributor of its own and no broker.
 	attributor *Attributor
 	broker     *events.Broker
-	// clock is the time the reconcile reads and waits on: each query's time (query), the deadline
-	// of a Pass's repository reads and of a Refresh (windowPassTimeout), the choosing and the end of
-	// a Pass's file reads (windowFileChooseTimeout, windowFileReadsLeast), the bound of a second on
+	// clock is the time the reconcile reads and waits on: the deadline of a Pass's repository
+	// reads and of a Refresh (windowPassTimeout), the choosing and the end of a Pass's file reads
+	// (windowFileChooseTimeout, windowFileReadsLeast), the bound of a second on
 	// the write after a failed read (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks,
 	// readQueue, readPull) and on a link read's end (answerLinkRead), a pass's time in its log line,
 	// Run's due times, its retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a
@@ -121,8 +121,8 @@ type WindowReconcile struct {
 	// its page reads' tries (headRow, readLinkedHeads). clock.Real, which NewWindowReconcile gives
 	// it; a test sets a clocktest.Fake, on which a wait or a deadline passes only where the test
 	// moves the fake. The write fences read the database's clock instead (windowClock), which every
-	// event write stamps. A query's wait for room in the App's shared GraphQL time runs on the
-	// client's clock (githubapp.WithRateLimitClock).
+	// event write stamps. The client measures each GraphQL request and slot wait on its own
+	// clock (githubapp.Client.GraphQLTimed).
 	clock clock.Clock
 	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
 	// moment its one timer is armed for. Nil in production; a test reads through it where the
@@ -221,6 +221,7 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 
 // windowPassCost is what a pass spent, and what it could not read, for its log lines.
 type windowPassCost struct {
+	lane                                      githubapp.GraphQLLane
 	queries, checksUnread, queueEntriesUnread int
 	missingPullAliases                        int
 	points                                    int64
@@ -694,8 +695,8 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // a repository started near a deadline still gets a full first turn after a lease handoff; the file
 // reads take the same order. An attempt is recorded before its read starts and is not a complete
 // read. Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential, and their queries wait for room in the App's shared GraphQL time
-// (githubapp.GraphQLTime). A failure does not stop another unless the deadline ends; a repository
+// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
+// another unless the deadline ends. A repository
 // the deadline left unstarted is a failure of the pass, logged as not started, while file reads
 // their end left undone are none. Each repository logs its result and failed stage; the pass's line
 // counts the repositories read completely (complete); every call is counted under the window
@@ -708,7 +709,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
-	var cost windowPassCost
+	cost := windowPassCost{lane: githubapp.GraphQLBulk}
 	var errs []error
 	repos, err := r.repositoriesByAttempt(ctx)
 	if err != nil {
@@ -886,9 +887,8 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-// query sends one GraphQL query for repo and decodes its data into dest. The client waits first
-// for room in the App's shared GraphQL time (githubapp.GraphQLTime): cost counts that wait apart
-// from the rest of the query's time on the reconcile's clock, which is GitHub's. It answers when
+// query sends one GraphQL query for repo and decodes its data into dest. Cost counts the client's
+// request time and time acquiring the installation's slot separately. It answers when
 // the read began on the database's clock, which fences the writes made from it. A refusal GitHub
 // answers at a status other than 200 is the client's error for it, a rate limit's included. An
 // error GitHub returns beside the data refuses the whole read unless it names one pull request's
@@ -905,13 +905,12 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	if err != nil {
 		return time.Time{}, err
 	}
-	waited, waits := githubapp.WithGraphQLWaits(ctx)
-	begin := r.clock.Now()
-	body, status, header, err := r.github.GraphQL(waited, token, query, vars)
-	wait := waits()
-	cost.queries++
-	cost.github += max(r.clock.Now().Sub(begin)-wait, 0)
-	cost.wait += wait
+	body, status, header, times, err := r.github.GraphQLTimed(ctx, token, query, vars, cost.lane)
+	if times.Sent {
+		cost.queries++
+	}
+	cost.github += times.GitHub
+	cost.wait += times.Wait
 	// GitHub's received charge is evidence even when the data is refused. Never substitute query
 	// counts.
 	if points, priced := githubrate.GraphQLCost(body); priced {

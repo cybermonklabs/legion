@@ -30,8 +30,6 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
-	//   - the GitHub client's take, prune and settle of a query's time in the shared GraphQL budget,
-	//     in github_graphql_time;
 	//   - GitHub snippet bytes, ref resolutions, visibility decisions, reader proofs and read claims,
 	//     in github_snippet_files, github_snippet_refs, github_repository_visibility,
 	//     github_reader_proofs, github_repository_generations and github_read_claims;

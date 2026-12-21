@@ -1,7 +1,5 @@
 // Package ratelimit is the GitHub rate limits every Dispatch process obeys together: one row of
-// github_rate_limits (migration 0160) per scope, judged by the database's clock, and the App's
-// shared GraphQL processing time, github_graphql_time, judged by the moments the client hands it
-// from its host's clock (TakeGraphQLTime).
+// github_rate_limits (migration 0160) per scope, judged by the database's clock.
 //
 // GitHub budgets the App and each installation, not a process, and warns that requests sent while
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
@@ -9,19 +7,21 @@
 // it is given (Wait and Record, and Strike for a secondary limit, which GitHub shares between an
 // installation's REST calls and its GraphQL queries), and the webhook redelivery sweep for its own
 // doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one clock both
-// processes read for a limit, as embeddings_rate_limit's is (migration 0078), so they agree on when
-// a limit ends whatever their hosts' clocks say.
+// processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
+// ends whatever their hosts' clocks say.
 package ratelimit
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,6 +32,34 @@ type Store struct {
 
 // New returns the store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
+
+const graphQLSlotKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+
+// TakeGraphQLSlot waits for one installation's slot in the selected lane. A session holds
+// the lock through the HTTP response and cooldown recording, without a database transaction.
+// The returned function must run once, including on cancellation or panic.
+func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
+	pool, err := s.pool.GitHubGraphQLPool(bulk)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotKey+`)`, installation, bulk); err != nil {
+		// A canceled wait can race the server granting the slot. Never reuse that session.
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		defer conn.Release()
+		return nil, errors.Join(err, conn.Conn().Close(cleanup))
+	}
+	return func() {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch githubapp: release the GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
+		}
+	}, nil
+}
 
 // Limit is one scope's row as it was read or written.
 type Limit struct {
