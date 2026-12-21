@@ -2,12 +2,20 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// claimBootTokensVersion is the version of 20261221021218_claim_boot_tokens.
+const claimBootTokensVersion = 20261221021218
+
+// claimBootTokensRelease names the release whose way back the boot tokens migration's header
+// carries, as a failure to read that block names it.
+const claimBootTokensRelease = "the release that keeps the boot tokens of replaced launches"
 
 func keptBootTokens(t *testing.T, s *Store, c supervise.Claim) int {
 	t.Helper()
@@ -120,20 +128,12 @@ func TestTheBootTokensMigrationKeepsOnlyTheHashesReplacedAfterIt(t *testing.T) {
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, previous)
-	// The two launches before the migration are written by SQL, in columns the claims table has
-	// held since 0002_claims, not by this release's PutClaim: PutClaim writes every claims column
-	// this release has, among them columns that migrations after this one add.
+	// The two launches before the migration are written as a release before it writes them
+	// (writeLaunchBeforeBootTokens).
 	c := tmuxClaim("claim-worker")
 	for generation := uint64(1); generation <= 2; generation++ {
 		c.Generation, c.BootTokenHash = generation, supervise.HashBootToken(fmt.Sprintf("generation %d", generation))
-		if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, $10)
-			on conflict (token) do update set generation = excluded.generation, boot_token_hash = excluded.boot_token_hash`,
-			string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile,
-			string(c.State), c.BootTokenHash); err != nil {
-			t.Fatalf("write launch %d before the migration: %v", generation, err)
-		}
+		writeLaunchBeforeBootTokens(t, st, c)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("apply the boot tokens migration: %v", err)
@@ -180,4 +180,56 @@ func TestAClaimsDeletionTakesItsKeptBootTokens(t *testing.T) {
 	if kept := keptBootTokens(t, st, c); kept != 0 {
 		t.Fatalf("kept %d hashes of the deleted claim, want none", kept)
 	}
+}
+
+// writeLaunchBeforeBootTokens writes the launch of c on a store migrated below the boot tokens
+// migration, by SQL, in columns the claims table has held since 0002_claims, not by this release's
+// PutClaim: PutClaim writes every claims column this release has, among them columns that
+// migrations after that one add.
+func writeLaunchBeforeBootTokens(t *testing.T, st *Store, c supervise.Claim) {
+	t.Helper()
+	if _, err := st.Pool().Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, $10)
+		on conflict (token) do update set generation = excluded.generation, boot_token_hash = excluded.boot_token_hash`,
+		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile,
+		string(c.State), c.BootTokenHash); err != nil {
+		t.Fatalf("write launch %d before the boot tokens migration: %v", c.Generation, err)
+	}
+}
+
+// The boot tokens migration's way back (migrations.WayBack), which an operator runs with every
+// daemon of the database stopped before the release before starts, goes up, back and up again over
+// a claim launched before the migration: the schema, the versions recorded, the triggers and every
+// row stand after the way back as they stood before the migration, and after the second
+// application as after the first.
+//
+// The control is the way back without its drop of the table, which the comparison must report.
+func TestTheBootTokensMigrationAndItsWayBack(t *testing.T) {
+	t.Parallel()
+	t.Run("up, back and up again", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		migrateThrough(t, st, claimBootTokensVersion-1)
+		c := tmuxClaim("claim-worker")
+		c.Generation, c.BootTokenHash = 1, supervise.HashBootToken("generation 1")
+		writeLaunchBeforeBootTokens(t, st, c)
+		block := wayBackOf(t, claimBootTokensVersion, claimBootTokensRelease)
+		backExtra, backMissing, againExtra, againMissing := roundTrip(t, st, claimBootTokensVersion, block)
+		if len(backExtra)+len(backMissing) != 0 {
+			t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q",
+				claimBootTokensVersion, backExtra, backMissing)
+		}
+		if len(againExtra)+len(againMissing) != 0 {
+			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
+				claimBootTokensVersion, againExtra, againMissing)
+		}
+	})
+	t.Run("control: a way back that leaves the table standing", func(t *testing.T) {
+		t.Parallel()
+		extra, _ := brokenWayBack(t, claimBootTokensVersion, claimBootTokensRelease, "drop table if exists claim_boot_tokens;")
+		if !slices.ContainsFunc(extra, func(line string) bool { return strings.HasPrefix(line, "column claim_boot_tokens.") }) {
+			t.Fatalf("the broken way back left %q beside the database before it, want the claim_boot_tokens columns reported", extra)
+		}
+	})
 }

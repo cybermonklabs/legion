@@ -10,10 +10,20 @@
 -- as an unknown token. The migration adds the table empty, its index, the function and the
 -- trigger.
 --
--- This migration carries no way back. The release before names none of the table, index,
--- function or trigger, and its claim writes still fire the trigger. The trigger cannot fail a
--- claim write: generation is not null, the foreign key is the claim's own token, and the insert
--- is on conflict do nothing. Rolling back therefore needs no statement for this migration.
+-- The way back, the paragraph below, run with every daemon sharing the database stopped, drops
+-- the trigger, the function, the index and the table, in the reverse of the order this file
+-- creates them, and deletes the version row, so a rollback leaves the schema of the release
+-- before, which names none of them, and the roll forward creates them again, the table empty.
+-- The hashes kept are lost with the table: after the roll forward, a shim of a launch replaced
+-- before it reads as an unknown token, as one of a launch replaced before this migration ran.
+--
+-- begin;
+-- drop trigger if exists claims_archive_boot_token on claims;
+-- drop function if exists claims_archive_boot_token();
+-- drop index if exists claim_boot_tokens_claim;
+-- drop table if exists claim_boot_tokens;
+-- delete from schema_version where version = 20261221021218;
+-- commit;
 create table claim_boot_tokens (
 	boot_token_hash bytea primary key,
 	claim_token text not null references claims(token) on delete cascade,
