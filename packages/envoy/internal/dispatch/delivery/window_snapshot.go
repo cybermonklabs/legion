@@ -57,11 +57,11 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // link that waits on it. It reads each pull request's linking issue (windowLinkedFrom) in the one
 // statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
 // repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). Each issue whose rank it reads carries the
-// priority it resolves to (windowPrioritiesQuery), which ranks nothing. An issue whose rank the
-// loader cannot read (its closure bound, a cycle) carries why; an issue Dispatch does not hold is
-// left out, and BuildSnapshot names it. It reads in one read-only REPEATABLE READ transaction, so
-// the facts, the queue record, the ranks and the priorities it reads are one snapshot of the
+// evidence (windowCheckEvidence, windowPullRequest). It reads Backlog status independently of
+// rank, and resolves the priority of issues whose rank was read (windowIssueFactsQuery).
+// An issue whose rank the loader cannot read (its closure bound, a cycle) carries why; an issue
+// Dispatch does not hold is left out, and BuildSnapshot names it. It reads in one read-only
+// REPEATABLE READ transaction, so the facts, the queue record and the issue facts are one snapshot of the
 // database: a queue read writes both in one transaction, and one that commits between two of its
 // statements changes neither, rather than leaving facts older than the record, which BuildSnapshot
 // would take for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's
