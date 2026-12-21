@@ -404,13 +404,13 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' rf_step
 
-theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
+theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 
-theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdsStart st t mb c n).2 := by
+theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Rf X G st) : Rf X G (holdsStart st t mb c reason n).2 := by
   show RfP X G _
   ok_unfold [Workflow.holdsStart]
   repeat' rf_step

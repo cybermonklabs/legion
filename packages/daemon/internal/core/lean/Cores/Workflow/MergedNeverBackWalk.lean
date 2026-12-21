@@ -942,14 +942,15 @@ theorem KeepsMerged.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
     | exact TaskOK.low ht hl rfl rfl rfl rfl rfl
     | (split <;> exact TaskOK.low ht hl rfl rfl rfl rfl rfl)
 
-theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) : KeepsMerged a (awaitChildren x ti t mb c n) := by
+theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) :
+    KeepsMerged a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' km_step
   all_goals exact TaskOK.low ht hl rfl rfl rfl rfl rfl
 
-theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c n) := by
+theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c reason n) := by
   obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
   show KeepsMergedP a _
   ok_unfold [Workflow.holdsStart]

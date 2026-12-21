@@ -394,13 +394,13 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   ok_unfold [Workflow.holdRetro]
   repeat' adds_step
 
-theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by
+theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 
-theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by
+theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c reason n) := by
   show AddsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' adds_step

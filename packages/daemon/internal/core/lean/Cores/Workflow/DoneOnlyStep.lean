@@ -456,8 +456,8 @@ section
 open C5Reach
 variable {X : List Task}
 
-theorem din_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (holdsStart x t mb c n).2.s.tasks := by
+theorem din_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (holdsStart x t mb c reason n).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -491,11 +491,11 @@ theorem din_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason
 
 theorem din_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (enter x t mb c reason n).s.tasks := by
-  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
     din_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

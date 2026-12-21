@@ -1501,13 +1501,13 @@ theorem NR.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n 
   ro_unfold [Workflow.holdRetro]
   repeat' ro_step
 
-theorem NR.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : NR K I x) : NR K I (awaitChildren x ti t mb c n) := by
+theorem NR.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : NR K I x) : NR K I (awaitChildren x ti t mb c reason n) := by
   ro_unfold [Workflow.awaitChildren]
   repeat' ro_step
 
-theorem NR.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : NR K I x) :
-    OnP (NR K I) (holdsStart x t mb c n) := by
+theorem NR.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : NR K I x) : OnP (NR K I) (holdsStart x t mb c reason n) := by
   ro_unfold [Workflow.holdsStart]
   repeat' ro_step
 
@@ -1784,13 +1784,13 @@ theorem NoRead.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold}
   ro_unfold [Workflow.holdRetro]
   repeat' ro_step
 
-theorem NoRead.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : NoRead K I x) : NoRead K I (awaitChildren x ti t mb c n) := by
+theorem NoRead.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : NoRead K I x) : NoRead K I (awaitChildren x ti t mb c reason n) := by
   ro_unfold [Workflow.awaitChildren]
   repeat' ro_step
 
-theorem NoRead.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : NoRead K I x) :
-    OnP (NoRead K I) (holdsStart x t mb c n) := by
+theorem NoRead.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : NoRead K I x) : OnP (NoRead K I) (holdsStart x t mb c reason n) := by
   ro_unfold [Workflow.holdsStart]
   repeat' ro_step
 
@@ -2042,13 +2042,14 @@ theorem KK.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n 
   ro_unfold [Workflow.holdRetro]
   repeat' ro_step
 
-theorem KK.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KK A x) (hk : key t = key (x.s.tasks.getD ti default)) : KK A (awaitChildren x ti t mb c n) := by
+theorem KK.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KK A x) (hk : key t = key (x.s.tasks.getD ti default)) :
+    KK A (awaitChildren x ti t mb c reason n) := by
   ro_unfold [Workflow.awaitChildren]
   repeat' ro_step
 
-theorem KK.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KK A x)
-    (hv : VA A t) : OnP (KK A) (holdsStart x t mb c n) := by
+theorem KK.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KK A x) (hv : VA A t) : OnP (KK A) (holdsStart x t mb c reason n) := by
   ro_unfold [Workflow.holdsStart]
   repeat' ro_step
 
@@ -2498,15 +2499,17 @@ theorem UW.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n 
   ro_unfold [Workflow.holdRetro]
   repeat' ro_step
 
-theorem UW.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+theorem UW.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice}
     (h : UW A j T x) (hk : key t = key (x.s.tasks.getD ti default)) (hne : ti ≠ j) :
-    UW A j T (awaitChildren x ti t mb c n) := by
+    UW A j T (awaitChildren x ti t mb c reason n) := by
   ro_unfold [Workflow.awaitChildren]
   repeat' ro_step
 
-theorem UW.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : UW A j T x)
+theorem UW.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : UW A j T x)
     (hv : VA A t) (hb : t.id ≠ T.id) (hAj : (A.getD j default).id = T.id) :
-    OnP (UW A j T) (holdsStart x t mb c n) := by
+    OnP (UW A j T) (holdsStart x t mb c reason n) := by
   ro_unfold [Workflow.holdsStart]
   repeat' ro_step
 

@@ -2705,6 +2705,28 @@ func TestLean_Faults_ReturnKeepsState_control_here(t *testing.T) {
 	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.control_here")
 }
 
+var faultsHoldReasonDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldReasonDropped",
+	"Workflow.Faults.HoldReasonDropped.fires",
+	"Workflow.Faults.HoldReasonDropped.refutes",
+	"Workflow.Faults.HoldReasonDropped.control",
+	"Workflow.Faults.HoldReasonDropped.control_here")
+
+func TestLean_Faults_HoldReasonDropped_fires(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.fires")
+}
+
+func TestLean_Faults_HoldReasonDropped_refutes(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.refutes")
+}
+
+func TestLean_Faults_HoldReasonDropped_control(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.control")
+}
+
+func TestLean_Faults_HoldReasonDropped_control_here(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.control_here")
+}
+
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
 	"Workflow.Faults.NoPullRefused.facts",
 	"Workflow.Faults.NoPullRefused.controls",

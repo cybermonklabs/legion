@@ -135,8 +135,8 @@ theorem starts_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : O
   simp only [starts, count] at this
   simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, this]
 
-theorem starts_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    starts t.id (awaitChildren st ti t mb c ended) = starts t.id st + 1 := by
+theorem starts_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : starts t.id (awaitChildren st ti t mb c reason ended) = starts t.id st + 1 := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
   kinds
@@ -155,10 +155,12 @@ theorem starts_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
 
 /-- The holds of a start at a step place that is neither the retro nor the merge: none, or the wait on
 open children, which holds the start of `t` (`await_children`). -/
-theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
-    ((holdsStart st t mb c ended).1 = true ∧ starts t.id (holdsStart st t mb c ended).2 = starts t.id st + 1) ∨
-      ((holdsStart st t mb c ended).1 = false ∧ starts t.id (holdsStart st t mb c ended).2 = starts t.id st) := by
+    ((holdsStart st t mb c reason ended).1 = true ∧
+        starts t.id (holdsStart st t mb c reason ended).2 = starts t.id st + 1) ∨
+      ((holdsStart st t mb c reason ended).1 = false ∧
+        starts t.id (holdsStart st t mb c reason ended).2 = starts t.id st) := by
   have hheld : (heldBefore t).2 = false := by
     unfold heldBefore
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
@@ -171,7 +173,7 @@ theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
     Bool.false_and]
   split
-  · exact Or.inl ⟨rfl, starts_awaitChildren _ _ _ _ _ _⟩
+  · exact Or.inl ⟨rfl, starts_awaitChildren _ _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
 
 /-- Entering a task at a step place that is neither its acceptance, its retro nor its merge owes or
@@ -181,14 +183,14 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
     (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c ended hr hm
+  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c reason ended hr hm
   rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hs ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hs ⊢
   -- the task `enter` finds again is `t`'s id, place and line
@@ -241,7 +243,7 @@ theorem starts_waitAgent_ge (id : String) (st : Stepping) (t : Task) (step : Lin
   omega
 
 theorem starts_awaitChildren_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff)
-    (ended : Notice) : starts id st ≤ starts id (awaitChildren st ti t mb c ended) := by
+    (reason : String) (ended : Notice) : starts id st ≤ starts id (awaitChildren st ti t mb c reason ended) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
   kinds
@@ -257,13 +259,13 @@ theorem starts_holdRetro_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) 
   repeat' split
   all_goals omega
 
-theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    starts id st ≤ starts id (holdsStart st t mb c ended).2 := by
+theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : starts id st ≤ starts id (holdsStart st t mb c reason ended).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals first | exact Nat.le_refl _ | exact starts_holdRetro_ge _ _ _ _ _ _ |
-    exact starts_awaitChildren_ge _ _ _ _ _ _ _ | (simp only [starts, count_mk]; exact Nat.le_refl _)
+    exact starts_awaitChildren_ge _ _ _ _ _ _ _ _ | (simp only [starts, count_mk]; exact Nat.le_refl _)
 
 theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
@@ -357,11 +359,11 @@ theorem starts_afterEntry_ge (id : String) (st : Stepping) (t : Task) (step : Li
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
-  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c ended
+  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c reason ended
   rw [show starts id (forgetRunningAgent st t.id) = starts id st from count_forget _ _ _] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d
