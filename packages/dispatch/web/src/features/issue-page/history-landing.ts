@@ -8,7 +8,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
-import { ENTRY_CONTROLS } from "./details-leaves";
+import { ENTRY_CONTROLS } from "./details-list-pages";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
 import { scrollingAncestor } from "./scroll-box";

@@ -25,6 +25,7 @@ import {
 } from "../__tests__/live-socket-harness";
 import { answerRegistry } from "../__tests__/registry-states";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { answerWaitingReads } from "../__tests__/waiting-reads";
 import { ApiError, api } from "../api/client";
 import type {
   Agent,
@@ -36,9 +37,8 @@ import type {
 } from "../api/types";
 import { AgentsPage } from "../features/agents/AgentsPage";
 import { DeliveryPage } from "../features/delivery/DeliveryPage";
-import { idlePriorityWrite, mockHeaderReads } from "../features/issue/header-fixture";
-import { IssueHeader } from "../features/issue/IssueHeader";
-import { stateForIssue } from "../features/issue/pins";
+import { mockHeaderReads } from "../features/issue/header-fixture";
+import { HeaderWithSidebar } from "../features/issue/header-host-fixture";
 import { claimIssue } from "../features/issue-page/issue-fixtures";
 import { MarginProvider } from "../features/margin/margin-context";
 import { IssuesTable } from "../features/project/IssuesTable";
@@ -798,8 +798,9 @@ const CLAIMED: IssueDetails = {
   takeable_at: null,
 };
 
-test("IssueHeader: Release arms the Attention group's hand-off", async () => {
+test("IssueSidebarGroups: Release arms the sidebar's hand-off", async () => {
   restores.push(mockHeaderReads());
+  restores.push(answerWaitingReads(CLAIMED));
   answering(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     // The release stays out: the case reads the arm, not what the release's answer does.
@@ -807,17 +808,15 @@ test("IssueHeader: Release arms the Attention group's hand-off", async () => {
   );
   drawPage(
     <MarginProvider>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={false}
-        issue={CLAIMED}
-        priorityWrite={idlePriorityWrite}
-        state={stateForIssue(undefined, CLAIMED.key)}
-      />
+      <HeaderWithSidebar issue={CLAIMED} />
     </MarginProvider>,
     `/issues/${CLAIMED.key}`
   );
-  expectArms(await screen.findByRole("button", { name: `Release the claim on ${CLAIMED.key}` }));
+  expectArms(
+    await screen.findByRole("button", {
+      name: `Release the claim on ${CLAIMED.key} so another agent can take the issue`,
+    })
+  );
   // The release the press sent draws its pending state as it goes out, inside `act`.
   await act(() => settle());
 });

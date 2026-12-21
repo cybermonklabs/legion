@@ -1,8 +1,9 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
-import { expectFieldRow } from "./design-audits";
+import { designFindings, expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
+import { scrollFullyIntoView } from "./unclipped";
 import { asUser } from "./users";
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
@@ -10,6 +11,8 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
+// This row checks filtering by the edited labels. `issue-header-sidebar.e2e.ts` also checks that
+// the sidebar's label edits survive a server read.
 test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({
   browser,
 }) => {
@@ -90,10 +93,8 @@ test("edits issue labels from a searchable multi-select and filters project issu
   }
 });
 
-// The label controls' phone half: the header's Edit labels and its search box, and the project
-// list's Labels picker with its options and Clear, are what a finger presses, so each holds the
-// 44 px touch target and the filtered list fits the screen. What those controls do is the row
-// above, which holds at any width.
+// The sidebar's Edit labels and the project list's Labels picker must each offer a 44 px touch
+// target. The compact popover's rows use the design language's 36 px drawn height.
 test("the label controls keep touch-sized targets and the filtered list fits the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -107,11 +108,32 @@ test("the label controls keep touch-sized targets and the filtered list fits the
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${edited.key}`);
-    const editLabels = page.getByRole("button", { name: "Edit labels" });
+    const labelTarget = '[data-testid="issue-labels"] button[aria-label="Edit labels"]';
+    const editLabels = page.locator(labelTarget);
+    const readPressTarget = async () => {
+      // The phone sidebar follows the body. Bring it back into view after each style change,
+      // since content arriving above it can move the button after the first scroll.
+      await scrollFullyIntoView(editLabels);
+      return designFindings(page, labelTarget, "presses");
+    };
+    // Remove the press square from the real button first: the audit must catch the lost hits
+    // outside its 36 px face before we trust it to pass the unmodified button.
+    const noPressSquare = await page.addStyleTag({
+      content: `${labelTarget}.ds-control::after { content: none; }`,
+    });
+    try {
+      expect(await readPressTarget()).toEqual([
+        expect.stringContaining("presses on its 44 px square miss it"),
+      ]);
+    } finally {
+      await noPressSquare.evaluate((style) => {
+        style.parentNode?.removeChild(style);
+      });
+    }
+    expect(await readPressTarget()).toEqual([]);
     await editLabels.click();
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();
-    await expectTouchTarget(editLabels);
     // A row of the compact popover is the one control height with a finger (`expectFieldRow`).
     await expectFieldRow(labelSearch);
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;

@@ -12,6 +12,7 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../theme/shell-classes";
+import { dsHeight } from "./design-controls";
 import { useTooltips } from "./tooltips";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. */
@@ -33,9 +34,13 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
  *  pinned state, filled primary once pinned. `quiet` is for hosts that show one per row
  *  (conversation turns): no resting border, so a list is not a column of boxes, and the 44 px
  *  target on every breakpoint, so a turn's height never depends on its asynchronously rendered
- *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap). */
+ *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap). `design`
+ *  draws it as a design control instead (today's issue head): a square of the one control
+ *  height, 28 px with a mouse and 36 px with a finger, with its 44 px press square, and no
+ *  resting border (the design's Part 5, 21.2 rule 3). */
 export function PinButton({
   className,
+  design = false,
   disabled = false,
   label,
   onClick,
@@ -44,6 +49,7 @@ export function PinButton({
   title,
 }: {
   className?: string;
+  design?: boolean;
   disabled?: boolean;
   label: string;
   onClick: () => void;
@@ -54,9 +60,10 @@ export function PinButton({
   title?: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const resting = quiet
-    ? textMutedHoverToSecondary
-    : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+  const resting =
+    quiet || design
+      ? textMutedHoverToSecondary
+      : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
   // Inside `NoTooltips` each colour is one of the new issue page's: pinned is filled with the
   // page's ink, as its one filled control is; unpinned is its header control's rule and muted
   // words, or quiet words that turn muted under the pointer for a quiet pin.
@@ -69,13 +76,14 @@ export function PinButton({
       : quiet
         ? `${pageQuietText} hover:text-page-muted`
         : `${pageLineBorder} ${pageMutedText}`;
+  const shape = design
+    ? `ds-control inline-flex ${dsHeight} w-7 shrink-0 items-center justify-center rounded-md pointer-coarse:w-9`
+    : `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${quiet ? "" : "md:min-h-8 md:min-w-8"}`;
   return (
     <button
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${look} ${className ?? ""}`}
+      className={`${shape} disabled:cursor-not-allowed disabled:opacity-50 ${look} ${className ?? ""}`}
       disabled={disabled}
       onClick={onClick}
       title={tooltips ? (title ?? label) : undefined}

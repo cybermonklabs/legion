@@ -1,7 +1,7 @@
 /** @stack real the checks pill is the server's evaluation of fake GitHub runs */
 import { createIssue, createProject, patchIssue } from "./api";
 import { type FakeGithubRepo, seedFakeGithub } from "./fake-github-helpers";
-import { openIssueDetails } from "./issue-details";
+import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -42,11 +42,13 @@ async function expectChecksPill(
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}`);
-    // The issue's pull requests are a row of the header's Details.
+    // The issue's pull requests are a row of the sidebar (the design's 11.2, Code): each a link
+    // in the row's words, its state and its checks after it.
     await openIssueDetails(page);
-    const link = page.getByRole("link", { name: `#${number} ${title}` });
+    const row = issueDetailsRow(page, "pull-requests");
+    const link = row.getByRole("link", { name: `${repository}#${number} ${title}` });
     await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
-    await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
+    await expect(row.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
   } finally {
     await context.close();
   }

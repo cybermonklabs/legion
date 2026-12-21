@@ -11,6 +11,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
+import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 
 /** A label of 40 characters, more than one line of the popover's words column holds. */
@@ -53,7 +54,11 @@ async function openStatusFilter(page: Page, project: string): Promise<string> {
 
 async function openLabelPicker(page: Page, issue: string): Promise<string> {
   await page.goto(`/issues/${issue}`);
-  const trigger = page.getByRole("button", { name: "Edit labels" });
+  // The labels stand in the issue's sidebar (the design's 11.2), which folds under the header
+  // from 761 to 1279 px and stands after the body at 760 px and below.
+  const sidebar = await openIssueDetails(page);
+  const trigger = sidebar.getByRole("button", { name: "Edit labels" });
+  await trigger.scrollIntoViewIfNeeded();
   await trigger.click();
   await expect(page.getByRole("combobox", { name: "Search or create label" })).toBeVisible();
   await expect(page.getByRole("option", { exact: true, name: "frontend" })).toBeVisible();

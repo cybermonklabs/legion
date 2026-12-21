@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -21,7 +21,12 @@ import {
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import {
+  closeIssueDetails,
+  issueSidebarFold,
+  openIssueDetails,
+  sidebarRow,
+} from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -42,6 +47,7 @@ import type {
   IssueAskRow,
   IssueCoverage,
   IssueDetails,
+  Project,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -49,6 +55,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import { openAsksQuery } from "../dashboard/useWaitingItems";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -326,16 +333,16 @@ function renderIssuePage(
   return { ...view, runtime, syncOpenedDocuments };
 }
 
-// Details is the reader's to open, and stays open for them: each row starts with it closed.
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
-
+/** The agents following the issue, opened as a reader does: the "⋯" menu's row, which says how
+ *  many there are and which the header draws only once their read has answered (the design's
+ *  Part 2, 11.3). The list stands under the header's first line, and nothing draws it until
+ *  that press. */
 async function openSubscribedAgents(count: number) {
   const user = userEvent.setup();
-  await openIssueDetails(user);
-  const toggle = await screen.findByRole("button", { name: `Subscribers: ${count}` });
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await user.click(toggle);
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await user.click(await screen.findByRole("button", { name: "More" }));
+  const item = await screen.findByRole("button", { name: `Agents following ${count}` });
+  expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument();
+  await user.click(item);
   return screen.findByRole("region", { name: "Subscribed agents" });
 }
 
@@ -344,9 +351,9 @@ async function expectCreator(label: string): Promise<HTMLElement> {
   // `AgentName` draws the name; the span around it carries the whole label as its `title`.
   const creator = await within(details).findByTitle(label);
   expect(creator.textContent).toBe(label);
-  expect(within(details).getByTestId("issue-details-opened-by").textContent).toBe(
-    `Opened by${label}`
-  );
+  // The row says who opened the issue and when, the day after the name (step 9's review, fix
+  // 19; the design's 11.2, About), so the name is where the value starts.
+  expect(sidebarRow(details, "Opened by").textContent).toStartWith(`Opened by${label}`);
   return creator;
 }
 
@@ -417,7 +424,8 @@ test("IssuePage omits creator metadata for historical issues", async () => {
   try {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
-    expect(within(details).queryByTestId("issue-details-opened-by")).not.toBeInTheDocument();
+    // Every field of the sidebar shows, its empty value said in words (the design's 11.2).
+    expect(sidebarRow(details, "Opened by").textContent).toStartWith("Opened byUnknown");
   } finally {
     view.unmount();
     restore();
@@ -425,16 +433,19 @@ test("IssuePage omits creator metadata for historical issues", async () => {
 });
 
 test("IssuePage's header warns when nobody holds the route, and adds nothing when it is live", async () => {
-  // The warning sits in the header's Attention group, which wraps with the state row, never in
-  // Details, which a reader may keep closed.
-  const stateRow = async () => screen.findByTestId("issue-state-actions");
+  // A route nobody holds stands on the header's own state line, which no reader can fold away.
+  // The quieter markers stand in the sidebar's Messages go to row (the design's Part 2, 11.1
+  // row 3 and 11.2).
+  const stateRow = async () => screen.findByTestId("issue-state");
+  const routeRow = async () =>
+    sidebarRow(await openIssueDetails(userEvent.setup()), "Messages go to");
 
   const unheld = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
   const unheldView = renderIssuePage();
   try {
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
     expect(marker).toHaveTextContent("role:sre:");
-    expect(marker).toHaveTextContent("Nobody holds it right now");
+    expect(marker).toHaveTextContent("Messages on this issue reach nobody");
   } finally {
     unheldView.unmount();
     unheld();
@@ -450,7 +461,7 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   try {
     const row = await stateRow();
     expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
-    expect(within(row).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
+    expect(within(await routeRow()).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
   } finally {
     liveView.unmount();
     live();
@@ -464,10 +475,14 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   });
   const unjudgedView = renderIssuePage();
   try {
-    const row = await stateRow();
-    expect(within(row).getByTestId("issue-route-unknown").textContent).toBe("Route reach unknown");
-    expect(within(row).queryByTestId("issue-route-refilling")).not.toBeInTheDocument();
-    expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
+    const route = await routeRow();
+    expect(within(route).getByTestId("issue-route-unknown").textContent).toBe(
+      "Route reach unknown"
+    );
+    expect(within(route).queryByTestId("issue-route-refilling")).not.toBeInTheDocument();
+    expect(
+      within(await stateRow()).queryByTestId("issue-route-unreachable")
+    ).not.toBeInTheDocument();
   } finally {
     unjudgedView.unmount();
     unjudged();
@@ -483,53 +498,277 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   });
   const refillingView = renderIssuePage();
   try {
-    const row = await stateRow();
-    expect(within(row).getByTestId("issue-route-refilling").textContent).toBe(
+    const route = await routeRow();
+    expect(within(route).getByTestId("issue-route-refilling").textContent).toBe(
       `Route reach unknown: ${AGENT_LIST_REFILLING}`
     );
-    expect(within(row).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
-    expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
+    expect(within(route).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
+    expect(
+      within(await stateRow()).queryByTestId("issue-route-unreachable")
+    ).not.toBeInTheDocument();
   } finally {
     refillingView.unmount();
     refilling();
   }
 });
 
-/** The Repository list's trigger in the open Details `details`. */
+/** The Repository list's trigger in the open sidebar `details`. */
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
-// A refusal a Details row holds stays with the row when Details closes, and the header says it,
-// named by its row, until Details opens again: a write refused out of sight is never lost.
-test("IssuePage says a refused Details write under the header while Details is closed, and keeps it in its row", async () => {
+/** Give the target a box. happy-dom otherwise lays out no scroll target. */
+function watchWindowScrollTo(selector: string, top = 300) {
+  const root = document.documentElement;
+  const oldHeight = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", { configurable: true, value: 200 });
+  const box = new DOMRect(0, top, 120, 40);
+  const boxes = Object.assign([box], { item: (index: number) => (index === 0 ? box : null) });
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  const rects = HTMLElement.prototype.getClientRects;
+  const bounds = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(selector) ? box : rect.call(this);
+  });
+  const visible = spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(selector) && this.closest("[hidden]") === null
+      ? (boxes as DOMRectList)
+      : rects.call(this);
+  });
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  return {
+    restore() {
+      scroll.mockRestore();
+      visible.mockRestore();
+      bounds.mockRestore();
+      if (oldHeight === undefined) Reflect.deleteProperty(root, "clientHeight");
+      else Object.defineProperty(root, "clientHeight", oldHeight);
+    },
+    scroll,
+  };
+}
+
+test.each([300, 70])(
+  "IssuePage scrolls to Code only if it is out of view (top %d)",
+  async (top) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage({
+      ...issue,
+      external_links: [
+        { url: "https://github.com/acme/widgets/pull/7" },
+        { url: "https://github.com/acme/widgets/pull/8" },
+      ],
+    });
+    answerRequests(
+      http.get("/api/github/rest/repos/acme/widgets/pulls/7", () =>
+        Response.json({ state: "open", title: "First change" })
+      ),
+      http.get("/api/github/rest/repos/acme/widgets/pulls/8", () =>
+        Response.json({ state: "open", title: "Second change" })
+      )
+    );
+    const view = renderIssuePage();
+    try {
+      const more = await screen.findByRole("link", { name: "+1 more" });
+      const fold = issueSidebarFold();
+      const code = document.getElementById("issue-sidebar-code");
+      if (code === null) throw new Error("the Code group was not mounted");
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      expect(code).not.toBeVisible();
+      const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code", top);
+      try {
+        await user.click(more);
+        await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+        expect(scroll.mock.calls).toEqual(top === 300 ? [[0, 140]] : []);
+      } finally {
+        restoreScroll();
+      }
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
+
+test("IssuePage opens the folded sidebar on a refused assignee write", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
-  );
+  const users = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patch = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+  try {
+    const details = await openIssueDetails(user);
+    const assignee = sidebarRow(details, "Assignee");
+    await pickIn(
+      user,
+      () => within(assignee).getByRole("button", { name: /^Assignee of CORE-1\b/ }),
+      "alice"
+    );
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+
+    await act(async () =>
+      save.reject(new ApiError(400, { code: "INVALID_ISSUE", error: "Assignee refused" }))
+    );
+    await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+    expect(within(assignee).getByRole("alert")).toHaveTextContent("Assignee refused");
+  } finally {
+    view.unmount();
+    patch.mockRestore();
+    users.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage keeps keyboard focus on More after picking Agents following", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+  const view = renderIssuePage();
+  try {
+    const more = await screen.findByRole("button", { name: "More" });
+    await user.click(more);
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Agents following 1" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("region", { name: "Subscribed agents" })).toBeVisible();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage Escape closes the title editor without also closing Agents following", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+  const view = renderIssuePage();
+  try {
+    const subscribers = await openSubscribedAgents(1);
+    await user.click(screen.getByRole("button", { name: "Edit title" }));
+    expect(screen.getByRole("textbox", { name: "Issue title" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(subscribers).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test.each(["Parent", "Message route"] as const)(
+  "IssuePage Escape closes the %s editor without also closing Agents following",
+  async (box) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+    const view = renderIssuePage();
+    try {
+      const subscribers = await openSubscribedAgents(1);
+      if (box === "Parent") {
+        await user.click(screen.getByRole("button", { name: "More" }));
+        await user.click(await screen.findByRole("button", { name: "Set the parent" }));
+      } else {
+        const sidebar = await openIssueDetails(user);
+        await user.click(
+          within(sidebar).getByRole("button", { name: "Messages default to no route" })
+        );
+      }
+      expect(await screen.findByRole("textbox", { name: box })).toHaveFocus();
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("textbox", { name: box })).not.toBeInTheDocument();
+      expect(subscribers).toBeVisible();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
+
+test("IssuePage waits for the projects read before naming the inherited repository source", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, parent: "CORE-2", resolved_repo: "acme/widgets" });
+  const projects = Promise.withResolvers<Project[]>();
+  const read = spyOn(api, "listProjects").mockReturnValue(projects.promise);
+  const view = renderIssuePage();
+  try {
+    const details = await openIssueDetails(user);
+    const repository = repositoryTrigger(details);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(repository()).toHaveAccessibleDescription("acme/widgets");
+    expect(within(details).queryByText("from CORE-2")).not.toBeInTheDocument();
+
+    projects.resolve([
+      {
+        created_at: issue.created_at,
+        default_repo: "acme/widgets",
+        gated_steps: [],
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
+      },
+    ]);
+    await waitFor(() =>
+      expect(repository()).toHaveAccessibleDescription("acme/widgets, from the project")
+    );
+    expect(within(details).getByText("from the project")).toBeVisible();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restore();
+  }
+});
+
+// A write Dispatch refuses while the sidebar is folded away (761 to 1279 px) opens the fold to the
+// row that holds the refusal, so a write refused out of sight is never lost (the plan's Review
+// Focus 2; the design's Part 2, 11.6). The header holds no list of refusals of its own.
+test("IssuePage opens the folded sidebar to the row whose write Dispatch refused while it was folded", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
     await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
-    const row = within(details).getByTestId("issue-details-repository");
-    expect(await within(row).findByRole("alert")).toHaveTextContent(
-      "repo zed/elsewhere is not allowed"
-    );
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
 
-    const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
-    expect(await screen.findByTestId("issue-details-refusals")).toHaveTextContent(
-      "Repository: repo zed/elsewhere is not allowed"
-    );
 
-    await user.click(toggle);
+    const row = sidebarRow(details, "Repository");
+    const { scroll, restore: restoreScroll } = watchWindowScrollTo(
+      '[data-sidebar-row="Repository"]'
+    );
+    // Let a frame be due before React's next commit, to check that scrolling waits for the
+    // fold's DOM to open rather than depending on the timing of a frame callback.
+    const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(performance.now());
+      return 0;
+    });
+    try {
+      await act(async () =>
+        save.reject(
+          new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
+        )
+      );
+      await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+      expect(details).toBeVisible();
+      expect(scroll.mock.calls).toEqual([[0, 140]]);
+    } finally {
+      frame.mockRestore();
+      restoreScroll();
+    }
     expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
     expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -539,9 +778,9 @@ test("IssuePage says a refused Details write under the header while Details is c
 });
 
 // A name that is no `owner/name` is refused in the open Repository list, under its options, and
-// writes nothing. A press on Details is a press outside the list, which closes it with the typed
-// text given up, so the closed header has no refusal to say.
-test("IssuePage's closed Details says nothing of a name the open Repository list refused, which wrote nothing", async () => {
+// writes nothing. Folding the sidebar is a press outside the list, which closes it with the
+// typed text given up; that refusal is no write Dispatch refused, so the fold stays closed.
+test("IssuePage's folded sidebar stays folded over a name the open Repository list refused, which wrote nothing", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
@@ -555,18 +794,16 @@ test("IssuePage's closed Details says nothing of a name the open Repository list
     await user.paste("not a repository");
     await user.keyboard("{Enter}");
     expect(panel.getByText("Write the repository as owner/name.")).toBeVisible();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
 
-    const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
     expect(
       screen.queryByRole("listbox", { name: `Repository of ${issue.key} options` })
     ).toBeNull();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -575,9 +812,10 @@ test("IssuePage's closed Details says nothing of a name the open Repository list
   }
 });
 
-// A repository write Dispatch refuses shows its words and a Retry in its row. With Details closed
-// the header says the words alone, named by the row: no Retry, which nothing there can press.
-test("IssuePage says a repository write Dispatch refused under the closed Details by its words alone, with no Retry", async () => {
+// A repository write Dispatch refuses shows its words and a Retry in its row. A refusal the reader
+// has seen there does not open the fold again once they fold the sidebar over it, and it waits in
+// its row, with its Retry, for the fold to open.
+test("IssuePage keeps a refused repository write's words and Retry in its row while the reader folds the sidebar over it", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -587,18 +825,21 @@ test("IssuePage says a repository write Dispatch refused under the closed Detail
   try {
     const details = await openIssueDetails(user);
     await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
-    const row = within(details).getByTestId("issue-details-repository");
+    const row = sidebarRow(details, "Repository");
     expect(await within(row).findByRole("alert")).toHaveTextContent(
       "repo zed/elsewhere is not allowed"
     );
     expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
 
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
-    const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe("Repository: repo zed/elsewhere is not allowed");
-    expect(within(refusals).queryByRole("button")).toBeNull();
+    await closeIssueDetails(user);
+    await afterFrameAndTasks();
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
+    expect(details).not.toBeVisible();
+
+    await user.click(issueSidebarFold());
+    expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -607,8 +848,8 @@ test("IssuePage says a repository write Dispatch refused under the closed Detail
 });
 
 // A failed read is no refusal: the priorities that could not be read say so in their row, and
-// the closed header says nothing of it.
-test("IssuePage keeps a failed read of the priorities in its Details row, not under the closed header", async () => {
+// the sidebar folded over it stays folded.
+test("IssuePage keeps a failed read of the priorities in its sidebar row, and the folded sidebar stays folded", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
     ...issue,
@@ -620,13 +861,12 @@ test("IssuePage keeps a failed read of the priorities in its Details row, not un
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const row = within(details).getByTestId("issue-details-advances");
+    const row = sidebarRow(details, "Advances");
     expect(await within(row).findByText("Could not load the priorities.")).toBeDefined();
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await closeIssueDetails(user);
     expect(details).not.toBeVisible();
-    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
   } finally {
     view.unmount();
     priorities.mockRestore();
@@ -635,10 +875,10 @@ test("IssuePage keeps a failed read of the priorities in its Details row, not un
 });
 
 // The priorities' picker saves what it staged as it closes, whichever way it closes (#4316). A
-// press on Details is a press outside it, so closing Details over an open picker closes the
-// picker first and saves its pick: the reader loses nothing they ticked, and the panel closes
-// with no picker left open in it.
-test("IssuePage's Details, closed over an open priorities picker, closes the picker and saves its pick", async () => {
+// press on the sidebar's fold is a press outside it, so folding the sidebar over an open picker
+// closes the picker first and saves its pick: the reader loses nothing they ticked, and the
+// groups fold away with no picker left open in them.
+test("IssuePage's sidebar, folded over an open priorities picker, closes the picker and saves its pick", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const priorities = spyOn(api, "listPriorities").mockResolvedValue({
@@ -651,13 +891,14 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const row = within(details).getByTestId("issue-details-advances");
-    await user.click(within(row).getByRole("button", { name: "Edit priorities" }));
+    const row = sidebarRow(details, "Advances");
+    // In a row of Details the trigger says what it adds while the issue advances none, with
+    // the issue's key in its name (the design's 11.2, Where it sits; step 9's review, fix 29);
+    // "Edit priorities" is its name everywhere else.
+    await user.click(within(row).getByRole("button", { name: "Add a priority to CORE-1" }));
     await user.click(await screen.findByRole("option", { name: /Ship the layout rule/ }));
 
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await closeIssueDetails(user);
     expect(screen.queryByRole("listbox", { name: "Priorities options" })).toBeNull();
     expect(details).not.toBeVisible();
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
@@ -671,8 +912,8 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
 });
 
 // The route's warnings speak for the saved route: they hide only while a route save is in
-// flight, and a refused save leaves the saved route, so its warning is back at once, with Details
-// open or closed.
+// flight, and a refused save leaves the saved route, so its warning is back at once, with the
+// sidebar open or folded.
 test("IssuePage hides the route's warning only while a route save is in flight, and shows it again when the save is refused", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
@@ -680,7 +921,7 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to role:sre" }));
     const routeInput = await screen.findByLabelText("Message route");
@@ -697,11 +938,9 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
     await waitFor(() =>
       expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined()
     );
-    await user.click(
-      within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
-    );
+    await closeIssueDetails(user);
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
-      "Nobody holds it right now"
+      "Messages on this issue reach nobody"
     );
   } finally {
     view.unmount();
@@ -721,7 +960,7 @@ test("IssuePage hides the route's warnings after a save with no answer until the
   );
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
     await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Messages default to role:sre" }));
@@ -752,15 +991,17 @@ test("IssuePage hides the route's warnings after a save with no answer until the
   }
 });
 
-// The route editor lives in Details. Closing Details over an edit not saved gives the edit up,
-// as Cancel does: the header shows the saved route's warning again, and nothing is written.
-test("IssuePage's Details, closed over a route edit not saved, gives the edit up and shows the route's warning again", async () => {
+// The route editor lives in the sidebar, which stays mounted while it is folded away, so an
+// edit not saved lives through a fold and the groups open as the reader left them
+// (`SidebarFold`). The header's warning speaks for the saved route throughout, and nothing is
+// written.
+test("IssuePage's sidebar, folded over a route edit not saved, keeps the edit and shows the route's warning", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
   const view = renderIssuePage();
   try {
-    const stateRow = await screen.findByTestId("issue-state-actions");
+    const stateRow = await screen.findByTestId("issue-state");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
 
     await openIssueDetails(user);
@@ -771,21 +1012,20 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
     // A draft changes nothing saved, so the saved route's warning stays on the header.
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
 
-    const details = within(screen.getByTestId("issue-header")).getByRole("button", {
-      name: "Details",
-    });
-    await user.click(details);
-    expect(details).toHaveAttribute("aria-expanded", "false");
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toHaveTextContent(
-      "Nobody holds it right now"
+      "Messages on this issue reach nobody"
     );
 
-    // Opened again, the row shows the saved route, not the draft.
-    await user.click(details);
+    // Opened again, the row holds the edit the reader left in it, and the saved route is still
+    // what the header judges.
+    await user.click(fold);
+    expect(await screen.findByDisplayValue("role:draft")).toBeDefined();
     expect(
-      await screen.findByRole("button", { name: "Messages default to role:sre" })
-    ).toBeDefined();
-    expect(screen.queryByDisplayValue("role:draft")).not.toBeInTheDocument();
+      screen.queryByRole("button", { name: "Messages default to role:sre" })
+    ).not.toBeInTheDocument();
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -798,8 +1038,9 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
 // listener judged it and said the session is stalled, and what is sent to the issue waits for
 // it. Folding that into either of the other two markers tells a reader to re-staff a role that
 // is still held, or hides that anything is wrong at all (dispatch://INFRA-392).
-test("IssuePage's header marks an unresponsive route holder apart from an unheld and a refilling route", async () => {
-  const stateRow = async () => screen.findByTestId("issue-state-actions");
+test("IssuePage marks an unresponsive route holder apart from an unheld and a refilling route", async () => {
+  const routeRow = async () =>
+    sidebarRow(await openIssueDetails(userEvent.setup()), "Messages go to");
 
   const stalled = stubIssuePage({
     ...issue,
@@ -809,12 +1050,14 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
   });
   const stalledView = renderIssuePage();
   try {
-    const row = await stateRow();
+    const row = await routeRow();
     const marker = within(row).getByTestId("issue-route-unresponsive");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Unresponsive, still reached");
     expect(marker.getAttribute("title")).toContain("waits until it answers");
-    expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();
+    expect(
+      within(await screen.findByTestId("issue-state")).queryByTestId("issue-route-unreachable")
+    ).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-unknown")).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-refilling")).not.toBeInTheDocument();
   } finally {
@@ -831,7 +1074,7 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
     const otherView = renderIssuePage();
     try {
       expect(
-        within(await stateRow()).queryByTestId("issue-route-unresponsive")
+        within(await routeRow()).queryByTestId("issue-route-unresponsive")
       ).not.toBeInTheDocument();
     } finally {
       otherView.unmount();
@@ -850,7 +1093,7 @@ test("IssuePage omits creator metadata when an issue response omits it", async (
   try {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
-    expect(within(details).queryByTestId("issue-details-opened-by")).not.toBeInTheDocument();
+    expect(sidebarRow(details, "Opened by").textContent).toStartWith("Opened byUnknown");
   } finally {
     view.unmount();
     restore();
@@ -966,6 +1209,7 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: "CORE" }));
@@ -1004,6 +1248,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await user.click(input);
@@ -1042,6 +1287,7 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1086,6 +1332,7 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1119,6 +1366,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const view = renderIssuePage();
 
   try {
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     await user.click(trigger);
     await screen.findByRole("combobox", { name: "Search or create label" });
@@ -1153,6 +1401,9 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
     appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
 
   try {
+    // The labels stand in the page's sidebar (the design's 11.2), which this width folds under
+    // the header, as every other row of this file that reaches them opens it.
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     expect(labelsKey()?.enabled).toBe(true);
     await user.click(trigger);
@@ -1182,6 +1433,33 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
   }
 });
 
+// The labels stand in the sidebar, which this width folds under the header (761 to 1279 px). A
+// folded row's trigger is in a `hidden` box, where a press of it would open a list nobody sees,
+// so `l` is offered only once the fold is open.
+test("IssuePage offers no `l` while the sidebar is folded, and offers it once the fold opens", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, labels: ["bug"] });
+  const view = renderIssuePage();
+  const labelsKey = () =>
+    appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(document.querySelector("[data-issue-sidebar]")).not.toBeNull());
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
+    expect(labelsKey()?.enabled).toBe(false);
+    await user.keyboard("l");
+    expect(screen.queryByRole("combobox", { name: "Search or create label" })).toBeNull();
+
+    await openIssueDetails(user);
+    await screen.findByRole("button", { name: "Edit labels" });
+    expect(labelsKey()?.enabled).toBe(true);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 // `e` presses the header's Edit title button, the control a click reaches, and the button opens
 // the title's editor with the focus in it. The key is the binding's and not text, so the editor
 // holds the title as it was.
@@ -1207,11 +1485,12 @@ test("IssuePage's `e` opens the title's editor through the Edit title button", a
   }
 });
 
-// The issue header's Assignee is an option list's trigger, which takes the keys a select takes.
-// It opens the list on a typed character, with that character as the list's search, so a digit
+// The issue's Assignee is an option list's trigger, which takes the keys a select takes. It
+// opens the list on a typed character, with that character as the list's search, so a digit
 // or a letter of a page binding typed on the closed trigger does nothing else on the page: no
 // priority, no title editor, no labels list, no pin, no tab chord. The same digit pressed on the
-// page writes the priority, which shows the binding was there to fire.
+// page writes the priority, which shows the binding was there to fire. The pick stands in the
+// page's sidebar now (the design's 11.2), which this width folds under the header.
 test("IssuePage takes a digit or a binding's letter typed on the closed Assignee trigger as the list's search, and the digit writes the priority from the page", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
@@ -1221,7 +1500,8 @@ test("IssuePage takes a digit or a binding's letter typed on the closed Assignee
   const view = renderIssuePage();
 
   try {
-    const assignee = await screen.findByRole("button", { name: /^Assignee of CORE-1\b/ });
+    const sidebar = await openIssueDetails(user);
+    const assignee = within(sidebar).getByRole("button", { name: /^Assignee of CORE-1\b/ });
     // Focused with no press, so the trigger's list stays shut: a closed trigger is the case.
     await act(async () => assignee.focus());
     expect(document.activeElement === assignee).toBe(true);
@@ -1277,8 +1557,8 @@ test("IssuePage shows a retryable error and hides the section when the subscribe
 });
 
 // A refilling agent list is not an unreachable listener, and a failed read counts nobody: the
-// header's toggle drops its number rather than say the issue has no subscribers.
-test("IssuePage says the agent list is refilling and counts no subscribers from a failed read", async () => {
+// "⋯" menu leaves Agents following out rather than say the issue has no subscribers.
+test("IssuePage says the agent list is refilling and offers no Agents following from a failed read", async () => {
   const restore = stubIssuePage(issue);
   api.getIssueSubscribers = async () => {
     throw new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
@@ -1292,9 +1572,8 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
     expect(
       screen.queryByText("Subscribed agents unavailable — Envoy listener unreachable.")
     ).not.toBeInTheDocument();
-    await openIssueDetails(userEvent.setup());
-    expect(screen.getByRole("button", { name: "Subscribers" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Subscribers: / })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("button", { name: /^Agents following/ })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
@@ -1605,9 +1884,9 @@ for (const fixture of [
     const view = renderIssuePage();
 
     try {
-      // The issue's pull requests are a row of Details.
-      await openIssueDetails(userEvent.setup());
-      const pullRequests = await screen.findByTestId("issue-details-pull-requests");
+      // The issue's pull requests are a row of the sidebar's Code group.
+      const details = await openIssueDetails(userEvent.setup());
+      const pullRequests = sidebarRow(details, "Pull requests");
       await within(pullRequests).findByText("Merge native Dispatch");
       expect(within(pullRequests).getByText("merged")).toBeDefined();
       expect(await within(pullRequests).findByText(`checks: ${fixture.checks}`)).toBeDefined();
@@ -1644,7 +1923,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    await openIssueDetails(userEvent.setup());
+    const details = await openIssueDetails(userEvent.setup());
     // Only once the check-runs query has failed does the assertion mean anything: while it is
     // still pending the pre-fix code showed the title too.
     await waitFor(() =>
@@ -1658,10 +1937,15 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
     );
     // The failed check-runs read says the checks are unavailable where their result would stand
     // (INFRA-5200, c-review F5); the loaded title and state stay.
-    const link = screen.getByRole("link", { name: /#7 Keep the title when checks vanish/ });
+    const link = within(sidebarRow(details, "Pull requests")).getByRole("link", {
+      name: /#7 Keep the title when checks vanish/,
+    });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
-    expect(within(link).getByText("open")).toBeDefined();
-    expect(within(link).getByText("checks: unavailable")).toBeDefined();
+    // The state and the checks are chips beside the link, which is words of its line.
+    const line = link.parentElement;
+    if (line === null) throw new Error("the pull request link has no line");
+    expect(within(line).getByText("open")).toBeDefined();
+    expect(within(line).getByText("checks: unavailable")).toBeDefined();
     expect(link).toHaveAttribute("title", "owner/repository#7: Keep the title when checks vanish");
   } finally {
     view.unmount();
@@ -1722,13 +2006,16 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
 
   try {
     const details = await openIssueDetails(userEvent.setup());
-    const pullRequests = within(details).getByTestId("issue-details-pull-requests");
+    const pullRequests = sidebarRow(details, "Pull requests");
     const link = await within(pullRequests).findByRole("link", {
       name: /#7 Link sent with no kind/,
     });
-    expect(within(link).getByText("open")).toBeDefined();
-    expect(await within(link).findByText("checks: success")).toBeDefined();
-    const links = within(details).getByTestId("issue-details-links");
+    // The state and the checks are chips beside the link, which is words of its line.
+    const line = link.parentElement;
+    if (line === null) throw new Error("the pull request link has no line");
+    expect(within(line).getByText("open")).toBeDefined();
+    expect(await within(line).findByText("checks: success")).toBeDefined();
+    const links = sidebarRow(details, "Links");
     expect(within(links).getByRole("link", { name: /example\.com\/design-notes/ })).toHaveAttribute(
       "href",
       "https://example.com/design-notes"
@@ -1753,8 +2040,8 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
   const view = renderIssuePage();
 
   try {
-    await openIssueDetails(userEvent.setup());
-    const links = await screen.findByTestId("issue-details-links");
+    const details = await openIssueDetails(userEvent.setup());
+    const links = sidebarRow(details, "Links");
     await within(links).findByText("Issue remains an issue");
     expect(within(links).getByText("open")).toBeDefined();
     expect(githubRest).toHaveBeenCalledWith("repos/owner/repository/issues/9");
@@ -3422,42 +3709,102 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 });
 
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
-  const waitingIssue = {
-    ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+  // The ask waits on the reader by name: the count of what waits is the Dashboard's items, and
+  // an item is an ask whose turn is this reader's (`features/dashboard/useWaitingItems.ts`'s
+  // `readersTurn`; the design's 11.1 row 6).
+  const clarifying = {
+    ...openIssueAsk,
+    last_reply: null,
+    waiting_on: "human" as const,
+    waiting_on_person: "alice",
   };
+  const waitingIssue = { ...issue, open_asks: [clarifying] };
   const restore = stubIssuePage(waitingIssue);
+  // The count reads the issue's asks, which the page reads whole (`issueAsksQuery`), so the ask
+  // stands there as the server would list it; the stub answers that read with none.
+  api.listIssueAsks = async () => [clarifying];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    const waiting = await screen.findByText("Waiting on you (1)");
-    expect([...waiting.classList]).toEqual(
-      expect.arrayContaining([
-        "border-page-waiting",
-        "bg-page-waiting-tint",
-        "text-page-waiting-text",
-      ])
+    // What waits on the reader is an orange dot and orange words, with no fill (the design's
+    // Part 5, 22.4 fault 9: "what waits on the reader is an orange dot and orange words"; 21.2
+    // rule 8: "One filled badge on the issue page (the status)"; Part 2, 11.1 row 6: "Waiting on
+    // you · N" in the one orange).
+    const waiting = await screen.findByTestId("issue-whose-turn");
+    expect(waiting).toHaveTextContent(/^Waiting on you · 1$/);
+    expect([...waiting.classList]).toContain("text-page-waiting-text");
+    expect([...waiting.classList].filter((token) => /^(bg|border)-/.test(token))).toEqual([]);
+    const dot = waiting.querySelector<HTMLElement>(":scope > [aria-hidden='true']");
+    expect(dot?.className.split(" ")).toEqual(
+      expect.arrayContaining(["size-2", "rounded-full", "bg-current"])
     );
     act(() => {
+      // The reader answered: the ask waits on the agent now, in the issue read the header's
+      // "Waiting on agents" counts and in the open asks read its "Waiting on you" counts
+      // (`openAsksQuery`), as one answer leaves both; the page's whole asks read moves with them.
+      const answered = {
+        ...openIssueAsk,
+        last_reply: {
+          author: { id: "alice", kind: "user" } as const,
+          created_at: "2026-09-11T01:00:00Z",
+        },
+        waiting_on: "agent" as const,
+      };
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
-        open_asks: [
-          {
-            ...openIssueAsk,
-            last_reply: {
-              author: { id: "alice", kind: "user" },
-              created_at: "2026-09-11T01:00:00Z",
-            },
-            waiting_on: "agent",
-          },
-        ],
+        open_asks: [answered],
       });
+      queryClient.setQueryData(["asks", "CORE-1"], [answered]);
+      queryClient.setQueryData(openAsksQuery("CORE-1").queryKey, [answered]);
     });
-    expect(await screen.findByText("Waiting on agents (1)")).not.toBeNull();
+    expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// A press on "Waiting on you · N" opens the issue's Dashboard with its list of what waits on the
+// reader in view (plan PR 5 row 12; the design's Part 2, 11.1 row 6), and N is that list's count.
+test("IssuePage's Waiting on you opens the Dashboard at the list it counts", async () => {
+  const user = userEvent.setup();
+  const clarifying = {
+    ...openIssueAsk,
+    last_reply: null,
+    waiting_on: "human" as const,
+    waiting_on_person: "alice",
+  };
+  const restore = stubIssuePage({ ...issue, open_asks: [clarifying] });
+  api.listIssueAsks = async () => [clarifying];
+  // The Dashboard the press opens reads the checks' results for its tiles.
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  // And the targets of the references its list draws, which this row does not read.
+  const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const { scroll, restore: restoreScroll } = watchWindowScrollTo(
+    'section[aria-label="Waiting on you"]'
+  );
+  scroll.mockImplementation(() => {
+    expect(screen.getByTestId("dashboard-waiting-count")).toHaveTextContent("1");
+  });
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    const waiting = await screen.findByRole("link", { name: "Waiting on you · 1" });
+    expect(waiting).toHaveAttribute("href", "/issues/CORE-1/dashboard");
+    await user.click(waiting);
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route")).toHaveTextContent("/issues/CORE-1/dashboard")
+    );
+    const list = await screen.findByRole("region", { name: "Waiting on you" });
+    expect(await within(list).findByTestId("dashboard-waiting-count")).toHaveTextContent("1");
+    await waitFor(() => expect(scroll.mock.calls).toEqual([[0, 300]]));
+  } finally {
+    restoreScroll();
+    results.mockRestore();
+    targets.mockRestore();
     view.unmount();
     restore();
   }
@@ -3497,14 +3844,18 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     expect(pin).toHaveAttribute("aria-pressed", "false");
     expect(pin.querySelector("path")?.getAttribute("fill")).toBe("none");
 
-    const stateActions = screen.getByTestId("issue-state-actions");
-    expect(within(stateActions).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
+    const stateRow = screen.getByTestId("issue-state");
+    expect(within(stateRow).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+      within(stateRow).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // Close is the header's action, at the end of its last line.
+    // The approval stands in the sidebar's Review group (the design's Part 2, 11.2). The group
+    // draws its three controls once the page's reads have gone quiet, or at the bound of the
+    // place it stands in (`IssueSidebarGroups`'s `useSettledAboveIt`), so they are awaited.
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
+    // Close is the header's action, at the end of its first line.
     expect(
       within(screen.getByTestId("issue-actions")).getByRole("button", { name: "Close issue" })
     ).not.toBeNull();
@@ -3515,24 +3866,23 @@ test("IssuePage keeps state actions available while approval awaits", async () =
 });
 
 // The priorities an issue advances are chips with the picker's "+" after them, the value of the
-// Advances row of the header's Details at every width: Advances is one of the properties Details
-// holds, and the state row holds the issue's own status and P0-P3 tag, not the priorities it
-// advances (dispatch://INFRA-5200, which moves them from where #4316 placed them;
-// `e2e/priorities.e2e.ts` reads them at a desktop's width and a phone's).
-test("IssuePage draws the priorities' chips in the Advances row of Details, not in the state row", async () => {
+// Advances row of the sidebar's Where it sits group at every width: Advances is one of the
+// properties the sidebar holds, and the header's state line holds the issue's own status and
+// P0-P3 tag, not the priorities it advances (`e2e/priorities.e2e.ts` reads them at a desktop's
+// width and a phone's).
+test("IssuePage draws the priorities' chips in the Advances row of the sidebar, not in the state row", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    expect(within(stateActions).queryByTestId("issue-advances")).toBeNull();
-    await openIssueDetails(user);
-    const row = screen.getByTestId("issue-details-advances");
-    expect(within(row).getByText("Advances").tagName).toBe("DT");
+    const stateRow = screen.getByTestId("issue-state");
+    expect(within(stateRow).queryByTestId("issue-advances")).toBeNull();
+    const row = sidebarRow(await openIssueDetails(user), "Advances");
+    expect(within(row).getByText("Advances").tagName).toBe("SPAN");
     const line = within(row).getByTestId("issue-advances");
-    expect(within(line).getByRole("button", { name: "Edit priorities" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Add a priority to CORE-1" })).not.toBeNull();
   } finally {
     view.unmount();
     restore();
@@ -3543,7 +3893,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
   { approval: null, artifact_id: null, step: "criteria" },
 ];
 
-test("IssuePage draws a gated root issue's steps where the header's one chip sat", async () => {
+test("IssuePage draws a gated root issue's steps where the Review group's one chip sat", async () => {
   const spec = {
     ...issue.artifacts[0],
     approval: { carries_version: null, latest_version: 1, state: "awaiting" },
@@ -3561,8 +3911,8 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    const steps = await within(review).findByTestId("issue-approval-steps");
     // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -3574,18 +3924,58 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
     // The step nobody has written says so, rather than borrowing the spec's state.
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
-    // The steps take the chip's place when one of them holds the primary document: the row
+    // The steps take the chip's place when one of them holds the primary document: the group
     // draws one approval area, not both, so it carries one pair of controls.
-    expect(
-      within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
-    ).toBe(1);
-    expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
-    // The Repo control uses the project list, even while Details is hidden. Its empty answer did
-    // not stop the header from drawing the gate.
+    expect(within(review).queryAllByRole("button", { name: "Awaiting approval" }).length).toBe(1);
+    expect(within(review).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    // Repository still uses the project list; Review gets its gate from the issue read.
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
+    restore();
+  }
+});
+
+// The Review group names every gated document, and under a step whose approval the tree's gate
+// waits on - the gate holds the tree there and the document is not approved - it says so (the
+// design's 11.2, Review; step 9's review, fix 13). An approved step says nothing of it.
+test("IssuePage's Review group says the tree waits on a held step's approval", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
+  const verification = {
+    ...issue.artifacts[0],
+    approval: { carries_version: 1, latest_version: 1, state: "approved" },
+    id: "artifact-verification",
+    kind: "verification",
+    name: "verification.md",
+  };
+  const restore = stubIssuePage({
+    ...issue,
+    approval_gate: [
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
+      { approval: verification.approval, artifact_id: verification.id, step: "criteria" },
+    ],
+    artifacts: [spec, verification],
+    design_gates: [
+      { artifact_id: spec.id, holds: true, step: "spec" },
+      { artifact_id: verification.id, holds: true, step: "criteria" },
+    ],
+  } as IssueDetails);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    await within(review).findByTestId("issue-approval-steps");
+    const waits = Array.from(review.querySelectorAll("[data-approval-step-waits]"));
+    expect(waits.map((line) => line.getAttribute("data-approval-step-waits"))).toEqual(["spec"]);
+    expect(waits[0]).toHaveTextContent("The tree waits on its approval.");
+    expect(waits[0]).toBeVisible();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -3605,8 +3995,8 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    const steps = await within(review).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -3637,8 +4027,8 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    const steps = await within(review).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -3647,10 +4037,10 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
     // The step holds no primary document, so it carries neither its state nor its actions.
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    // The primary document's own chip stays in the state row, with both of its controls.
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    // The primary document's own chip stays in the Review group, with both of its controls.
+    expect(within(review).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Request changes" })).not.toBeNull();
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -3878,16 +4268,18 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
 });
 
 /** The issue header's Status: the shared list's single pick, named `Status` and then the status
- *  it shows (`MultiSelect`). */
+ *  it shows (`MultiSelect`). Today's header draws no state line of its own - the design's 11.1
+ *  puts the status, the priority and the turn on the header's own row - so the pick is found in
+ *  the header (`data-issue-header`), where `main` found it in `issue-state-actions`. */
 function statusTrigger(): HTMLElement {
-  return within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+  return within(screen.getByTestId("issue-header")).getByRole("button", {
     name: pickNamed("Status"),
   });
 }
 
 /** The header's Status, once the page has drawn the header. */
 async function findStatusTrigger(): Promise<HTMLElement> {
-  return within(await screen.findByTestId("issue-state-actions")).findByRole("button", {
+  return within(await screen.findByTestId("issue-header")).findByRole("button", {
     name: pickNamed("Status"),
   });
 }
@@ -4653,5 +5045,66 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+// What references the issue stands at the page's foot as "Referenced by (N)" (the design's Part 2,
+// 11.3), N the issue's own count, as today's Details drew it before any read; the list it opens is
+// every reference that count holds, the issue's own comments, asks and messages among them, since
+// today's page has no outline that holds them instead.
+test("IssuePage's foot says Referenced by with the issue's own count, and lists every reference it counts", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, referenced_by_count: 2 });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [
+      {
+        created_at: "2026-09-10T00:00:00Z",
+        direction: "in",
+        kind: "mentions",
+        node: graphNode({
+          id: "OPS-2/spec",
+          issue_key: "OPS-2",
+          kind: "artifact",
+          project: "OPS",
+          ref: "dispatch://OPS-2/spec",
+        }),
+        source_seq: null,
+      },
+      {
+        created_at: "2026-09-11T00:00:00Z",
+        direction: "in",
+        kind: "mentions",
+        node: graphNode({
+          id: "22222222-2222-4222-8222-222222222222",
+          issue_key: "CORE-1",
+          kind: "comment",
+          project: "CORE",
+          ref: "dispatch://CORE-1/comment/22222222-2222-4222-8222-222222222222",
+        }),
+        source_seq: null,
+      },
+    ],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: "dispatch://CORE-1" }),
+  });
+  const view = renderIssuePage();
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const control = await screen.findByRole("button", { name: "Referenced by (2)" });
+    expect(getReferences).not.toHaveBeenCalled();
+    await user.click(control);
+    const references = await screen.findByRole("region", { name: "Referenced by" });
+    // The list holds both, the issue's own comment among them, which the new page's outline holds
+    // instead and its list leaves out. Its control names the count, so the list draws no heading.
+    await waitFor(() =>
+      expect(
+        references.querySelector('a[href*="22222222-2222-4222-8222-222222222222"]')
+      ).not.toBeNull()
+    );
+    expect(references.querySelector('a[href*="/issues/OPS-2"]')).not.toBeNull();
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    restore();
   }
 });

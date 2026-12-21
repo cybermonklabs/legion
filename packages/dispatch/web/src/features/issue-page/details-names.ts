@@ -5,8 +5,10 @@
  * which Playwright's Node does not load.
  */
 
-import { PROPERTY_LABELS } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import {
+  SHARED_CONTROL_LABELS as CONTROL_LABELS,
+  SHARED_PROPERTY_LABELS as PROPERTY_LABELS,
+} from "../issue/shared-page-words";
 
 /**
  * The name the blocked-by control answers to: the word it shows and what it opens, in the words

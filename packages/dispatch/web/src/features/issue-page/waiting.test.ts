@@ -13,8 +13,9 @@ import type {
 } from "../../api/types";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import { changeDocumentIds } from "../decision-card/decision-changes";
 import { wordsOf } from "../refs/tree-fragment";
-import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
+import { decisionChangeComments, decisionChanges } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
 import { nodesInOrder } from "./tree-keys";
 

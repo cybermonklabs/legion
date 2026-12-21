@@ -19,7 +19,15 @@ import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import {
+  agentsFollowing,
+  issueDetailsRow,
+  issueReferencedBy,
+  issueSidebar,
+  issueSidebarFold,
+  openAgentsFollowing,
+  openIssueDetails,
+} from "./issue-details";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -58,8 +66,11 @@ test("database reset clears fake Envoy subscribers before the next issue", async
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 0" })).toBeVisible();
+    await page
+      .getByTestId("issue-header")
+      .getByRole("button", { exact: true, name: "More" })
+      .click();
+    await expect(agentsFollowing(page, 0)).toBeVisible();
   } finally {
     await context.close();
   }
@@ -158,9 +169,7 @@ test("issue header identifies session and human creators", async ({ browser }, t
     const sessionHeader = page.getByTestId("issue-header");
     // Who opened the issue is a row of Details, which stays open for alice on every issue below.
     await openIssueDetails(page);
-    await expect(sessionHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*chief of staff/
-    );
+    await expect(issueDetailsRow(page, "opened-by")).toContainText(/Opened by\s*chief of staff/);
     const sessionScreenshot = testInfo.outputPath("issue-header-session-creator.png");
     await sessionHeader.screenshot({ path: sessionScreenshot });
     await testInfo.attach("session-authored issue header", {
@@ -171,9 +180,7 @@ test("issue header identifies session and human creators", async ({ browser }, t
     await page.goto(`/issues/${humanIssue.key}`);
     const humanHeader = page.getByTestId("issue-header");
     await openIssueDetails(page);
-    await expect(humanHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*alice/
-    );
+    await expect(issueDetailsRow(page, "opened-by")).toContainText(/Opened by\s*alice/);
     const humanScreenshot = testInfo.outputPath("issue-header-human-creator.png");
     await humanHeader.screenshot({ path: humanScreenshot });
     await testInfo.attach("human-authored issue header", {
@@ -185,8 +192,7 @@ test("issue header identifies session and human creators", async ({ browser }, t
     const historicalHeader = page.getByTestId("issue-header");
     await expect(historicalHeader).toBeVisible();
     await openIssueDetails(page);
-    await expect(historicalHeader.getByTestId("issue-details-opened-by")).toHaveCount(0);
-    await expect(historicalHeader.getByText("Opened by", { exact: true })).toHaveCount(0);
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("Unknown");
     const historicalScreenshot = testInfo.outputPath("issue-header-historical-creator.png");
     await historicalHeader.screenshot({ path: historicalScreenshot });
     await testInfo.attach("historical issue header", {
@@ -235,9 +241,7 @@ test("issue header copies its key and persists its title, status, and route", as
     // The route's hint is visible text under the route in Details, not a tooltip a pointer
     // reader alone could reach.
     const details = await openIssueDetails(page);
-    await expect(
-      details.getByTestId("issue-details-route").locator("#issue-route-hint")
-    ).toHaveText(
+    await expect(issueDetailsRow(page, "route").locator("#issue-route-hint")).toHaveText(
       "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
     );
     await expect(
@@ -357,24 +361,22 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await openAgentsFollowing(page, 1);
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents).toContainText("e2e-session-title");
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
     await expect(subscribedAgents.locator("[title='e2e-session']")).toHaveCount(1);
     // Without GitHub App credentials the link still reads as the reference, never the raw address.
-    await expect(page.getByRole("link", { name: "#815 sjawhar/legion" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: /^sjawhar\/legion\s*#815$/ })).toHaveAttribute(
       "title",
       "GitHub details are unavailable for this repository."
     );
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
     ).toHaveCount(0);
-    // No component attached anywhere on the chain: the Components row of Details says so.
-    await expect(page.getByTestId("issue-details-components")).toContainText(
-      "ComponentsNot attached"
-    );
+    // No component attached anywhere on the chain: the sidebar's Components row says so.
+    await openIssueDetails(page);
+    await expect(issueDetailsRow(page, "components")).toContainText("ComponentsNot attached");
     await page.getByRole("tab", { name: "Children" }).click();
     const childRow = page
       .getByRole("tabpanel")
@@ -421,8 +423,7 @@ test("a subscriber no longer live shows its last heartbeat, not its subscription
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await openAgentsFollowing(page, 1);
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     const row = subscribedAgents
       .locator("li")
@@ -463,13 +464,20 @@ test("editing the parent line moves the issue across Children tabs live", async 
       (async () => {
         await moverPage.goto(`/issues/${mover.key}`);
         await openIssueDetails(moverPage);
-        await expect(moverPage.getByRole("link", { name: oldParent.key })).toBeVisible();
+        await expect(
+          issueDetailsRow(moverPage, "parent").getByRole("link", {
+            exact: true,
+            name: oldParent.key,
+          })
+        ).toBeVisible();
       })(),
     ]);
     await moverPage.getByRole("button", { name: "Edit parent issue" }).click();
     await moverPage.getByLabel("Parent").fill(newParent.key);
     await moverPage.getByRole("button", { name: "Save parent" }).click();
-    await expect(moverPage.getByRole("link", { name: newParent.key })).toBeVisible();
+    await expect(
+      issueDetailsRow(moverPage, "parent").getByRole("link", { exact: true, name: newParent.key })
+    ).toBeVisible();
 
     // The new parent's open page hears child.added on the live event feed and gains the row
     // without a reload.
@@ -702,8 +710,7 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
 
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await openAgentsFollowing(page, 1);
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents.getByText("Worker (e2e)", { exact: true })).toBeVisible();
     // Its running state is the agent registry's, which lists it.
@@ -758,7 +765,7 @@ async function subscribeSession(issueKey: string): Promise<void> {
   ]);
 }
 
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
+test("issue header keeps each group whole, its properties in the sidebar, and the whose-turn indicator in view at every width @phone", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -774,10 +781,6 @@ test("issue header keeps each group whole, its properties in Details, and the wh
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   const top = async (locator: Locator) => Math.round((await locator.boundingBox())?.y ?? -1);
-  const middle = async (locator: Locator) => {
-    const box = await locator.boundingBox();
-    return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-  };
   const inView = async (locator: Locator, width: number) => {
     const box = await locator.boundingBox();
     return box !== null && box.x >= 0 && box.x + box.width <= width;
@@ -792,21 +795,20 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
     const close = page.getByRole("button", { name: "Close issue" });
-    const detailsButton = issueDetailsButton(page);
-    await expect(indicator).toHaveText("Waiting on you (1)");
-    // Details is closed until the reader opens it: its rows are not on the page.
-    await expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(indicator).toHaveText("Waiting on you · 1");
+    // At 390 px the sidebar stands after the body, under the tabs.
+    await expect(issueSidebar(page)).toBeAttached();
+    expect(await top(issueSidebar(page))).toBeGreaterThan(
+      await top(page.getByRole("tablist", { name: "Issue detail" }))
+    );
 
-    // The State group keeps the status and the priority on one line; Close and Details end the
-    // header's last line together, after the labels.
+    // The State group keeps the status and the priority on one line; Close stands on the line
+    // above it, with the pin and the "⋯" menu.
     const stateRow = await top(listTrigger(header, "Status"));
     expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
-    expect(await top(close)).toBe(await top(detailsButton));
-    expect(await top(close)).toBeGreaterThan(stateRow);
-    expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
+    expect(await top(close)).toBeLessThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
-    expect(await inView(detailsButton, 390)).toBe(true);
+    expect(await inView(close, 390)).toBe(true);
     // At 390 px with touch on, a line of this header is at least 44 px tall. The header measured
     // 314 px, so one extra line reaches 358 px and fails.
     const phoneHeader = await header.boundingBox();
@@ -816,19 +818,37 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await page.screenshot({ path: phoneShot });
     await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
 
-    // Open, Details holds who opened the issue, the subscribers and the GitHub link, as its
-    // reference and never its raw address, and the page still never scrolls sideways.
+    // Open, the sidebar holds who opened the issue and the GitHub link, as its reference and
+    // never its raw address, the header's "⋯" menu the subscriber (the design's Part 2, 11.1
+    // row 9), and the page still never scrolls sideways.
     const details = await openIssueDetails(page);
-    await expect(details.getByTestId("issue-details-opened-by")).toContainText("alice");
-    const subscribers = details.getByRole("button", { name: "Subscribers: 1" });
-    const link = details.getByRole("link", { name: "#1051 sjawhar/legion" });
-    await expect(subscribers).toBeVisible();
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
+    const link = issueDetailsRow(page, "pull-requests").getByRole("link", { name: /#1051/ });
     await expect(link).toBeVisible();
+    await expect(details).toBeVisible();
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
+    const followers = await openAgentsFollowing(page, 1);
+    await expect(followers).toBeVisible();
+    const more = header.getByRole("button", { exact: true, name: "More" });
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(followers).toBeVisible();
+    const unsubscribe = followers.getByRole("button", { name: "Unsubscribe" });
+    await unsubscribe.click();
+    const confirmation = page.getByRole("dialog", { name: "Unsubscribe" });
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(confirmation).toHaveCount(0);
+    await expect(followers).toBeVisible();
+    await expect(unsubscribe).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(followers).toHaveCount(0);
+    await expect(header.getByRole("button", { exact: true, name: "More" })).toBeFocused();
     await expect(pageFits()).resolves.toBe(true);
-    await detailsButton.click();
 
     await page.setViewportSize({ height: 900, width: 1280 });
     // The shell swaps its phone bar for the sidebar, and the margin its sheet for the column, in
@@ -836,23 +856,21 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     // under the desktop CSS, which squeezes <main> to its padding at the right edge.
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1280)).toBe(true);
-    // Two labels leave room for Close and Details on their line.
-    expect(await middle(close)).toBe(await middle(detailsButton));
     // Measured 134 px at 1280 px (2026-11-23), under the bound the header had before.
     const desktopHeader = await header.boundingBox();
     expect(desktopHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(140);
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1536 });
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
     expect(await inView(indicator, 1536)).toBe(true);
-    // At a desktop width a row of Details draws its value beside its name.
+    // At a desktop width a row of the sidebar draws its value beside its label.
     await openIssueDetails(page);
-    const routeRow = page.getByTestId("issue-details-route");
-    const nameTop = await top(routeRow.locator("dt"));
-    const valueTop = await top(routeRow.locator("dd"));
+    const routeRow = issueDetailsRow(page, "route");
+    const nameTop = await top(routeRow.locator(":scope > span"));
+    const valueTop = await top(routeRow.locator(":scope > div"));
     // Beside it: the two share a line (baseline alignment moves the taller value a few pixels).
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
@@ -875,17 +893,17 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
   try {
     await page.goto(`/issues/${issue.key}`);
     const indicator = page.getByTestId("issue-whose-turn");
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
 
     // A human clarification hands the turn to the asker, live and after a reload.
     await createComment(issue.key, { ask_id: ask.id, body: "Which widths matter?" });
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
     await page.reload();
-    await expect(indicator).toHaveText("Waiting on agents (1)");
+    await expect(indicator).toHaveText("Waiting on agents · 1");
 
     // The agent's reply hands it back.
     await createComment(issue.key, { ask_id: ask.id, body: "390, 1280 and 1536." }, session);
-    await expect(indicator).toHaveText("Waiting on you (1)");
+    await expect(indicator).toHaveText("Waiting on you · 1");
   } finally {
     await context.close();
   }
@@ -893,8 +911,8 @@ test("issue header flips between Waiting on you and Waiting on agents as the new
 
 // The header's title slot takes a row of its own below 1536 px and shares its row with the State
 // and Attention groups only from there, and then only where they fit beside the whole title: so
-// however busy those groups are, and whether Details is open or shut, the title keeps at least
-// half the card, or its whole width on one line where that is less.
+// however busy those groups are, and whether the sidebar's fold under the header is open or shut,
+// the title keeps at least half the card, or its whole width on one line where that is less.
 test("issue header keeps the title at least half the card beside busy State and Attention groups", async ({
   browser,
 }, testInfo) => {
@@ -960,11 +978,15 @@ test("issue header keeps the title at least half the card beside busy State and 
     // One reload: the subscription is Envoy's, not an issue event, so no refresh carries it.
     await page.reload();
     await expect(title).toHaveText("Migrate the issue header to a single row");
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
-    await titleHoldsHalf("with busy groups, Details shut");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
+    await titleHoldsHalf("with busy groups, the sidebar folded where it folds");
+    // The subscriber stands in the header's "⋯" menu (the design's Part 2, 11.1 row 9).
+    await openAgentsFollowing(page, 1);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await expect(issueSidebarFold(page)).toBeVisible();
     await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await titleHoldsHalf("with busy groups, Details open");
+    await titleHoldsHalf("with busy groups, the sidebar open");
   } finally {
     await context.close();
   }
@@ -1149,9 +1171,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     );
     await people.getByRole("option", { exact: true, name: "alice" }).click();
     expect((await patch).postDataJSON()).toEqual({ assignee: "alice" });
-    await expect(
-      page.getByTestId("issue-header").getByText("alice", { exact: true })
-    ).toBeVisible();
+    await expect(issueSidebar(page).getByText("alice", { exact: true })).toBeVisible();
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     const events = await getIssueEvents(issue.key);
     expect(events.filter((event) => event.type === "issue.updated").at(-1)).toMatchObject({
@@ -1174,7 +1194,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
       `Assignee of ${issue.key} Unassigned`
     );
     await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
+      issueDetailsRow(page, "assignee").getByText("Unassigned", { exact: true })
     ).toBeVisible();
 
     // A session acting for Alice through her personal token creates issues assigned to her; a
@@ -1230,9 +1250,7 @@ test("issue header suggests its project's default repository, and a child resolv
     // The trigger shows the project's default and describes it as inherited.
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/widgets, from the project");
     // The list suggests the project's default repository after Inherit, the one picked; another
     // project's default is not offered.
     await control.focus();
@@ -1282,9 +1300,7 @@ test("issue header suggests its project's default repository, and a child resolv
       .toMatchObject({ repo: null, resolved_repo: "acme/widgets" });
     await page.reload();
     await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/widgets, from the project");
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
 
     // A project with no default repository has nothing to suggest, and its issues take a
@@ -1363,9 +1379,7 @@ test("an open issue's header follows its project's default repository as it is s
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^acme\/gadgets$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/gadgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/gadgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/gadgets, from the project");
     await listed(["✓Inherit", "acme/gadgets"]);
 
     // The default cleared: nothing resolves, and there is nothing to suggest.
@@ -1381,18 +1395,14 @@ test("an open issue's header follows its project's default repository as it is s
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/widgets, from the project");
   } finally {
     await context.close();
   }
 });
 
-// INFRA-2543's whole point, which only the real stack can show: the server takes a
-// repository other than the project's default, and this is the one row that drives such a
-// repository through the page - typed into the Repository list, given by the row that takes it,
-// written, and read back from the server on a reload.
+// The real stack must save a repository other than the project's default and return it on reload.
+// `issue-header-sidebar.e2e.ts` also checks this write from the sidebar.
 test("an issue takes a repository other than its project's default, and keeps it across a reload", async ({
   browser,
 }) => {
@@ -1409,9 +1419,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     const control = page.getByLabel(`Repository of ${issue.key}`);
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
-    await expect(control).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    await expect(control).toHaveAccessibleDescription("acme/widgets, from the project");
     // The project's default is acme/widgets; the list suggests it and takes anything else typed.
     await control.click();
     await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
@@ -1449,7 +1457,13 @@ async function refusalBelowTrigger(trigger: Locator, refusal: Locator) {
   const [triggerRect, refusalRect, cellRect] = await Promise.all([
     trigger.boundingBox(),
     refusal.boundingBox(),
-    trigger.evaluate((node) => node.closest("dd")?.getBoundingClientRect().toJSON()),
+    trigger.evaluate((node) =>
+      node
+        .closest('[data-sidebar-row="Repository"]')
+        ?.querySelector(":scope > div")
+        ?.getBoundingClientRect()
+        .toJSON()
+    ),
   ]);
   if (triggerRect === null || refusalRect === null || cellRect === undefined) {
     throw new Error("expected the trigger, the refusal and the cell to have boxes");
@@ -1483,7 +1497,8 @@ test("at 360 px the Repository line puts the server's refusal under the list's t
     // The open list's panel: its text box, its options and, under them, what it says.
     const panel = repositories.locator("xpath=..");
     const search = page.getByRole("combobox", { name: "Search repositories" });
-    const line = page.getByTestId("issue-header");
+    // The Repository row of the sidebar, which says the server's refusal under its trigger.
+    const line = issueDetailsRow(page, "repository");
 
     await trigger.click();
     await search.fill("acme gadgets");
@@ -1557,65 +1572,6 @@ test("an issue's whole title wraps at every width, whether prose or one unbroken
         fullPage: true,
       });
     }
-  } finally {
-    await context.close();
-  }
-});
-
-// Whether Details is open is the reader's, and nothing else's: closed until they open it, then
-// open for them on every issue they go to, until they close it, and then closed on every issue.
-// Open, it draws a pull request under "Pull requests" and any other link under "Links", each a
-// list the layout rule caps (`pull-requests`, `links`).
-test("Details stays as the reader left it, open or closed, from one issue to the next", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "First issue" });
-  const second = await createIssue({ project: "CORE", title: "Second issue" });
-  const third = await createIssue({ project: "CORE", title: "Third issue" });
-  const notes = "https://example.com/design-notes/issue-header-details";
-  await patchIssue(second.key, {
-    external_links: [
-      { kind: "github_pr", url: "https://github.com/sjawhar/legion/pull/2051" },
-      { kind: "url", url: notes },
-    ],
-  });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const heading = (title: string) =>
-      page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title });
-    await page.goto(`/issues/${first.key}`);
-    await expect(heading("First issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-
-    await openIssueDetails(page);
-    await page.goto(`/issues/${second.key}`);
-    await expect(heading("Second issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
-    await expect(issueDetailsRow(page, "repository")).toBeVisible();
-    // The pull request is a row of its own, and the plain link is under Links, as its address.
-    const pullRequests = issueDetailsRow(page, "pull-requests");
-    await expect(pullRequests.locator("dt")).toHaveText("Pull requests");
-    await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
-      "href",
-      "https://github.com/sjawhar/legion/pull/2051"
-    );
-    const links = issueDetailsRow(page, "links");
-    await expect(links.locator("dt")).toHaveText("Links");
-    await expect(
-      links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
-    ).toHaveAttribute("href", notes);
-    await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
-
-    await issueDetailsButton(page).click();
-    await expect(page.getByTestId("issue-details")).toBeHidden();
-    await page.goto(`/issues/${third.key}`);
-    await expect(heading("Third issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
   } finally {
     await context.close();
   }

@@ -13,6 +13,7 @@ import {
   admit,
   answerDecision,
   approve,
+  claimOf,
   closeOnChecks,
   DELIVERY_DATE,
   enterVerifying,
@@ -75,14 +76,13 @@ async function headerOnTop(page: Page): Promise<void> {
   await expect(page.getByTestId("issue-header")).toBeInViewport({ ratio: 1 });
 }
 
-async function pullRequestInDetails(page: Page): Promise<void> {
-  const header = page.getByTestId("issue-header");
-  const details = header.getByRole("button", { exact: true, name: "Details" });
-  await expect(details).toHaveAttribute("aria-expanded", "false");
-  await details.click();
-  await expect(details).toHaveAttribute("aria-expanded", "true");
-  const link = header.getByTestId("issue-details").getByText(`#${SAVED_CART.pullRequest.number}`);
-  await link.scrollIntoViewIfNeeded();
+/** The pull request Legion opened, as the issue's head draws it: one link, its repository and
+ *  number (INFRA-6758's header, the design's Part 2, 11.1 row 5). */
+async function pullRequestInHead(page: Page): Promise<void> {
+  const link = page
+    .getByTestId("issue-header")
+    .locator("[data-header-pull-request]")
+    .getByText(`#${SAVED_CART.pullRequest.number}`);
   await expect(link).toBeInViewport({ ratio: 1 });
 }
 
@@ -94,7 +94,7 @@ const legion: ShotSet<LegionJourney> = {
   shots: [
     {
       id: "handover",
-      alt: "An issue handed to Legion: the label picker open on its header with legion selected, and the status Todo.",
+      alt: "An issue handed to Legion: the sidebar's label picker has legion selected, and the header shows Todo.",
       route: (journey) => `/issues/${journey.key}`,
       viewport: "desktop",
       theme: "light",
@@ -111,16 +111,20 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "admitted",
-      alt: "The issue after admission: status In progress, claimed by the issue's architect, with the claim on its Activity tab.",
+      alt: "The issue after admission: In progress, with the architect named in the sidebar and the claim recorded in Activity.",
       route: activity,
       viewport: "desktop",
       theme: "light",
       prepare: admit,
-      ready: async (page) => {
-        await expect(page.getByTestId("issue-header")).toContainText("SHOP-1 architect");
-        await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
-          "claimed the issue"
-        );
+      ready: async (page, journey) => {
+        await expect(statusOf(page)).toHaveAttribute("data-issue-status", "in_progress");
+        await expect(statusOf(page)).toBeInViewport();
+        const claim = claimOf(page).getByText(`${journey.key} architect`, { exact: true });
+        await expect(claim).toBeInViewport();
+        const event = page
+          .getByRole("list", { name: "Issue activity" })
+          .getByText("claimed the issue");
+        await expect(event).toBeInViewport();
       },
     },
     {
@@ -193,14 +197,14 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "pull-request",
-      alt: "The issue header with its Details open, and the pull request Legion opened linked there as #42.",
+      alt: "The issue header, with the pull request Legion opened linked there as #42.",
       route: (journey) => `/issues/${journey.key}`,
       viewport: "desktop",
       theme: "light",
       ready: async (page) => {
         await titled(page, SAVED_CART.title);
       },
-      steps: pullRequestInDetails,
+      steps: pullRequestInHead,
       element: (page) => page.getByTestId("issue-header"),
     },
     {

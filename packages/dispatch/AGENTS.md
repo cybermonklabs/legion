@@ -22,7 +22,7 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
   It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
   In the features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
-- One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
+- One primary per screen, chrome after it; type 20px, 14px and 12px; spacing in 4px steps; colour means state.
 
 - A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.
   A control has no visible text at all where its icon or its place says what it does; it keeps its accessible name (`aria-label`).

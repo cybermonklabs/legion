@@ -16,15 +16,15 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
-import { approvalDocuments } from "../doc/form-refusals";
-import { issueDecisionsQuery } from "../doc/spec-marks";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
   type ChangeComment,
   changeDocumentIds,
   decisionChanges,
   inReviewList,
-} from "../issue-page/decision-review";
+} from "../decision-card/decision-changes";
+import { approvalDocuments } from "../doc/form-refusals";
+import { issueDecisionsQuery } from "../doc/spec-marks";
+import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -230,7 +230,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const changed =
     issue === undefined
       ? new Map<string, ChangeComment>()
-      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
+      : decisionChanges(reads.decisions, reads.changes, issue);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {

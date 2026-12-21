@@ -355,6 +355,78 @@ for (const from of ["outline", "tabs"] as const) {
   });
 }
 
+for (const from of ["outline", "tabs"] as const) {
+  test(`a scrolled swap from ${from} suspends native anchoring through its first rendered frame`, async () => {
+    const root = document.documentElement;
+    const prior = root.style.getPropertyValue("overflow-anchor");
+    const priority = root.style.getPropertyPriority("overflow-anchor");
+    root.style.setProperty("overflow-anchor", "auto", "important");
+    const page = swappedPage({ from });
+    try {
+      page.move(400);
+      page.storedChoice();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+      await page.frames.run();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+      await page.frames.run();
+      expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+      expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+      expect(page.offset()).toBe(400);
+    } finally {
+      page.close();
+      if (prior === "") root.style.removeProperty("overflow-anchor");
+      else root.style.setProperty("overflow-anchor", prior, priority);
+    }
+  });
+}
+
+test("a second swap and navigation restore the root's native anchoring", async () => {
+  const root = document.documentElement;
+  const prior = root.style.getPropertyValue("overflow-anchor");
+  const priority = root.style.getPropertyPriority("overflow-anchor");
+  root.style.setProperty("overflow-anchor", "auto", "important");
+  const page = swappedPage();
+  try {
+    page.move(400);
+    page.storedChoice();
+    await page.frames.run();
+    page.storedChoice("outline");
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    await page.frames.run();
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    page.navigate("/issues/CORE-2?tab=spec");
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+    expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+  } finally {
+    page.close();
+    if (prior === "") root.style.removeProperty("overflow-anchor");
+    else root.style.setProperty("overflow-anchor", prior, priority);
+  }
+});
+
+test("unmounting during a swap restores the root's native anchoring", () => {
+  const root = document.documentElement;
+  const prior = root.style.getPropertyValue("overflow-anchor");
+  const priority = root.style.getPropertyPriority("overflow-anchor");
+  root.style.setProperty("overflow-anchor", "auto", "important");
+  const page = swappedPage();
+  let closed = false;
+  try {
+    page.move(400);
+    page.storedChoice();
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("none");
+    page.close();
+    closed = true;
+    expect(root.style.getPropertyValue("overflow-anchor")).toBe("auto");
+    expect(root.style.getPropertyPriority("overflow-anchor")).toBe("important");
+    expect(page.frames.asked()).toEqual([]);
+  } finally {
+    if (!closed) page.close();
+    if (prior === "") root.style.removeProperty("overflow-anchor");
+    else root.style.setProperty("overflow-anchor", prior, priority);
+  }
+});
+
 test("a shorter destination keeps its range until its own content covers the reader's place", async () => {
   const page = swappedPage();
   try {

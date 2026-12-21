@@ -16,11 +16,10 @@ import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
- * The design gate in a root issue's header: one approval line per step the project's deployment
- * publishes (`PUT /api/v1/projects/{key}/gated-steps`), each naming the document that step
- * reviews and where that document stands, and the one chip the header has always drawn
- * everywhere else - a project that publishes no list, and every issue that is not its tree's
- * root.
+ * The Review group shows one approval line per step a project's deployment publishes
+ * (`PUT /api/v1/projects/{key}/gated-steps`) on its root issue. Each line names its document and
+ * approval state. A project with no gate, or an issue that is not its root, shows one approval
+ * chip for the issue's primary document.
  *
  * Each row publishes its own project, so what one row gates says nothing about the next, and
  * reads the page by the names it draws (`Approvals`, the chip and action labels) and the
@@ -32,9 +31,9 @@ const session = {
   as: "agent" as const,
 };
 
-/** The header's step list, by the name it carries for a reader. */
+/** The Review group's step list, by the name it carries for a reader. */
 function approvalSteps(page: Page): Locator {
-  return page.getByRole("list", { name: "Approvals" });
+  return reviewGroup(page).getByRole("list", { name: "Approvals" });
 }
 
 /** One step's line in that list. */
@@ -42,9 +41,8 @@ function stepEntry(page: Page, step: string): Locator {
   return approvalSteps(page).locator(`[data-approval-step="${step}"]`);
 }
 
-/** The header row the single chip and the step list both sit in. */
-function stateActions(page: Page): Locator {
-  return page.getByTestId("issue-state-actions");
+function reviewGroup(page: Page): Locator {
+  return page.getByTestId("issue-review");
 }
 
 test("a root issue of a project gating both steps reads each step's own document: approved and changed since, and awaiting", async ({
@@ -107,8 +105,7 @@ test("a root issue of a project gating both steps reads each step's own document
     await expect(specEntry).toContainText("Spec");
     await expect(specEntry.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
 
-    // The review actions ride the primary document's line alone: they are the header's one pair,
-    // where they have always been, not one pair per step.
+    // The Review group has one pair of actions, on the primary document's line.
     await expect(specEntry.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
       specEntry.getByRole("button", { exact: true, name: "Request changes" })
@@ -120,7 +117,10 @@ test("a root issue of a project gating both steps reads each step's own document
       criteriaEntry.getByRole("button", { exact: true, name: "Request changes" })
     ).toHaveCount(0);
     await expect(
-      stateActions(page).getByRole("button", { exact: true, name: "Approve" })
+      reviewGroup(page).getByRole("button", { exact: true, name: "Approve" })
+    ).toHaveCount(1);
+    await expect(
+      reviewGroup(page).getByRole("button", { exact: true, name: "Request changes" })
     ).toHaveCount(1);
   } finally {
     await alice.close();
@@ -156,7 +156,7 @@ test("a gated step whose document nobody has written reads Not requested rather 
   }
 });
 
-test("a project whose deployment publishes no gate keeps the header's one chip for the primary document", async ({
+test("a project whose deployment publishes no gate shows one chip for the primary document", async ({
   browser,
 }) => {
   await createProject({ key: "UNGATED", name: "Ungated" });
@@ -167,7 +167,7 @@ test("a project whose deployment publishes no gate keeps the header's one chip f
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -179,7 +179,7 @@ test("a project whose deployment publishes no gate keeps the header's one chip f
   }
 });
 
-test("a child issue of a gated project keeps the header's one chip: only a root issue stands in the gate", async ({
+test("a child issue of a gated project shows one chip: only a root issue stands in the gate", async ({
   browser,
 }) => {
   await createProject({ key: "GATECHILD", name: "A gated tree" });
@@ -207,7 +207,7 @@ test("a child issue of a gated project keeps the header's one chip: only a root 
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(2);
 
     await page.goto(`/issues/${child.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -282,9 +282,8 @@ test("one request over two documents reads the same on both steps, and one Reque
   }
 });
 
-// A step's Approve is the header's own action on that step's document: a press of it writes the
-// review to the server, and the step then reads its document as approved at that version.
-test("Approve on the spec step of today's issue header approves the spec on the server", async ({
+// Approve writes the review to the server; the step then shows the approved version.
+test("Approve on the spec step in the Review group approves the spec on the server", async ({
   browser,
 }) => {
   await createProject({ key: "GATEAPPR", name: "Approve a step" });
@@ -315,9 +314,8 @@ test("Approve on the spec step of today's issue header approves the spec on the 
   }
 });
 
-// The phone reads the whole of a reviewer's reason: it is the one thing on this header with no
-// bound on its length, and the iPhone 13's own 390 px layout is the narrowest width any project
-// draws this header at before the widths below are set. @phone
+// The phone shows the whole reason. The row checks the default iPhone 13 width of 390 px as
+// well as the narrower 320 px and the 1440 px desktop widths. @phone
 test("a long changes-requested reason names its step and its reviewer whole, and fits every width @phone", async ({
   browser,
 }) => {
@@ -356,7 +354,7 @@ test("a long changes-requested reason names its step and its reviewer whole, and
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(line);
+      await assertWhole(line, { scrollIntoView: true });
       await assertPageFits(page);
     }
   } finally {
@@ -382,10 +380,8 @@ test("a deployment that gates the Verification document, but not the spec, keeps
     await page.goto(`/issues/${issue.key}`);
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
 
-    // The gate does not hold this deployment's spec, and the open request on it is still the
-    // reader's to answer: the header is where it has always been answered, so the primary
-    // document's own state and its two controls stay there whatever the gate names.
-    const actions = stateActions(page);
+    // The gate does not hold the spec, but its open request can still be answered in Review.
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -396,10 +392,8 @@ test("a deployment that gates the Verification document, but not the spec, keeps
   }
 });
 
-// A request covering the spec and the Verification document gives the chip the longest label
-// the header can draw, and a gate that names no step for the primary document puts that chip
-// beside the step lines. The iPhone 13's own 390 px layout is the narrowest width any project
-// draws this header at before the widths below are set. @phone
+// A request covering both documents gives the chip its longest label. The chip stands beside
+// the step lines when the gate names no step for the primary document. @phone
 test("a gate with no step for the primary document, and the longest awaiting label, fits every width @phone", async ({
   browser,
 }) => {
@@ -420,7 +414,7 @@ test("a gate with no step for the primary document, and the longest awaiting lab
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    const actions = reviewGroup(page);
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
     for (const width of [null, 320, 1440]) {
@@ -434,11 +428,8 @@ test("a gate with no step for the primary document, and the longest awaiting lab
   }
 });
 
-// The same longest label with no gate at all: an ungated header draws that chip alone, with no
-// step list to share the row's width, and that header is what every deployment that publishes
-// no gate reads. The iPhone 13's own 390 px layout is the narrowest width any project draws
-// this header at before the widths below are set. @phone
-test("the longest awaiting label alone in an ungated header fits every width @phone", async ({
+// With no gate, the same chip stands alone in Review. @phone
+test("the longest awaiting label alone without a gate fits every width @phone", async ({
   browser,
 }) => {
   await createProject({ key: "WIDECHIP", name: "The chip alone" });
@@ -457,7 +448,7 @@ test("the longest awaiting label alone in an ungated header fits every width @ph
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const chip = stateActions(page).getByRole("button", {
+    const chip = reviewGroup(page).getByRole("button", {
       exact: true,
       name: "Awaiting approval of spec.md v1 and verification.md v1",
     });
@@ -468,7 +459,7 @@ test("the longest awaiting label alone in an ungated header fits every width @ph
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(chip);
+      await assertWhole(chip, { scrollIntoView: true });
       await assertPageFits(page);
     }
   } finally {
