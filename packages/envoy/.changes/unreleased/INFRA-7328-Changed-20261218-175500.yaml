@@ -16,9 +16,11 @@ body: |-
   gets that refusal before the as_of check, the query and body decoders, the id resolver and the
   sight check, so a restricted member or a reader who does not see the row a path names gets the
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
-  preserves the checks that must answer first: the results-token, follower, subscription-remover
-  and project-controller rules run after the sight check and the project check; the Legion
-  daemon's rules judge a credential that does not hold `person` once the body names its writer. On a
+  preserves the checks that must answer first: the results-token, follower, subscription-remover,
+  project-controller and project-daemon rules run after the sight check and the project check; the
+  Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
+  that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
+  once the body names its writer. On a
   write, a changed sign-in (`409 LOGIN_CHANGED`) and a machine's token that names no person (`403
   SIGN_IN_REQUIRED`) are answered in the same order as before. On
   `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
@@ -26,10 +28,14 @@ body: |-
   no Idempotency-Key whose caller does not resolve is refused 401 by the router (503
   `SIGNIN_UNAVAILABLE` for a sign-in that could not be renewed) where the handler answered 403
   `ACCEPT_FORBIDDEN` or `REPLY_FORBIDDEN`; a person at a browser whose sign-in resolves still gets
-  that 403. On the Legion daemon's step, plan and role-holder writes, a personal token that holds
-  `person` gets the rule's own `403 STEP_WRITER` or `403 ROLE_HOLDER_FORBIDDEN` where Dispatch
-  answered `404 ISSUE_NOT_FOUND` first. The document socket reads its caller's sign-in once per
-  upgrade.
+  that 403. On the Legion daemon's plan, attestation and role-holder writes and a step's rating and
+  experiment writes, a personal token that holds `person` gets the rule's own `403 STEP_WRITER` or
+  `403 ROLE_HOLDER_FORBIDDEN` where Dispatch answered `404 ISSUE_NOT_FOUND` first. On the
+  attestation write and the commits write, a writer that holds no person and that the daemon's
+  rule refuses, such as the deployment's shared token naming another session, gets
+  `403 STEP_WRITER` for a key of no issue too, where Dispatch answered `404 ISSUE_NOT_FOUND` first;
+  the sight check and the project check still answer such a writer before the rule, as before. The
+  document socket reads its caller's sign-in once per upgrade.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328

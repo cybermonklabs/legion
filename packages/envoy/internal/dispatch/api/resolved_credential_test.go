@@ -58,15 +58,18 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 }
 
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
-// route's caller gate that reads a limited credential, to hold it to less than its route or to admit
-// a CI job's results token alone (gateResultsToken), or that decides on the project or the service
-// a broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
-// to the caller the gate admitted (admittedCredential, brokerCredentialActor): sent a request whose caller
-// a layer outside the gate decided (resolvedCallerKey), and which carries no caller the gate
-// admitted, each answers the server's own fault, 500, and runs nothing behind it, never the
-// refusal or the admission that decided caller would earn. The as_of gate of a row that admits no
-// credential, where no caller gate runs, still reads the caller decided before it, and serves a
-// read-only token at its cut.
+// route's caller gate that reads a limited credential, to hold it to less than its route (among
+// them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
+// refusePersonPodDecision) or to admit a CI job's results token alone (gateResultsToken), that
+// admits a credential that holds person past the step writer's late part (gateDaemonWriter) or a
+// project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
+// broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
+// to the caller the gate admitted (admittedCredential, brokerCredentialActor, delegatedCaller):
+// sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
+// carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
+// behind it, never the refusal or the admission that decided caller would earn. The as_of gate of
+// a row that admits no credential, where no caller gate runs, still reads the caller decided
+// before it, and serves a read-only token at its cut.
 func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{Logger: slog.New(slog.DiscardHandler)}}
@@ -129,6 +132,29 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return served.asOfGate(apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: callerRule{Kind: callerSignedIn}, Read: read}}, next)
 			},
 			func() *http.Request { return decided(readOnlyAtCut, http.MethodGet, "/api/v1/widgets") }},
+		{"the step writer's late part, for a personal token that holds person",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v1/issues/{key}/steps/{id}",
+					Caller: callerRule{Kind: callerStepWriter, Record: "a step record"}}}, next)
+			},
+			func() *http.Request {
+				request := decidedAs(model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}},
+					http.MethodPut, "/api/v1/issues/ACME-1/steps/s1")
+				request.SetPathValue("key", "ACME-1")
+				return request
+			}},
+		{"the project daemon's late part, for the project's daemon on its own broker token",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/legion-outages",
+					Caller: callerRule{Kind: callerProjectDaemon}}}, next)
+			},
+			func() *http.Request {
+				daemon := model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + "ACME", Project: new("ACME"), Proven: true,
+					Credential: &model.Credential{Session: legionDaemonSessionPrefix + "ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeLegionStatus}}}
+				request := presented(daemon, http.MethodPost, "/api/v2/projects/ACME/legion-outages")
+				request.SetPathValue("key", "ACME")
+				return request
+			}},
 		{"the results token's late part, for a CI job's results token writing a result",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: callerRule{Kind: callerResultsToken}}}, next)
@@ -189,6 +215,25 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 					Scope: scopeProject, Sight: sightFiltered}}, next)
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
+		{"the delegated write's gate, for a delegation-only token",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateDelegatedWrite(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
+					Caller: callerRule{Kind: callerSignedIn}}, Delegation: delegationResolve}, nil, next)
+			},
+			func() *http.Request {
+				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
+			}},
+		{"the check of a person's decision, for a token the secrets broker minted for a person's pod",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if !served.refusePersonPodDecision(w, r, "an answer") {
+						next(w, r)
+					}
+				}
+			},
+			func() *http.Request {
+				return decided(&model.Credential{PersonPod: true, Scopes: []string{model.ScopePerson}}, http.MethodPost, "/api/v1/asks/a1/answer")
+			}},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {

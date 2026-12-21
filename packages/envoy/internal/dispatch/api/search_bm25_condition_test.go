@@ -644,8 +644,8 @@ func requireTheConditionReadOnce(tb testing.TB, name string, plan json.RawMessag
 // The kinds of the read of a query that writes a condition read the condition's matches once
 // between them (searchBM25ConditionCandidates): one scan of the words function, run once, and each
 // kind's condition-first rows then read those of its kind by ctid. A first form whose kinds each
-// read them ran a phrase's heap recheck once a kind (cmd/dispatch/README.md's keyword search section
-// holds that form's measurement).
+// read them ran a phrase's heap recheck once a kind (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds that form's measurement).
 //
 // Control: the read with each kind's ctid test planted as the candidates' own test of the condition,
 // so each kind reads its rows from the table itself as the read first did, reads them once a kind

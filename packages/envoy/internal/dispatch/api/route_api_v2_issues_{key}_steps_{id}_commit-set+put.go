@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: callerRule{Kind: callerLegionDaemon, Record: "a step record"},
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: callerRule{Kind: callerStepWriter, Record: "a step record"},
 		Sight: sightPath,
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +
@@ -23,8 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER " +
 			"otherwise). Before the airlock a bearer caller names its own session, so a caller whose credential " +
 			"proves no session and acts for no person, such as the shared token, can name the session of the " +
-			"issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a " +
-			"broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that " +
+			"issue's project's daemon. " + stepAssigneeText + "A broker token that " +
 			"proves the session of the issue's project's daemon writes only while it holds legion-status. A closed " +
 			"issue takes it too, and no write appends an issue event. Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +

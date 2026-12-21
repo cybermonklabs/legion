@@ -76,12 +76,25 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 	return next
 }
 
-// gateDaemonWriter is the late part of callerLegionDaemon and callerRoleHolderDaemon
-// (gateCallerRuleLate).
+// gateDaemonWriter is the late part of callerLegionDaemon, callerRoleHolderDaemon and
+// callerStepWriter (gateCallerRuleLate). callerStepWriter passes a credential that holds person
+// before the body is read, since such a writer is the person the credential acts for, whatever
+// actor the body names (stepWriter).
 func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	// The closure keeps the few facts it reads, not the route (gateCallerScopes says why).
 	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	personWrites := rule.Kind == callerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
+		if personWrites {
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return
+			}
+			if caller.Credential.Holds(model.ScopePerson) {
+				next(w, r)
+				return
+			}
+		}
 		supplied, ok := s.bodyActor(w, r, limit, optional)
 		if !ok {
 			return
@@ -183,6 +196,35 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 			return
 		}
 		if !projectDaemon(caller, caller.Credential, project, r.PathValue(keyPath)) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// gateProjectDaemon is the late part of callerProjectDaemon (gateCallerRuleLate). A credential that
+// names another project is refused as a key of no project is (outsideProjectScopeError), so the
+// answer says nothing of which keys exist: the project check passes a public project of another
+// (routeRow.ProjectScopedCallers). Every other caller but the project's own daemon on its broker
+// token is refused the rule's own code.
+func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		key := r.PathValue(keyPath)
+		covers, scoped, err := s.callerProject(r)
+		switch {
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return
+		case scoped && covers != key:
+			s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+			return
+		case caller.Credential.Holds(model.ScopePerson) || !projectDaemon(caller, caller.Credential, covers, key):
 			s.refuseCaller(w, r, rule)
 			return
 		}

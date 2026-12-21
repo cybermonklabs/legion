@@ -2227,15 +2227,22 @@ test("the fork-copy glue selects buildable forms and refuses another signature",
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
 // refuses an element the held document stores and this build cannot write, here the task's issue,
-// so the anchor answers that refusal where Dispatch marks the quote. Negative control: the
-// fork-copy glue's declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling
-// Update(txn, fragment, live) in place of UpdateHolding(txn, fragment, live, live) fails this row at
-// its last assertion, which then reads the anchor's refusal.
+// so the anchor answers that refusal where Dispatch marks the quote. This build creates both size
+// and issue, so the parser installs its embedded schema as of the version below size's
+// creatable_since, the build before the raise, as Dispatch installs a store's schema
+// (pmdoc.Install). Negative control: the fork-copy glue's declaring form
+// (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live) in place of
+// UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which then reads
+// the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
-  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  const schema = JSON.parse(built.embeddedSchema());
+  schema.version =
+    schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
+      .creatable_since - 1;
+  const parser = built.under(caseBlockSchema(schema).staged);
   const plan = (attributes: string) =>
     `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
-  // Until the raise that creates a size, this build writes one as a version-16 build does, its
+  // Until the raise that creates a size, a build writes one as a version-16 build does, its
   // count followed by `m`, so a new document may hold one; it reads a task's issue and writes
   // none, so a document holds one only as a later build stored it, which the held text keeps.
   const held = ' size="90m" issue="dispatch://ACME-2"';

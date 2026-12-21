@@ -135,7 +135,7 @@ func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
 			pool := migratedPool(t)
 			cfg := returnEngine().cfg
 			cfg.Deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			root := stepRoot(t, pool, phase.Admitted)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,

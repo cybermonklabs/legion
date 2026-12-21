@@ -44,7 +44,8 @@ var _ = declareRoute(routeDecl{
 		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
-		"does not record named_targets.",
+		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
+		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:    (*server).answerAsk,
 	Successor:  successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass: scopeProject,

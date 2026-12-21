@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // callerKind is the kind of caller a route admits. Its zero value, callerUndeclared, is a route
@@ -122,6 +123,19 @@ const (
 	// The create still holds a credential that holds issue-create and not person, and names one
 	// project, to that project, a value of its body (refuseIssueCreateWithoutScope).
 	callerIssueCreator
+	// callerStepWriter is the rule of the step write and the commits write: it admits the daemon
+	// callerLegionDaemon admits, and a credential that holds person, whose write the transaction
+	// holds to an acceptance the issue's assignee makes (stepWriter, refuseAllButTheAssignee). It
+	// refuses every other writer 403 STEP_WRITER in the late part alone, once the body names its
+	// writer (gateDaemonWriter), with words that name both writers (refuseNotTheDaemon).
+	callerStepWriter
+	// callerProjectDaemon admits the Legion daemon of the project its path names on that daemon's
+	// own broker token alone: a credential that holds no person, proves the session
+	// legion-daemon:<key>, names the project key and holds legion-status. Its late part refuses a
+	// credential that names another project as a key of no project is refused, and every other
+	// caller 403 ROLE_HOLDER_FORBIDDEN (gateProjectDaemon). It is the rule of a project's Legion
+	// outage, which that daemon writes from its own outbox.
+	callerProjectDaemon
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -241,6 +255,13 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerIssueCreator:
 		return callerKindFacts{name: "callerIssueCreator", auth: "any", code: apicode.IssueCreateScopeRequired,
 			refuse: refuseIssueCreateWithNeitherScope, refuses: refusesIssueCreator}
+	case callerStepWriter:
+		return callerKindFacts{name: "callerStepWriter", auth: "any", code: apicode.StepWriter, path: "key", record: true,
+			refuse: (*server).refuseNotTheDaemon, lateGate: (*server).gateDaemonWriter}
+	case callerProjectDaemon:
+		return callerKindFacts{name: "callerProjectDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
+			message:  "only this project's Legion daemon, on its own broker token that holds legion-status, makes this write",
+			lateGate: (*server).gateProjectDaemon}
 	}
 	return callerKindFacts{}
 }
@@ -687,10 +708,12 @@ func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule
 		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
-	default:
+	case callerStepWriter:
 		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
-			"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
-			rule.Record, key, daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
+			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
+			issueDaemonText(rule.Record, key), workflowstore.RoleAcceptance, model.ScopePerson))
+	default:
+		writeError(w, r, rule.refusalCode(), "only "+issueDaemonText(rule.Record, key))
 	}
 }
 

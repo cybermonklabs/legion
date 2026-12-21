@@ -181,6 +181,10 @@ type v2Request struct {
 	body any
 	// bodyRead marks a request whose body the decoder has read, an empty optional one included.
 	bodyRead bool
+	// delegated marks a request whose admitted caller the delegated write's gate found to hold a
+	// delegation-only credential (gateDelegatedWrite, delegatedCaller): the decoder holds its body
+	// to the members that delegation admits, and reads it once.
+	delegated bool
 	// members are a JSON body's top-level members as the request sent them, by name: what an
 	// authority rule on a body member reads.
 	members map[string]json.RawMessage
@@ -205,6 +209,18 @@ func decodedV2(r *http.Request) (*v2Request, bool) {
 // withDecodedV2 is r carrying decoded.
 func withDecodedV2(r *http.Request, decoded *v2Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), v2RequestKey{}, decoded))
+}
+
+// markedDelegated is r carrying, beside what the decoder read of it so far, the delegated write's
+// gate's finding that its admitted caller holds a delegation-only credential (v2Request.delegated).
+func markedDelegated(r *http.Request) *http.Request {
+	marked := &v2Request{}
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		marked = &copied
+	}
+	marked.delegated = true
+	return withDecodedV2(r, marked)
 }
 
 // v2Query is the decoded query of a request to a route the decoder reads, as the row's Query type
@@ -422,6 +438,10 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && decoded.delegated {
+			handler(w, r)
+			return
+		}
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -1020,6 +1040,9 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if decoded.delegated {
+			return delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
 		return refusal
 	}
 	data, err := readBounded(r, d.route.BodyLimit)
@@ -1029,6 +1052,13 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if body.Optional && len(data) == 0 {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
+	}
+	if decoded.delegated {
+		if json.Unmarshal(data, &decoded.members) == nil {
+			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
+				return err
+			}
+		}
 	}
 	typ, err := d.armOf(r, data)
 	if err != nil {
@@ -1045,9 +1075,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.members = members
+	if decoded.members == nil {
+		var members map[string]json.RawMessage
+		if json.Unmarshal(data, &members) == nil {
+			decoded.members = members
+		}
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()

@@ -170,25 +170,27 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// no handler, under a key or with none, and its resend under the key, once the lookup works,
 	// runs it once. The lookup that fails is the sign-in's (flakyIdentity), so every row is sent as
 	// alice at a browser, and a row whose caller rule refuses a person at a browser (callerBearer,
-	// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken) is walked under callerSignedIn
-	// in the walk's own chain: this walk holds the keyed layer, and
+	// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon) is
+	// walked under callerSignedIn in the walk's own chain: this walk holds the keyed layer, and
 	// TestRoutesTableAuthCellsMatchHandlers holds each row's rule. Each row's control is the same
 	// write sent with no key once the lookup works, which runs the handler, so the runs a failed
 	// lookup holds back are the caller gate's refusal and not a refusal of the probe. The walk's
 	// chain is one it builds, so each row is also sent through the server's own mux with a
 	// malformed key, which only the keyed layer answers (400 KEY_INVALID, before any handler runs),
 	// as a caller the row's own rule admits: alice at a browser, the shared token on a bearer's row,
-	// the shared token naming the daemon of TEST-1's project on a Legion daemon's row, and a CI
-	// job's results token on the results write. A row register mounted without that layer fails
-	// here. That every write the server mounts is a row of this table is the routes package's
-	// TestAKeyedWriteNeverRunsUnkeyed.
+	// the shared token naming the daemon of TEST-1's project on a Legion daemon's row, a CI job's
+	// results token on the results write, and the own broker token of TEST's Legion daemon on its
+	// outage. A row register mounted without that layer fails here. That every write the server
+	// mounts is a row of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 		handler, served := rig.handler, rig.served
-		// The results write admits a CI job's results token alone, which the stub broker answers.
-		const resultsToken = "results-token"
-		results := newBrokerCaller(t)
+		// The results write admits a CI job's results token alone, and a project's outage its Legion
+		// daemon's own token alone, each of which the stub broker answers.
+		const resultsToken, daemonToken = "results-token", "daemon-token"
+		results, daemon := newBrokerCaller(t), newBrokerCaller(t)
 		rig.broker.Says(resultsToken, resultsOnlyToken(results.jkt, resultsTokenProject))
+		rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, "TEST"))
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
 		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
 		createArtifactIssue(t, handler)
@@ -213,8 +215,11 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		// rule admits.
 		mountedProbe := func(t *testing.T, route apiRoute, path string) *http.Request {
 			t.Helper()
-			if route.Caller.Kind == callerResultsToken {
+			switch route.Caller.Kind {
+			case callerResultsToken:
 				return results.presenting(t, route.Method, path, resultsToken, json.RawMessage(routeProbeBody(route)))
+			case callerProjectDaemon:
+				return daemon.presenting(t, route.Method, path, daemonToken, json.RawMessage(routeProbeBody(route)))
 			}
 			body, header, value := routeProbeBody(route), "X-Dispatch-User", "alice"
 			switch route.Caller.Kind {
@@ -244,7 +249,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			switch route.Caller.Kind {
-			case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken:
+			case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon:
 				walking.Caller = callerRule{Kind: callerSignedIn}
 			}
 			// On a mux of its own, as register mounts it, so the path's values reach every layer.

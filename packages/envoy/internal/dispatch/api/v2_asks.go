@@ -892,6 +892,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			// A person's pod's token is refused its person's answer here too, so its repeat of the
+			// person's own answer is no 200 (refusePersonPodDecision).
+			if s.refusePersonPodDecision(w, r, "an answer") {
+				return
+			}
 			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -940,6 +945,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
+			// A person's pod's token is refused its person's decline before the compare, so its
+			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
+			if s.refusePersonPodDecision(w, r, "a decline") {
+				return
+			}
 			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
 			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
 			// write stored with its carriage returns is still the note sent again.

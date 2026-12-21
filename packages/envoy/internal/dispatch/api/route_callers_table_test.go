@@ -22,7 +22,7 @@ import (
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured on, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "3c0efa9000bfd748f4bd3dec44006ba9ef4fd27c"
+	callerAnswersBaseCommit = "68d6f202672b28f29136d76591b5251ea321423f"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"

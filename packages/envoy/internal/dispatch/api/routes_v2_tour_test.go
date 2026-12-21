@@ -131,13 +131,22 @@ type tourMissing struct {
 func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
-	daemon := route.Caller.Kind == callerLegionDaemon || route.Caller.Kind == callerRoleHolderDaemon
-	if body, ok := request.Body.(map[string]any); ok && daemon && missing.Param == "key" {
+	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route) && missing.Param == "key" {
 		body = maps.Clone(body)
 		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
 		request.Body = body
 	}
 	return request
+}
+
+// judgesItsWriterByBody is whether route's caller rule is a Legion daemon's, which judges a writer
+// that holds no person by the session its body names (gateDaemonWriter).
+func judgesItsWriterByBody(route apiRoute) bool {
+	switch route.Caller.Kind {
+	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+		return true
+	}
+	return false
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -289,13 +298,16 @@ func TestV2RouteTour(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				write := route.Method != http.MethodGet
+				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+				sending := tour.request(t, route, request, "")
+				proof, carried := dpopProofOf(t, sending)
 				var before map[string]string
+				var proofsBefore map[dpopProof]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before, proofsBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database)
 				}
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				response := tour.send(t, route, request, "")
+				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
 				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -303,7 +315,10 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+						proofsBefore, dpopProofRows(t, tour.database), proof, carried) {
+						t.Errorf("%s with an undeclared key %s", step.name(), problem)
+					}
 				}
 			})
 		}
@@ -357,8 +372,35 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
+					if judgesItsWriterByBody(route) && missing.Param == "key" && request.As == tourBearer("agent-token") {
+						// The step's own writer, the shared token naming the daemon of the issue the step
+						// made, passes the sight gate and the project check on a key of no issue, and the
+						// route's caller rule refuses it there, before the handler reads the issue, as on
+						// a key of another issue: its 403 says nothing of which keys exist.
+						refused := request
+						refused.Path = maps.Clone(request.Path)
+						refused.Path[missing.Param] = missing.Value
+						answer := tour.send(t, route, refused, "")
+						if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != route.Caller.refusalCode().Name() {
+							t.Fatalf("a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", missing.Value,
+								answer.Code, answer.Body.String(), route.Caller.refusalCode().Name())
+						}
+					}
 					request = missing.naming(route, request)
 					response := tour.send(t, route, request, "")
+					if route.ProjectScopedCallers {
+						// Every caller of the route is project-scoped, so the project check answers a
+						// key outside the caller's project first: held to one 403 for a key of no
+						// project and an existing key of another, the answer says nothing of which
+						// keys exist.
+						existing := maps.Clone(request.Path)
+						existing[missing.Param] = tour.project(t)
+						request.Path = existing
+						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
+							t.Fatalf("naming {%s}: %s", missing.Param, problem)
+						}
+						return
+					}
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
 							response.Code, response.Body.String(), missing.Code.Name())

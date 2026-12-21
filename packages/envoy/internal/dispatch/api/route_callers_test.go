@@ -350,11 +350,29 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a session", caller: session("s-1"), admitted: true},
 			{why: "a person at a browser", caller: person, admitted: true},
 		}},
-		{"PUT /api/v1/issues/{key}/steps/{id}", []callerCase{
+		{"PUT /api/v1/issues/{key}/plans/{id}", []callerCase{
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.StepWriter},
 			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.StepWriter},
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.StepWriter},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
+		}},
+		{"PUT /api/v1/issues/{key}/steps/{id}", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.Code{}},
+			{why: "a person at a browser, whose acceptance the transaction holds to the assignee", caller: person, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
+			{why: "a personal token that holds person, naming another session", caller: personToken, path: map[string]string{"key": "ACME-1"}, body: strangerBody, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.StepWriter,
+				message: "only a Legion daemon writes a step record of ACME-1: the session legion-daemon:ACME, on a credential that acts for no person or on the daemon's own broker token, which holds legion-status and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that session; or, for a run of role acceptance alone, the issue's assignee, on a credential that holds the person scope"},
+			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
+			{why: "another project's daemon on its broker token naming the issue's daemon, a session its token does not prove", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.ActorSessionMismatch},
+		}},
+		{"POST /api/v2/projects/{key}/legion-outages", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "another project's daemon, refused as a key of no project", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.ProjectScope},
+			{why: "the shared token naming no project", caller: shared, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 		}},
 		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
@@ -587,9 +605,11 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 // part of the gate (gateCallerRuleLate) rather than the early part (gateCallerRule), for a caller
 // whose credential holds person or not, as its kind's facts mount the two parts
 // (callerKindFacts.refuses, lateGate): the late part for a kind that states a late gate and no
-// early test, the results token's rule, the follower rule, the subscription remover's rule and
-// the project controller's rule, since the project check, and for an issue's removal the check of
-// the issue the caller sees, answers first; for the two Legion daemon rules, which state both, the
+// early test, the results token's rule, the follower rule, the subscription remover's rule, the
+// project controller's rule and the project daemon's rule, since the project check, and for an
+// issue's removal the check of the issue the caller sees, answers first, and the step writer's
+// rule, which judges every writer but a person by the writer its body names; for the two Legion
+// daemon rules, which state both, the
 // early part for a credential that holds person and the late part for every other, which is judged
 // by the writer its body names; and the early part for every other kind.
 func (rule callerRule) refusalIsLate(holdsPerson bool) bool {

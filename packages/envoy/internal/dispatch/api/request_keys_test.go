@@ -1057,15 +1057,17 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
 // Each row is sent as a caller its own caller rule admits, since the caller gate answers before
 // the keyed layer: alice or the shared agent token (asTheRuleAdmits), the shared token with a
-// body naming the daemon of the path's issue on a Legion daemon's row, and a CI job's results
-// token, which the rig's broker answers, on the results write of the project the token names.
+// body naming the daemon of the path's issue on a Legion daemon's row, and, each answered by the
+// rig's broker for the project the token names, a CI job's results token on the results write and
+// that project's Legion daemon's own token on its outage.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	handler := rig.handler
-	const resultsToken = "results-token"
-	results := newBrokerCaller(t)
+	const resultsToken, daemonToken = "results-token", "daemon-token"
+	results, daemon := newBrokerCaller(t), newBrokerCaller(t)
 	rig.broker.Says(resultsToken, resultsOnlyToken(results.jkt, resultsTokenProject))
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, resultsTokenProject))
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": resultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
 	}
@@ -1088,16 +1090,19 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 				// A union keyed by a mark's kind reads the kind from the path where it holds one.
 				value = arm
 			}
-			if route.Caller.Kind == callerResultsToken && name == "key" {
+			if (route.Caller.Kind == callerResultsToken || route.Caller.Kind == callerProjectDaemon) && name == "key" {
 				value = resultsTokenProject
 			}
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
 		}
 		var request *http.Request
-		if route.Caller.Kind == callerResultsToken {
+		switch route.Caller.Kind {
+		case callerResultsToken:
 			request = results.presenting(t, route.Method, target, resultsToken, json.RawMessage(body))
-		} else {
+		case callerProjectDaemon:
+			request = daemon.presenting(t, route.Method, target, daemonToken, json.RawMessage(body))
+		default:
 			request = httptest.NewRequest(route.Method, target, strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set(asTheRuleAdmits(route))

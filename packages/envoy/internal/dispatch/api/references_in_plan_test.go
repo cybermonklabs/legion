@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -248,12 +249,13 @@ func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T
 	}
 }
 
-// recordedClosure runs the references read of seed's issue, refs.Closure, as the server builds and
-// binds it, for the acting reader of the route's test request (issueReferencesQueryRequest's
-// X-Dispatch-User: alice) as the server's actingReader reads it, from the caller the route's caller
-// gate carries (withAdmittedCaller), on seed's store through explaintest.RecordedTx, in a
-// transaction it rolls back. It answers the recorder, which holds every statement the read sent.
-func recordedClosure(t *testing.T, ctx context.Context, seed linkedIntoIssue) *explaintest.RecordedTx {
+// recordedReads runs read, a read of refs as the server builds and binds it, for the acting
+// reader of the route's test request (issueReferencesQueryRequest's X-Dispatch-User: alice) as
+// the server's actingReader reads it from the caller the route's caller gate carries
+// (withAdmittedCaller), which GET /api/v1/references and GET /api/v1/artifacts/{id}/references
+// read too, on seed's store through explaintest.RecordedTx, in a transaction it rolls back. It
+// answers the recorder, which holds every statement read sent.
+func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read func(recorded *explaintest.RecordedTx, who model.Actor)) *explaintest.RecordedTx {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -268,10 +270,19 @@ func recordedClosure(t *testing.T, ctx context.Context, seed linkedIntoIssue) *e
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	if _, err := refs.Closure(ctx, recorded, who, seed.key, text.Origins{}); err != nil {
-		t.Fatalf("read the references of %s: %v", seed.key, err)
-	}
+	read(recorded, who)
 	return recorded
+}
+
+// recordedClosure runs the references read of seed's issue, refs.Closure, as the server builds and
+// binds it (recordedReads). It answers the recorder, which holds every statement the read sent.
+func recordedClosure(t *testing.T, ctx context.Context, seed linkedIntoIssue) *explaintest.RecordedTx {
+	t.Helper()
+	return recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
+		if _, err := refs.Closure(ctx, recorded, who, seed.key, text.Origins{}); err != nil {
+			t.Fatalf("read the references of %s: %v", seed.key, err)
+		}
+	})
 }
 
 // referencesInStatement is the in statement of the references read of seed's issue as the server

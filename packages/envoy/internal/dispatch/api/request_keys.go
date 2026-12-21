@@ -434,9 +434,9 @@ type resolvedCaller struct {
 // caller resolved, and nil otherwise: for a context that carries no caller, for a caller whose
 // credential did not resolve (resolvedCaller.err), and for a caller with no credential. It is the
 // one read of the caller decided before the route's caller gate, which the limited-token gate's
-// checks share (refuseLimitedToken): readOnlyCredential, approveOnlyRequest, resultsOnlyRequest and
-// signInApproveRequest. Every layer behind the caller gate reads the caller the gate admitted
-// instead (admittedCredential), which fails closed.
+// checks share (refuseLimitedToken): readOnlyCredential, approveOnlyRequest, resultsOnlyRequest,
+// delegatedRequest and signInApproveRequest. Every layer behind the caller gate reads the caller
+// the gate admitted instead (admittedCredential, delegatedCaller), which fails closed.
 func resolvedCredential(ctx context.Context) *model.Credential {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
@@ -747,6 +747,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:
@@ -1886,7 +1888,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

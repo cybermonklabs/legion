@@ -77,8 +77,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
   change list that fails holds the write until a later step reads it. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
-  push carries the grant's placeholder through the proxy, which swaps in the token, and the bot
-  reads the push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  push carries the grant's placeholder through the proxy, which swaps in the token, and the
+  conflict worker's pushes and fetches for the bot go through the proxy too; the bot reads the
+  push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a
@@ -120,13 +121,13 @@ print modes leave the window's policy unchanged. Both exclude the window's check
 `merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
-no writer's request for changes standing, as many approvals proven at the current head as
+no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, by distinct reviewers, and, under
-`require_code_owner_review`, an approval proven there by an owner of each owned file the pull
+`require_code_owner_review`, a standing approval by an owner of each owned file the pull
 request changes, by the CODEOWNERS file at main's head: a user it names, or, for a file a team
 owns, GitHub's review decision `APPROVED` at the current head, since the window reads no team's
-members. An approval proven there is one of the current head, or of an earlier head from which
-only merges of main followed. A CODEOWNERS file or file list the window could not read, a review
+members. A standing approval is one GitHub has not dismissed, of the current head or of an earlier
+head, whatever commits followed it. A CODEOWNERS file or file list the window could not read, a review
 decision not read where a team owns a changed file, review rules no complete read of this release
 recorded, and `require_last_push_approval`, `required_review_thread_resolution` or a
 `required_reviewers` entry turned on, which the rule does not enforce, leave the pull request
@@ -149,13 +150,14 @@ plan and the step records that `dispatch steps` prints. If the plan contains `ac
 each such step's newest matching run in that plan's generation must have passed and recorded
 its full accepted commit. That commit must be the current head or satisfy the Git proof below.
 
-For an earlier accepted commit, the conflict worker's `ForwardMergeOnly` answer must prove that
-it is an ancestor of the current head. Every added commit not contained in the judged base
-history must be a two-parent merge with a parent in that history; re-merging those parents must
-be conflict-free and reproduce the recorded tree. The proof uses the pull request's own base
-branch, including a lower layer's branch in a stack. An own change does not inherit acceptance.
-This is a clean-base-merge Git proof, not the window's approval-check-mode or independent-review
-coverage decision. The window's approval rule remains a separate readiness condition.
+For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
+`forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
+an ancestor of the current head and that every added commit not contained in the judged base
+history is a two-parent merge with a parent in that history, whatever tree the merge records: a
+clean merge, a conflict's resolution or a merge that adds an edit. The proof uses the pull
+request's own base branch, including a lower layer's branch in a stack. An own change does not
+inherit acceptance. The window's approval rule, which counts an approval at every later head,
+remains a separate readiness condition.
 
 A default plan is a plan too. An issue with no plan or no `acceptance:owner` step, or a pull
 request with no Dispatch issue, has no acceptance requirement.
@@ -642,9 +644,10 @@ from the operation descriptions and response schemas:
   that day, oldest written first. An entry names its `staging` (empty for a `drained` row), its
   `action`, `main_before` (the commit the bot read before its post), `layers` (each layer bottom
   first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
-  `refused_reason` (GitHub's refusal of the merge, or its failure of a stack merge), `intended_at`
-  (when the bot wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without
-  merge bot records answers 404 `FEATURE_OFF`.
+  `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged
+  outside the landing: …`, why a merge the bot found is not its own), `intended_at` (when the bot
+  wrote the row, before its post), `posted_at` and `confirmed_at`. A Dispatch without merge bot
+  records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical

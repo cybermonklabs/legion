@@ -21,5 +21,6 @@ var _ = declareRoute(routeDecl{
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Comment{}, Request: actorInput{}, OptionalRequest: true,
+		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 	},
 })

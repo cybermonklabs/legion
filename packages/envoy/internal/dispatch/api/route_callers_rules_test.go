@@ -193,6 +193,22 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerIssueCreator: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!w.server.issueCreateScope || call.holds(model.ScopePerson) || call.holds(model.ScopeIssueCreate), false)
 	},
+	// A credential that holds person, whose acceptance the transaction holds to the issue's
+	// assignee, and every writer the daemon's rule admits; it refuses nobody before the body is read.
+	callerStepWriter: func(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
+		if call.holds(model.ScopePerson) {
+			return callerAdmits
+		}
+		return callerDaemonRule(w, mount, call)
+	},
+	// The broker token of the Legion daemon of the path's project, holding no person; every other
+	// caller is refused once the project check has answered.
+	callerProjectDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		key := call.path["key"]
+		daemon := !call.holds(model.ScopePerson) && call.proves() == legionDaemonSessionPrefix+key && call.actor.Proven &&
+			call.project() == key && call.holds(model.ScopeLegionStatus)
+		return callerExpect(daemon, true)
+	},
 }
 
 // callerExpect is the rule admitting the caller, or refusing it in its late part where late, else

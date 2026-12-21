@@ -275,7 +275,10 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 
 // validateBroadcastInput checks one send's shape and returns its recipients, in the order the
 // caller listed them and with the duplicates a multi-select can produce removed: a session
-// named twice is one recipient, not two messages.
+// named twice is one recipient, not two messages. A session id outside a session route's grammar
+// (model.ParseRoute: letters, digits, '-' and '_') is refused by name: each recipient's message
+// targets `session:<id>`, which Dispatch takes for no other id, though the listener registers a
+// session under one such as priv=held.
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, errorf(apicode.InvalidMessage, "message body is required")
@@ -295,6 +298,10 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 		}
 		if _, duplicate := seen[trimmed]; duplicate {
 			continue
+		}
+		if _, err := model.ParseRoute("session:" + trimmed); err != nil {
+			return nil, errorf(apicode.BroadcastInput,
+				"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed)
 		}
 		seen[trimmed] = struct{}{}
 		requested = append(requested, trimmed)

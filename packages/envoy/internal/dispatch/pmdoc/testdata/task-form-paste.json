@@ -2045,8 +2045,7 @@
     },
     {
       "name": "plan-role-outside-task",
-      "refused": "Error: this editor cannot create typed block \"plan_role\" yet",
-      "unchanged": true
+      "differences": []
     },
     {
       "name": "spread-after-comment",
@@ -2072,8 +2071,7 @@
     },
     {
       "name": "task-form-typed-plan_role",
-      "refused": "Error: this editor cannot create typed block \"plan_role\" yet",
-      "unchanged": true
+      "differences": []
     }
   ]
 }

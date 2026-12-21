@@ -53,14 +53,11 @@ package api
 //     every caller that exists today writes exactly what it wrote before, which is what lets this
 //     deploy before anything presents a broker token.
 //
-// A credential that names one project writes every project's objects that a credential naming
-// none may write. The one exception is a private project that the credential does not name.
-// access.CredentialCovers holds that test. A results token is held narrower than both by that same
-// test: withinProjectScope builds its credential with Restricted, since the broker minted it for
-// one CI run of one project, so it writes that project's results and nothing of any other
-// project, private or not (routeDecl.ResultsScope). Each resolver reads the visibility of the target's
-// project in the statement that reads that project, and the check passes it to the test. A
-// target of a private project that the credential does not name gets the refusal of a target
+// An ordinary credential naming one project can write other public projects. Results and
+// delegated writes are restricted to their one project through access.CredentialCovers;
+// computations retain ordinary read visibility. Each resolver reads the target's visibility
+// in the same statement as its project.
+// A target of a private project that the credential does not name gets the refusal of a target
 // that resolves to nothing: an object that the caller cannot see answers as one that does not
 // exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
 // id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
@@ -111,13 +108,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // brokerCredentialActor reads the caller the route's caller gate admitted before deciding whether
@@ -353,23 +351,31 @@ func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
 // belongs to an issue or a document, and takes that owner's project.
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return askProject(ctx, q, r.PathValue("id"))
+}
+
+func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a`+askedOfPersonJoins+`
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfComment is one hop to the comment's issue or document, since the comments table holds
 // no project of its own (store/migrations/0001_init.up.sql, 0009_project_artifacts.up.sql).
 func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return commentProject(ctx, q, r.PathValue("id"))
+}
+
+func commentProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
@@ -377,13 +383,17 @@ func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Reques
 // to none here, and the two routes a session answers its own delivery on are classed
 // scopeSession rather than this.
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return messageProject(ctx, q, r.PathValue("id"))
+}
+
+func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
 		left join issues i on i.key = m.issue_key
 		left join projects p on p.key = i.project_key
 		where m.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfCheckResult is one hop to the project of the issue the result was recorded on,
@@ -454,11 +464,7 @@ func scanProjectKey(row pgx.Row) (string, bool, error) {
 // resolver reads its one column itself, so what reaches this is Postgres's own answer and never
 // a refusal some loader already wrote a status onto.
 func unaddressed(err error) bool {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true
-	}
-	var malformed *pgconn.PgError
-	return errors.As(err, &malformed) && malformed.Code == "22P02"
+	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
 // withinProjectScope runs the project check in front of one mutating route's handler. The row's
@@ -504,7 +510,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					handler(w, r)
 					return
 				}
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -524,14 +530,16 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			// A results token's one project narrows every project it reaches, private or not, as a
-			// restricted member's list does (access.CredentialCovers): the broker minted it for one
-			// CI run of one project, and that run writes the results of its own project alone
-			// (routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
-			// too, as its person reads the projects it is listed on alone. Any other named token's
-			// list narrows the private projects alone, as the file comment says.
+			// Delegated answer writes and a CI run's results belong to their one project, so a
+			// results token's or a delegated write's one project narrows every project it reaches,
+			// private or not, as a restricted member's list does (access.CredentialCovers;
+			// routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
+			// too, as its person reads the projects it is listed on alone. A computation remains a
+			// read, and any other named token's list narrows the private projects alone, as the
+			// file comment says.
 			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted}
+			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -543,13 +551,14 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// caller cannot tell it from an id nobody holds. The check does not hide which ids
 			// exist, and it does not claim to (the file comment).
 			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
 			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
-				// The file comment's one write held to what its caller reads. The document check
-				// behind reads the projects this reads (withRequestViewer).
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				// The file comment's one write held to what its caller reads, answered as a target
+				// that resolves to nothing is, a delegated write's refusal included. The document
+				// check behind reads the projects this reads (withRequestViewer).
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
 			if second != nil {
@@ -559,7 +568,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					return
 				}
 				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 					return
 				}
 			}

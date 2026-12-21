@@ -50,6 +50,8 @@ const (
 // timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish only
 // acknowledgements and hand-backs, a few hundred bytes each, so a link that takes none of them for
 // 5 s is not one that is merely slow.
+// The stop's drain wait and hand-backs read a frozen link as down once this deadline fails the
+// stalled write and nats.go reports the connection reconnecting (intakeDelivery.natsConnected).
 const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {

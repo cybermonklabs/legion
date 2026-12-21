@@ -28,11 +28,11 @@ import (
 )
 
 // gitCredentialBundle writes a gh bundle of a role whose issue is acme's: one directory per
-// owner the role's App is installed on, each holding that owner's own write token — acme's,
-// sjawhar's and example-org's, the last an owner the App is installed on and no record of the
-// project names, since a lease reaches every repository its installation holds and the
-// installation is the whole of a role's reach (appauth.GitHubCredential, INFRA-2543). It
-// returns the bundle's root and acme's directory, which GH_CONFIG_DIR names.
+// owner of a repository of the claim that the role's App is installed on, each holding that
+// owner's own write token — acme's, sjawhar's and example-org's, the last the owner of a pull
+// request linked on the issue whose repository no issue record of the project names
+// (appauth.GitHubCredential). It returns the bundle's root and acme's directory, which
+// GH_CONFIG_DIR names.
 func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	root = filepath.Join(t.TempDir(), "gh")
@@ -61,9 +61,10 @@ func runGitCredentialHere(t *testing.T, stdin string, args ...string) (code int,
 // owner the path git asks about names (credential.useHttpPath), lowercased — a managed user's
 // login, which ends in `_<shortcode>`, among them: from that owner's
 // directory of LEGION_GH_OWNERS_DIR, whatever the path's second segment is — a repository of
-// that owner, and a segment no repository could be named for alike, since the owner's lease
-// reaches every repository its installation holds, and since no configured rename of this
-// bundle moved one of them (a pair routes by that second segment, which
+// that owner, and a segment no repository could be named for alike, since the helper routes by
+// owner alone, and the owner's lease names the claim's repositories of that owner
+// (appauth.GitHubCredential), and since no configured rename of this bundle moved one of them (a
+// pair routes by that second segment, which
 // TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn reads) —
 // and from nothing else: it answers nothing,
 // exit 1, naming why, for any host but github.com over https, a request with no path, a path
@@ -130,9 +131,9 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 			stdout: strings.Replace(answer, "%s", "ghs_sjawhar_write", 1),
 		},
 		{
-			// A repository of an owner no record of the project names: the bundle holds that
-			// owner's directory because the App is installed on the account, and its token
-			// reaches every repository of that installation.
+			// A repository of an owner no issue record of the project names, as a pull request
+			// linked on the issue can be: the bundle holds that owner's directory, and the
+			// helper routes by the owner alone.
 			name:   "a repository of an owner no record of the project names",
 			env:    both,
 			args:   []string{"get"},

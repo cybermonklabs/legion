@@ -29,6 +29,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -275,12 +278,12 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
-		// The late part of a Legion daemon's rule, for a credential that holds no person, and of
-		// callerOwnSession on a route the decoder does not read (gateCallerRuleLate); the handler
-		// on every other mount.
+		// The late part of a Legion daemon's rule and of the step writer's, for a credential that
+		// holds no person, and of callerOwnSession on a route the decoder does not read
+		// (gateCallerRuleLate); the handler on every other mount.
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch rule := mount.rule(); rule.Kind {
-			case callerLegionDaemon, callerRoleHolderDaemon:
+			case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
 				return !credential.person
 			case callerOwnSession:
 				return !mount.route.decoded()
@@ -509,6 +512,32 @@ var callerHandlerChecks = []callerHandlerCheck{
 			v.w.served.deps.Identity = callerVerified{PrincipalIdentity: signIn.(identity.PrincipalIdentity), login: person.ID}
 			defer func() { v.w.served.deps.Identity = signIn }()
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
+		}},
+	{code: apicode.StepWriter, check: "the step write's and the commits write's hold of a person to the issue's assignee and to an acceptance run that person makes (refuseAllButTheAssignee, workflowstore.PutOwnAcceptance)",
+		why: "the step writer's rule admits every credential that holds person, and only the write's transaction reads the issue's assignee and the run its write names",
+		mounts: []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
+			"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			var person model.Actor
+			if err := json.Unmarshal(v.recorded(t, v.built), &person); err != nil {
+				t.Fatalf("read the caller's recorded actor: %v", err)
+			}
+			login := person.ID
+			if person.Owner != nil {
+				login = *person.Owner
+			}
+			key := v.mount.pathValue(v.built.send.target, "{key}")
+			v.exec(t, `update issues set assignee = $2 where key = $1`, key, login)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"key": key, "id": uuid.NewString()}, nil)
+			acceptance := map[string]any{"task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1}
+			if strings.HasSuffix(v.mount.pattern, "/commit-set") {
+				acceptance["end_commit"] = strings.Repeat("a", 40)
+			} else {
+				acceptance["started_at"] = time.Now().UTC().Format(time.RFC3339)
+			}
+			send.body, send.raw = acceptance, nil
+			return v.send(t, send, v.built.target)
 		}},
 }
 

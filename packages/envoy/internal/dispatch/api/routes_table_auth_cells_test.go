@@ -38,6 +38,13 @@ import (
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
 //     tokens with their code, since each holds person, and admit the shared token, which acts for
 //     no person, naming in its body the daemon of the path's project.
+//   - callerStepWriter admits the cookie and each of the person's tokens, whose write the
+//     transaction holds to the issue's assignee once it reads the issue, which no probe reaches:
+//     the walk's TEST-1 is no issue. It admits the shared token naming the daemon of the path's
+//     project and refuses the shared token naming another session with its code.
+//   - callerProjectDaemon refuses the cookie, the person's tokens and the shared token with its
+//     code, also where its body names the daemon of the path's project: none is that daemon's own
+//     broker token, which the router test admits.
 //   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
 //     code: none is a CI job's results token.
 //   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
@@ -180,6 +187,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
 				expectAdmitted(t, route, daemon)
+			case callerStepWriter:
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
+					expectAdmitted(t, route, caller)
+				}
+				expectRefusedWith(t, route, bearer, rule.refusalCode())
+			case callerProjectDaemon:
+				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
+					expectRefusedWith(t, route, caller, rule.refusalCode())
+				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, rule.refusalCode())

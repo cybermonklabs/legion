@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  `legion gh`'s refusal of a repository that sets `extensions.worktreeConfig` no longer advises
+  unsetting it outright. Every worktree of the repository shares the extension, and a sparse
+  checkout keeps its settings (`core.sparseCheckout`) in its `config.worktree`, so unsetting it
+  from any worktree drops them and breaks that checkout. The refusal still refuses; it now says to
+  run gh from a directory in no git repository, with `-R <owner>/<repo>`, and to unset the
+  extension only if no worktree of the repository keeps settings in its `config.worktree`.
+time: 2026-12-20T00:45:31Z
+custom:
+    Issue: gh-sparse-refusal-advice

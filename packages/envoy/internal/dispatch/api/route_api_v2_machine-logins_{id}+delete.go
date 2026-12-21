@@ -12,11 +12,15 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOwn,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
-			"a person's machine login revokes that one, and only the person a person's pod login names (its " +
-			"person: the broker's BROKER_POD_OPERATORS maps the pod's Kubernetes account to that person) revokes " +
-			"that one, as the secrets broker decides. The revoke does not keep that pod out: it logs in again with " +
-			"its token under a new login while the broker's BROKER_SERVICE_LOGINS names its account, and that " +
-			"login is the person's while BROKER_POD_OPERATORS still maps the account to that person. A caller " +
+			"a person's machine login revokes that one, and only the person a person's pod login names revokes " +
+			"that one, as the secrets broker decides: its person, whom the broker's BROKER_POD_OPERATORS maps the " +
+			"pod's Kubernetes account to, or, for a pod of a role namespace of the broker's " +
+			"BROKER_PERSON_ROSTER_GROUPS, whom the pod's agent-session/owner label named at its login. The revoke " +
+			"does not keep that pod out: it logs in again with its token under a new login, a mapped pod while the " +
+			"broker's BROKER_SERVICE_LOGINS names its account, and that login is the person's while " +
+			"BROKER_POD_OPERATORS still maps the account to that person; a role namespace's pod while the cluster " +
+			"accepts its token and the namespace's roster group lists the person its owner label names, and that " +
+			"login is that person's. A caller " +
 			"Dispatch calls a restricted member revokes their own logins alone: a service's login is answered them " +
 			"as an id no login has, and so it is to any caller while the broker cannot ask Dispatch what kind of " +
 			"member the caller is, unless the broker kept the caller as a full member within the hour, and the caller " +
