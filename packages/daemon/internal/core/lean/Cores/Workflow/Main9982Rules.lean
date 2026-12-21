@@ -234,7 +234,7 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
+    (hf : failedFor st ti ≠ []) :
     ∃ moots inputTells rest,
       (returnAttested st ti c).2.effects = st.effects ++ moots ++ inputTells ++ rest ∧
       (∀ f ∈ moots, f.kind = EffectMoot) ∧
@@ -244,7 +244,7 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
           f.tell.task := by
-  obtain ⟨moots, tells, rest, he, hm, -, ht⟩ := input_tells_prefix st ti c hi ha himp hin hf hv
+  obtain ⟨moots, tells, rest, he, hm, -, ht⟩ := input_tells_prefix st ti c hi ha himp hin hf
   refine ⟨moots, tells, rest, he, hm, fun f hfm => ?_⟩
   obtain ⟨hk, id, hid, hw⟩ := ht f hfm
   obtain ⟨hidf, hom⟩ := List.mem_filter.mp hid

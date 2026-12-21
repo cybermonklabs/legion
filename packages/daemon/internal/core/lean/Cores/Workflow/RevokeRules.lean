@@ -656,7 +656,7 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     rw [this]
     exact hi
   obtain ⟨hr, -, -, -, hw, hat, -, -⟩ := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hfailed hvf
+    hlen katt himp hin hfailed
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r) hlen katt himp hin hfailed hvf
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl

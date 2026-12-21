@@ -1033,6 +1033,29 @@ theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.le
   · simp only [putTask, getD_set_self hi]
   · rfl
 
+/-- The hold keeps the task at `j` if every listed input found at `j` has no implementing place. -/
+private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
+    (hskip : ∀ id ∈ ids, (taskIndex st.s.tasks id).1 = j →
+      lastImplementation (st.s.tasks.getD j default) = 0) :
+    (holdInputs st ids).s.tasks.getD j default = st.s.tasks.getD j default := by
+  induction ids generalizing st with
+  | nil => rfl
+  | cons id ids ih =>
+    unfold holdInputs
+    split
+    · exact ih st (fun a ha => hskip a (List.mem_cons_of_mem _ ha))
+    · rename_i hguard
+      rcases waitVerifying_getD st (taskIndex st.s.tasks id).1 j with hkeep | ⟨hidx, -, -, -⟩
+      · refine (ih (waitVerifying st (taskIndex st.s.tasks id).1) ?_).trans hkeep
+        intro a ha haidx
+        rw [taskIndex_of_ids a (waitVerifying_tasks st (taskIndex st.s.tasks id).1).2.1] at haidx
+        rw [hkeep]
+        exact hskip a (List.mem_cons_of_mem _ ha) haidx
+      · exfalso
+        apply hguard
+        rw [← hidx, hskip id List.mem_cons_self hidx.symm]
+        simp
+
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -1040,7 +1063,6 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ [])
-    (hv : aTaskVerifies st.s.tasks = false)
     :
     let p := returnAttested st ti c
     p.1 = true ∧ p.2.s.applied = st.s.applied ∧ p.2.s.movedAt = st.s.movedAt ∧
@@ -1082,6 +1104,35 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     unfold returnAttested
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · rw [returnAttested_held_trace st ti c ha himp hin hf hv]
+    let first := failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
+    have hstart : ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) first :=
+      returnTells_shape st ti _ _ _ hi
+    obtain ⟨hap, hmoved, hids, hother, heffects⟩ := hstart
+    obtain ⟨hframe, hap', hmoved', heffects'⟩ := holdInputs_frame first (failedFor st ti)
+    have hids' : (holdInputs first (failedFor st ti)).s.tasks.map (·.id) = first.s.tasks.map (·.id) := by
+      simpa only [List.map_map, Function.comp_def, idStatePlace] using
+        congrArg (List.map (fun p : String × TaskState × Int64 => p.1)) hframe
+    have hfound' : ∀ id ∈ failedFor st ti, id ∈ first.s.tasks.map (·.id) := by
+      rw [hids, wids]
+      exact hfound
+    refine key _ ⟨⟨hap'.trans hap, hmoved'.trans hmoved, hids'.trans hids, ?_, ?_⟩, ?_⟩
+    · intro j hj
+      refine (holdInputs_getD (failedFor st ti) first j ?_).trans (hother j hj)
+      intro id hid hidx
+      exfalso
+      apply hj id hid
+      rw [← hidx, ← getD_id_of_ids hids]
+      exact (taskIndex_found (hfound' id hid)).2.2
+    · rw [heffects']
+      exact heffects
+    · have htask : first.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default :=
+        congrArg (·.getD ti default) htells
+      refine (holdInputs_getD (failedFor st ti) first ti ?_).trans htask
+      intro _ _ _
+      rw [htask, lastImplementation_line hwline, lastImplementation_of_implements himp]
+  have hv := Bool.of_not_eq_true hv
   rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _
     (fun q => ReturnShape st (waitAttestation st ti).s.tasks
@@ -1311,7 +1362,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
+    (hf : failedFor st ti ≠ []) :
     ∃ moots inputTells rest,
       (returnAttested st ti c).2.effects = st.effects ++ moots ++ inputTells ++ rest ∧
       (∀ f ∈ moots, f.kind = EffectMoot) ∧
@@ -1335,6 +1386,11 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
           f.tell.task := by
     intro f hm
     simpa only [hiw, hew] using htells_kind f hm
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · refine ⟨moots, tells, [], ?_, hmoots, hseg, hfirst⟩
+    rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).2.2.2, List.append_nil]
+    rw [failedTells, htells, heff]
+  have hv := Bool.of_not_eq_true hv
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
