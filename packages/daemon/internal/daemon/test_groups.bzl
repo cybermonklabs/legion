@@ -1923,7 +1923,7 @@ GROUPS = [
         "TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot",
         "TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk",
         "TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays",
-        "TestAPodWorkspaceReadIsBoundedByTheSlowCommandBudget",
+        "TestAPodWorkspaceReadIsBoundedByItsRoundBudget",
         "TestAPodlessBootRoundOverALeftRepositoryGoesOn",
         "TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons",
         "TestAPostPauseHoldAHeldDeliveryStillNeedsIsRefusedNoPod",

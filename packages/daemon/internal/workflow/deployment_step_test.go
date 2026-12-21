@@ -944,19 +944,9 @@ func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T)
 	}
 }
 
-// A move back out of merging onto a step whose role's model the deployment no longer lists stops
-// the task where it stands, naming that step, and ends the open retro beside the merge of its run
-// as any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
-// LEGION-208 walks `implementer checker reviewer` on the line of the retro beside the merge (its
-// run starts in this release), into merging, which starts the merger and opens the retro beside
-// it. Once the plan's checker runs on a model the deployment does not list, the merger's move
-// back to step 2, the checker's, starts no checker: task a stops at its merge naming step 2 and
-// the checker, the issue is held from merging for the stopped task, and the run's retro beside the
-// merge is ended stopped by the return.
-//
-// The fault it catches is a lost-role stop on that move that leaves the retro beside the merge
-// open, though the merger sent the work back (its control: transition's lost-role stop without
-// endRetroAtReturn, under which the run's retro is still open after the stop).
+// A move back from merging stops the retro beside that merge with the cause return
+// (endRetroBesideMerge), even when the target step needs an unlisted model. In that case the
+// task stops at the merge, naming the target step, and no new checker starts.
 func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

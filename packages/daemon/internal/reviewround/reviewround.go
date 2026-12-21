@@ -75,11 +75,10 @@ func Split(task string) (body, sentence string, named bool) {
 	return task[:at], task[at:], true
 }
 
-// IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
-// lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
-// a commit only by chance. It is the one test of that spelling: the head the daemon records with a
-// review it submits is held to it (record.SubmittedReview), and workflow's namingTheReviewRound
-// reads a plan-defined review step's recorded commit through it before calling CommitSentence.
+// IsHead reports whether the review round can use commit: a SHA-1 object ID of exactly 40
+// lowercase hexadecimal characters. A head of 64 digits is refused at review assignment,
+// since the reviewer's object store only supports SHA-1. Both the submitted review and a
+// plan-defined review step's final commit sentence use this check.
 func IsHead(commit string) bool {
 	if len(commit) != 40 {
 		return false
