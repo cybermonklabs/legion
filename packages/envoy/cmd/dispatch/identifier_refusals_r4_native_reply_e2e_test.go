@@ -93,6 +93,10 @@ type r4NativeRoleRig struct {
 	role   string
 	holder string
 	issue  string
+	// busMark is the offset of the listener's output from which the next restore of its bus reads
+	// its clients' disconnects and reconnects (r4NativeRestoreListenerBus); the test's goroutine
+	// alone reads and writes it.
+	busMark int
 
 	mu sync.Mutex
 	// answering adds answering to the listener's 404 of a role read, which sends Dispatch's
@@ -135,7 +139,7 @@ func r4NativeStartRoleRig(t *testing.T, h *identifierRefusalsHarness, name strin
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h",
 		},
 	})
-	rr := &r4NativeRoleRig{t: t, eph: eph, role: role, holder: holder}
+	rr := &r4NativeRoleRig{t: t, eph: eph, role: role, holder: holder, busMark: eph.Stack.Listener.Output.Len()}
 	rr.putClaim(t)
 	rr.issue = r4NativeCreateIssue(t, eph.Stack, "R4 role case")
 	eph.ListenerProxy.SetIntercept(rr.intercept)
@@ -460,16 +464,13 @@ func TestR4NativeCutHoldWaitsForEachCopyItsListenerOwes(t *testing.T) {
 	}
 }
 
-// reconnect restores the listener's bus and waits until its read of the role answers from the bus
-// again: the lapsed holder's 404, not the 503 of a read that did not answer.
-func (rr *r4NativeRoleRig) reconnect(t *testing.T) {
+// reconnect restores the listener's bus and waits until each bus client the cut closed has
+// reconnected and the listener reads the role from its bus again (r4NativeRestoreListenerBus), any
+// text a failure names masked by mask.
+func (rr *r4NativeRoleRig) reconnect(t *testing.T, mask func(string) string) {
 	t.Helper()
 	s := rr.eph.Stack
-	s.Probes.ListenerNATS.Restore()
-	r4NativeWaitUntil(t, 10*time.Second, s.Role+" listener reads role "+rr.role+" from its bus again", func() bool {
-		ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/roles/"+rr.role), idRefListenerAPIToken, nil)
-		return ans.status == http.StatusNotFound || ans.status == http.StatusOK
-	})
+	rr.busMark = r4NativeRestoreListenerBus(t, s, s.Probes.ListenerNATS, s.DirectHTTP, rr.busMark, rr.role, mask)
 }
 
 // r4NativeRoleReadQuery is the query of Dispatch's role read (internal/dispatch/envoy Client.Role's
@@ -633,13 +634,13 @@ type r4NativeRoleCapture struct {
 }
 
 // captureTry makes one read of rr's role on its listener, by the path and query of Dispatch's role
-// read, with the listener's bus first restored and then cut just after the read's claim read is
-// answered (r4NativeRoleClaimRead), and returns the listener's answer, the call's window and the
-// stand-in's record of the cut.
-func (rr *r4NativeRoleRig) captureTry(t *testing.T) (httpAnswer, identifierTimeWindow, r4NativeNATSCutLanding) {
+// read, with the listener's bus first restored (reconnect, masking a failure's text by mask) and
+// then cut just after the read's claim read is answered (r4NativeRoleClaimRead), and returns the
+// listener's answer, the call's window and the stand-in's record of the cut.
+func (rr *r4NativeRoleRig) captureTry(t *testing.T, mask func(string) string) (httpAnswer, identifierTimeWindow, r4NativeNATSCutLanding) {
 	t.Helper()
 	s := rr.eph.Stack
-	rr.reconnect(t)
+	rr.reconnect(t, mask)
 	s.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
 	start := time.Now().UTC()
 	ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodGet, s.Listener.url(r4NativeRoleReadPath(rr.role)+"?"+r4NativeRoleReadQuery), idRefListenerAPIToken, nil)
@@ -659,7 +660,7 @@ func (rr *r4NativeRoleRig) capture(t *testing.T, side string, form r4NativeIdent
 	mark := r4NativeLogMarkOf(s)
 	c := &r4NativeRoleCapture{path: r4NativeRoleReadPath(rr.role), query: r4NativeRoleReadQuery, classes: map[string]int{}}
 	for try := 1; try <= r4NativeReplyCaptureTries; try++ {
-		ans, window, landing := rr.captureTry(t)
+		ans, window, landing := rr.captureTry(t, func(text string) string { return r4NativeReplyUnnamed(form, text) })
 		_, errText := r4NativeJSONErrorField(t, ans.body)
 		class := r4NativeRoleCaptureClass(rr.role, rr.holder, shown, ans.status, errText)
 		if class == "" && protected != "" && r4NativeRoleCaptureClass(rr.role, rr.holder, protected, ans.status, errText) != "" {
@@ -696,7 +697,7 @@ func (rr *r4NativeRoleRig) measure(t *testing.T, side string, form r4NativeIdent
 	s := rr.eph.Stack
 	classes := map[string]int{}
 	for try := 1; try <= n; try++ {
-		ans, _, landing := rr.captureTry(t)
+		ans, _, landing := rr.captureTry(t, func(text string) string { return r4NativeReplyUnnamed(form, text) })
 		_, errText := r4NativeJSONErrorField(t, ans.body)
 		class, text := r4NativeRoleCaptureClass(rr.role, rr.holder, shown, ans.status, errText), ""
 		if class == "" || !landing.Fired {
@@ -1293,7 +1294,7 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			}
 			out.capture = rr.capture(t, side, form, shown, protected)
 			out.answers[r4NativeRoleReadAnswer] = out.capture.observed
-			rr.reconnect(t)
+			rr.reconnect(t, func(text string) string { return r4NativeReplyUnnamed(form, text) })
 		}
 		for _, kind := range r4NativePostKinds {
 			name := kind.name + "_reply"

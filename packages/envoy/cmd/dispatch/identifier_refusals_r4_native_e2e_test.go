@@ -1405,6 +1405,119 @@ func r4NativeCutListenerNATS(t *testing.T, s *identifierRoleStack, proxy *testna
 	})
 }
 
+// r4NativeListenerReconnectBound bounds the wait for a listener's bus clients to connect again once
+// the proxy a cut closed them at is restored. Each client sleeps its connection's ReconnectWait,
+// 1 s, and up to nats.go's ReconnectJitter, 100 ms by default, before each round of dials
+// (doReconnect, nats.go:3671 and :3708-3710 of the nats.go H's go.mod names, the default at :57;
+// ReconnectWait at internal/bus/connect.go:410 at W, :422 at B and H), so a dial the cut refused
+// just before the restore is followed within that sleep by one that reaches NATS, and a dial and its
+// handshake take at most the connection's Timeout, connectTimeout, 5 s (connect.go:404 and :533 at
+// W, :416 and :575 at B and H).
+const r4NativeListenerReconnectBound = time.Second + 100*time.Millisecond + 5*time.Second
+
+// r4NativeListenerBusLines is what a listener's lines since a mark say of its bus clients: the
+// disconnects they log (bus options' DisconnectedErrCB, internal/bus/connect.go:426-428 at W,
+// :438-440 at B and H) and, by client name, each client with more disconnects than reconnects
+// (ReconnectedCB, :469 at W, :483 at B and H), down, and each other client that disconnected, back,
+// each with both counts.
+type r4NativeListenerBusLines struct {
+	disconnects int
+	down, back  []string
+}
+
+// r4NativeListenerReconnects reads lines, a listener's lines since a mark taken while each of its
+// bus clients was connected (r4NativeListenerBusLines).
+func r4NativeListenerReconnects(lines []r4LogEntry) r4NativeListenerBusLines {
+	disconnects, reconnects := map[string]int{}, map[string]int{}
+	var out r4NativeListenerBusLines
+	for _, line := range lines {
+		name, _ := line.Attrs["name"].(string)
+		switch line.Attrs["msg"] {
+		case "envoy nats disconnected":
+			disconnects[name]++
+			out.disconnects++
+		case "envoy nats reconnected":
+			reconnects[name]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(disconnects)) {
+		counted := fmt.Sprintf("%s(disconnected=%d reconnected=%d)", name, disconnects[name], reconnects[name])
+		if reconnects[name] < disconnects[name] {
+			out.down = append(out.down, counted)
+		} else {
+			out.back = append(out.back, counted)
+		}
+	}
+	return out
+}
+
+// r4NativeRestoreListenerBus restores s's listener's bus at proxy. Where a cut closed any of the
+// listener's connections since the last restore, it waits until the listener has logged as many
+// disconnects since mark, an offset of its output taken while each client was connected, and a
+// reconnect for each, failing t at r4NativeListenerReconnectBound with each client still down; then
+// it reads role once on the listener, which must answer from its bus again, the lapsed or absent
+// holder's 404 or a live holder's 200, and fails t at once with any other answer's status and
+// error, the text masked by mask. It logs what it saw, and returns the mark the next restore reads
+// from.
+func r4NativeRestoreListenerBus(t *testing.T, s *identifierRoleStack, proxy *identifierNATSProxy, client *http.Client, mark int, role string, mask func(string) string) int {
+	t.Helper()
+	closed := proxy.Restore()
+	if closed == 0 {
+		t.Logf("r4-listener-reconnect: stack=%s closed=0, so no client reconnects", s.Role)
+		return s.Listener.Output.Len()
+	}
+	start := time.Now()
+	var seen r4NativeListenerBusLines
+	if !testwait.UntilPolling(t, 50*time.Millisecond, s.Role+" listener's bus clients reconnect", func() (bool, bool) {
+		seen = r4NativeListenerReconnects(parseR4LogEntries(strings.Split(s.Listener.Output.String()[mark:], "\n"), identifierTimeWindow{}))
+		back := seen.disconnects >= closed && len(seen.down) == 0
+		return back, back || time.Since(start) >= r4NativeListenerReconnectBound
+	}) {
+		t.Fatalf("%s: within %s of the restore of its bus, which a cut had closed %d of its listener's connections at, the listener logged %d disconnects and no reconnect of [%s] (back: [%s])",
+			s.Role, r4NativeListenerReconnectBound, closed, seen.disconnects, strings.Join(seen.down, " "), strings.Join(seen.back, " "))
+	}
+	took := time.Since(start).Round(time.Millisecond)
+	ans := r4NativeListenerCall(t, client, http.MethodGet, s.Listener.url("/v1/roles/"+role), idRefListenerAPIToken, nil)
+	_, errText := r4NativeJSONErrorField(t, ans.body)
+	t.Logf("r4-listener-reconnect: stack=%s closed=%d disconnects=%d back=[%s] took=%s role_read=%d", s.Role, closed, seen.disconnects, strings.Join(seen.back, " "), took, ans.status)
+	if ans.status != http.StatusNotFound && ans.status != http.StatusOK {
+		t.Fatalf("%s: with each bus client reconnected, the listener's read of role %s answered status=%d error_sha=%s text=%s, not from its bus",
+			s.Role, role, ans.status, sha256HexString(errText)[:12], mask(errText))
+	}
+	return s.Listener.Output.Len()
+}
+
+// TestR4NativeListenerReconnectsNamesEachClientStillDown holds the read of a listener's bus lines
+// after a cut to its clients by name: a client that logged a disconnect and no reconnect is down,
+// named with its counts, while one that logged both is back; a client that only connected is
+// neither; and two disconnects of one name need two reconnects.
+func TestR4NativeListenerReconnectsNamesEachClientStillDown(t *testing.T) {
+	t.Parallel()
+	line := func(msg, name string) string {
+		return `time=2026-12-21T15:46:30.000Z level=INFO msg="` + msg + `" name=` + name
+	}
+	const down, back, connected = "envoy nats disconnected", "envoy nats reconnected", "envoy nats connected"
+	for _, c := range []struct {
+		name        string
+		lines       []string
+		disconnects int
+		down, back  []string
+	}{
+		{"nothing logged", nil, 0, nil, nil},
+		{"a client that only connected", []string{line(connected, "envoy")}, 0, nil, nil},
+		{"one client back", []string{line(down, "envoy"), line(back, "envoy")}, 1, nil, []string{"envoy(disconnected=1 reconnected=1)"}},
+		{"one client down beside one back", []string{line(down, "envoy"), line(down, "envoy-roles"), line(back, "envoy")}, 2,
+			[]string{"envoy-roles(disconnected=1 reconnected=0)"}, []string{"envoy(disconnected=1 reconnected=1)"}},
+		{"two disconnects of one name and one reconnect", []string{line(down, "envoy"), line(down, "envoy"), line(back, "envoy")}, 2,
+			[]string{"envoy(disconnected=2 reconnected=1)"}, nil},
+	} {
+		got := r4NativeListenerReconnects(parseR4LogEntries(c.lines, identifierTimeWindow{}))
+		if got.disconnects != c.disconnects || !slices.Equal(got.down, c.down) || !slices.Equal(got.back, c.back) {
+			t.Errorf("%s: disconnects=%d down=%q back=%q, want %d, %q and %q", c.name, got.disconnects, got.down, got.back, c.disconnects, c.down, c.back)
+		}
+	}
+}
+
 // r4NativeEventsHighWater is the newest event id in s's database, read before a write so that
 // r4NativeRetryWriteRecipients can name the events the write appended.
 func r4NativeEventsHighWater(t *testing.T, s *identifierRoleStack) int64 {
@@ -3963,10 +4076,11 @@ func r4NativeMovedRoleOffPath(seen r4NativeNATSSeen) bool {
 // just after the proxy relayed the answers to the role's two claim reads (isClaim), with no other
 // claim read answered since the arm, no read answered after the first claim read and none in flight,
 // each judged without the reads off the send's path (r4NativeMovedRoleOffPathReads). A read
-// answered before the first claim read is none of the send's, which reads nothing before it. The
-// target read starts only once the second answer reaches the listener, so the record is the same
-// whether the try won or missed. The reason names a read by r4NativeNATSSeenLabel, which holds no
-// key.
+// answered before the first claim read is none of the send's, which reads nothing before it, and
+// neither is a listener timer's stream read (r4NativeMovedRoleBackgroundRead) answered anywhere:
+// the cut follows the claim reads' answers whatever else the connection carried. The target read
+// starts only once the second answer reaches the listener, so the record is the same whether the
+// try won or missed. The reason names a read by r4NativeNATSSeenLabel, which holds no key.
 func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) string {
 	if !landing.Fired {
 		return "the cut did not fire"
@@ -3979,7 +4093,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 	claims := 0
 	for _, seen := range landing.Answered {
 		switch {
-		case r4NativeMovedRoleOffPath(seen):
+		case r4NativeMovedRoleOffPath(seen), r4NativeMovedRoleBackgroundRead(seen):
 		case isClaim(seen.Subject, seen.Body):
 			claims++
 		case claims > 0:
@@ -4027,11 +4141,17 @@ var r4NativeMovedRoleBackgroundStreamInfos = []string{
 // another try within its probe's budget.
 const r4NativeMissBackgroundStreamInfo = "background-stream-info"
 
+// r4NativeMovedRoleBackgroundRead reports whether seen is one of
+// r4NativeMovedRoleBackgroundStreamInfos: its whole subject, with no body.
+func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen) bool {
+	return len(seen.Body) == 0 && slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, seen.Subject)
+}
+
 // r4NativeMovedRoleBackgroundStreamInfo reports whether landing shows the cut just after the role's
 // two claim reads, its answered reads judged as r4NativeMovedRoleCutMisplaced judges them, with
-// exactly one request in flight: one of r4NativeMovedRoleBackgroundStreamInfos with no body.
+// exactly one request in flight: a background stream read (r4NativeMovedRoleBackgroundRead).
 func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) bool {
-	if len(landing.InFlight) != 1 || len(landing.InFlight[0].Body) != 0 || !slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, landing.InFlight[0].Subject) {
+	if len(landing.InFlight) != 1 || !r4NativeMovedRoleBackgroundRead(landing.InFlight[0]) {
 		return false
 	}
 	landing.InFlight = nil
@@ -4297,11 +4417,13 @@ func r4NativeSendAnswer(t *testing.T, proxy *r4NativeFaultProxy) (int, string, b
 
 // TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads holds a moved-role try's stand-in check
 // to a record whose cut fired just after the role's two claim reads with nothing of the send's in
-// flight: a read answered before the claims, and the selection bucket's cutover marker read in
-// flight or answered between the claims, leave it landed. It fails, naming why, a record whose cut
-// did not fire, fired before the claim reads or after one, holds a third claim read, a read
-// answered between or after the claim reads, the holder's session read in flight, or in flight a
-// read of a bucket no off-path entry names or of another key of the selection bucket.
+// flight: a read answered before the claims, the selection bucket's cutover marker read in flight
+// or answered between the claims, and a listener timer's stream reads answered between them, as
+// run 20261221T150139Z-b96fb564a2b3-3817 recorded, leave it landed. It fails, naming why, a record
+// whose cut did not fire, fired before the claim reads or after one, holds a third claim read, a
+// read answered between or after the claim reads (a stream read with a body, one of a stream no
+// timer reads, another bucket's key), the holder's session read in flight, or in flight a read of
+// a bucket no off-path entry names or of another key of the selection bucket.
 func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 	t.Parallel()
 	read := func(bucket, key string) r4NativeNATSSeen {
@@ -4309,6 +4431,10 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 	}
 	claim := read("envoy_roles", "role")
 	other := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions"}
+	interestsState := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_interests"}
+	rolesState := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_roles"}
+	bodied := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Body: []byte(`{"subjects_filter":">"}`)}
+	unlisted := r4NativeNATSSeen{Subject: "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
 	session := read("envoy_sessions", "holder")
 	marker := read("envoy_session_consumers", "envoy.bucket")
 	selection := read("envoy_session_consumers", "ses_other")
@@ -4324,11 +4450,14 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 		{"just after the two claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim, claim}}, ""},
 		{"the cutover marker's read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim, claim}, InFlight: []r4NativeNATSSeen{marker}}, ""},
 		{"the cutover marker's read answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, marker, claim}}, ""},
+		{"the timers' stream reads answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, interestsState, rolesState, claim}}, ""},
 		{"no cut", r4NativeNATSCutLanding{Answered: []r4NativeNATSSeen{other, claim, claim}}, "the cut did not fire"},
 		{"the cut before the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other}}, "0 claim reads"},
 		{"one claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{other, claim}}, "1 claim reads"},
 		{"a third claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, claim}}, "3 claim reads"},
-		{"a read answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, other, claim}}, r4NativeNATSSeenLabel(other) + " was answered after"},
+		{"a stream read with a body answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, bodied, claim}}, r4NativeNATSSeenLabel(bodied) + " was answered after"},
+		{"a stream no timer reads answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, unlisted, claim}}, r4NativeNATSSeenLabel(unlisted) + " was answered after"},
+		{"another bucket's key answered between the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, interests, claim}}, r4NativeNATSSeenLabel(interests) + " was answered after"},
 		{"the holder's session read answered after the claim reads", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, session}}, r4NativeNATSSeenLabel(session) + " was answered after"},
 		{"the holder's session read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{session}}, r4NativeNATSSeenLabel(session) + " was in flight"},
 		{"another bucket's read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{interests}}, r4NativeNATSSeenLabel(interests) + " was in flight"},
@@ -4659,19 +4788,13 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			obs  identifierObservedAnswer
 			mark r4NativeLogMark
 		}
-		used := false
-		// sendTry makes one try on the stack, kind and try naming it, and fails the case at once where
+		busMark := eph.Stack.Listener.Output.Len()
+		// sendTry makes one try on the stack, kind and try naming it, its listener's bus first restored
+		// from the previous try's cut (r4NativeRestoreListenerBus), and fails the case at once where
 		// its cut fell elsewhere or its answer names neither the hit nor a miss
 		// (r4NativeMovedRoleTryClass).
 		sendTry := func(kind string, try int) nativeTry {
-			natsProxy.Restore()
-			if used {
-				r4NativeWaitUntil(t, 10*time.Second, role+" listener NATS reconnected before retry", func() bool {
-					ans := r4NativeListenerCall(t, client, http.MethodGet, lst.url("/v1/roles/"+roleName), idRefListenerAPIToken, nil)
-					return ans.status == http.StatusNotFound || ans.status == http.StatusOK
-				})
-			}
-			used = true
+			busMark = r4NativeRestoreListenerBus(t, eph.Stack, natsProxy, client, busMark, roleName, unnamed)
 			r4NativeResetRoleFixtures(t, eph.Stack.Probes.NATSJetStream, roleName)
 			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 				"holder_session_id":   holderID,

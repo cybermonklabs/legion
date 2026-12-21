@@ -27,12 +27,16 @@ type identifierNATSProxy struct {
 	target   string
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
-	pending  map[*sync.Map]struct{}
-	closed   bool
-	cut      bool
-	rule     *r4NativeNATSCutRule
-	landing  *r4NativeNATSCutLanding
-	replied  []string
+	// clients are the open connections of clients; cutClients are those a cut closed since the
+	// last Restore, each a client that reconnects once the proxy is restored.
+	clients    map[net.Conn]struct{}
+	cutClients map[net.Conn]struct{}
+	pending    map[*sync.Map]struct{}
+	closed     bool
+	cut        bool
+	rule       *r4NativeNATSCutRule
+	landing    *r4NativeNATSCutLanding
+	replied    []string
 	// wakes is each wake report publish a client sent through the proxy, in order, with the reply
 	// that answered it once one came (identifierWakePublish); wakeChange is closed and replaced at
 	// each change, so a wait for one wakes on the change itself.
@@ -88,7 +92,8 @@ func newIdentifierNATSProxy(t testing.TB, target string) *identifierNATSProxy {
 	if err != nil {
 		t.Fatalf("listen for NATS cut proxy: %v", err)
 	}
-	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{}), pending: make(map[*sync.Map]struct{}), wakeChange: make(chan struct{})}
+	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{}), clients: make(map[net.Conn]struct{}), cutClients: make(map[net.Conn]struct{}),
+		pending: make(map[*sync.Map]struct{}), wakeChange: make(chan struct{})}
 	t.Cleanup(p.Close)
 	go p.serve()
 	return p
@@ -211,10 +216,15 @@ func identifierNATSHeaderValue(block []byte, name string) string {
 	return ""
 }
 
-func (p *identifierNATSProxy) Restore() {
+// Restore lets clients connect again, and answers how many client connections a cut closed since
+// the last Restore: each is a client that reconnects now.
+func (p *identifierNATSProxy) Restore() int {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.cut, p.rule = false, nil
-	p.mu.Unlock()
+	closed := len(p.cutClients)
+	clear(p.cutClients)
+	return closed
 }
 
 func (p *identifierNATSProxy) Cut() {
@@ -225,6 +235,9 @@ func (p *identifierNATSProxy) Cut() {
 
 func (p *identifierNATSProxy) cutLocked() {
 	p.cut = true
+	for conn := range p.clients {
+		p.cutClients[conn] = struct{}{}
+	}
 	for conn := range p.conns {
 		_ = conn.Close()
 	}
@@ -265,6 +278,7 @@ func (p *identifierNATSProxy) serve() {
 		}
 		requests := &sync.Map{}
 		p.conns[client], p.conns[upstream] = struct{}{}, struct{}{}
+		p.clients[client] = struct{}{}
 		p.pending[requests] = struct{}{}
 		p.mu.Unlock()
 		go p.relay(client, upstream, true, requests)
@@ -328,7 +342,8 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 		p.mu.Lock()
 		delete(p.conns, src)
 		delete(p.conns, dst)
-		delete(p.pending, requests)
+		delete(p.clients, src)
+		delete(p.clients, dst)
 		p.mu.Unlock()
 	}()
 	reader := bufio.NewReader(src)
@@ -382,6 +397,11 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 						p.rule = nil
 						cutRule = rule
 						p.landing.Fired = true
+						// Recorded before the close below, whose read error lets the other relay
+						// drop its client from clients before cutLocked runs.
+						for conn := range p.clients {
+							p.cutClients[conn] = struct{}{}
+						}
 						for pending := range p.pending {
 							pending.Range(func(_, v any) bool {
 								open := v.(r4NativeNATSRequest)
@@ -444,8 +464,9 @@ func TestR4NativeNATSFrames(t *testing.T) {
 }
 
 // TestR4NativeNATSProxy holds the cut to two complete answers of matching requests, after which no
-// connection opens, and its landing record to the requests the proxy answered after the arm, in
-// order, and the one it read and had not answered when the cut fell.
+// connection opens, its landing record to the requests the proxy answered after the arm, in order,
+// and the one it read and had not answered when the cut fell, and Restore to the client connection
+// the cut closed alone, not the dial it refused, once.
 func TestR4NativeNATSProxy(t *testing.T) {
 	t.Parallel()
 	upstream, err := net.Listen("tcp", "127.0.0.1:0")
@@ -561,5 +582,11 @@ func TestR4NativeNATSProxy(t *testing.T) {
 	}
 	if len(landing.InFlight) != 1 || landing.InFlight[0].Subject != "$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.held" || len(landing.InFlight[0].Body) != 0 {
 		t.Fatalf("in flight at the cut=%+v, want the one unanswered sessions read", landing.InFlight)
+	}
+	if closed := p.Restore(); closed != 1 {
+		t.Fatalf("Restore after the cut answered %d client connections closed, want the one client the cut closed", closed)
+	}
+	if closed := p.Restore(); closed != 0 {
+		t.Fatalf("a second Restore answered %d client connections closed, want 0", closed)
 	}
 }
