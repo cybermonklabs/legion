@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The role prompts name `merge-bot` beside `merge-window`: each holds only the merge, so only the role that merges or enqueues acts on it, and no other role waits for either before its own decision, such as a verdict or an approval. `merge-bot` passes on a head only in the moment before Dispatch''s merge bot merges it, so a required `merge-bot` check with no run, or with a failed run, is no red job and asks no one, and Dispatch posts no `merge-bot` check on a pull request whose trunk''s rules do not require it. While the rules of a pull request''s trunk require `merge-bot`, an architect merges and enqueues no pull request that no merger merges: it waits until GitHub reports that head merged.'
+time: 2026-12-18T17:35:24.549667858Z
+custom:
+    Issue: pr10469

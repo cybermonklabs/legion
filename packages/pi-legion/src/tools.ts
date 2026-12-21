@@ -1220,8 +1220,9 @@ export function createLegionTool(deps: {
         "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
         "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
         "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
-        "assignment: after each push to that pull request, assign_review its new head again; a launch at a head GitHub no " +
-        "longer answers waits up to 3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
+        "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
+        "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
+        "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
         "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +

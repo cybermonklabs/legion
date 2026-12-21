@@ -157,7 +157,7 @@ test.each([false, true])(
 
     const client = new Client({ name: "test", version: "0" })
     const transport = new StdioClientTransport({
-      command: "bun",
+      command: process.execPath,
       args: [entry],
       cwd: root,
       env: {

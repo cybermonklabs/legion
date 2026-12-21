@@ -53,7 +53,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 		t.Fatalf("the page offers %s a decision of a record the judge holds: %v", ada, form)
 	}
 
-	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}); err != nil {
+	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID)); err != nil {
 		t.Fatalf("ApplyJudgeDecision: %v", err)
 	}
 	judge := record.JudgeActor(judgeModel)
@@ -93,7 +93,7 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	// now, so the approval the judge then makes is recorded as the request's denial. The judge
 	// tag stays, so it is the list and not the tag that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
-	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"})
+	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID))
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed
 	if err != nil || applied.State != "denied" || applied.Detail != want {
 		t.Fatalf("the judge's approval after the list dropped the session = %+v, %v; want it denied with the detail %q", applied, err, want)
@@ -164,7 +164,7 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("sign %s in for the direct decision: %v", ada, err)
 	}
-	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}); !errors.Is(err, requests.ErrJudgeHolds) {
+	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}, shownScope(t, r.machine, p.recordID)); !errors.Is(err, requests.ErrJudgeHolds) {
 		t.Errorf("ApplyPageDecision by %s while the judge holds = %v; want requests.ErrJudgeHolds", ada, err)
 	}
 

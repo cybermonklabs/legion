@@ -9,8 +9,9 @@
 // kind made matches an entry of its record; `expect` whether a record got the verdict a control
 // expects. The kind's entries are read from the day documents of the records project
 // (`--records-project <KEY>`: `owner-proxy-record-<date>.md`, one for each UTC day of the window);
-// `check-shadow` also reads the shadow runner's state directory (`--state <dir>`) for its judge
-// runs and for the Dispatch actor each of its wakes wrote as, which no document holds.
+// `check-shadow` also reads the state directory of the judge runs (`--state <dir>`), which no
+// document holds: its judgements/, an optional entries.jsonl that ties each run to its entry, and
+// a wakes.jsonl whose lines give each wake's `at` and the `dispatch_actor` it wrote as.
 // Each subcommand prints its report and exits 0 PASS, 1 FAIL, or 2 UNKNOWN when it enumerated
 // nothing or could not read something, naming what.
 import { writeFile } from "node:fs/promises";
@@ -27,8 +28,8 @@ import { checkAsk, faultWritesWithoutCommit, linksOf } from "./decide-acts.ts";
 import { checkEvents, windowEvents } from "./events.ts";
 import { attempt, Findings, report } from "./findings.ts";
 import { noteBadLines, readRecords } from "./records.ts";
-import { checkJudgeRuns, runnerActors } from "./runner-state.ts";
 import { readSnapshot } from "./snapshot.ts";
+import { checkJudgeRuns, wakeActors } from "./state-dir.ts";
 import { checkTranscripts } from "./transcripts.ts";
 import { daysOf, inside } from "./window.ts";
 
@@ -163,9 +164,9 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
     findings.lines.push(`commits read: ${read.length}`);
   }
 
-  const runner = await runnerActors(state, since, until, findings);
+  const actors = await wakeActors(state, since, until, findings);
   const events = await attempt(findings, () => windowEvents(deps.dispatchGet, since, until));
-  if (events !== null) checkEvents(events, runner, project, window, findings);
+  if (events !== null) checkEvents(events, actors, project, window, findings);
 
   await checkJudgeRuns(state, log, since, until, findings);
   return report("check-shadow", findings, deps.out);
@@ -319,7 +320,7 @@ async function snapshot(flags: Map<string, string>, deps: AuditDeps): Promise<nu
   const person = required(flags, "--person");
   const server = required(flags, "--server");
   const out = required(flags, "--out");
-  // The shadow runner's own reader, so the snapshot lists what the kind lists.
+  // The kind's own reader, so the snapshot lists what the kind lists.
   const read = await readGraphItems(person, deps.ctx(server), null);
   if (!read.ok) {
     deps.out(`snapshot: UNKNOWN: ${read.reason}`);
@@ -378,8 +379,9 @@ const USAGE = `usage: bun scripts/owner-proxy-audit/graph-items.ts <subcommand> 
   check-record --day <YYYY-MM-DD> --records-project <KEY> (--repository <owner/repo> | --git-dir <path>)
   expect --records-project <KEY> --path <record path> --verdict <close|link|hand_on|ask> --since <time>
 --records-project is the Dispatch project whose day documents, owner-proxy-record-<date>.md, hold the
-kind's entries. check-shadow's --state is the graph_items shadow runner's state directory, read
-for its judge runs and for the Dispatch actor each of its wakes names. Exit 0 PASS, 1 FAIL,
+kind's entries. check-shadow's --state is the state directory of the judge runs: its judgements/,
+an optional entries.jsonl that ties each run to its entry, and a wakes.jsonl whose lines give
+each wake's \`at\` and the \`dispatch_actor\` it wrote as. Exit 0 PASS, 1 FAIL,
 2 UNKNOWN or usage.`;
 
 export async function main(argv: string[], deps: AuditDeps): Promise<number> {

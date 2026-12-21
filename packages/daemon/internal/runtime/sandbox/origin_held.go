@@ -14,13 +14,9 @@ import (
 // leaveOutOriginHeld weighs work, the answer of a read of issue's workspace made with mergedHeads,
 // against what origin holds now (Options.OriginTips), and answers the read that results.
 //
-// The pod's read counts as work each commit that the clone's own view of origin does not hold
-// (workspace.WorkRevset), and that view is the clone's last fetch: an issue pod's clone fetches the
-// default branch and the issue's branches alone, and a ref pushed after the last fetch, such as a
-// tag a role keeps a commit under with `git push origin <commit>:refs/tags/<name>`, is in no view
-// until the next one, since such a push writes no ref in the clone. The read then names that commit
-// as work no branch or tag on origin holds, a round's replacement tells the architect it is lost,
-// and a round or a release keeps the pod for it.
+// An issue pod normally fetches only the default branch and the issue's branches, not origin tags.
+// The workspace read can therefore list a commit that origin holds under a tag, and without the
+// live check a release can keep the pod or a replacement can report that the commit was lost.
 //
 // So where work lists commits, the runtime reads origin's branches and tags of the pod's
 // repository, and each listed commit one of them names is held: it reads the workspace again with

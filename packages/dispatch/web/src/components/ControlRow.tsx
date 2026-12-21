@@ -33,6 +33,13 @@ import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
  *  lists the chips the line has no room for one under another, each at its own width. */
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 
+/** The page's panel trigger as a page passes it: the row writes its word itself (`FILTER_WORD`),
+ *  so every page's says **Filter** and none can name it another way. */
+export type FilterTriggerProps = Omit<ViewPanelProps, "label">;
+
+/** The word on every page's panel trigger, which also names the panel it opens. */
+const FILTER_WORD = "Filter";
+
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
@@ -344,8 +351,8 @@ export interface ControlRowProps<TData = unknown> {
   /** The switch (`SegmentedControl`) and a divider after it. */
   readonly switch?: SegmentedControlProps;
   /** **Filter**, the page's panel trigger, which counts the narrowings that differ from the
-   *  page's own (`count`). */
-  readonly trigger?: ViewPanelProps;
+   *  page's own (`count`). The row writes its word. */
+  readonly trigger?: FilterTriggerProps;
 }
 
 /**
@@ -763,6 +770,7 @@ export function ControlRow<TData = unknown>({
             kind: "bar",
             look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
           }}
+          label={FILTER_WORD}
           size={size}
         >
           {(close) => (

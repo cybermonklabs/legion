@@ -36,6 +36,13 @@
 // it names, with the Built that each one's From field names where that is not Template1. Any other
 // template is made by the first test that asks.
 //
+// Before that, Main and Run take the binary's slots of the server's test connection budget
+// (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
+// (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
+// at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
+// binaries that run at once wait for each other's slots rather than spend the server's
+// max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+//
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
 // 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
@@ -77,9 +84,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -219,9 +226,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back
-// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
-// connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
+// statement's connection, failed though it had given every connection back. A connection
+// store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
 //
@@ -424,10 +430,8 @@ func ready(t testing.TB) {
 	if !shared.main {
 		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
-	raw, set, err := serverFromEnv()
-	if !set {
-		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
-	}
+	SkipWithoutDatabase(t)
+	raw, _, err := serverFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,6 +439,18 @@ func ready(t testing.TB) {
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
+	}
+}
+
+// SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
+// reason every Postgres-backed test here skips with, for a test that opens no database itself, such
+// as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
+// database is a misconfiguration and a skip would test nothing, so it fails there instead
+// (testdb.SkipOutsideCI).
+func SkipWithoutDatabase(t testing.TB) {
+	t.Helper()
+	if _, set, _ := serverFromEnv(); !set {
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 }
 
@@ -506,8 +522,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // Open's, take it (clone, makeTemplate).
 func createFrom(from string, again func() (string, error), create func(from string) error) (string, error) {
 	err := create(from)
-	var pgError *pgconn.PgError
-	if again == nil || !errors.As(err, &pgError) || pgError.Code != "3D000" {
+	if again == nil || !store.ReadSQLState(err).Is(pgerrcode.InvalidCatalogName) {
 		return from, err
 	}
 	resolved, againErr := again()
@@ -525,9 +540,8 @@ func createFrom(from string, again func() (string, error), create func(from stri
 //
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
-// as the cleanups of a test that makes its statements past it do
-// (TestATestsAdminStatementPastTheConnectEndStillRuns), it would give up on a Close still
-// destroying the pool's idle connections. There Close waits until the hang guard's moment
+// as the cleanups of a test that makes its statements past it do, it would give up on a Close
+// still destroying the pool's idle connections. There Close waits until the hang guard's moment
 // (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
 // a connection never given back holds it, which the guard then names.
 func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
@@ -562,20 +576,6 @@ const hangGuardMargin = 5 * time.Second
 // against a hang, never a bound a row proves.
 func hangGuardAt(end time.Time) time.Time {
 	return end.Add(testwait.Margin - hangGuardMargin)
-}
-
-// untilHangGuard asks holds until it reports true, at the shared wait's pace, or until the hang
-// guard's moment past end, and reports whether it held: a wait for a fact past the connect end,
-// where the shared wait cannot serve.
-func untilHangGuard(end time.Time, holds func() bool) bool {
-	guard := hangGuardAt(end)
-	for !holds() {
-		if !time.Now().Before(guard) {
-			return holds()
-		}
-		time.Sleep(testwait.Poll)
-	}
-	return true
 }
 
 // Empty returns the connection string of a new database that holds nothing, not even the
@@ -1073,17 +1073,15 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within
-// that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
-// failed docs' leak-check child, whose template, under load, was still being made 5 s past its
-// connect end. So a statement that hangs once it has its connection, on a server that accepted it
-// and never answers, is bounded only by go test's alarm, as at main, and in TestMain, where m.Run
-// has not started that alarm yet, by cmd/go's kill: the connect end is too short a bound for it,
-// and this package names no other. Without bounded (a t that names no deadline, or TestMain under
-// -timeout 0) the wait has none. A failed wait says how long it waited and its bound ("wait for an
-// admin connection (waited 1.001s of a 1s bound)"), so a reader can tell a wait that ran out from
-// one that never waited (TestATestsAdminStatementPastTheConnectEndStillRuns skips only on the
-// first). The wait is measured from before its deadline is set, so one that ran out reads at least
-// its bound.
+// that second: a deadline on the statement failed docs' leak-check child, whose template, under
+// load, was still being made 5 s past its connect end. So a statement that hangs once it has its
+// connection, on a server that accepted it and never answers, is bounded only by go test's alarm,
+// as at main, and in TestMain, where m.Run has not started that alarm yet, by cmd/go's kill: the
+// connect end is too short a bound for it, and this package names no other. Without bounded (a t
+// that names no deadline, or TestMain under -timeout 0) the wait has none. A failed wait says how
+// long it waited and its bound ("wait for an admin connection (waited 1.001s of a 1s bound)"), so
+// a reader can tell a wait that ran out from one that never waited. The wait is measured from
+// before its deadline is set, so one that ran out reads at least its bound.
 //
 // A non-nil timing records the wait and the statement's run in the clone summary.
 func adminExecUntil(end time.Time, bounded bool, statement string, timing *cloneTiming) error {
@@ -1157,18 +1155,24 @@ func SetDefaultParallel() {
 	}
 }
 
-// Main finds or makes Open's template on the server, runs the package's tests, then drops every
-// template of the binary's own they were cloned from beside their databases' drops, and waits for
-// all of them (Run). Open's template, the server's, stays for the next test process. A package
-// whose tests call Open uses it as its TestMain: func TestMain(m *testing.M) {
-// os.Exit(storetest.Main(m)) }. It is the default: each other template is made by the first test
-// that asks for it, which pays for it. MainEager makes the filled templates before the tests too.
+// Main takes the binary's slots of the server's test connection budget, finds or makes Open's
+// template on the server, runs the package's tests, then drops every template of the binary's own
+// they were cloned from beside their databases' drops, and waits for all of them (Run). Open's
+// template, the server's, stays for the next test process. A package whose tests call Open uses it
+// as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
+// each other template is made by the first test that asks for it, which pays for it. MainEager
+// makes the filled templates before the tests too.
 func Main(m *testing.M) int { return Run(m.Run) }
 
 // Run is Main for a package whose tests also need another harness's Main, which runs m.Run
 // itself: run runs the package's tests through that Main, and Run does what Main does before and
 // after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
+//
+// Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
+// of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
+// with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
+// MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
@@ -1186,17 +1190,17 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // before the tests, which testdb.TeardownGrace's margin under that kill counts. It makes nothing,
 // and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
 // parsed, and where the command line names -test.list: go test -list runs TestMain and no test
-// (eagerServer). It reads the command line (-test.list, -test.timeout) before run, and so parses
-// it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it before Run. So a
-// run of one test by name, even one that opens no database, looks for Open's template, and makes
-// it where the server holds none of this migration set for this login.
+// (eagerServer). It reads the command line (-test.list, -test.parallel, -test.timeout) before run,
+// and so parses it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it
+// before Run. So a run of one test by name, even one that opens no database, takes its slots and
+// looks for Open's template, and makes it where the server holds none of this migration set for
+// this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under
 // -timeout 0). go test's alarm stops when the tests return, so a wait with no bound for a drop the
 // server never answers held the binary until cmd/go's kill ("ran too long", which names no drop
-// and no database), and for ever under -timeout 0
-// (TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered). No drop has a deadline of its own: a
+// and no database), and for ever under -timeout 0. No drop has a deadline of its own: a
 // cancel request does end a drop's barrier wait, and ends the drop with it, leaving the database
 // on the server (measured on PostgreSQL 18.6 and 16), so each drop runs to its end or to the
 // process's exit, whose closed socket the server does not read while a drop waits: the server
@@ -1217,7 +1221,20 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
-func Run(run func() int) int { return runPackage(run, nil, nil, nil) }
+func Run(run func() int) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, nil, nil)
+}
+
+// RunProcesses is RunEager for a package whose tests start Dispatch server processes beside their
+// tests (cmd/dispatch): it takes, with the binary's tests, a slot for each of up to most processes
+// at once, and runs with no fewer than fewest however few slots it took (testdb.MainSlots), then
+// makes Open's template and each of filled's, as RunEager does. run gets how many processes it
+// may run at once after the take: the take's Processes, and most where Run takes nothing (no
+// server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatch's TestMain
+// sizes its process slots by it (dispatchSlots).
+func RunProcesses(most, fewest int, run func(processes int) int, filled ...Filled) int {
+	return runPackage(most, fewest, run, nil, filled, nil)
+}
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
 // before the tests it resolves Open's template, as Main does, then makes each of filled's
@@ -1250,14 +1267,16 @@ func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 // made after <d>: <error>`. A template that could not be made does not stop the run: its entry
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
-func RunEager(run func() int, filled ...Filled) int { return runPackage(run, nil, filled, nil) }
+func RunEager(run func() int, filled ...Filled) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, filled, nil)
+}
 
 // RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
 // each Filled in filled, in order, and each From in from beside them, since a From copies no other
 // template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
 // RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
-	return runPackage(run, from, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, from, filled, nil)
 }
 
 // MainEagerBuilt is MainEager for a package whose tests pass Built templates to OpenBuilt: before
@@ -1274,19 +1293,29 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // pool, its bounds and a template that could not be made are as RunEager says, and it writes
 // RunEager's line for each of built's, whose time takes in each From it made first. Run drops each
 // template it made after run, each From among them, and never template1. With no built it is Run.
-func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, nil, nil, built) }
+func RunEagerBuilt(run func() int, built ...Built) int {
+	return runPackage(0, 0, func(int) int { return run() }, nil, nil, built)
+}
 
-// runPackage is what Run, RunEager, RunEagerFrom and RunEagerBuilt do: before run, where a test
-// could ask for a database (eagerServer), the step makeEagerly takes; then run; then the drops of
-// the binary's own templates beside its databases', the wait for all of them under the teardown's
-// bound, and the listing of the server's templates.
-func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
+// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
+// where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
+// and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
+// with 1 where MainSlots refuses the run, and then the step makeEagerly takes; then run, given the
+// processes the take allows; then the drops of the binary's own templates beside its databases',
+// the wait for all of them under the teardown's bound, and the listing of the server's templates.
+func runPackage(most, fewest int, run func(processes int) int, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	processes := most
 	if raw, ok := eagerServer(); ok {
+		slots, ok := testdb.MainSlots(raw, most, fewest)
+		if !ok {
+			return 1
+		}
+		processes = slots.Processes
 		makeEagerly(raw, from, filled, built)
 	}
 	started := time.Now()
-	code := run()
+	code := run(processes)
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true
@@ -1516,8 +1545,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)
@@ -1565,7 +1593,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
-	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
+	// this pool's logins and no other client's (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool).
 	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.
