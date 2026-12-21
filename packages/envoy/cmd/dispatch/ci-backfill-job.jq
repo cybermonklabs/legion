@@ -60,7 +60,7 @@ def set: with_entries(select(.value != null));
     kind: "Job",
     metadata: {generateName: "dispatch-ci-backfill-", namespace: $namespace},
     spec: {
-      backoffLimit: 0,
+      backoffLimit: null,
       template: {
         spec: ({
           restartPolicy: "Never",
