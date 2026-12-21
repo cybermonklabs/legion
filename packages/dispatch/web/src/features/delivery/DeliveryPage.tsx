@@ -45,6 +45,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 import { DrillDown } from "./DrillDown";
@@ -89,7 +90,9 @@ import { SourceFreshness } from "./SourceFreshness";
 import { Timeline, type TimelineSelection } from "./Timeline";
 import { WINDOW_TRIGGER_SELECTOR, WindowControl } from "./WindowControl";
 
-const PRList = lazy(() => import("./PRList").then((module) => ({ default: module.PRList })));
+const PRList = lazy(() =>
+  importWhenOnline(() => import("./PRList")).then((module) => ({ default: module.PRList }))
+);
 
 /** A facet the page's one filter panel holds in both views: the four that are no column of the
  *  list. */

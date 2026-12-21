@@ -16,6 +16,7 @@ import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
+import { watchTableChunk } from "./traffic";
 import { asUser } from "./users";
 
 /** Where the chart draws a run's shape: its series' name, its column on the x axis (the deploys
@@ -213,18 +214,16 @@ test("Delivery fetches the table only after opening List @pr", async ({ browser 
   await seedDeliveryFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  const tableChunk = /\/assets\/DataTable-[\w-]+\.js$/;
-  const tableRequests: string[] = [];
-  page.on("request", (request) => {
-    if (tableChunk.test(new URL(request.url()).pathname)) tableRequests.push(request.url());
-  });
+  const tableChunk = watchTableChunk(page);
   try {
     await openTimeline(page);
-    expect(tableRequests, "Timeline requests for the table chunk").toEqual([]);
+    expect(tableChunk.requests, "Timeline requests for the table chunk").toEqual([]);
 
-    await page.getByRole("button", { name: "List", exact: true }).click();
-    await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-    expect(tableRequests, "List requests for the same table chunk").toHaveLength(1);
+    await tableChunk.clickList(page.getByRole("button", { name: "List", exact: true }));
+    await expect(
+      page.getByTestId("delivery-pr-list").getByText("feat: a shipped widget", { exact: true })
+    ).toBeVisible();
+    await tableChunk.expectAfterListClick();
   } finally {
     await context.close();
   }

@@ -29,6 +29,7 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -37,7 +38,9 @@ import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 
 const IssuesTable = lazy(() =>
-  import("./IssuesTable").then((module) => ({ default: module.IssuesTable }))
+  importWhenOnline(() => import("./IssuesTable")).then((module) => ({
+    default: module.IssuesTable,
+  }))
 );
 
 type ProjectTab = "architecture" | "issues" | "documents";
