@@ -479,7 +479,6 @@ docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.m
 docs/rollbacks/sections/rolling-back-the-release-that-runs-a-tasks-steps-in-any-order.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-takes-the-role-of-a-result-from-its-session.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md	no
-docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-of-a-check-on-a-nonmerging-branch.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md	no
