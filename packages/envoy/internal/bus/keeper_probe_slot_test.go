@@ -50,7 +50,7 @@ func TestASecondProbeOfABucketIsNotHeldWhileTheKeepersReadWaitsForTheConnection(
 		defer close(kept)
 		client.keepBuckets(keeping, client.JS(), []string{bucket}, 3)
 	}()
-	awaitRelaySent(t, relay, 1)
+	awaitRelaySent(t, relay, 1, "the keeper's pass", kept)
 	waits := client.reconnectWaits.Load()
 	proxy.Cut()
 	testwait.Until(t, "the keeper to wait for the connection its read lost (reconnectWaits)", func() (uint64, bool) {

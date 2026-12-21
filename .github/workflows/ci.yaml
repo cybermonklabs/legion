@@ -277,8 +277,8 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # The quality report's steps decide nothing and run after a failed text check; the two lint
-      # steps among them decide on a ready pull request. The base is the one base writer's.
+      # The quality report's steps decide nothing and run after a failed text check; the lint step
+      # among them, Biome, decides on a ready pull request. The base is the one base writer's.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
@@ -321,19 +321,12 @@ jobs:
         continue-on-error: true
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # Lint that decides on a ready pull request: Biome and ShellCheck, whose Bazel targets are
-      # external, so a pull request's legs leave them out.
+      # Lint that decides on a ready pull request: Biome, whose Bazel target is external, so a pull
+      # request's legs leave it out. ShellCheck's target is sandboxed and cached, so the legs run it.
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: .github/scripts/check-biome-tree.sh
-
-      - name: Check the changed shell files with ShellCheck
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-        run: |
-          LEGION_BASE_SHA=$(cat "$RUNNER_TEMP/base.txt")
-          export LEGION_BASE_SHA
-          .github/scripts/with-legion-base.sh BASE .github/scripts/shellcheck-changed.sh
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.
@@ -461,7 +454,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -708,8 +701,6 @@ jobs:
         env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
-      # The evidence, its upload and the verdict run after a failed test step, but not once the
-      # run is cancelled, so a run a newer push replaced ends in about a minute.
       # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
@@ -724,12 +715,8 @@ jobs:
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
-      # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
-      # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
-      # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
-      # run keeps its artifact. It keeps 90 days, as the selection does, so a group run's
-      # evidence stays readable after the week ends.
+      # overwrite: upload-artifact refuses the name a failed-only re-run's earlier attempt left. 90
+      # days, as the selection keeps, so a group run's evidence stays readable after the week ends.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
@@ -763,11 +750,7 @@ jobs:
           job: ${{ github.job }}
           leg: ${{ matrix.leg }}
           check-run-id: ${{ job.check_run_id }}
-      # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
-      # after its tests, beside the other legs, so they do not hold every leg back. A pull request
-      # runs them in build's leg 1 instead, and other routes run the command in targets. An empty
-      # leg 1 skipped the setup above, so it sets up the Bazel and the host go the checks run here
-      # (and so does a leg 1 whose restores step failed).
+      # An empty leg 1, or one whose restores step failed, skipped the setup above.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
 
       - name: Set up Bazel for the graph checks
@@ -787,7 +770,7 @@ jobs:
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -842,7 +825,7 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
+      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
@@ -923,13 +906,23 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      # Restore only on the leg that declares this cache, never on the cold comparison.
+      # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
+      - id: worker-tar-cache
+        if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tar-cache
+          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
+          restore-keys: worker-tar-v1-${{ runner.arch }}-
+      - name: Give the worker image build its restored tar cache
+        if: steps.worker-tar-cache.outputs.cache-matched-key != ''
+        run: echo "LEGION_WORKER_TAR_CACHE=$RUNNER_TEMP/worker-tar-cache" >> "$GITHUB_ENV"
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage
@@ -964,7 +957,7 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -1012,13 +1005,10 @@ jobs:
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
-  # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
-  # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
-  # still post ci-ok's failure.
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
@@ -1026,7 +1016,7 @@ jobs:
     # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1042,6 +1032,13 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-bot staging run, whatever its jobs did: the bot reads attempt 1 alone, so this attempt judges a tree it is not waiting on."
+          exit 1
+      # A re-run of failed jobs runs no targets, whose route step refuses this attempt.
+      - id: train-refused
+        name: Refuse an attempt of the train that another actor started
+        if: ${{ startsWith(github.ref, 'refs/heads/force-march/') && github.triggering_actor != 'sjawhar' && github.triggering_actor != 'sjawhar-agent[bot]' }}
+        run: |
+          echo "::error::ci-ok fails: $GITHUB_TRIGGERING_ACTOR started this attempt of $GITHUB_ACTOR's train, which only sjawhar and sjawhar-agent[bot] start"
           exit 1
       - *checkout
       - if: github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'
@@ -1068,7 +1065,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
-        if: always()
+        if: always() && steps.train-refused.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/group-held.sh --withhold

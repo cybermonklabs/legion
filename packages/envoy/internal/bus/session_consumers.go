@@ -247,7 +247,7 @@ type SessionConsumers struct {
 	// their lines.
 	logger *slog.Logger
 	// pendingMu guards pending, createFault, resetFault, deleteAnswerFault, deleteSendFault,
-	// infoFault, recordFault, pauseHold, flushEnded and drainBegun.
+	// infoFault, recordFault, pauseHold, flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer past the stream's end a restart
 	// (RestartAtFloor, repairPastEnd) read the floor of and may have deleted, until a create at that
@@ -285,6 +285,10 @@ type SessionConsumers struct {
 	// (SetFlushObserver, SetDrainObserver).
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+	// beforeNextPull, when not nil, is called by each pull started after it was set before each
+	// pull request it sends after its first, once the request before it has ended, so no request
+	// of that pull waits at the server while it runs. It is nil outside tests (SetBeforeNextPull).
+	beforeNextPull func(sessionID string)
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -487,6 +491,16 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.drainBegun = observe
+}
+
+// SetBeforeNextPull has every pull started after it call hold(sessionID) before each pull request
+// it sends after its first, once the request before it has ended (SessionPull.Next), so a test
+// holds a relay with no pull request of it waiting at the server; nil removes it. It is a seam for
+// tests, and nothing else sets it.
+func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.beforeNextPull = hold
 }
 
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
@@ -1794,6 +1808,8 @@ const passedOverConsumerPrefix = "p-"
 // so the filter change goes on.
 func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
+	// No Replicas: the counter takes the stream's copies, since nats-server refuses a consumer with
+	// fewer copies than an interest stream (server/consumer.go, v2.15.4).
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
 		FilterSubject:     subject,
@@ -1802,7 +1818,6 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-		Replicas:          1,
 	}, "create")
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {

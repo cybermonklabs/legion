@@ -69,6 +69,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
@@ -238,6 +239,7 @@ go_test(
         "run_jobs_plan_test.go",
         "session_titles_plan_test.go",
         "settings_cache_test.go",
+        "sha256_commits_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
@@ -260,6 +262,7 @@ go_test(
         "window_approval_check_test.go",
         "window_bot_facts_test.go",
         "window_branch_rules_test.go",
+        "window_check_apps_test.go",
         "window_checks_order_test.go",
         "window_ci_ok_end_test.go",
         "window_clean_pass_test.go",
