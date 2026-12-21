@@ -565,13 +565,13 @@ export function AskFrameHead({
   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
-  // When the page names the issue, keep the controls row at the same depth as the Inbox
-  // card without its issue row. Below md both heads take the height of the controls.
+  // Below md, the Inbox strip and the Threads page name the issue outside the card.
+  // Keep both heads as tall as one phone control, even with a fine pointer.
   const hostOwnsIssue = placement === "host";
   const headInset = inReadingView
-    ? "md:min-h-9 max-md:py-0"
+    ? "min-h-9 max-md:py-0"
     : hostOwnsIssue
-      ? "max-md:py-0 md:pointer-coarse:pt-1 md:pointer-coarse:pb-0"
+      ? "max-md:min-h-9 max-md:py-0 md:pointer-coarse:pt-1 md:pointer-coarse:pb-0"
       : "";
 
   // Measure the controls rather than a viewport breakpoint: a drawer can be narrow on desktop.
