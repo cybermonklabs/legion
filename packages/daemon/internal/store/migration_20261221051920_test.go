@@ -7,9 +7,9 @@ import (
 )
 
 // verifyingWaitVersion is the migration that lets plan_tasks.step_wait hold 'verifying'.
-const verifyingWaitVersion = 20261220011613
+const verifyingWaitVersion = 20261221051920
 
-// 20261220011613 lets a held task wait for a verifying: a passed task, and a running task that
+// 20261221051920 lets a held task wait for a verifying: a passed task, and a running task that
 // waited for its attestation, held for its claim or not. Its way back gives each wait back as the
 // earlier release's settle left it, before that release starts: the running task, and the task held
 // while it ran, wait for their attestation again, from the moment the verifying wait began, and the
