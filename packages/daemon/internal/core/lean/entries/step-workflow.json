@@ -6,6 +6,7 @@
   "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
   "lean": {
     "modules": [
+      "Cores.Workflow.ParentStatus",
       "Cores.Workflow",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
@@ -151,6 +152,31 @@
     }
   },
   "theorems": [
+    {
+      "name": "Workflow.parent_status_order",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestParentStatusAgreesWithLean"
+    },
+    {
+      "name": "Workflow.parent_status_write_done",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestParentStatusAgreesWithLean"
+    },
+    {
+      "name": "Workflow.parent_status_unknown_never_done",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestParentStatusAgreesWithLean"
+    },
+    {
+      "name": "Workflow.parent_status_unknown_without_work",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestParentStatusAgreesWithLean"
+    },
+    {
+      "name": "Workflow.parent_status_already_done",
+      "module": "Cores.Workflow.ParentStatus",
+      "test": "TestParentStatusAgreesWithLean"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
@@ -8378,6 +8404,22 @@
     }
   ],
   "faults": [
+    {
+      "id": "parent-status-done-with-open-descendant",
+      "kind": "lean",
+      "module": "Cores.Workflow.ParentStatus",
+      "refutes": "Workflow.parent_status_write_done",
+      "witness": "Workflow.ParentStatusFaults.open_descendant_refutes",
+      "test": "TestParentStatusAgreesWithLean"
+    },
+    {
+      "id": "parent-status-done-with-unknown-graph",
+      "kind": "lean",
+      "module": "Cores.Workflow.ParentStatus",
+      "refutes": "Workflow.parent_status_unknown_never_done",
+      "witness": "Workflow.ParentStatusFaults.unknown_graph_refutes",
+      "test": "TestParentStatusAgreesWithLean"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",
