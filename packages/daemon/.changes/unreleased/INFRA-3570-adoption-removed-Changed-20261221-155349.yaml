@@ -9,11 +9,12 @@ body: |-
   offers `legion working-copy --branch <branch>`, which makes that working copy beside the issue's,
   or brings it up to date, and prints its directory; plain jj does the same. Every role of the
   task works in that one working copy, so the tester and the reviewer reuse the implementer's.
-  Each phase task of a next change tells its role to start its working copy at the issue's branch
-  before it changes a file, with
+  Each phase task of a next change on the issue's own branch, `legion/<KEY>`, tells its role to
+  start its working copy at that branch before it changes a file, with
   `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`, which moves
   nothing in a working copy already there and refuses to move one that holds work origin does not
-  hold. That start still waits for the merged head. Each push still gives each pushed commit
+  hold; a task of the change on a branch of its own gets the offer above instead. That start still
+  waits for the merged head. Each push still gives each pushed commit
   the author of the role its `Legion-Role` trailer names.
   The adoption's log lines go, and so do the `worker-background-stalled` notice of a phase task
   held past `worker_background_hours` (the notice of a session that has reported background work
@@ -23,7 +24,12 @@ body: |-
   back is the last paragraph of its header.
   Contract entry `20261221154702` (working-copy-command): a shim of this release passes an older
   daemon's `adopt-working-copy` and `start-at-branch` frames through as frames it does not know and
-  changes no working copy for them. No pod waits for that entry: a role on an older image, whose
+  changes no working copy for them. Oh My Pi refuses both, and the older daemon reads that as its
+  shim's refusal: it charges a refused adoption against the prompt budget, so the claim fails once
+  the budget is spent, and holds a task whose start was refused and tells the owning architect. So
+  a daemon of the release before delivers to a role this release launched no phase task of a
+  committing role and no task of a next change on the issue's own branch, and a rollback relaunches
+  every role on the older image. No pod waits for that entry: a role on an older image, whose
   `legion` has no `working-copy` command, does the same with jj.
 time: 2026-12-21T15:53:49Z
 custom:

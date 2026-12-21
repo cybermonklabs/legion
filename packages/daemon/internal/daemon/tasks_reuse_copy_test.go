@@ -30,9 +30,9 @@ var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 //
 // The fault it catches: a release whose send changes a working copy for each step, or whose later
 // roles each get a copy of their own, so the tester or the reviewer works somewhere the
-// implementer's work is not. It fails on main, whose send of each phase task adopts the working
-// copy before the task's prompt (the runtime's AdoptWorkingCopy, which the rig's startChange and
-// this test's last check refuse), and whose tasks offer no `legion working-copy`, so the rig's
+// implementer's work is not. It fails on the release before this one, which adopted the working
+// copy ahead of each phase task's prompt, a call to the runtime that the rig's startChange and this
+// test's last check each fail on, and whose tasks offered no `legion working-copy`, so the rig's
 // roles make no copy and the implementer of b is told a directory nobody made.
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	t.Parallel()

@@ -1725,12 +1725,19 @@ The daemon sends a ready task at once, to a role as its working copy stands: it 
 What a working copy needs, the role does in its own turn, from its task's text:
 
 - A task on a branch of its own names that branch and its working copy's directory, and offers `legion working-copy --branch legion/<KEY>.<slug>`, which makes that working copy beside the issue's where it is not there yet, or brings it up to date, and prints its directory.
-  The task also gives the plain jj that makes it, for a role whose image's `legion` has no `working-copy` command (a pod an earlier release made): from the issue's working copy, it fetches the branch, tracks origin's branch and adds the working copy as a jj workspace of the shared clone, where the directory is not there yet.
+  The task also gives the plain jj that makes it where the directory is not there yet, for a role whose image's `legion` has no `working-copy` command (a pod an earlier release made).
+  It runs every jj command in the issue's shared clone, which it finds from the git directory of the issue's working copy, and none in the issue's working copy, so it snapshots no edit that another role left there.
+  It fetches the task's branch and keeps the commits that the fetch leaves unreachable, refuses a branch that origin does not have before it adds anything, tracks origin's branch, and adds the working copy beside the issue's, named for the task, with every file checked out.
   Every role of the task works in that one working copy: the tester and the reviewer reuse the one the implementer made, which the command brings up to date and makes no other.
 
-- Each phase task of a next change tells its role to start its working copy at the issue's branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
+- Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
   The command moves nothing in a working copy that already stands there, and it refuses to move one that holds work origin does not hold: it names that work, and leaves the working copy where it was.
-  The task also gives the plain jj that does the same, for a role whose image's `legion` has no `working-copy` command: it fetches the branch and the base, and moves the working copy to the branch only where it reaches no commit that origin's branches and the merged head's ancestry lack; else it names those commits, fails, and moves nothing.
+  The task also gives the plain jj that does the same, for a role whose image's `legion` has no `working-copy` command.
+  It fetches the branch and the base, and keeps the commits that the fetch leaves unreachable whatever the clone's configuration says, so a start that it refuses moves nothing.
+  It refuses, and moves nothing, where the local bookmark `legion/<KEY>` does not stand where origin's does: a move that was never pushed, an origin branch that the clone does not track, or a bookmark in conflict.
+  It changes nothing where the working copy's one parent is the branch's commit; a working copy with a second parent is not at the branch.
+  Otherwise it moves the working copy to the branch only where it reaches no commit that origin's branches and the merged head's ancestry lack; else it names those commits, fails, and moves nothing.
+  A task of the change on a branch of its own, `legion/<KEY>.<slug>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<slug>`, as in the item above.
 
 A daemon of an earlier release adopts the shared working copy under the role's App identity before it sends a phase task, so on such a daemon a commit can carry the App of the role that the next phase task went to.
 Its log names each adoption with `supervise: the working copy was adopted for the phase task`, whose `claim` is that role's claim.
@@ -2071,12 +2078,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   be the start of the turn the earlier daemon recorded.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
-  prompt of the task made moot while the send was still starting, marking or adopting the working
-  copy. The daemon writes no prompt and follows that answer: a result whose turn ran the task
-  confirms it, and a refusal, a result with no turn or a provider error sends the task again under
-  the same id. Where a refused claim write rebuilt the machine in between, the send's outcome is the
-  Warn line `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send
-  failure is counted. Nothing to do.
+  prompt of the task made moot while the send was still starting. The daemon writes no prompt and
+  follows that answer: a result whose turn ran the task confirms it, and a refusal, a result with
+  no turn or a provider error sends the task again under the same id. Where a refused claim write
+  rebuilt the machine in between, the send's outcome is the Warn line
+  `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send failure is
+  counted. Nothing to do.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompt still `outstanding`, is
   Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its
