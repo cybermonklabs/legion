@@ -81,7 +81,7 @@ func (c Claim) PluginRefreshWanted() bool {
 // PluginContractUnavailable refuses a send without taking its pending work away.
 type PluginContractUnavailable struct {
 	Registered, Required int
-	Cause error
+	Cause                error
 }
 
 func (e *PluginContractUnavailable) Error() string {
@@ -443,7 +443,6 @@ func InstallsPlugin(ctx context.Context, c Claim, noPluginInstall func(context.C
 	none, err := noPluginInstall(ctx, c)
 	return err == nil && !none, err
 }
-
 
 // NoPluginSourceMessage is logged whenever a daemon that can relaunch nothing onto a plugin
 // (supervise.Deps.PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) finds a stale

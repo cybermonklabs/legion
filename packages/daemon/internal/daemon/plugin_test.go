@@ -992,7 +992,6 @@ func TestAnUnmarkedWorkerRegistersAnOlderPluginWithoutRelaunching(t *testing.T) 
 	}
 }
 
-
 // wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
 // Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {

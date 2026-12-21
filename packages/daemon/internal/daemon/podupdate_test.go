@@ -2612,8 +2612,8 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 	t.Parallel()
 	for _, tc := range []struct {
 		runtimeName string
-		relaunched []claim.Role
-		owed       []claim.Role
+		relaunched  []claim.Role
+		owed        []claim.Role
 	}{
 		{runtimeName: "kubernetes", relaunched: []claim.Role{claim.RoleTester}, owed: []claim.Role{claim.RoleImplementer}},
 		{runtimeName: "tmux", relaunched: []claim.Role{claim.RoleImplementer, claim.RoleTester}},

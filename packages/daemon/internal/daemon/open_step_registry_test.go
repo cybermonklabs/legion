@@ -164,7 +164,7 @@ func checkOpenStepRegistry(t *testing.T, logs *syncBuffer, missing string) {
 	point = "repair missing " + missing
 	w.point(point, "in_progress", func() {
 		var version struct {
-			Artifact struct{ ID string } `json:"artifact"`
+			Artifact struct{ ID string }  `json:"artifact"`
 			Version  struct{ Number int } `json:"version"`
 		}
 		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]string{"name": "plan.md", "content": withRole(model)}, http.StatusCreated, &version)

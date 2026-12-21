@@ -264,10 +264,10 @@ func TestPluginRefreshReadsThePlanOnlyForBelowFloorWork(t *testing.T) {
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "marked work", MinPluginContract: api.DaemonAPIVersion()}}
 	}
 	for _, tc := range []struct {
-		name         string
-		claim        supervise.Claim
-		refused      bool
-		reads        int
+		name    string
+		claim   supervise.Claim
+		refused bool
+		reads   int
 	}{
 		{"the prober at the floor", claimOf("prober", api.DaemonAPIVersion(), ""), false, 0},
 		{"the prober in a pod update round", claimOf("prober", older, "pod:round-1"), false, 0},

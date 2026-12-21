@@ -63,11 +63,11 @@ func (o StartObligation) Valid() bool {
 // start's phase, run, plan task and original obligation, but not its agent: the wait judges the
 // work and retains the obligation identity, while admission chooses the session's agent.
 type StartWork struct {
-	Phase      phase.Phase
-	Generation uint64
-	PlanTask   string
-	Agent      plan.AgentID
-	Obligation StartObligation
+	Phase             phase.Phase
+	Generation        uint64
+	PlanTask          string
+	Agent             plan.AgentID
+	Obligation        StartObligation
 	MinPluginContract int
 }
 

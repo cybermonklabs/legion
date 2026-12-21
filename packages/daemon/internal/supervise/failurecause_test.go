@@ -137,7 +137,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				h.wantCalls("Resume", 0)
 				return h, at
 			},
-			cause:   CauseStalePlugin,
+			cause:  CauseStalePlugin,
 			detail: "plugin registered contract 1; the pending work requires contract 24",
 		}, {
 			name: "prompt retirements that run out",

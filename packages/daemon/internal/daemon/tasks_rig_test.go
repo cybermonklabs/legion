@@ -100,8 +100,8 @@ type tasksRig struct {
 	root string
 	// git runs every git command of the pod and of the repository, under an environment of the
 	// test's own (fixturegit.Isolated).
-	git fixturegit.Runner
-	pod *tasksPod
+	git     fixturegit.Runner
+	pod     *tasksPod
 	podPass bool
 	clock   supervise.Clock
 	tune    func(*overrides)
@@ -422,9 +422,9 @@ type tasksPod struct {
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
-	refuse        error
-	refuseClaim   claim.Token
-	refusedStarts []string
+	refuse         error
+	refuseClaim    claim.Token
+	refusedStarts  []string
 }
 
 type tasksPodPass struct{ *tasksPod }

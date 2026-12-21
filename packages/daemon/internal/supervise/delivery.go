@@ -147,8 +147,8 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
 // the resume (settle).
 type Delivery struct {
-	ID   string
-	Task string
+	ID                string
+	Task              string
 	MinPluginContract int
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string

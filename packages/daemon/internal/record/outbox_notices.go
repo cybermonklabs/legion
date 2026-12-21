@@ -25,16 +25,16 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim      claim.Token    `json:"claim,omitempty"`
+	Claim claim.Token `json:"claim,omitempty"`
 	// ProviderErrors lists the claims of one controller notice, collected until it is due.
 	ProviderErrors []ProviderErrorMember `json:"provider_errors,omitempty"`
-	Phase      phase.Phase    `json:"phase,omitempty"`
-	Summary    string         `json:"summary,omitempty"`
-	Verdict    string         `json:"verdict,omitempty"`
-	Version    int            `json:"version,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
-	Topic      string         `json:"topic,omitempty"`
-	Obligation *ObligationRef `json:"obligation,omitempty"`
+	Phase          phase.Phase           `json:"phase,omitempty"`
+	Summary        string                `json:"summary,omitempty"`
+	Verdict        string                `json:"verdict,omitempty"`
+	Version        int                   `json:"version,omitempty"`
+	Reason         string                `json:"reason,omitempty"`
+	Topic          string                `json:"topic,omitempty"`
+	Obligation     *ObligationRef        `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
