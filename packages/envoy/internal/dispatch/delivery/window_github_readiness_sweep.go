@@ -200,7 +200,12 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			return err
 		}
 		if !covered {
-			incomplete = fmt.Errorf("readiness evidence of #%d is incomplete", p.Number)
+			if observation == nil {
+				incomplete = fmt.Errorf("#%d has no readiness observation for its head and target base", p.Number)
+			} else {
+				incomplete = fmt.Errorf("readiness evidence of #%d is incomplete (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
+					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+			}
 		}
 	}
 	return incomplete

@@ -104,21 +104,23 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 // beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
 // lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu             sync.Mutex
-	requests       atomic.Int64
-	rulesETag      string
-	readinessRepos map[string]bool
-	restRetry      bool             // answer 502 once per pull request, then serve its payload
-	pulls          []map[string]any // The repository's open pull requests, in list order.
-	direct         map[int]map[string]any
-	rest           map[int]map[string]any
-	readers        map[string]bool
-	nextReviews    map[int][]any
-	spelling       string
-	base           string // the default branch's head the queue read answers; "base" when empty
-	failListOf     string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused   bool   // The list refuses its first node's stack fields.
-	directRefused  bool   // GitHub refuses every direct read as a whole
+	mu                 sync.Mutex
+	requests           atomic.Int64
+	rulesETag          string
+	readinessRepos     map[string]bool
+	readinessPages     map[string]map[string]any
+	readinessQueryTime func(repo, query string)
+	restRetry          bool             // answer 502 once per pull request, then serve its payload
+	pulls              []map[string]any // The repository's open pull requests, in list order.
+	direct             map[int]map[string]any
+	rest               map[int]map[string]any
+	readers            map[string]bool
+	nextReviews        map[int][]any
+	spelling           string
+	base               string // the default branch's head the queue read answers; "base" when empty
+	failListOf         string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused       bool   // The list refuses its first node's stack fields.
+	directRefused      bool   // GitHub refuses every direct read as a whole
 	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
 	// before it answers the rest.
 	refuseDirectReads int
@@ -303,6 +305,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
+		if state.readinessQueryTime != nil {
+			state.readinessQueryTime(scope, body.Query)
+		}
 		if beforeQuery != nil {
 			beforeQuery()
 		}
@@ -390,6 +395,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)
+				if pull["readinessHead"] != nil {
+					node = maps.Clone(node)
+					delete(node, "readinessHead")
+				}
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
@@ -418,6 +427,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+		case strings.Contains(body.Query, "object(oid:$oid)"):
+			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
+			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--
