@@ -2746,15 +2746,18 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // caller asked for the words alone. That is the bar's keystroke request, and an embedding per
 // keystroke is the cost it exists to avoid.
 //
-// The query as typed is what it runs, however many words that query holds: one statement. A search
-// of the present ranks its keyword half by BM25, so any word of a query of plain words may match.
+// The query as typed is what it runs, however many words that query holds, in one statement. A
+// search of the present ranks its keyword half by BM25, so any word of a query of plain words may
+// match.
 // A query whose words some item holds can still match nothing: its conditions (a phrase, an
 // excluded word, an OR), the search's narrowing (project, status, author, kind, the updated
 // time) and the reader's visibility each leave out items, and they may leave out every item that
-// holds a word. A search at a cut runs its own statements (search_as_of.go), whose keyword legs
-// match what the query's websearch_to_tsquery matches, whose meaning legs test none of the query's
-// words, and which rank every kind on one fused score (searchFusedSQL). The page answered is then
-// stamped with the
+// holds a word. Where a query's conditions leave out every item its narrowing and visibility keep,
+// its bm25 read reads its words again with no condition, under the same bound, and the answer is
+// marked broadened (readBM25). A search at a cut runs its own statements (search_as_of.go), whose
+// keyword legs match what the query's websearch_to_tsquery matches, whose meaning legs test none of
+// the query's words, and which rank every kind on one fused score (searchFusedSQL). The page
+// answered is then stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //
@@ -2774,6 +2777,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
+	}
+	if parameters.clock == nil {
+		parameters.clock = s.clock()
 	}
 	trace := searchTraceOf(ctx)
 	if trace == nil {
@@ -3254,6 +3260,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
+	broadened := false
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
@@ -3268,6 +3275,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
+		broadened = read.broadened
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -3279,6 +3287,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -3410,6 +3419,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
 		s.searchScanned(response)
 	}
