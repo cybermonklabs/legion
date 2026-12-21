@@ -2167,6 +2167,12 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		attempts          r4NativeAttemptSet
 		logs              r4OutputsSideLogs
 		native            r4NativeLogs
+		// registry is the listener's registry answer for the case's session, machine its listener's
+		// machine id, and registered the epoch milliseconds from the session's registration to that
+		// read's end.
+		registry   identifierObservedAnswer
+		machine    string
+		registered [2]int64
 	}
 
 	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc titleCase) obs {
@@ -2175,6 +2181,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		side := newR4OutputsSideLogs()
 		side.id("issues.key", issueKey)
 		sid := "r4-p05-re-" + tc.name
+		registeredAt := time.Now().UTC()
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
 			"title":        tc.title,
 			"capabilities": []string{"aside"},
@@ -2288,8 +2295,10 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		res.storedTitle = info.Title
 		res.attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
 		res.attempts.obs.Answers = map[string]identifierObservedAnswer{
-			"comment_create": cObs, "comment_read": cReadObs, "message_create": mObs, "message_read": mReadObs, "registry": regObs,
+			"comment_create": cObs, "comment_read": cReadObs, "message_create": mObs, "message_read": mReadObs,
 		}
+		res.registry, res.machine = regObs, "idref-"+strings.ToLower(s.Role)
+		res.registered = [2]int64{registeredAt.UnixMilli(), regObs.Window.End.UnixMilli()}
 		side.logs["comment_create"], side.logs["comment_read"] = cLog, cReadLog
 		side.logs["message_create"], side.logs["message_read"] = mLog, mReadLog
 		side.id("comments.id", cOut.ID)
@@ -2357,6 +2366,32 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 				}
 			}
 			r4OutputsCompareAttemptSetsLogged(t, raw, caseID, wAttempts, bAttempts, hObs.attempts, wLogs, bLogs, hObs.logs, "D28", tc.title, r4TransformLoneCRToLF)
+			// The listener's registry answer holds the title as the session registered it, which no
+			// build of Dispatch writes, so it compares exactly; its machine id and times are each side's
+			// own listener's.
+			registry := func(role string, o *obs) *r4Observation {
+				if o == nil {
+					return nil
+				}
+				return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"registry": o.registry}}
+			}
+			registryConfig := func(l, r obs) r4ComparisonConfig {
+				const machine = "listener ENVOY_MACHINE_ID"
+				binder := newIdentifierIDBinder()
+				if err := binder.BindPair(l.machine, r.machine, machine); err != nil {
+					t.Fatalf("bind the listeners' machine ids: %v", err)
+				}
+				within := r4NotRemovableWithin("epoch milliseconds from its session's registration to the read", l.registered, r.registered)
+				return r4ComparisonConfig{IDBinder: binder, AnswerConfigs: map[string]identifierComparisonConfig{"registry": {
+					IDBinder: binder, IDPaths: map[string]string{"$.machine_id": machine},
+					TimestampPaths: map[string]identifierTimestampBinding{"$.updated_at": {Derived: within}, "$.last_seen": {Derived: within}},
+				}}}
+			}
+			var registryWB r4ComparisonConfig
+			if wObs != nil && bObs != nil {
+				registryWB = registryConfig(*wObs, *bObs)
+			}
+			r4NativeAssertHead(t, raw, caseID+"/registry", registry("W", wObs), registry("B", bObs), *registry("H", &hObs), registryWB, registryConfig(left, hObs))
 			r4NativeLogCompare(t, raw, caseID, wNative, bNative, hObs.native, nil)
 			if hObs.storedTitle != tc.title {
 				t.Errorf("H %s: listener session title was mutated", tc.name)
