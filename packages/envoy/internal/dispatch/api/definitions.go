@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -273,7 +274,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
-			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
+			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.askID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.subject.Writer
@@ -350,7 +351,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		// a receipt that timed out (recordSideQuestionNotSent).
 		partialWriteRecipients(ctx)
 		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
-			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
+			slog.Warn("dispatch: record a definition's side question", append([]any{"definition", id}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	read, err := s.loadDefinition(ctx, id, person.ID)

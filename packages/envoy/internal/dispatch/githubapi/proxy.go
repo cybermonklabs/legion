@@ -373,7 +373,7 @@ func appNotInstalled(w http.ResponseWriter, r *http.Request, repository string, 
 // capped at the largest representable whole-second wait. The code distinguishes a limit from
 // an outage.
 func rateLimited(w http.ResponseWriter, r *http.Request, path string, limited *githubapp.RateLimitError) {
-	slog.Warn("dispatch: GitHub proxy answered a rate limit", "path", path, "limit", limited)
+	slog.Warn("dispatch: GitHub proxy answered a rate limit", append([]any{"path", path}, apirefusal.LogFields(limited)...)...)
 	seconds := strconv.Itoa(ratelimit.RetryAfterSeconds(limited.Wait))
 	w.Header().Set("Retry-After", seconds)
 	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubRateLimited, "GitHub rate-limited the App; retry after "+seconds+"s")

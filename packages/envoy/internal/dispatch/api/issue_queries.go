@@ -1709,14 +1709,14 @@ func issueSummariesRouted(issues []model.IssueSummary) bool {
 	return false
 }
 
-// writeIssueSummariesJSON encodes issues identically to WriteJSON(w, status, issues) without
-// reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
-// legion_board_json.go so every string, timestamp, field order and omitempty matches
-// encoding/json byte-for-byte.
-func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.IssueSummary) {
+// writeIssueSummariesJSON answers 200 with issues, encoded identically to WriteJSON(w,
+// http.StatusOK, issues) without reflect-based struct marshaling on each row, reusing entryJSON and
+// appendJSONString from legion_board_json.go so every string, timestamp, field order and omitempty
+// matches encoding/json byte-for-byte.
+func writeIssueSummariesJSON(w http.ResponseWriter, issues []model.IssueSummary) {
 	if issues == nil {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
+		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write([]byte("null\n")); err != nil {
 			slog.Warn("dispatch: write json failed", "error", err)
 		}
@@ -1730,13 +1730,13 @@ func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.I
 		}
 		writeIssueSummaryJSON(&enc, &issues[index])
 		if enc.err != nil {
-			WriteJSON(w, status, issues)
+			WriteJSON(w, http.StatusOK, issues)
 			return
 		}
 	}
 	enc.out = append(enc.out, ']', '\n')
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
+	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(enc.out); err != nil {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}

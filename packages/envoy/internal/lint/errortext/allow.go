@@ -90,6 +90,25 @@ var AllowedOwnErrors = map[OwnErrorSite]string{
 	{"api/v2_me.go", "markItemWrite", "InvalidJSON"}:                                               "the caller's mark cannot be decoded",
 	{"api/v2_me.go", "writeMarks", "StateStale"}:                                                   "Dispatch's stale write error accompanies the current mark",
 	{"routes/router.go", "authCallback", "AuthParamsInvalid"}:                                      "the callback parameters cannot be parsed after the issuer error is excluded",
+	{"routes/github_link.go", "authGitHubCallback", "GitHubLinkParamsInvalid"}:                     "the GitHub link callback's parameters cannot be parsed after GitHub's error is excluded",
+	{"api/attestations.go", "putIssueAttestation", "StepInput"}:                                    "Dispatch rejected the caller's attestation",
+	{"api/block_cut_hook.go", "seedBlockCut", "BlockNotFound"}:                                     "the test hook names a block Dispatch has not indexed",
+	{"api/block_cut_hook.go", "seedBlockCut", "InvalidBody"}:                                       "the test hook names a block Dispatch recorded no text of",
+	{"api/handler_errors.go", "writeHandlerError", "AnsweredAskKept"}:                              "Dispatch names the answered ask an upload kept",
+	{"api/handler_errors.go", "writeHandlerError", "InvalidCheckBranches"}:                         "Dispatch rejected the caller's check branches",
+	{"api/handler_errors.go", "writeHandlerError", "AuthorNamesNobody"}:                            "Dispatch's own sentinel for an author it cannot prove",
+	{"api/handler_errors.go", "writeHandlerError", "NotFound"}:                                     "Dispatch's own sentinel for a pointer the node does not hold",
+	{"api/handler_errors.go", "writeHandlerError", "FindCrossesSpan"}:                              "Dispatch names the span the caller's find crosses",
+	{"api/handler_errors.go", "writeHandlerError", "InsertDoesNotFit"}:                             "Dispatch names where the caller's insert can be placed",
+	{"api/handler_errors.go", "writeHandlerError", "ArtifactDeleted"}:                              "Dispatch names who deleted the document and when",
+	{"api/legion_observations.go", "readLegionObservationsQuery", "InvalidQuery"}:                  "the caller's query string cannot be parsed",
+	{"api/premortem_convert.go", "convertPremortemRoute", "ArtifactInput"}:                         "Dispatch rejected the caller's pre-mortem entries",
+	{"api/premortem_convert.go", "convertPremortemRoute", "InvalidPointer"}:                        "Dispatch names the caller's pointer it cannot write",
+	{"api/premortem_convert.go", "convertPremortemRoute", "ArtifactNotFound"}:                      "Dispatch names the document the caller's pre-mortem lacks",
+	{"api/server.go", "invalidJSONBody", "InvalidJSON"}:                                            "the caller's request is not valid JSON",
+	{"api/steps.go", "writeIssueStep", "StepWriter"}:                                               "Dispatch names the writer the step belongs to",
+	{"api/stored_version_hook.go", "seedStoredVersion", "InvalidBody"}:                             "the test hook's seed breaks Dispatch's own seed rules",
+	{"api/stored_version_hook.go", "seedStoredVersion", "PreconditionFailed"}:                      "the test hook's seed holds more than its content",
 }
 
 func allowed(pass *analysis.Pass, s site) bool {
@@ -99,19 +118,26 @@ func allowed(pass *analysis.Pass, s site) bool {
 	code := siteCode(pass, s)
 	pkg, _ := strings.CutPrefix(pass.Pkg.Path(), dispatchPrefix)
 	file := pkg + "/" + s.file
-	if file == "routes/router.go" && s.owner == "authCallback" && code == "AuthParamsInvalid" && !localCallbackError(pass, s) {
+	if (file == "routes/router.go" && s.owner == "authCallback" && code == "AuthParamsInvalid" ||
+		file == "routes/github_link.go" && s.owner == "authGitHubCallback" && code == "GitHubLinkParamsInvalid") &&
+		!localCallbackError(pass, s) {
 		return false
 	}
 	return AllowedOwnErrors[OwnErrorSite{file, s.owner, code}] != ""
 }
 
 // ParseCallback can return an issuer's text. A negative errors.As guard, or
-// an early return in its positive branch, separates the local parse error.
+// an early return in its positive branch, separates the local parse error. The message is the
+// error's text, alone or after a constant prefix.
 func localCallbackError(pass *analysis.Pass, s site) bool {
 	if s.sink.message >= len(s.call.Args) {
 		return false
 	}
-	message, _ := ast.Unparen(s.call.Args[s.sink.message]).(*ast.CallExpr)
+	text := ast.Unparen(s.call.Args[s.sink.message])
+	if sum, ok := text.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+		text = ast.Unparen(sum.Y)
+	}
+	message, _ := text.(*ast.CallExpr)
 	if message == nil {
 		return false
 	}

@@ -14,7 +14,8 @@ import (
 )
 
 // byteTransports lists functions or writer types that pass on a response
-// already written elsewhere. It does not exempt their own JSON encodes.
+// already written elsewhere, at the status it was written with. It does not exempt their own
+// JSON encodes of a refusal-shaped body.
 var byteTransports = map[string]map[string]string{
 	"request_keys.go": {
 		"replayStoredAnswer": "replays bytes already written for this request key",
@@ -24,6 +25,11 @@ var byteTransports = map[string]map[string]string{
 	"status_change_refusals.go": {"changedRefusalWriter": "passes on a refusal held by the status-change layer"},
 	"response_compression.go":   {"compressAnswers": "passes on bytes from the original writer"},
 	"as_of_answer.go":           {"pastAnswer": "passes on an answer held while adding as-of headers"},
+	"write_recipients.go": {
+		"writeRecipientWriter": "passes on the handler's own answer at its status, adding the write's recipients",
+		"deliverWriteAnswer":   "sends a kept answer again at its kept status, adding the write's recipients",
+	},
+	"definitions.go": {"replayDefinitionAnswer": "replays the answer the request key kept, at its kept status"},
 }
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"
@@ -123,7 +129,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 			continue
 		}
 		if calls(pass, call, apiPackage, "WriteJSON") && len(call.Args) == 3 {
-			if refusalStatus(pass, call.Args[1]) {
+			if refusalStatus(pass, call.Args[1]) && transportOf(pass, function) == "" {
 				report.Reportf(pass, call.Pos(), "WriteJSON with an error or non-constant status: use the shared refusal writer")
 			}
 			if !builder && (HasRefusalFields(pass.TypesInfo.TypeOf(call.Args[2])) || HasRefusalFields(pass.TypesInfo.TypeOf(origin(call.Args[2])))) {
@@ -260,23 +266,31 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 	if f == nil {
 		return ""
 	}
-	file := filepath.Base(pass.Fset.File(f.Pos()).Name())
 	switch pass.Pkg.Path() {
 	case apiPackage:
-		owners := byteTransports[file]
-		if reason := owners[receiverName(f)]; reason != "" {
-			return reason
-		}
-		return owners[f.Name.Name]
+		return transportOf(pass, f)
 	case dispatchPrefix + "githubapi":
 		// Exempt only answer.status with answer.body, never a refusal
 		// written by another branch of proxyREST.
-		if file == "proxy.go" && f.Name.Name == "proxyREST" &&
+		if filepath.Base(pass.Fset.File(f.Pos()).Name()) == "proxy.go" && f.Name.Name == "proxyREST" &&
 			answerField(header.call.Args[0], "status") && answerField(body.call.Args[0], "body") {
 			return githubProxyTransportReason
 		}
 	}
 	return ""
+}
+
+// transportOf is the reason byteTransports gives f of package api, by its receiver's type or its
+// own name, and "" for any other function.
+func transportOf(pass *analysis.Pass, f *ast.FuncDecl) string {
+	if f == nil || pass.Pkg.Path() != apiPackage {
+		return ""
+	}
+	owners := byteTransports[filepath.Base(pass.Fset.File(f.Pos()).Name())]
+	if reason := owners[receiverName(f)]; reason != "" {
+		return reason
+	}
+	return owners[f.Name.Name]
 }
 
 func answerField(expr ast.Expr, field string) bool {
