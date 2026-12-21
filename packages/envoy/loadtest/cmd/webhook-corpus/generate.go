@@ -219,8 +219,10 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loadPayload reads a pair's payload, derives it where the pair has no recorded payload, and
-// answers what the scan found in it.
+// loadPayload reads a pair's payload: the derived payload of a pair that has a derivation, and the
+// recorded payload of any other pair. A derivation wins over a recorded file of the pair's name:
+// the recorded directory also holds files that other tests read (the contract goldens), and one
+// added there for a derived pair leaves the corpus's bytes as its derivation makes them.
 func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload, []string, error) {
 	var p *payload
 	var doc any
@@ -229,21 +231,7 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 	case "github":
 		p = &payload{key: key}
 		name := recordedName(key.Event, key.Action)
-		b, err := os.ReadFile(filepath.Join(cfg.payloads, name))
-		switch {
-		case err == nil:
-			if doc, err = decodeJSON(b); err != nil {
-				return nil, nil, fmt.Errorf("%s: %w", name, err)
-			}
-			if err := checkRecordedAction(name, key, doc); err != nil {
-				return nil, nil, err
-			}
-			p.file, p.sha256, display = name, sha256Hex(b), name
-		case errors.Is(err, fs.ErrNotExist):
-			d, ok := findDerivationOf(key.Event, key.Action)
-			if !ok {
-				return nil, nil, fmt.Errorf("%s: no recorded payload %s in %s, and no derivation of it", key, name, cfg.payloads)
-			}
+		if d, ok := findDerivationOf(key.Event, key.Action); ok {
 			body, err := derivePayload(d, cfg.payloads, schemas)
 			if err != nil {
 				return nil, nil, err
@@ -266,6 +254,20 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 				FieldsRemoved: append([]string{}, d.Remove...),
 			}
 			display = fmt.Sprintf("the derived payload %s (from %s)", name, d.From)
+			break
+		}
+		b, err := os.ReadFile(filepath.Join(cfg.payloads, name))
+		switch {
+		case err == nil:
+			if doc, err = decodeJSON(b); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+			if err := checkRecordedAction(name, key, doc); err != nil {
+				return nil, nil, err
+			}
+			p.file, p.sha256, display = name, sha256Hex(b), name
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil, fmt.Errorf("%s: no recorded payload %s in %s, and no derivation of it", key, name, cfg.payloads)
 		default:
 			return nil, nil, err
 		}

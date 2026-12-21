@@ -16,11 +16,11 @@ import (
 // are and whose schemas, under schemas/, the derived payloads are checked against.
 const octokitCommit = "aa80c24a3f55354465b8b1438d33dd5602956d0d"
 
-// A derivation makes the payload of a pair that has no recorded payload, or whose payload the
-// scrub cannot clean: the scrubbed recorded payload of the nearest action of its event (From),
-// its action changed, and the fields octokit's schema of the event and action requires added
-// (Add), given the value it requires (Set) or, where the schema refuses a field of the nearest
-// action's, taken out (Remove). Each value is a test value of the scrub's form.
+// A derivation makes the payload of one pair of the corpus: the scrubbed recorded payload of the
+// nearest action of its event (From), its action changed, and the fields octokit's schema of the
+// event and action requires added (Add), given the value it requires (Set) or, where the schema
+// refuses a field of the nearest action's, taken out (Remove). Each value is a test value of the
+// scrub's form.
 type derivation struct {
 	Event, Action, From string
 	Add, Set            []field
@@ -41,7 +41,8 @@ func fieldPaths(fields []field) []string {
 	return paths
 }
 
-// derivations cover the provisional mix's eight pairs without a usable recorded example.
+// derivations fix the payloads of the provisional mix's eight derived pairs. A recorded file of a
+// derived pair's name, added for another use such as a contract golden, leaves the corpus as is.
 // issues status_changed has no upstream schema, so it is excluded instead of derived.
 var derivations = []derivation{
 	{Event: "workflow_run", Action: "in_progress", From: "workflow_run-requested.json"},

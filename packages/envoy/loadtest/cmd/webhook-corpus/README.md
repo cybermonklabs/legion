@@ -213,6 +213,7 @@ The generator's Slack rule, app_mention to `mention` and every other event to `m
 Each fixed derivation uses the nearest recorded action of its event.
 The fixed derivation changes `action`, adds required fields with test values, and removes or changes fields that the target schema rejects.
 `derivations` in `derived.go` defines the eight transformations below.
+A derivation makes its pair's payload even where `scripts/fixtures/github/recorded/` holds a file of the pair's name for another use (a contract golden), so the corpus's bytes change only with its derivations and their sources.
 The generator validates each result against its vendored schema under `schemas/api.github.com/` with `github.com/santhosh-tekuri/jsonschema/v6`.
 Only the `uri-template` format is unchecked: the dependency rejects GitHub's RFC 6570 `{/var}` URL expansions.
 All other schema constraints and format checks remain enabled.

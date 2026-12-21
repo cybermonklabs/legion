@@ -8,7 +8,8 @@ import (
 	"testing"
 )
 
-// derivedPairs are the provisional mix's eight pairs without a usable recorded example.
+// derivedPairs are the provisional mix's eight derived pairs, which the corpus derives whether or
+// not the recorded directory holds a file of the pair's name.
 var derivedPairs = []pairKey{
 	{"github", "workflow_run", "in_progress"},
 	{"github", "pull_request", "edited"},
@@ -61,8 +62,8 @@ func TestADerivedPayloadThatFailsItsSchemaIsRefused(t *testing.T) {
 
 // The manifest names each derived payload of the mix as derived, with the file it came from,
 // the fields added, changed and removed, and the schema it passed; the corpus holds it, with
-// the sha256 the manifest gives, and it passes that schema. A pair with a recorded payload is
-// named by that payload's file.
+// the sha256 the manifest gives, and it passes that schema, also where the recorded directory
+// holds a file of its pair's name. A pair with no derivation is named by its recorded payload.
 func TestTheManifestNamesEachDerivedPayload(t *testing.T) {
 	t.Parallel()
 	dir := sharedCorpus(t)
