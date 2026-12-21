@@ -367,7 +367,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
     commit: { type: "string" },
     failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
     report: { type: "string" },
-    event: { type: "string", enum: ["approve", "request_changes", "comment"] },
+    event: { type: "string", enum: ["approve", "comment"] },
     body: { type: "string" },
     comments: {
       type: "array",
@@ -2346,10 +2346,6 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
 });
 
-// The review footer goes: a reviewer's review reaches GitHub through the daemon's route, which
-// posts it as the review App at the head its record holds and records whose it is. The Oh My Pi
-// tool sends the review, its inline comments and the pull request it names, and answers the route's
-// id and head.
 test("submit_review posts the review through the daemon and answers its id and head", async () => {
   const answer = { reviewId: 3021984, head: TIP };
   const { calls, daemon } = recordingDaemon({ answers: { reviewSubmit: answer } });
@@ -2360,7 +2356,7 @@ test("submit_review posts the review through the daemon and answers its id and h
     "",
     {
       op: "submit_review",
-      event: "request_changes",
+      event: "comment",
       body: "The test misses the empty case.",
       comments,
       pull_request: { repo: "acme/widgets", number: 1247 },
@@ -2381,7 +2377,7 @@ test("submit_review posts the review through the daemon and answers its id and h
       "reviewSubmit",
       {
         grantId: "grant-208",
-        event: "request_changes",
+        event: "comment",
         head: STANDING,
         body: "The test misses the empty case.",
         comments,

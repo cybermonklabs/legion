@@ -1154,7 +1154,11 @@ Where the model holds a token's run, that line and the state's `settings` show t
 A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
 
 A step of such a role runs at the phase `step`, at the place the task's steps give it.
-It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
+It writes no handoff record.
+A role of type `review` sends `approve` or `changes` and the reviewed commit in `handoff_complete`, with no `report`.
+The tool supplies `commit` from `LEGION_REVIEW_HEAD` when the launch has one. Otherwise the reviewer provides `commit`.
+Other roles send `pass` or `fail` and the commit their workspace stands on.
+A failed step may name `return_to`, the place of an earlier step of its task.
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
 An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
 Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.

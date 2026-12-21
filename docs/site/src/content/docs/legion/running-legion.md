@@ -756,12 +756,13 @@ What each part is for:
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls whether the reviewer gives an approval
-  GitHub requires. Both `approve` (the default) and `comment` post the reviewer's findings as a
-  `COMMENT` review. In both modes, the reviewer completes with `approve` or `changes` and the
-  commit it reviewed. No GitHub review decides the round. In `approve` mode, the reviewer separately
-  gives an approval where the repository requires one it can count, including at the head of a
-  merge of `main` if protection requires a fresh approval. In `comment` mode, the reviewer posts
-  no approval. If a repository still requires one, arrange it separately from an eligible reviewer.
+  GitHub requires. In both `approve` (the default) and `comment` modes, the reviewer posts
+  findings with `submit_review` using `event: comment`. The review step's completion supplies
+  `approve` or `changes` and the reviewed commit. No GitHub review decides the round.
+  In `approve` mode, the reviewer can submit a separate GitHub approval when the repository
+  requires one it can count. In `comment` mode, the architect does not request approval from the
+  Legion reviewer. If a repository still requires one, the architect arranges it separately from
+  an eligible reviewer.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 

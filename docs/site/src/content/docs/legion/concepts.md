@@ -205,7 +205,7 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request. Posts findings as a GitHub comment review and completes with `approve` or `changes` at the commit it read. | review App |
-| `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
+| `step` | the role named by the deployment or plan | Runs a step of a role the deployment or plan defines. It writes no handoff. A role of type `review` completes with `approve` or `changes` at the commit it reviewed. Other roles complete with `pass` or `fail` at their workspace commit. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
 | `accepting` | the architect | For `acceptance:owner`, reads the Verification document and its results, the tester's handoff and the reviewer's completion verdict at the reviewed head where those steps precede acceptance. The issue's own architect accepts with `sign_off`, or sends the task back to an earlier step. Acceptance starts the next step, or the merge and retro together if it is the last step. The daemon sends the architect an `owner-step` notice when acceptance starts ([Troubleshooting](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses acceptance while an issue beneath it is still in the workflow and not in `verifying`. An open child moves the parent to `awaiting_children`. No worker holds `accepting`, and the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Reads the issue's pull requests and merges the task's own and each ready linked one under the base branch's rules. An open linked draft does not merge in this round but can still hold the move to `verifying` and the close. | implement App |
@@ -240,7 +240,11 @@ since Legion's retro is done by the implementer,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
-A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
+A step of such a role runs in the phase `step`. Its agent follows the block's prompt and completes
+without a handoff report. A role of type `review` sends a [review verdict](#review-signalling) and
+the reviewed commit. Other roles send `pass` or `fail` and the workspace commit. The issue's
+Dispatch status is `in_progress`. The agent uses the implement App for type `implementation`
+and the review App for any other type or for none.
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
 A key holds lowercase letters, digits and hyphens, starts with a letter and holds at most 32 bytes.
@@ -322,11 +326,10 @@ adds) and its `prompt_file`, and may name its `model` and its `github_app`, `imp
 `review` (`review` where it names none, and the only one a role of the type `review` may name).
 The loader and `legion config check` judge these keys and the state's settings show them.
 `worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role.
-A step of such a role reads no pull request, so a plan may put it at any place, except that a role
-of the type implementation stands before the `implementer` step, since Legion's retro is done by
-the implementer. It runs at `step` and reports `pass` or `fail`: a fail sends the work back as a
-failed test does. A role the
-deployment no longer defines stops each task that still has a step of it to run, and its owner is
+A role of type `review` reads the recorded head of its task's pull request when it has one.
+A role of type `implementation` stands before `implementer`, since the implementer does Legion's
+retro. These roles run at `step` and use the completion described under [Handoffs](#handoffs-on-the-dispatch-issue).
+A role the deployment no longer defines stops each task that still has a step of that role, and the task's owner is
 told (`docs/deployment.md`, "Roles the deployment defines").
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles and the deployment's, but no role an issue's plan defines.
 
@@ -611,11 +614,12 @@ its author (the role and the session it was written under), the head (`Handoff c
 body as the worker sent it; a reader reads the record again with
 `dispatch handoff-read --version <n>`. A handoff is the copy that survives: when a worker
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
-Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
-none, and nor does the architect. A step of a role of the deployment writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
-later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
-step's start and at a resume, and so does the task of the step its fail sends the work back to.
+Conversation in Dispatch lists every version, and opens each to its fields. The merger and the
+architect write no handoff. A role defined by the deployment or plan also completes without a
+`report`. A role of type `review` sends its verdict and reviewed commit as described under
+[Review signalling](#review-signalling). Other roles send `pass` or `fail` and the commit their
+workspace stands on. Later steps receive the verdict and summary in their task, as does the step
+a failure sends work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
@@ -643,20 +647,23 @@ GitHub enforces any repository rule that requires another approval at the head t
 
 ## Review signalling
 
-- **The verdict comes from the reviewer that runs the step.** The reviewer sends one
-  `handoff_complete` with a `review` handoff as `report` and `verdict` set to `approve` or
-  `changes`. The report's `head` supplies `commit`, the head the reviewer read. Legion records
-  that verdict and commit for the step. `changes` sends the task back. `approve` lets the task
-  advance when the head is ready. A push that changes the reviewed work does not inherit that
-  verdict. A forward merge of `main` keeps it without another round or completion.
-- **Findings go on GitHub, separately.** The reviewer posts a `COMMENT` review through
-  `submit_review`, with any inline findings. The tool submits against the recorded head
+- **The verdict comes from the reviewer that runs the step.** Send `verdict: approve` or
+  `verdict: changes` with one `handoff_complete`. The built-in reviewer sends a `review` handoff as
+  `report`. Its `head` supplies `commit`. Its `decision` is `"approved"` for `approve` or
+  `"changes_requested"` for `changes`. A review role the deployment or plan defines sends no
+  `report`. The tool uses `LEGION_REVIEW_HEAD` as `commit`. If the launch has no recorded head,
+  give the full 40-character lower-case reviewed commit as `commit`. Legion records the verdict
+  and commit for the step. `changes` sends unmerged work back. `approve` lets the task advance
+  when the head is ready. A push that changes the reviewed work does not inherit that verdict.
+  A forward merge of `main` keeps it without another round or completion.
+- **Findings go on GitHub, separately.** The reviewer uses `submit_review` with `event: comment`
+  to post a GitHub comment review with any inline findings. The tool submits against the recorded head
   (`LEGION_REVIEW_HEAD` for the task's own pull request). A moved head can refuse a submission
   with `REVIEW_HEAD_MOVED`. The review appears in the issue record's `submittedReviews`.
   GitHub reviews, including approvals, changes requested and dismissals, never decide the round.
-  In `review_on_github: approve`, the reviewer also gives a separate approval when GitHub needs
-  one it can count from the reviewer. In `comment` mode, the reviewer posts no approval. Repository
-  protection still applies in both modes.
+  In `review_on_github: approve`, the reviewer uses `event: approve` separately when GitHub needs
+  an approval it can count from the reviewer. In `comment` mode, the reviewer posts no approval.
+  If GitHub still requires an approval, the architect arranges one from an eligible reviewer.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's

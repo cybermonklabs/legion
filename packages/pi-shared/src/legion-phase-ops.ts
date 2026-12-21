@@ -10,7 +10,6 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
-  LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
   legionHandoffReportRules,
@@ -398,19 +397,18 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
         .optional(),
     }),
-    // A review the daemon posts as the review App and records as the claim's, which says whose it
-    // is and the head it read; only an approval may say nothing (REVIEW_BODY_REQUIRED, the
-    // contract's `legionReviewBodyMissing`).
+    // Keep the tool narrower than the daemon's wire schema, which accepts old review receipts.
     operation("submit_review", {
-      event: z.enum(LEGION_REVIEW_EVENTS, {
-        error: "submit_review's event is approve, request_changes or comment",
+      event: z.enum(["approve", "comment"], {
+        error:
+          "submit_review's event is approve or comment. Use comment to post findings. To send a changes verdict, use handoff_complete.",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
       head: z.string().regex(RECORD_HEAD).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
-      error: "submit_review's body is required for request_changes and comment",
+      error: "submit_review's body is required for comment",
     }),
   ],
   {
@@ -533,15 +531,16 @@ export const PHASE_OP_SENTENCES = {
     "and a Claude Code role installs no plugin: it loads its pod image's own claude-envoy. " +
     "read_build reads no project state. ",
   submitReview:
-    "submit_review (`event`: approve, request_changes or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
+    "submit_review (`event`: approve or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
     "posts your review as the review App on your task's pull request, or on the one `pull_request` names where the issue links it to your task or a review assignment names it. " +
     "For your task's own pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
     "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +
     "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Only an approval may leave `body` out. Post findings with `event: comment`. If the project uses GitHub approvals, post a separate approval there when approving. GitHub reviews never decide the step: send the verdict with handoff_complete. " +
+    "Post findings with `event: comment` and a nonblank `body`. In `review_on_github: approve`, use `event: approve` separately if GitHub needs an approval it can count from you. Only an approval may leave `body` out. In `comment` mode, post no approval. " +
+    "GitHub reviews never decide the step. Send `approve` or `changes` with the reviewed commit using handoff_complete. " +
     "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
-    "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
+    "an invalid event (REVIEW_EVENT_INVALID), a comment with no body (REVIEW_BODY_REQUIRED), " +
     "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
     "a task with no pull request (REVIEW_NO_PULL_REQUEST), a pull request the review may not be of (REVIEW_PULL_REQUEST_NOT_ASSIGNED), " +
     "and ambiguous recovery after a lost answer (REVIEW_SUBMISSION_AMBIGUOUS: the review may already be posted). " +
@@ -592,7 +591,7 @@ export function legionToolDescription(host: {
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect). For a review step, send `verdict: approve` if it passes or `verdict: changes` if work is needed, at the head you reviewed. The owner uses sign_off for acceptance. " +
-    "The built-in reviewer names the reviewed head in its report. A configured review step uses the launch's `LEGION_REVIEW_HEAD`; when no launch head is present, give `commit`, the full 40-character lower-case commit you reviewed. If both are present, they must match. " +
+    "The built-in reviewer names the reviewed head in its report. For a configured review step, send no `report`. The tool uses the launch's `LEGION_REVIEW_HEAD` as `commit`. If the launch has no recorded head, give `commit`, the full 40-character lower-case commit you reviewed. If you give both, they must match. " +
     "The tester and nonreview custom roles send `pass` or `fail`; other phase workers send no verdict. A production check report sends `pass`, `pending` or `fail` " +
     "(pending closes the check as not run on its last look). " +
     "A step that completes with `fail` or `changes` may name `return_to`, the step its task returns to, 1 for its first. Without it, the task goes back to the first implementation step " +
@@ -603,13 +602,13 @@ export function legionToolDescription(host: {
     "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN) without recording the completion. Pass or approve the step and tell the architect what fails on main. " +
-    "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
+    "The built-in planning, implementing, testing and reviewing steps complete with `report`: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. The merger, nonreview custom roles, and a phase retro send the commit the working copy stands on. No custom step, merge, or retro carries a handoff report (HANDOFF_REPORT_UNEXPECTED). It " +
-    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
+    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a built-in planning, implementing, testing or reviewing step you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
@@ -675,7 +674,7 @@ export function legionToolDescription(host: {
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
-    `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
+    `Use a handoff report if your step writes one. Send a question for another live role to its role topic with ${host.envoyPublish}.`
   );
 }
 
@@ -1337,11 +1336,13 @@ async function completeHandoff(
   if (args.commit !== undefined && !configuredReview) {
     throw new Error(CONFIGURED_REVIEW_COMMIT_ONLY);
   }
+  if (configuredReview && args.report !== undefined) {
+    throw new Error(
+      "A configured review step carries no handoff report. Call handoff_complete again without report"
+    );
+  }
   const report = configuredReview
-    ? {
-        commit: configuredReviewCommit(runtime, args.commit),
-        ...(args.report === undefined ? {} : { report: args.report }),
-      }
+    ? { commit: configuredReviewCommit(runtime, args.commit) }
     : await runtime.handoffReport(
         record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
         reviewVerdict && record.completionPhase === "reviewing" ? "reviewer" : claim.role,

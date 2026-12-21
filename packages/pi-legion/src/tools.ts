@@ -1214,7 +1214,7 @@ export function createLegionTool(deps: {
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
         "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
+        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. Ask for GitHub approval only in `review_on_github: approve` and only if GitHub requires it. While the issue's own pull " +
         "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
         "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
         "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +

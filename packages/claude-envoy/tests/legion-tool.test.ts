@@ -439,8 +439,6 @@ test("handoff_complete sends the report it is given and the commit the pane find
   ])
 })
 
-// The review footer goes: the reviewer's review reaches GitHub through the daemon, which posts it
-// as the review App at the head its record holds and records whose it is.
 test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const { client, requests } = await daemon()
   const reviewer = { ...implementer, role: "reviewer" as const }
@@ -455,7 +453,7 @@ test("submit_review posts the review, its inline comments and the pull request i
     },
     {
       op: "submit_review",
-      event: "request_changes",
+      event: "comment",
       body: "The test misses the empty case.",
       comments,
       pull_request: { repo: "acme/widgets", number: 1247 },
@@ -469,7 +467,7 @@ test("submit_review posts the review, its inline comments and the pull request i
   ])
   expect(requests.at(-1)?.body).toEqual({
     grantId: "grant-for-one-command",
-    event: "request_changes",
+    event: "comment",
     head: "a".repeat(40),
     body: "The test misses the empty case.",
     comments,

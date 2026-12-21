@@ -2322,12 +2322,13 @@ These arrive as messages on the Dispatch issue:
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
 - **A review round has no completion verdict.** Read the task's review step with
-  `dispatch steps --issue <KEY>`. The reviewer that owns that run must send one `handoff_complete`
-  with the report and `approve` or `changes` at the commit it read. If the daemon refuses
-  `REVIEWER_VERDICT_REQUIRED`, give one of those verdicts. For `VERDICT_COMMIT_REQUIRED`, put the
-  reviewed commit in the report's `head` so the tool sends it as `commit`. For
-  `VERDICT_CALLER_FORBIDDEN`, ask the reviewer of that run to complete it. Do not post a GitHub
-  approval or request for changes to supply a missing verdict.
+  `dispatch steps --issue <KEY>`. The reviewer that owns the run sends one `handoff_complete` with
+  `approve` or `changes` at the commit it read. Those are the verdicts `REVIEWER_VERDICT_REQUIRED`
+  asks for. For `VERDICT_COMMIT_REQUIRED`, a built-in reviewer sets its report's `head` to the
+  reviewed commit. A review role defined by the deployment or plan sends no `report`. If its launch
+  has no `LEGION_REVIEW_HEAD`, it gives the reviewed commit as `commit`. For
+  `VERDICT_CALLER_FORBIDDEN`, ask the reviewer of that run to complete it. GitHub reviews cannot
+  supply a missing verdict.
 - **A review is recorded, but the round is waiting.** A `COMMENT` review is normal in both modes.
   `submittedReviews` in `read_record` lists GitHub submissions, not the step verdict. Check the
   completion and reviewed commit of the task's review step. An `approve` verdict can still wait
@@ -2476,8 +2477,8 @@ recorded or refused as a completion behind its phase entry is
 ([Concepts](/legion/legion/concepts/#review-signalling)). A forward merge of `main` keeps a recorded
 review verdict. Do not submit a second completion. A red check sends nothing back from anywhere.
 
-That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment
-defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
+That refusal compares heads by name, so one completion at `step` escapes it. A role of a type other
+than `review` reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
 top of the head a merge forward replaced, its completion names that commit, which is neither the
 replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward
 replaced and left, not a commit graph, and a commit the role did not push is on no remote. To find

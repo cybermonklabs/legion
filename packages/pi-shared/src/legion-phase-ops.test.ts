@@ -363,6 +363,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       since: { type: "string" },
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail", "approve", "changes"] },
+      event: { enum: ["approve", "comment"] },
       wake_at: { type: "string" },
       waiting_on: { type: "string" },
       look_id: { type: "string" },
@@ -797,8 +798,6 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   });
 });
 
-// The review footer goes: the reviewer submits its review through the daemon, which posts it as
-// the review App at the head its record holds and records whose it is.
 test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const reviewer: ClaimCapability = {
     ...implementer,
@@ -813,7 +812,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
   await expect(
     executePhaseOp(ops, {
       op: "submit_review",
-      event: "request_changes",
+      event: "comment",
       body: "The test misses the empty case.",
       comments,
       pull_request: { repo: "acme/widgets", number: 1247 },
@@ -823,7 +822,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
   expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/reviews/submit"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
-    event: "request_changes",
+    event: "comment",
     head: "a".repeat(40),
     body: "The test misses the empty case.",
     comments,
@@ -841,6 +840,20 @@ test("submit_review mints a grant and posts the review, its inline comments and 
     body: "",
     head: "b".repeat(40),
   });
+});
+
+test("submit_review refuses the legacy request_changes event before minting a grant", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "reviewer" });
+  await expect(
+    executePhaseOp(ops, {
+      op: "submit_review",
+      event: "request_changes",
+      body: "The test misses the empty case.",
+    })
+  ).rejects.toThrow(
+    "Use comment to post findings. To send a changes verdict, use handoff_complete."
+  );
+  expect(routes).toEqual([]);
 });
 
 test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
@@ -880,16 +893,9 @@ test("submit_review refuses each argument the route would refuse, by its name, b
   const COMMENT =
     "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
   for (const [input, message] of [
-    [{}, "submit_review's event is approve, request_changes or comment"],
-    [{ event: "dismiss" }, "submit_review's event is approve, request_changes or comment"],
-    [
-      { event: "request_changes" },
-      "submit_review's body is required for request_changes and comment",
-    ],
-    [
-      { event: "comment", body: " \t" },
-      "submit_review's body is required for request_changes and comment",
-    ],
+    [{}, "submit_review's event is approve or comment"],
+    [{ event: "dismiss" }, "submit_review's event is approve or comment"],
+    [{ event: "comment", body: " \t" }, "submit_review's body is required for comment"],
     [{ event: "comment", body: "x", comments: [{ path: "a.ts", line: 0, body: "x" }] }, COMMENT],
     [{ event: "comment", body: "x", comments: [{ path: "", line: 1, body: "x" }] }, COMMENT],
     [
@@ -1177,13 +1183,13 @@ test("a configured reviewer completes at the launch head, not its moving workspa
   });
 
   await expect(executePhaseOp({ ...ops, env: {} }, request)).rejects.toThrow("LEGION_REVIEW_HEAD");
-  const explicit = { ...request, commit: "e".repeat(40) };
+  const explicit = { ...request, verdict: "changes", commit: "e".repeat(40) };
   await expect(executePhaseOp(ops, explicit)).rejects.toThrow("LEGION_REVIEW_HEAD");
   await executePhaseOp({ ...ops, env: {} }, explicit);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Reviewed.",
-    verdict: "approve",
+    verdict: "changes",
     commit: "e".repeat(40),
   });
   expect(routes).toEqual([
@@ -1196,6 +1202,21 @@ test("a configured reviewer completes at the launch head, not its moving workspa
     "/legion/v1/grants",
     "/legion/v1/handoff/complete",
   ]);
+});
+
+test("a configured review's report is refused before the tool mints a grant or sends a completion", async () => {
+  const { ops, routes } = runtime(checker, stateAtPhase("step"), {
+    completionPhases: { [checker.claimToken]: "step" },
+  });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Reviewed.",
+      verdict: "changes",
+      report: JSON.stringify({ head: "b".repeat(40) }),
+    })
+  ).rejects.toThrow("without report");
+  expect(routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
 });
 
 // The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
