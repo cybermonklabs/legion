@@ -25,6 +25,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "text_tree_partitions.go",
         "traced.go",
         "tx_observe.go",
     ],

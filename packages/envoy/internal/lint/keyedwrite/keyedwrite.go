@@ -150,7 +150,7 @@ var Allowed = []Exception{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
 	// for it.
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the
@@ -172,6 +172,11 @@ var WritingSQLFunctions = []string{
 	"artifact_versions_document_search", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifact_versions_version_count",
 	"artifacts_question_revisions", "asks_question_revisions", "asks_search_term_queue",
+	"backlink_mark_artifacts", "backlink_mark_ask_block_refs", "backlink_mark_ask_blocks",
+	"backlink_mark_block_refs", "backlink_mark_comment_block_refs", "backlink_mark_comment_blocks",
+	"backlink_mark_document_blocks", "backlink_mark_graph_nodes", "backlink_mark_graph_tuples",
+	"backlink_mark_links", "backlink_mark_message_block_refs", "backlink_mark_message_blocks",
+	"backlink_mark_pending", "backlink_mark_refs", "backlink_mark_truncate",
 	"block_grammar_owe", "check_states_owe", "check_states_owe_check_block",
 	"check_states_owe_external_link", "check_states_owe_former_head", "check_states_owe_head",
 	"check_states_owe_issue_tree", "check_states_owe_project", "check_states_owe_pull_request",
@@ -200,8 +205,7 @@ var WritingSQLFunctions = []string{
 	"meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes", "merge_bot_mark_notice_told",
 	"merge_window_design_gate_rows", "merge_window_dispatch_rows", "merge_window_event_rows",
 	"merge_window_group_rows", "merge_window_journal_dispatch_changes", "merge_window_workflow_rows",
-	"messages_search_items_queue", "messages_search_term_queue", "owner_lock_legacy_arrival",
-	"owner_lock_legacy_registration", "priority_members_recompute",
+	"messages_search_items_queue", "messages_search_term_queue", "priority_members_recompute",
 	"priority_tuples_priority_members_recompute", "project_access_question_revisions",
 	"projects_question_revisions", "projects_session_projects_swept",
 	"pull_request_former_heads_close", "pull_request_heads_older_read",

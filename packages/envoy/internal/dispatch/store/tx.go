@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -131,7 +132,8 @@ func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.T
 // transactionState is shared by the outer transaction and every savepoint. Each handle
 // tracks one level; SQL sent on a parent while a savepoint is open still runs in the
 // innermost active level, just as it does in PostgreSQL. savepoints is the number in the name
-// of the savepoint the last Begin tried to open (sp_<n>), so each Begin names a new one.
+// of the savepoint the last Begin tried to open (sp_<n>), so each Begin names a new one. owed is
+// the savepoint whose second end is owed (RollbackAndRelease), while one is.
 type transactionState struct {
 	active     *classedTx
 	attempt    *Attempt
@@ -139,6 +141,7 @@ type transactionState struct {
 	observer   func(RanStatement)
 	history    []RanStatement
 	cut        asof.Cut
+	owed       *owedEnd
 	ordinal    int
 	savepoints int
 	atCut      bool
@@ -156,6 +159,35 @@ type classedTx struct {
 	closed  bool
 }
 
+// owedEnd is a savepoint whose RollbackAndRelease failed with SQLSTATE 57014, and whether its
+// parent had written before that failed end moved the savepoint's writes to it.
+type owedEnd struct {
+	savepoint   *classedTx
+	parentWrote bool
+}
+
+// EndOwedError is a transaction's refusal of a statement or a call while a savepoint's second end
+// is owed (RollbackAndRelease): the savepoint is still open in Postgres, so anything sent before
+// that end would run inside it, and the end would roll it back.
+type EndOwedError struct{ Savepoint string }
+
+func (e *EndOwedError) Error() string {
+	return "store: the end of savepoint " + e.Savepoint + " is owed: its RollbackAndRelease met SQLSTATE 57014, " +
+		"and the transaction takes nothing but that end again, or its own rollback"
+}
+
+// refusal is what t answers in place of sending anything: pgx.ErrTxClosed where t has ended, an
+// EndOwedError while a savepoint's second end is owed, and nil otherwise.
+func (t *classedTx) refusal() error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	if owed := t.state.owed; owed != nil {
+		return &EndOwedError{Savepoint: owed.savepoint.inner.(*savepoint).name}
+	}
+	return nil
+}
+
 var _ pgx.Tx = (*classedTx)(nil)
 
 // Begin opens a savepoint of the same classed type, under a name of this package's.
@@ -165,8 +197,8 @@ var _ pgx.Tx = (*classedTx)(nil)
 // SAVEPOINT sp_<n> itself, with n counted by this transaction, outside the statement record, as
 // Commit and Rollback send theirs.
 func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	if t.closed {
-		return nil, pgx.ErrTxClosed
+	if err := t.refusal(); err != nil {
+		return nil, err
 	}
 	driver := t.inner
 	if open, ok := driver.(*savepoint); ok {
@@ -215,7 +247,11 @@ func (s *savepoint) Rollback(ctx context.Context) error {
 // statement aborted (SQLSTATE 25P02), and the release after it in the transaction the rollback
 // left usable.
 func (s *savepoint) rollbackAndRelease(ctx context.Context) error {
-	return s.send(ctx, "rollback to savepoint "+s.name+"; release savepoint "+s.name)
+	return s.send(ctx, s.endList())
+}
+
+func (s *savepoint) endList() string {
+	return "rollback to savepoint " + s.name + "; release savepoint " + s.name
 }
 
 func (s *savepoint) send(ctx context.Context, control string) error {
@@ -296,6 +332,19 @@ var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint th
 // savepoints under it close and their recorded writes move to the parent, as a release moves
 // them. A closed tx answers pgx.ErrTxClosed, and any other pgx.Tx ErrNotSavepoint; neither sends
 // anything.
+//
+// Where the list fails with SQLSTATE 57014, its caller may end tx once more: the next
+// RollbackAndRelease of tx sends the list again. Postgres raises a cancel that a statement's timer
+// left pending when the next command arrives, before it runs any of it, and raising it spends it,
+// so such a cancel on the list ran none of it and left the savepoint in place. Whether to send the
+// second end is the caller's: a caller that answers the cancel as its bound sends none. Until it
+// is sent, the transaction refuses every statement and call, on tx's parent and every level, with
+// an EndOwedError, and takes only that end or the rollback of the whole transaction: anything sent
+// before it would run inside the savepoint still in place, and the end would roll it back. So
+// nothing writes between the two ends, and a second end that succeeds undoes the savepoint's
+// writes in the record exactly as a first one would have. After the second end, tx answers
+// pgx.ErrTxClosed, a third end among them, and an end that failed with any other error is not
+// sent again.
 func RollbackAndRelease(ctx context.Context, tx pgx.Tx) error {
 	t, ok := tx.(*classedTx)
 	var open *savepoint
@@ -305,11 +354,23 @@ func RollbackAndRelease(ctx context.Context, tx pgx.Tx) error {
 	if !ok {
 		return ErrNotSavepoint
 	}
-	if t.closed {
-		return pgx.ErrTxClosed
+	if owed := t.state.owed; owed != nil && owed.savepoint == t {
+		t.state.owed = nil
+		_, err := open.driver.Exec(ctx, open.endList())
+		if err == nil {
+			t.parent.wrote = owed.parentWrote
+		}
+		return err
 	}
+	if err := t.refusal(); err != nil {
+		return err
+	}
+	parentWrote := t.parent.wrote
 	err := open.rollbackAndRelease(ctx)
 	t.end(err != nil)
+	if err != nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.state.owed = &owedEnd{savepoint: t, parentWrote: parentWrote}
+	}
 	return err
 }
 
@@ -330,12 +391,14 @@ func (t *classedTx) end(keep bool) {
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {
-	if t.closed {
-		return pgx.ErrTxClosed
-	}
-	if t.parent == nil {
+	if t.parent == nil && !t.closed {
+		// The rollback of the whole transaction undoes the savepoint an owed end names, too.
+		t.state.owed = nil
 		defer t.end(false)
 		return t.inner.Rollback(ctx)
+	}
+	if err := t.refusal(); err != nil {
+		return err
 	}
 	err := t.inner.Rollback(ctx)
 	if err == nil {
@@ -347,8 +410,8 @@ func (t *classedTx) Rollback(ctx context.Context) error {
 }
 
 func (t *classedTx) Commit(ctx context.Context) error {
-	if t.closed {
-		return pgx.ErrTxClosed
+	if err := t.refusal(); err != nil {
+		return err
 	}
 	s := t.state
 	if t.parent != nil {
@@ -480,8 +543,8 @@ func (t *classedTx) fault(sql string, class Class) string {
 }
 
 func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {
-	if t.closed {
-		return "", nil, RanStatement{}, pgx.ErrTxClosed
+	if err := t.refusal(); err != nil {
+		return "", nil, RanStatement{}, err
 	}
 	class, err := checkedClass(sql, args, t.state.snapshot)
 	if err != nil {
@@ -546,8 +609,8 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
-	if t.closed {
-		return 0, pgx.ErrTxClosed
+	if err := t.refusal(); err != nil {
+		return 0, err
 	}
 	if t.state.atCut {
 		return 0, t.refuse("Tx.CopyFrom")

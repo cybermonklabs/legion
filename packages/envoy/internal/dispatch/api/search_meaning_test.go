@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1744,7 +1746,11 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 					t.Fatalf("read lock_timeout before the progress read: %v", err)
 				}
 
-				if filled := served.embeddingProjectKeysFilled(caller.readCtx, tx); filled != read.want {
+				filled, err := served.embeddingProjectKeysFilled(caller.readCtx, tx)
+				if err != nil {
+					t.Fatalf("embeddingProjectKeysFilled: %v", err)
+				}
+				if filled != read.want {
 					t.Fatalf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
 				}
 
@@ -1768,4 +1774,122 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A statement that makes or ends the progress read's savepoint and fails hands its error to the
+// read's caller, and the caller reads it as the bound ending a search statement. The bound can end
+// the SAVEPOINT, or the list of ROLLBACK TO and RELEASE that ends it, as it ends any statement of
+// the transaction, and each leaves the transaction aborted: a read that answered over it, false or
+// the done it read, would send the caller on to a meaning statement that fails with SQLSTATE
+// 25P02, which no caller reads as the bound (embeddingProjectKeysFilled).
+//
+// Each row answers one statement the store's transaction type sends for the savepoint with the
+// bound's error: the SAVEPOINT its Begin sends, or the list store.RollbackAndRelease sends, which
+// the type sends as one list at a cut too, as asof.Bind binds none of the type's own transaction
+// control. The stand-in is the transaction's driver, under the store's type (boundEndsTheEndTx),
+// where the type sends those statements. The fill is recorded done, so a read whose end's error
+// was lost answers true.
+//
+// The last row holds the read behind a lock too, so the read fails with 55P03 before its end
+// fails. The read hands back both errors, and the search classifies them as its bound ending the
+// statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into
+// a failure.
+func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	served := directServer(deps)
+	present := testwait.Context(t)
+	atCut := asof.WithCut(present, databaseCut(t, database))
+	recordEmbeddingProjectKeyFill(t, database, true)
+	for _, row := range []struct {
+		name   string
+		ctx    context.Context
+		ended  string
+		locked bool
+	}{
+		{"a present transaction whose SAVEPOINT the bound ends", present, "savepoint ", false},
+		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, "rollback to savepoint ", false},
+		{"a cut transaction whose list of ROLLBACK TO and RELEASE the bound ends", atCut, "rollback to savepoint ", false},
+		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, "rollback to savepoint ", true},
+	} {
+		// Not parallel: the last row locks the one progress row every row reads.
+		t.Run(row.name, func(t *testing.T) {
+			if row.locked {
+				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+			}
+			bound, _ := served.searchBounds(row.ctx)
+			conn, err := database.Pool.Acquire(present)
+			if err != nil {
+				t.Fatalf("take a connection for the search's transaction: %v", err)
+			}
+			defer conn.Release()
+			driver := &boundEndsTheEndTx{conn: conn, statement: row.ended}
+			tx, err := store.SnapshotOn(row.ctx, driver)
+			if err != nil {
+				t.Fatalf("begin the search's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(present) }()
+
+			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
+			if driver.ended != 1 {
+				t.Fatalf("the transaction sent %d statements starting %q, want 1: the stand-in ended none, so the row proves nothing",
+					driver.ended, row.ended)
+			}
+			if filled || err == nil {
+				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending the statement starting %q, want false and that statement's error: a savepoint the bound made or ended leaves the transaction aborted, and its caller must end its search with that error",
+					filled, err, row.ended)
+			}
+			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
+				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
+					err)
+			}
+			if !row.locked {
+				return
+			}
+			joined, ok := err.(interface{ Unwrap() []error })
+			if !ok {
+				t.Fatalf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
+			}
+			var codes []string
+			for _, each := range joined.Unwrap() {
+				var failure *pgconn.PgError
+				if errors.As(each, &failure) {
+					codes = append(codes, failure.Code)
+				}
+			}
+			slices.Sort(codes)
+			if !slices.Equal(codes, []string{"55P03", "57014"}) {
+				t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
+			}
+		})
+	}
+}
+
+// boundEndsTheEndTx is a transaction's driver under the store's type (store.SnapshotOn): it begins
+// a real transaction on conn and sends every statement on it but the one that starts with
+// statement, which it answers with the error Postgres raises for a statement its bound ended,
+// SQLSTATE 57014, without sending it. A test cannot make the server end that one statement on
+// cue. ended counts the statements it answered so.
+type boundEndsTheEndTx struct {
+	pgx.Tx
+	conn      *pgxpool.Conn
+	statement string
+	ended     int
+}
+
+func (tx *boundEndsTheEndTx) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	inner, err := tx.conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	tx.Tx = inner
+	return tx, nil
+}
+
+func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(sql, tx.statement) {
+		tx.ended++
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+	}
+	return tx.Tx.Exec(ctx, sql, arguments...)
 }

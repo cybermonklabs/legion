@@ -783,7 +783,6 @@ GROUPS = [
         "TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes",
         "TestTheFormsDrainsIndexSettlesAfterItsOwnDelete",
         "TestTheIndexPassesAreStoreWritersAndNoRepairExists",
-        "TestTheNextBuildsFleetProcessWaitsForNoOwnerLock",
         "TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument",
         "TestTheRoomAppendXidCheckRedsOnAFedSequence",
         "TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction",

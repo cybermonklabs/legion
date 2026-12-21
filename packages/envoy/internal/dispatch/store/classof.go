@@ -56,10 +56,14 @@ const (
 // with the text-only captures there of the tests its selection left out, and the captures at
 // 74d4f024604ba9f872794e4430f0e5669bd45417 (tree 6a8f378c29a99aa127d3b7aa37747160873dc065) of a
 // selection of the tests that send SQL the merges of main added or changed there, and of the tests
-// of the savepoint's end, counted 24,890 distinct texts sent by the server's tests
+// of the savepoint's end, with the 10 texts that the tests the merge of main at b57518e8 adds or
+// adapts send through the store and no census ran (tx_end_again_test.go, refs'
+// TestACountFromAnOlderSnapshotNeverReplacesANewerOne and api's
+// TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked), counted 24,900 distinct texts
+// sent by the server's tests
 // (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*24890)
+const classCacheBound = max(4096, 2*24900)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 

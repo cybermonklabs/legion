@@ -201,8 +201,8 @@ func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
 // SendBatch classifies each item separately and records Write and Copy at the active
 // savepoint level.
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if t.closed {
-		return errBatchResults{err: pgx.ErrTxClosed}
+	if err := t.refusal(); err != nil {
+		return errBatchResults{err: err}
 	}
 	wrote, err := checkBatch(batch, false, t.state.snapshot)
 	if err != nil {
