@@ -58,16 +58,16 @@ var Analyzer = &analysis.Analyzer{
 // ownerLockExclusive, ownerLockShared and ownerLockTry, whose row locks are the statements the
 // owner lock runs right after its advisory lock, before the read it guards, while its fleet read
 // answers that a process of an earlier build is live (store.lockOwnerRows); and an issue create's
-// share lock of its parent's row (server.createIssueFrom, the create both versions run). That one
-// runs only with the parent-status rule on, in the create's write phase, after the update of the
-// project's next_number gave the transaction its id, as the statement just before the issue's
-// insert. It orders the create against a close of that parent: a close whose update ran first
-// makes it wait and read `done`, and a create whose share lock ran first makes the close's update
-// wait, and the close's second read then sees the new child. It takes no lock in the read phase
-// and replaces no advisory lock. Every other declaration and function of ownerlock.go is under
-// the rule.
+// share lock of its parent's row (server.createIssueInTry, the transaction of the create both
+// versions run). That one runs only with the parent-status rule on, in the create's write phase,
+// after the update of the project's next_number gave the transaction its id, as the statement
+// just before the issue's insert. It orders the create against a close of that parent: a close
+// whose update ran first makes it wait and read `done`, and a create whose share lock ran first
+// makes the close's update wait, and the close's second read then sees the new child. It takes no
+// lock in the read phase and replaces no advisory lock. Every other declaration and function of
+// ownerlock.go is under the rule.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"server.createIssueFrom"},
+	"internal/dispatch/api/issue_create.go": {"server.createIssueInTry"},
 	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
 	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
 }
@@ -121,7 +121,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry; api's server.createIssueInTry): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

@@ -374,9 +374,9 @@
     },
     {
       "id": "G22",
-      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReviewInTry (the transaction of recordReview) and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
       "anchors": [
-        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReviewInTry("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("]

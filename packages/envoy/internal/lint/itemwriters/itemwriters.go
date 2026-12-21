@@ -154,7 +154,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"openAskInTry": "the owner's lock (requireOpenOwnerStatus)",
 		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies or refines (writeRunRewrite, rewriteDecisionBlock)",
@@ -165,17 +165,17 @@ var ItemRowWriters = map[string]map[string]string{
 			"body: only an issue message is edited or deleted",
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+		"commentActionInTry": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"editCommentInTry":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
 		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
-			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
-		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+			"(commentActionInTry's lockedComment, deleteCommentInTry's lockedCommentForCorrection)",
+		"reopenCommentInTry": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"writeComment": "the owner's lock, taken inside the comment's transaction " +
+		"writeCommentInTry": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
 		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
+			"taken inside its transaction (writeCommentInTry, lockCommentOwner), and the issue " +
 			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
@@ -213,7 +213,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
-		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
+		"backfillAnchorBlockInTry": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {

@@ -152,7 +152,7 @@ var Anchors = []Anchor{
 	{"G20", "envoy/internal/dispatch/asof/shadows.go", "func shadowList("},
 	{"G21", "envoy/internal/dispatch/docs/decision_writes.go", "func newestApproval("},
 	{"G21", "envoy/internal/dispatch/docs/decision_writes.go", "func (r *issueRestore) reportApprovals("},
-	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("},
+	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReviewInTry("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("},

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // typist is a browser's own document, synced from a room once, typing at the end of one top-level
@@ -116,18 +117,19 @@ func timeField(t *testing.T, line string) time.Time {
 }
 
 // A minute of bursts of keystrokes in the room of a document of the larger real document's size
-// and candidate count, built here: each burst is followed by a pause just over the settle delay,
-// which starts a settlement, and the next burst lands while it spells. Its first settlement must
-// repair an HTML value no markdown spells, and each of its first two tries works past half the
-// budget, so a second try needs a budget of its own. After 20 s of bursts (8 s at the reduced size,
-// whose minute is 30 s) one pause lasts twice the settle delay and the document's spelling. Every
-// edit is kept, no settlement versions before that pause and one versions during it, a settlement
-// before it starts again at least once, every settlement after the pause versions, none defers
-// after the first version, and no line logs cause=work-bound. An API edit of another block, made
-// inside a burst after the long pause that types before each of its tries, spells under the lock,
-// is stored, and logs a spelling under 2 s; before the long pause it would version the repaired
-// room itself.
+// and candidate count, built here: each burst is followed by a pause until a settlement reads the
+// room, and the next burst lands while it spells. Its first settlement must repair an HTML value no
+// markdown spells, and each of its first two tries works past half the budget, so a second try
+// needs a budget of its own. After 20 s of bursts (8 s at the reduced size, whose minute is 30 s)
+// one pause lasts until a settlement versions the room. Every edit is kept, no settlement versions
+// before that pause and one versions during it, a settlement before it starts again at least once,
+// every settlement after the pause versions, none defers after the first version, and no line logs
+// cause=work-bound. An API edit of another block, made inside a burst after the long pause that
+// types before each of its tries, spells under the lock, is stored, and logs a spelling under 2 s;
+// before the long pause it would version the repaired room itself.
 func TestJobRowSteadyEditsForAMinute(t *testing.T) {
+	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
+	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	service, artifactID, logs, registry := craftedService(t)
 	doc := steadyDocument(t, jobSize(914903, 128<<10), jobSize(12, 2))
@@ -144,6 +146,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 
 	var mu sync.Mutex
 	var runs []*steadyRun
+	var reads atomic.Int32
 	current := func() *steadyRun {
 		if len(runs) == 0 {
 			return &steadyRun{}
@@ -161,6 +164,11 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		}
 		return current()
 	}
+	versioned := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.ContainsFunc(runs, func(run *steadyRun) bool { return !run.versioned.IsZero() })
+	}
 	service.beforeSettleStart = func(string) {
 		mu.Lock()
 		runs = append(runs, &steadyRun{start: time.Now()})
@@ -170,6 +178,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		mu.Lock()
 		current().tries++
 		mu.Unlock()
+		reads.Add(1)
 	}
 	service.afterSettleVersionWrite = func(string) error {
 		mu.Lock()
@@ -214,7 +223,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	api := make(chan apiOutcome, 1)
 	var apiStarted atomic.Bool
 	minute, longAt := jobSize(60*time.Second, 30*time.Second), jobSize(20*time.Second, 8*time.Second)
-	long := 2*service.settle + spelling
 	var longStart, longEnd time.Time
 	began := time.Now()
 	for burst := 0; time.Since(began) < minute; burst++ {
@@ -229,15 +237,15 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 					api <- apiOutcome{tries, time.Since(started), err}
 				}()
 			}
-			time.Sleep(100 * time.Millisecond)
 		}
 		if longStart.IsZero() && time.Since(began) >= longAt {
 			longStart = time.Now()
-			time.Sleep(long)
+			testwait.Eventually(t, "a settlement versioning the room in the long pause", versioned)
 			longEnd = time.Now()
 			continue
 		}
-		time.Sleep(service.settle + 200*time.Millisecond)
+		read := reads.Load()
+		testwait.Eventually(t, "a settlement reading the room after the burst", func() bool { return reads.Load() > read })
 	}
 	if !apiStarted.Load() {
 		t.Fatal("no burst ran after the long pause to make the API edit in")
@@ -305,7 +313,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			}
 		}
 		printRow("steady-edits", jobWrite{path: "edit", took: edit.took, spellings: apiSpellings},
-			fmt.Sprintf("tries=%d under_lock_ms=%d long_pause_ms=%d own_spelling_ms=%d long_pause_at_ms=%d", edit.tries, duration, long.Milliseconds(), spelling.Milliseconds(), longStart.Sub(began).Milliseconds()), countsField(counts))
+			fmt.Sprintf("tries=%d under_lock_ms=%d long_pause_ms=%d own_spelling_ms=%d long_pause_at_ms=%d", edit.tries, duration, longEnd.Sub(longStart).Milliseconds(), spelling.Milliseconds(), longStart.Sub(began).Milliseconds()), countsField(counts))
 	}()
 
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -365,6 +373,8 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 // spelling searches and whose read needs no repair, so the edit does not start the settlement
 // again.
 func TestJobRowAnEditLandingWhileASettlementSpells(t *testing.T) {
+	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
+	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	written, err := pmdoc.ParseForWrite(seedlessUpload(t, pmdoctest.CraftedDocument()), nil)
 	if err != nil {
@@ -443,6 +453,8 @@ func underLockCopies() int {
 // lock, summed over every hold, at most H and the hold path's bound, 26.1 s, timed against the
 // real H.
 func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
+	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
+	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed bool) (jobWrite, map[string]int, string) {
 		t.Helper()
@@ -497,6 +509,8 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 // searches and which an edit can write: an edit of a room holding the crafted tree itself is
 // refused, its markdown reading back otherwise.
 func TestJobRowASettlementOutdatedThreeTimesDefers(t *testing.T) {
+	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
+	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	ctx := context.Background()
 	service, artifactID, _, registry := craftedService(t)

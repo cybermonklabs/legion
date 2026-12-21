@@ -33,9 +33,9 @@ func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) 
 
 // The censuses' stale entries: lockProjectCopies renamed (the plant) and Ledger.Commit taking
 // nothing are lock takers the rule finds no more, settleRoomWithin no longer appends the event it
-// is listed as appending, and settleOwedNow, of OwnTransactionFunctions, is one the rule finds no
-// more. Each is reported at the function's declaration, or at the package's clause where the rule
-// finds no function of the name.
+// is listed as appending, and settleOwedNow and settlement.try, of OwnTransactionFunctions, are
+// ones the rule finds no more. Each is reported at the function's declaration, or at the package's
+// clause where the rule finds no function of the name.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	gone := "cmd/server: internal/dispatch/docs/docs.go:3: copylockorder: "
@@ -44,6 +44,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		gone+"the rule finds no function docs.Ledger.Commit, which copylockorder.LockTakers names as taking a pending row",
 		gone+"the rule finds no function docs.Service.settleOwedNow, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own",
 		gone+"the rule finds no function docs.lockProjectCopies, which copylockorder.LockTakers names as taking the copy lock",
+		gone+"the rule finds no function docs.settlement.try, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own",
 	)
 }
 

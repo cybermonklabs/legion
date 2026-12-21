@@ -307,6 +307,9 @@ func browserTree(t *testing.T, service *docs.Service, artifactID string, tree *p
 // No write is refused, each read of a room that keeps a rendering answers within 1 s, and the read
 // of the room that keeps none reads back as its tree, its time recorded.
 func TestJobRowCraftedWritesBesideReads(t *testing.T) {
+	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
+	// every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest,
+	// docs.OwnerLockHoldsForTest).
 	record := recordJob(t)
 	handler, service, issue := jobServer(t, 300*time.Millisecond)
 	places := placesOf()
@@ -370,13 +373,17 @@ func TestJobRowCraftedWritesBesideReads(t *testing.T) {
 		})
 	}
 	// The commit of a block that misreads at its first reading leaves the room no rendering until
-	// its settlement, which waits for a place behind the crafted writes, versions it.
+	// its settlement, which waits for a place behind the crafted writes, versions it. The reads
+	// start once the crafted writes hold every place, so each runs beside them.
 	misreadPeer.edit(t, func(current *pmdoc.Node) error {
 		current.Children = misreadTree.Children
 		return nil
 	})
 	misreadPeer.barrier(t)
-	time.Sleep(200 * time.Millisecond)
+	testwait.Eventually(t, "the crafted writes holding every place", func() bool {
+		held, capacity := service.SpellPlacesHeldForTest()
+		return held == capacity
+	})
 	for name, request := range map[string]*http.Request{"issue-read": issueRead, "document-read": documentRead, "no-candidate-write": noCandidate, "misread-room-read": misreadRead} {
 		writes.Go(func() {
 			response, took := servedTimed(handler, request)
@@ -447,22 +454,35 @@ func misreadPeerTree(t *testing.T, peer *syncedPeer) *pmdoc.Node {
 // than main holds its lock for the same write (SPELLINGJOB_MAIN_HOLDS' comment/room and
 // comment/upload), which the row prints beside them.
 func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
+	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
+	// every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest,
+	// docs.OwnerLockHoldsForTest).
 	record := recordJob(t)
 	const slowed = 2500 * time.Millisecond
-	comment := func(t *testing.T, handler http.Handler, key string, at <-chan struct{}) <-chan timedAnswer {
+	// The comment is posted once the crafted write holds its place, inside the slowed span before its
+	// spelling's first search.
+	comment := func(t *testing.T, handler http.Handler, service *docs.Service, key string) <-chan timedAnswer {
 		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "A comment while the write spells."}, "alice")
 		answered := make(chan timedAnswer, 1)
 		go func() {
-			<-at
-			time.Sleep(500 * time.Millisecond)
+			if err := testwait.InHelper("the comment row", "the crafted write holding its place", func() bool {
+				held, _ := service.SpellPlacesHeldForTest()
+				return held > 0
+			}); err != nil {
+				answered <- timedAnswer{err: err}
+				return
+			}
 			started := time.Now()
 			response, took := servedTimed(handler, request)
-			answered <- timedAnswer{response, took, started}
+			answered <- timedAnswer{response: response, took: took, started: started}
 		}()
 		return answered
 	}
 	requireComment := func(t *testing.T, got timedAnswer) {
 		t.Helper()
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
 		if got.response.Code != http.StatusCreated || got.took > 2*time.Second {
 			t.Fatalf("the comment answered %d after %s, want it stored within 2 s: %s", got.response.Code, got.took, got.response.Body.String())
 		}
@@ -492,20 +512,16 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 		peer := connectBrowserPeer(t, service, artifact.ID)
 		testcleanup.Add(t, peer.close)
 		awaitIdle(t, service)
-		started := make(chan struct{})
 		var once sync.Once
 		var settleStart, settleEnd time.Time
 		service.BeforeSettleStartForTest(func(string) {
-			once.Do(func() {
-				settleStart = time.Now()
-				close(started)
-			})
+			once.Do(func() { settleStart = time.Now() })
 		})
 		service.AfterSettleVersionWriteForTest(func(string) error {
 			settleEnd = time.Now()
 			return nil
 		})
-		answered := comment(t, handler, issue.Key, started)
+		answered := comment(t, handler, service, issue.Key)
 		record.take()
 		restore := pmdoc.SlowSpellingsForTest(slowed)
 		defer restore()
@@ -534,12 +550,10 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 			"name": "crafted.md", "content": markdown + "\nReplaced.\n",
 			"precondition": uploadBaseNamed(t, handler, owner, "crafted.md"),
 		}, "alice")
-		started := make(chan struct{})
-		answered := comment(t, handler, issue.Key, started)
+		answered := comment(t, handler, service, issue.Key)
 		record.take()
 		restore := pmdoc.SlowSpellingsForTest(slowed)
 		defer restore()
-		close(started)
 		response, took := servedTimed(handler, request)
 		got := <-answered
 		awaitIdle(t, service)
@@ -561,9 +575,11 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 	})
 }
 
-// timedAnswer is a request's answer, how long it took, and when it started.
+// timedAnswer is a request's answer, how long it took, and when it started, or err where the
+// request was never made.
 type timedAnswer struct {
 	response *httptest.ResponseRecorder
 	took     time.Duration
 	started  time.Time
+	err      error
 }

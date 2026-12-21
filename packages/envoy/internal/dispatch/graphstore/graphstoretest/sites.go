@@ -39,7 +39,7 @@ var storeWriteCallSites = map[string]string{
 	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
 	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
 	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAskInTry":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
@@ -48,9 +48,9 @@ var storeWriteCallSites = map[string]string{
 	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
 	// documents. A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/artifacts.go#storeArtifactInTransaction":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_create.go#createIssueInTry":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
@@ -96,15 +96,15 @@ var storeWriteCallSites = map[string]string{
 	// node as PlanChangedForRun plans it (QueueNodes), the issue's own event, and what the node
 	// states with its changed_by_run under that event (QueueCaused). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
-	"api/issue_patch.go#writeIssueAttempt": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_patch.go#writeIssueInTry": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An edit of an ask's or a comment's words made for a run (api/asks.go, api/comment_actions.go),
 	// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 	// which it reads the row, then, in its write phase, the row's update, then, on a context that
 	// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
 	// what the node states with its changed_by_run under that event (QueueCaused). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/asks.go#writeAskEdit":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#writeAskEdit":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_actions.go#editCommentInTry": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An edit or a delete of an issue message and a delete of a comment made for a run
 	// (api/message_corrections.go, api/comment_delete.go), which names the message or the comment
 	// changed, in the same steps: the owner lock of the message's issue, or of the comment - its
@@ -113,7 +113,7 @@ var storeWriteCallSites = map[string]string{
 	// context that carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its
 	// own event, and what the node states with its changed_by_run under that event (QueueCaused).
 	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delete.go#deleteCommentInTry":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
@@ -158,13 +158,13 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
-	// are listed above for their block index and follow, and their drivers hold the node step too;
-	// these are the others. Their order - the owner lock their path already takes, the node before
-	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
-	// QueueCaused; a route that appends its event at once queues the cause in the event's own
-	// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
-	// each of them through it.
+	// create appends after it. createIssueInTry, storeArtifactInTransaction with docs'
+	// QueueNewArtifact, and openAskInTry are listed above for their block index and follow, and
+	// their drivers hold the node step too; these are the others. Their order - the owner lock their
+	// path already takes, the node before the row, the event before the tuples - is the order of the
+	// write they share (QueueNodes, then QueueCaused; a route that appends its event at once queues
+	// the cause in the event's own batch, appendCausingEvent), and api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
 	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",

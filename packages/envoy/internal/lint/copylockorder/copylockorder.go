@@ -97,21 +97,25 @@ type Function struct {
 // OwnTransactionFunctions are the functions that run in a transaction of their own, never their
 // caller's, and commit it before they return: each settlement settleOwedNow runs opens and
 // commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
-// context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
-// runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
-// back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
-// transaction and no ledger across its steps: its planning transaction rolls back before the first
-// step, each step commits its own in writeIssue, and its record is a statement of its own, so the
-// pass holds nothing when it returns and a later try of the lease is not ordered after it; and the
-// two boot one-shots that main runs before that fix (api.RunParentStatusFixAtBoot) and that take
-// a pending row or append an event hold nothing when they return, so main holds neither when the
-// fix runs: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins one
-// transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
-// api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
-// that its ledger commits or its deferred rollback ends.
+// context; sweepClosedIssueAsks begins and commits its own; a settlement's try (settlement.try),
+// which settleRoomWithin runs again where the settlement must read and spell again, begins its own
+// and commits it or rolls it back before it returns, so one try takes nothing the next is ordered
+// after; writeIssue, the PATCH's write core, runs each attempt (writeIssueAttempt) in a
+// transaction the attempt begins and commits or rolls back, so what one attempt or one call takes
+// does not order the next attempt or its caller's later calls; the pass of the parent status fix
+// under its lease (parentStatusFixPass.run) holds no transaction and no ledger across its steps:
+// its planning transaction rolls back before the first step, each step commits its own in
+// writeIssue, and its record is a statement of its own, so the pass holds nothing when it returns
+// and a later try of the lease is not ordered after it; and the two boot one-shots that main runs
+// before that fix (api.RunParentStatusFixAtBoot) and that take a pending row or append an event
+// hold nothing when they return, so main holds neither when the fix runs: restoreDecidedWordings
+// runs docs.Service.RestoreDecidedWordings, which begins one transaction and commits it or rolls
+// it back before it returns; and repairIssueAsks runs api.RepairIssueAsks, which repairs each
+// issue in a transaction of its own (repairIssueAsksOf) that its ledger commits or its deferred
+// rollback ends.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
+	{"internal/dispatch/docs/settlement.go", "settlement.try"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},

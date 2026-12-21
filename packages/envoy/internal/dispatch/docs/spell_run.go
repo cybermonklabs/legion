@@ -591,6 +591,15 @@ func (s *Service) SetSpellPlacesForTest(capacity int, hold time.Duration) {
 	s.places = newSpellPlaces(capacity, hold, time.Now)
 }
 
+// SpellPlacesHeldForTest is how many of the service's places spellings hold now, and how many it
+// has, so a test whose requests must run while writes spell waits for those writes to hold their
+// places.
+func (s *Service) SpellPlacesHeldForTest() (held, capacity int) {
+	s.places.mu.Lock()
+	defer s.places.mu.Unlock()
+	return s.places.held, s.places.capacity
+}
+
 // ForgetSpellingsForTest makes the first tries tries of each request find their trees unspelled
 // under their locks, as tries whose spellings before the lock went stale do, so a test brings a
 // request to run again; forgotten answers how many tries it has made forget.

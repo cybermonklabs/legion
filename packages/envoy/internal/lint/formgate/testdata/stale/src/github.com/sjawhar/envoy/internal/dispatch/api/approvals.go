@@ -6,7 +6,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 type server struct{}
 
-func (s *server) requestApproval(exec func(string, ...any)) error {
+func (s *server) requestApprovalInTry(exec func(string, ...any)) error {
 	if err := s.refuseSpecForm(); err != nil {
 		return err
 	}

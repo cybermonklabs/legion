@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // craftedDocument holds a link whose title holds a line break, a node of the five writers, so
@@ -407,11 +408,13 @@ func TestASettlementsRepairSpellsNothingInsideTheRoomsLock(t *testing.T) {
 }
 
 // The places never run more spellings at once than their capacity, however many writes take one,
-// and every write that waits gets one.
+// and every write that waits gets one. Each write holds its place until all eight have taken one or
+// wait for one, so every write meets the places full.
 func TestSpellPlacesRunNoMoreSpellingsThanTheirCapacity(t *testing.T) {
 	t.Parallel()
 	places := newSpellPlaces(2, time.Hour, time.Now)
 	var running, most atomic.Int32
+	held := make(chan struct{})
 	var wait sync.WaitGroup
 	for range 8 {
 		wait.Add(1)
@@ -425,11 +428,18 @@ func TestSpellPlacesRunNoMoreSpellingsThanTheirCapacity(t *testing.T) {
 			now := running.Add(1)
 			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 			}
-			time.Sleep(20 * time.Millisecond)
+			<-held
 			running.Add(-1)
 			place.release()
 		}()
 	}
+	testwait.Eventually(t, "each of the eight writes spelling or waiting for a place", func() bool {
+		places.mu.Lock()
+		waiting := len(places.writes)
+		places.mu.Unlock()
+		return int(running.Load())+waiting == 8
+	})
+	close(held)
 	wait.Wait()
 	if most.Load() > 2 {
 		t.Fatalf("%d spellings ran at once, want at most the 2 places", most.Load())

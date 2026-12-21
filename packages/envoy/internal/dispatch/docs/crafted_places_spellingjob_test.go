@@ -113,6 +113,8 @@ func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{
 // grow by it), and each room's read reads back as its tree, or as its own nearest spelling where
 // its spelling stopped. Run with -tags spellingjob,spellguard.
 func TestJobRowKeystrokesInCraftedRooms(t *testing.T) {
+	// Not parallel: it reads and empties the path-wide check's record of every search of the process
+	// (pmdoc.SearchViolations), which a search of a test beside it would add to.
 	if !spellguardBuild {
 		t.Fatal("the row reads the path-wide check's record: run it with -tags spellingjob,spellguard")
 	}
@@ -242,6 +244,8 @@ func realShapedRoom(t *testing.T, service *Service, artifactID string) time.Dura
 // place, held, a crafted write waiting for it and then a read of a room that keeps none: the
 // released place goes to the read.
 func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
+	// Not parallel: it holds ten reads to one spelling's own time on this machine and 1 s, which the
+	// spellings of tests beside it would slow.
 	ctx := context.Background()
 	service, artifactID, _, _ := craftedService(t)
 	spelling := realShapedRoom(t, service, artifactID)
@@ -342,6 +346,8 @@ func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
 // holds a place before its first try, and that try finds every search made, so it makes one try,
 // counting no retry and no spelling under the lock.
 func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
+	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
+	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	ctx := context.Background()
 	service, real, logs, registry := craftedService(t)

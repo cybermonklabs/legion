@@ -95,7 +95,7 @@ func (s RuntimeTableSite) String() string { return s.Function.String() + ": " + 
 var RuntimeTableSites = []RuntimeTableSite{
 	// The one-time pin of a legacy quote anchor's block, over asks and then comments
 	// (BackfillAnchorBlocks): the anchor's block_id key alone, which keeps its artifact.
-	{Function: Function{"internal/dispatch/docs/anchor_blocks.go", "docs.*Service.backfillAnchorBlock"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
+	{Function: Function{"internal/dispatch/docs/anchor_blocks.go", "docs.*Service.backfillAnchorBlockInTry"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
 	// A version's refresh of the anchors on its document, over asks and comments: the anchor's
 	// quote and orphaned keys alone, which keep its artifact.
 	{Function: Function{"internal/dispatch/docs/anchor_refresh.go", "docs.*Service.refreshAnchors"}, Verb: "update", Table: "update.table", Tables: []string{"comments"}, Sets: []string{"the anchor's orphaned and quote keys"}},

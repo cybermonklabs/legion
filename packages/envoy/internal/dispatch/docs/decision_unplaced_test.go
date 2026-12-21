@@ -614,7 +614,8 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 	}
 	restore := func(indexed map[string]refs.BlockChange) (*convertedSection, error) {
 		r := &issueRestore{
-			issue: "DOC-1", convert: true, spec: issueDocument{address: "dispatch://DOC-1/spec"},
+			service: testSearches().service, issue: "DOC-1", convert: true,
+			spec:      issueDocument{address: "dispatch://DOC-1/spec"},
 			decisions: &issueDocument{address: testDecisionsAddress}, specBlocks: map[string]bool{},
 			indexedVersion: 3, indexedBlocks: indexed,
 		}

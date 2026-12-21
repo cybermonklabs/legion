@@ -6,8 +6,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 type server struct{}
 
-// requestApproval opens or hands back an approval request, beside the form's judgment.
-func (s *server) requestApproval(exec func(string, ...any)) error {
+// requestApprovalInTry opens or hands back an approval request, beside the form's judgment.
+func (s *server) requestApprovalInTry(exec func(string, ...any)) error {
 	if err := s.refuseSpecForm(); err != nil { // allowed: a call formgate.ApprovalCallers names
 		return err
 	}

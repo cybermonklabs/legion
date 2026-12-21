@@ -1,5 +1,5 @@
 // Package docs holds stale census entries: lockProjectCopies renamed (the control's plant),
-// settleOwedNow gone, settleRoomWithin appending no event, and Ledger.Commit taking nothing.
+// settleOwedNow and settlement.try gone, settleRoomWithin appending no event, Ledger.Commit idle.
 package docs
 
 const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`

@@ -121,6 +121,7 @@ var NonRoomCommitSites = map[string]string{
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
+	"Service.foreseeDecodeCap":                    "a private copy of the live state an edit forks, read before its lock (stateBeforeLock)",
 }
 
 // CommitNothingApplies are the functions of package docs whose Server.Apply commits nothing to the

@@ -94,14 +94,14 @@ var writeFunctions = graphstoretest.WriteFunctions()
 // itself is a writer; one that reads a projected table or the store to decide what to write into
 // the other is a repair, and no such pass exists.
 var IndexPasses = map[string]string{
-	"api/comment_actions.go#commentActionAs": "the request naming the action and the comment it acts on",
-	"api/comment_actions.go#reopenCommentAs": "the reopen request",
-	"api/comment_create.go#writeComment":     "the create request's own body",
+	"api/comment_actions.go#commentActionInTry": "the request naming the action and the comment it acts on",
+	"api/comment_actions.go#reopenCommentInTry": "the reopen request",
+	"api/comment_create.go#writeCommentInTry":   "the create request's own body",
 	// An edit of a comment's words writes its row from the request's body, and, made for a run,
 	// restates the comment's node from that row it locked and caused by its own event, so the
 	// run's change of the comment is named (changed_by_run), as an edit of an ask's words names
 	// the ask's. Neither reads a row of either side to decide what the other says.
-	"api/comment_actions.go#editCommentAs":          "the edit request's own body, the comment's row it locked and the comment's own event",
+	"api/comment_actions.go#editCommentInTry":       "the edit request's own body, the comment's row it locked and the comment's own event",
 	"api/asks.go#writeAskEdit":                      "the edit's wording (the edit request's own body, or a Rewrite's result), the ask's row its caller locked and the ask's own event",
 	"api/comment_delivery.go#answerCommentDelivery": "the reply a delivery recorded",
 	// The comment's row and its node, and what it states under its comment.created, which the
@@ -115,7 +115,7 @@ var IndexPasses = map[string]string{
 	// decide what the other says: the clear of the post's row is clearDeletedPostBody's, below.
 	"api/message_corrections.go#editMessageAs":   "the edit request's own body, the message's row it locked and the message's own event",
 	"api/message_corrections.go#deleteMessageAs": "the delete request, the message's row it locked and the message's own event",
-	"api/comment_delete.go#deleteCommentAs":      "the delete request, the comment's row it locked and the comment's own event",
+	"api/comment_delete.go#deleteCommentInTry":   "the delete request, the comment's row it locked and the comment's own event",
 	// The orphaning of a comment's anchor, which the accept and the reject arms of
 	// commentActionAs and deleteCommentAs queue when their document write finds the anchor's mark
 	// gone (docs.ErrAnchorOrphaned). It sets the orphaned key of the anchor the comment's own row
@@ -147,7 +147,7 @@ var IndexPasses = map[string]string{
 	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
 	"asks/followers.go#Queue":          "the ask and the author its caller's plan names",
 	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
+	"api/asks.go#openAskInTry":         "the ask the create request opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.
@@ -215,7 +215,7 @@ var IndexPasses = map[string]string{
 	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
 	// of the issue is named (changed_by_run). It reads no row of either side to decide what the
 	// other says.
-	"api/issue_patch.go#writeIssueAttempt": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	"api/issue_patch.go#writeIssueInTry": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
 	// A run of the command bar: its interaction node, its author's node and their tuples, written
 	// from the POST alone before the going_requests row that projects them, and each frame's value,
 	// written from the frame its writer hands it before the going_events row that projects it.
@@ -288,9 +288,9 @@ var IndexPasses = map[string]string{
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
-	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
+	"api/artifacts.go#storeArtifactInTransaction":   "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
+	"api/issue_create.go#createIssueInTry":          "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
 	// The seed's comments: their nodes, their author's person node and each comment's

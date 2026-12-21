@@ -4,8 +4,8 @@ package api
 
 type server struct{}
 
-// writeComment is a method, which the census names by its own name.
-func (s *server) writeComment(exec func(string, ...any)) {
+// writeCommentInTry is a method, which the census names by its own name.
+func (s *server) writeCommentInTry(exec func(string, ...any)) {
 	exec(`insert into comments (id, issue_key, body) values ($1, $2, $3)`) // allowed: a writer itemwriters.ItemRowWriters names
 }
 

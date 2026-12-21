@@ -62,8 +62,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Address string `json:"address"`
 	}
 	return append([]graphcensus.StoreDrive{{
-		Name: "api/issue_create.go#createIssueFrom", Database: r.database,
-		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
+		Name: "api/issue_create.go#createIssueInTry", Database: r.database,
+		Sites: []string{"api/issue_create.go#createIssueInTry", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
 				Key     string `json:"key"`
@@ -75,8 +75,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/artifacts.go#storeArtifact", Database: r.database,
-		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
+		Name: "api/artifacts.go#storeArtifactInTransaction", Database: r.database,
+		Sites: []string{"api/artifacts.go#storeArtifactInTransaction", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -222,8 +222,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "api/asks.go#openAskInTry", Database: r.database,
+		Sites: []string{"api/asks.go#openAskInTry", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -427,7 +427,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
+		Sites: []string{"api/issue_patch.go#writeIssueInTry"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
@@ -452,8 +452,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: changedByRunCounted(graphstore.KindAsk),
 	}, {
 		// A comment of alice's reworded for a run she asked: the comment's node named changed by it.
-		Name: "api/comment_actions.go#editCommentAs, made for a run", Database: r.database,
-		Sites: []string{"api/comment_actions.go#editCommentAs"},
+		Name: "api/comment_actions.go#editCommentInTry, made for a run", Database: r.database,
+		Sites: []string{"api/comment_actions.go#editCommentInTry"},
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run rewords."}, "alice", http.StatusCreated)).ID
@@ -482,8 +482,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
-		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
-		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
+		Name: "api/comment_delete.go#deleteCommentInTry, made for a run", Database: r.database,
+		Sites: []string{"api/comment_delete.go#deleteCommentInTry"},
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID

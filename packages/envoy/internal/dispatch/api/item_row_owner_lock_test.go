@@ -112,7 +112,7 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
 // approval-request writers, the three message writers and the anchor-block backfill - and such a
 // writer added to the census is added here too, as a row of its own. A route's row names the
-// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// function that writes its row, which the route's handler runs (writeCommentInTry, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
 // row here drives; the gap map (itemRowLockNoRow) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
@@ -120,25 +120,25 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		function: "writeCommentInTry",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "editCommentAs",
+		function: "editCommentInTry",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionInTry",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "reopenCommentAs",
+		function: "reopenCommentInTry",
 		ready:    readyCommentReopen,
 	},
 	{
@@ -156,7 +156,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "openAskInTry",
 		ready:    readyAskCreate,
 	},
 	{
@@ -212,7 +212,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
+		function: "backfillAnchorBlockInTry",
 		ready:    readyAnchorBlockBackfill,
 	},
 }

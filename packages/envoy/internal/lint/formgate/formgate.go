@@ -61,7 +61,7 @@ var Analyzer = &analysis.Analyzer{
 var AskOpeningWriterCensus = map[string]string{
 	"openApprovalAsk": "internal/dispatch/api/reviews.go",
 	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
+	"openAskInTry":    "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
 }
@@ -93,12 +93,12 @@ var AskOpeningChangeCensus = map[string]string{
 // themselves, and hand the requests to openRestoredRequests, which judges them (specFormOf) before
 // it writes the second.
 var ApprovalCallers = map[string][]string{
-	"openApprovalAsk":           {"requestApproval"},
-	"renewApprovalAsk":          {"requestApproval"},
+	"openApprovalAsk":           {"requestApprovalInTry"},
+	"renewApprovalAsk":          {"requestApprovalInTry"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApprovalInTry"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},

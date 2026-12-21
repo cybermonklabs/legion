@@ -24,16 +24,16 @@ import (
 // that a person approved, its terms.md among them, with one definition of each term
 // (approvedSpecTexts), and a covered document that defines a term of the list again is refused.
 // refuseSpecForm refuses, at its two call sites: the opening or hand-back of an approval request
-// (requestApproval, the work both versions' route hands it: requestArtifactApproval at /api/v1,
-// requestArtifactApprovalV2 at /api/v2), and an approval in a person's name (approvalDocuments),
-// which gives the documents that approval covers and judges each of them. Every writer of an
-// approval in a person's name asks approvalDocuments: her review and her answer to an approval
-// request (queueApprovalReviews), and the carry of an approval to a new version
-// (carryBreaksForm, docs.FormGate), which carries nothing over a break. A person's approval
-// decides against the list and then changes it, so it takes the lock of the root's list before it
-// reads the list (lockSpecTerms), and two approvals under one root take turns. A move into a root
-// changes the list too, and takes the same lock before it appends its event
-// (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
+// (requestApprovalInTry, the transaction of requestApproval, the work both versions' route hands
+// it: requestArtifactApproval at /api/v1, requestArtifactApprovalV2 at /api/v2), and an approval
+// in a person's name (approvalDocuments), which gives the documents that approval covers and
+// judges each of them. Every writer of an approval in a person's name asks approvalDocuments: her
+// review and her answer to an approval request (queueApprovalReviews), and the carry of an
+// approval to a new version (carryBreaksForm, docs.FormGate), which carries nothing over a break.
+// A person's approval decides against the list and then changes it, so it takes the lock of the
+// root's list before it reads the list (lockSpecTerms), and two approvals under one root take
+// turns. A move into a root changes the list too, and takes the same lock before it appends its
+// event (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
 // nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
 // (prepareRestoration), whose approval requests openRestoredRequests judges, at the versions each
 // names once a reopen ends, leaving a broken one resolved rather than open it again
