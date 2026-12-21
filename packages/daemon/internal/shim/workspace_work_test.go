@@ -124,6 +124,27 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.requireVisibleHead(head, "the side head jj new left")
 			return []string{head, first}
 		}},
+		{name: "13 a side head held only by a local tag is work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "tag", "local-only", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the local tag does not reach %s: tags() & it is %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only tag %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "14 a side head held by an origin tag is no work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
+			f.jj(f.clone, "git", "fetch", "-R", f.clone)
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != head {
+				f.t.Fatalf("the origin tag does not reach %s: %q", head, got)
+			}
+			return nil
+		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			f := newWorkFixture(t)
