@@ -37,7 +37,7 @@ func (s *server) completeDesign(w http.ResponseWriter, r *http.Request, grant cr
 	}
 	start := record.WorkStart{At: at, Generation: issue.Generation, Claim: grant.Claim, Session: architect.Session, Summary: req.Summary, Report: req.Report}
 	fact := intake.DesignCompleted{Issue: issue.Key, Generation: issue.Generation, Start: start}
-	if issue.WorkStart == nil && len(s.steps) != 0 {
+	if !issue.WorkStart.ReportedByArchitect() && len(s.steps) != 0 {
 		if s.dispatch == nil {
 			s.writeFailure(w, r, http.StatusServiceUnavailable, "DESIGN_APPROVAL_UNREAD", "Dispatch is unavailable to read the design approvals")
 			return

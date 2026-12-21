@@ -29,7 +29,7 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 	if fact.Start.Claim != owner {
 		return refuse(403, "DESIGN_OWNER_REQUIRED", "only this issue's architect can complete its design")
 	}
-	if issue.WorkStart != nil {
+	if issue.WorkStart.ReportedByArchitect() {
 		previous, err := e.store.WorkStartOf(ctx, tx, issue.Key)
 		if err != nil {
 			return intake.Result{}, err
@@ -40,8 +40,8 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 		}
 		return refuse(409, "HANDOFF_RETRY_CHANGED", "this issue's work already started with a different design report")
 	}
-	if issue.Phase != phase.Admitted || record.OutOfWorkflow(issue.Status) {
-		return refuse(409, "DESIGN_COMPLETION_NOT_ADMITTED", "complete the design of an admitted issue before its work starts")
+	if (issue.Phase != phase.Admitted && !issue.AwaitingPerson()) || record.OutOfWorkflow(issue.Status) {
+		return refuse(409, "DESIGN_COMPLETION_NOT_ADMITTED", "complete the design before the first worker starts, while the issue is in the workflow")
 	}
 	lingers := issue.Lingers()
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {

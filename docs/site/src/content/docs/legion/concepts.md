@@ -555,6 +555,14 @@ where its record shows no merge, it is a new run of its tree.
 The issue's architect reports the completed design without waiting for approval. Legion then
 uses the architect's plan, or the project's default steps when the architect provided no plan.
 
+Legion records the report even while the issue waits for a person. The report does not end that
+wait. An architect's report replaces a receipt that names no claim, such as one Legion recorded
+during an upgrade. When Legion readmits an unmerged root, it clears the root's receipt but keeps
+its children's receipts.
+
+If an admitted root still needs a report, Legion asks its architect once per run. The root's
+first worker still waits for the report.
+
 Where the project requires approval, its requirements and Verification must be approved before
 implementation starts. The architect settles open questions first and asks for approval in
 Dispatch. You can approve from the document's header or from your Inbox. **Request changes**

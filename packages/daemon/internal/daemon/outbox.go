@@ -4564,6 +4564,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if payload.ChildDesign && (issue.WorkStart != nil || issue.Phase != phase.Admitted) {
+			r.log.Info("outbox child design start no longer stands; finished without acting", "row", row.ID, "issue", issue.Key,
+				"phase", issue.Phase, "reported", issue.WorkStart != nil)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
@@ -4923,6 +4928,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
+			} else if payload.ChildDesign {
+				id = supervise.ChildDesignTaskID(id)
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
@@ -5557,8 +5564,7 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || strings.Contains(payload.Task, workflow.DesignReportInstructionLabel) ||
-		issue.Phase == phase.Admitted && issue.WorkStart == nil && payload.Entry == 0 ||
+	return payload.Task == "" || payload.ChildDesign ||
 		record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 

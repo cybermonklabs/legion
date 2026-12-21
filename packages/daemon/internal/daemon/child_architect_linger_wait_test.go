@@ -131,6 +131,55 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	})
 }
 
+func TestAChildsDesignStartWaitsWhenItsTaskTextChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task string
+		design     bool
+		wantStarts int
+	}{
+		{"design start without a label", "Prepare the child's design.", true, 1},
+		{"ordinary start with a label", "Design report: an earlier task is quoted here.", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newChildArchitectRig(t)
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			rig.written("release", childAt("todo", 2))
+			if got := rig.architectStarts(doorChild); got != 1 {
+				t.Fatalf("release queued %d starts of the child's architect, want one design start", got)
+			}
+			var rowID int64
+			err := rig.pool.QueryRow(rig.ctx, `update outbox
+				set payload = jsonb_set(case when $3::boolean then payload else payload - 'childDesign' end,
+					'{task}', to_jsonb($2::text))
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'
+				returning id`, doorChild, tc.task, tc.design).Scan(&rowID)
+			if err != nil {
+				t.Fatalf("rewrite the queued task of the child's architect: %v", err)
+			}
+
+			rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+				Status: "backlog", HandedOver: true, Title: "root", Rank: "U"})
+			rig.drain()
+			if _, found := rig.sup.Machine(token); found {
+				t.Fatal("the child got an architect claim while its root lingers")
+			}
+			if got := rig.architectStarts(doorChild); got != tc.wantStarts {
+				t.Fatalf("the lingering tree has %d queued child architect starts, want %d", got, tc.wantStarts)
+			}
+			if tc.design {
+				var tried bool
+				if err := rig.pool.QueryRow(rig.ctx, `select attempts > 0 from outbox where id = $1`, rowID).Scan(&tried); err != nil || !tried {
+					t.Fatalf("the original design start %d was not tried and left queued during linger: %v", rowID, err)
+				}
+				called := len(rig.rt.Calls())
+				reopenTheRoot(rig)
+				wantTheWaitingStartToAct(rig, token, called)
+			}
+		})
+	}
+}
+
 func TestATreeReopeningKeepsItsChildsOpenNextChangeDesignReport(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -221,8 +270,8 @@ func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 		if start.Role != claim.RoleArchitect {
 			continue
 		}
-		if !strings.Contains(start.Task, workflow.DesignReportInstructionLabel) || !childArchitectFirstStart(*child, start) {
-			rig.t.Fatalf("child architect start = %+v, want its design-report task fenced as a first start", start)
+		if !start.ChildDesign || !childArchitectFirstStart(*child, start) {
+			rig.t.Fatalf("child architect start = %+v, want its design start fenced as a first start", start)
 		}
 		parkTheRoot(rig)
 		return

@@ -70,9 +70,13 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 
 func designReport(t *testing.T, key string, generation uint64) intake.DesignCompleted {
 	t.Helper()
+	return designReportFrom(key, generation, mustClaimToken(t, key, claim.RoleArchitect))
+}
+
+func designReportFrom(key string, generation uint64, owner claim.Token) intake.DesignCompleted {
 	const summary = "Use the issue plan."
 	return intake.DesignCompleted{Issue: key, Generation: generation, Start: record.WorkStart{
-		At: time.Now().UTC(), Generation: generation, Claim: mustClaimToken(t, key, claim.RoleArchitect),
+		At: time.Now().UTC(), Generation: generation, Claim: owner,
 		Session: "ses-" + key + "-architect", Summary: summary, Report: `{"summary":"` + summary + `"}`,
 	}}
 }
@@ -90,7 +94,15 @@ func seedDesignReport(t *testing.T, pool *store.Pool, key string, generation uin
 func reportDesign(t *testing.T, pool *store.Pool, key string, handlers ...intake.Handler) {
 	t.Helper()
 	issue := readIssue(t, pool, key)
-	fact := designReport(t, key, issue.Generation)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := designReportFrom(key, issue.Generation, owner)
 	applyFact(t, pool, "api", fmt.Sprintf("design-%s-%d", key, issue.Generation), fact, handlers...)
 	if got := readIssue(t, pool, key).WorkStart; got == nil || got.Claim != fact.Start.Claim || got.Generation != fact.Generation {
 		t.Fatalf("%s after its architect reported has receipt %+v, want the report from claim %s at generation %d",
@@ -364,10 +376,8 @@ func TestAReadmissionResetsTheRootsFirstPhaseWorker(t *testing.T) {
 	wantLaunchedAfresh(t, machine)
 }
 
-// A child moved back to todo under its live tree is re-entered at its next generation
-// (workflow.Engine.ReenterChild): that is the child's re-admission. Its first phase starts its own
-// architect and its first step's worker, and each launches at once, its hour of the old
-// generation's failed launches started over.
+// The architect restarts to collect the new generation's design report; the planner restarts
+// after the report. Neither launch waits out the failure budget of the previous generation.
 //
 // The child closed with no merge in its record, so its todo would wait for its merge read (D17 of
 // the done-by-checks plan) and stand closed: a person's confirmation that its work never merged is
@@ -393,6 +403,7 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 			reentered.Phase, reentered.Generation, reentered.WorkStart)
 	}
 	r.run(r.startRow(child, claim.RoleArchitect), 0, architect)
+	wantLaunchedAfresh(t, architect)
 	reportDesign(t, r.pool, child, r.engine, r.admission)
 	if got := readIssue(t, r.pool, child); got.Phase != phase.Planning {
 		t.Fatalf("the child after its new design report stands %s, want planning", got.Phase)
@@ -402,7 +413,6 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
 		t.Fatalf("the child's architect and planner were launched %d times in all, want 6: 2 each that filled their hours and 1 each the re-admission made", got)
 	}
-	wantLaunchedAfresh(t, architect)
 	wantLaunchedAfresh(t, planner)
 }
 

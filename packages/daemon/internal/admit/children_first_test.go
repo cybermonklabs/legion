@@ -335,6 +335,62 @@ func TestARootWithNoChildrenStartsPlanningAtWorkStart(t *testing.T) {
 	}
 }
 
+func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
+	t.Parallel()
+	const noticeKind = record.DesignReportNeededNotice
+	for _, gate := range []config.DesignGate{config.DesignGateRootIssues, config.DesignGateOff} {
+		t.Run(string(gate), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 2, gate, nil)
+			const reported, queued = "LEGION-4", "LEGION-5"
+			seedSlotted(t, pool, cfRoot, cfRoot)
+			seedSlotted(t, pool, reported, reported)
+			seedWaiting(t, pool, queued, queued)
+			completeDesignBeforePass(t, pool, admission, reported)
+
+			tick(t, pool, admission, "first-pass")
+			tick(t, pool, admission, "second-pass")
+			told := gateNotices(t, pool, cfRoot, noticeKind)
+			if len(told) != 1 {
+				t.Errorf("the outbox holds %d design-report notices after two passes, want one", len(told))
+			} else {
+				if told[0].Role != claim.RoleArchitect {
+					t.Errorf("the report notice addresses %s, want the root's architect", told[0].Role)
+				}
+				for _, want := range []string{cfRoot, "first phase", "design report", "handoff_complete", "design_complete: true", "summary", "JSON report"} {
+					if !strings.Contains(told[0].Reason, want) {
+						t.Errorf("the report notice %q does not name %q", told[0].Reason, want)
+					}
+				}
+			}
+			if notices := gateNotices(t, pool, reported, noticeKind); len(notices) != 0 {
+				t.Errorf("the root with a receipt was asked to report: %+v", notices)
+			}
+			if notices := gateNotices(t, pool, queued, noticeKind); len(notices) != 0 {
+				t.Errorf("the root waiting for admission was asked to report: %+v", notices)
+			}
+			if starts := startsOf(t, pool, cfRoot); len(starts) != 0 {
+				t.Fatalf("the root started work before reporting its design: %+v", starts)
+			}
+
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2`, cfRoot, noticeKind); err != nil {
+				t.Fatalf("remove the notice as delivery does: %v", err)
+			}
+			tick(t, pool, admission, "pass-after-delivery")
+			if notices := gateNotices(t, pool, cfRoot, noticeKind); len(notices) != 0 {
+				t.Errorf("another notice arrived after delivery: %+v", notices)
+			}
+
+			completion := designCompletion(t, testProject, cfRoot, 1)
+			applyOwnersCall(t, pool, admission, "design-reported", completion)
+			starts := startsOf(t, pool, cfRoot)
+			if len(starts) != 1 || starts[0].role != claim.RolePlanner || !strings.Contains(starts[0].task, completion.Start.Report) {
+				t.Fatalf("after its design report the root queued %+v, want one planner with the report", starts)
+			}
+		})
+	}
+}
+
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a

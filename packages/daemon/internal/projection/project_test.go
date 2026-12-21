@@ -920,7 +920,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			root,
-			lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
+			withCompletedDesign(lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"), completedAt),
 			lineIssue("LEGION-12", "LEGION-10", "in_progress", phase.Implementing, "O"),
 			lineIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A"),
 			lineIssue("LEGION-30", "LEGION-30", "todo", phase.Admitted, "Z"),

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -337,5 +338,87 @@ func TestTheFirstWorkerReadsTheDesignInsideOneDataFence(t *testing.T) {
 	want := "````text " + string(design.Start.Claim) + "'s report\n" + design.Start.Summary + "\n\n" + design.Start.Report + "\n````\n"
 	if !strings.HasPrefix(data, want) {
 		t.Fatalf("the planner's design data starts with %q, want a single fence containing %q", data, want)
+	}
+}
+
+func TestAChildsDesignReportSurvivesItsRootsReadmissionAndIdenticalRetry(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-610", "LEGION-611"
+	pool := migratedPool(t)
+	a := quiet(t, 1)
+	move := func(id, status string, seq int64) {
+		t.Helper()
+		applyMirrored(t, pool, a, id, intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+			Seq: seq, Type: "issue.updated", Status: status, Title: root, Rank: "A", HandedOver: handed}, a.engine)
+	}
+	move("first-todo", "todo", 1)
+	completeDesign(t, pool, a, root)
+	moveChild(t, pool, a, "release-child", child, root, "todo", 1)
+	completeDesignBeforePass(t, pool, a, child)
+	before := issue(t, pool, child)
+	if before.Phase != phase.Admitted || !before.WorkStart.ReportedByArchitect() {
+		t.Fatalf("child before its tree parks = %s with receipt %+v, want it admitted with its architect's report", before.Phase, before.WorkStart)
+	}
+
+	move("parked", "backlog", 3)
+	move("readmitted", "todo", 4)
+	if got := issue(t, pool, root); got.Generation != 2 || got.WorkStart != nil {
+		t.Fatalf("readmitted root = generation %d with receipt %+v, want generation 2 without a receipt", got.Generation, got.WorkStart)
+	}
+	replay := designCompletion(t, testProject, child, before.Generation)
+	result, err := applyRankedFact(t, t.Context(), pool, "api", "design-complete-"+child, replay, a.engine, a)
+	if err != nil || !result.Duplicate || result.Unspent || result.Refusal != nil {
+		t.Fatalf("identical retry after tree readmission = %+v (%v), want an accepted duplicate", result, err)
+	}
+	applyOwnersCall(t, pool, a, "retry-child-with-new-event-id", replay)
+	after := issue(t, pool, child)
+	if after.Phase != phase.Admitted || after.Generation != before.Generation || after.WorkStart == nil || *after.WorkStart != *before.WorkStart {
+		t.Fatalf("child after the retry = %s at generation %d with receipt %+v; want admitted at generation %d with unchanged receipt %+v",
+			after.Phase, after.Generation, after.WorkStart, before.Generation, before.WorkStart)
+	}
+	// The root keeps the only slot until its own report lets the open child take it.
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	applyOwnersCall(t, pool, a, "second-root-design", designCompletion(t, testProject, root, 2))
+	if got := issue(t, pool, child); got.Phase != phase.Planning {
+		t.Fatalf("child after the root yields its slot = %s, want planning on the report it already gave", got.Phase)
+	}
+	var planners int
+	for _, start := range startsOf(t, pool, child) {
+		if start.role == claim.RolePlanner && strings.Contains(start.task, replay.Start.Report) {
+			planners++
+		}
+	}
+	if planners != 1 {
+		t.Fatalf("child planners carrying the retained report = %d, want one", planners)
+	}
+}
+
+func TestAnAdmittedArchitectCanReplaceABackfilledWorkStart(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-710"
+	pool := migratedPool(t)
+	a := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
+	applyMirrored(t, pool, a, "todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
+		Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: handed}, a.engine)
+	seedLegacyWorkStart(t, pool, key)
+	if got := issue(t, pool, key); got.Phase != phase.Admitted || got.WorkStart == nil || got.WorkStart.ReportedByArchitect() {
+		t.Fatalf("root before its real report = %s with receipt %+v, want admitted with a backfilled receipt", got.Phase, got.WorkStart)
+	}
+
+	report := designCompletion(t, testProject, key, 1)
+	applyOwnersCall(t, pool, a, "real-report", report)
+	if got := issue(t, pool, key); got.Phase != phase.Planning || got.WorkStart == nil ||
+		got.WorkStart.Claim != report.Start.Claim || got.WorkStart.Generation != report.Generation {
+		t.Fatalf("root after reporting = %s with receipt %+v, want planning with the architect's receipt", got.Phase, got.WorkStart)
+	}
+	if starts := startsOf(t, pool, key); len(starts) != 2 || starts[1].role != claim.RolePlanner ||
+		!strings.Contains(starts[1].task, report.Start.Report) {
+		t.Fatalf("starts after replacing the backfilled receipt = %+v, want the architect then one planner carrying the real report", starts)
+	}
+	changed := report
+	changed.Start.Report = `{"summary":"A changed design."}`
+	result, err := applyRankedFact(t, t.Context(), pool, "api", "changed-report", changed, a.engine, a)
+	if err != nil || !result.Unspent || result.Refusal == nil || result.Refusal.Code != "HANDOFF_RETRY_CHANGED" {
+		t.Fatalf("changed report = %+v (%v), want HANDOFF_RETRY_CHANGED", result, err)
 	}
 }

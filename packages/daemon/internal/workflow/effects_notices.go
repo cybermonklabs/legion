@@ -96,6 +96,12 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 	return e.enqueue(ctx, tx, issue, notice)
 }
 
+func DesignReportNeeded(root string) record.Notice {
+	return record.Notice{Kind: record.DesignReportNeededNotice, Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The first phase of %s waits for your design report. "+
+			"Call handoff_complete with design_complete: true, a summary, and the JSON report.", root)}
+}
+
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
 // the project's controller: the two publishes retry apart, so a controller's role topic that keeps
 // failing never sends the architect the same notice again. Two notices are told this way, each one

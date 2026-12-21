@@ -34,6 +34,9 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	rig.drain()
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
+	if started.Phase != phase.Admitted || started.WorkStart != nil {
+		t.Fatalf("the child before parking = %+v, want it still waiting for the architect's report", started)
+	}
 	if before.State != supervise.StateReady || before.Session != "ses-child-architect" || before.SessionFile != doorSessionFile("ses-child-architect") {
 		t.Fatalf("the child's architect before the backlog = %+v, want it ready on the session it registered", before)
 	}

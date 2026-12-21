@@ -29,8 +29,8 @@ import (
 // an issue whose rows the other project's daemon runs, against its own claims, and this daemon's
 // outbox never does (record's DueRows reads the rows of its own project's keys); and a drop or a
 // write it led to would change that daemon's rows. So each read here that returns issue records
-// and names no project answers this project's alone: Issue answers no record, and no error, for
-// a record of another project, and TreeIssues, Issues and QueuedRootsUnder leave such records
+// and names no project answers this project's alone: Issue and WorkStartOf answer nil, with no
+// error, for another project's issue; TreeIssues, Issues and QueuedRootsUnder leave those issues
 // out. Every read that starts from them is within this filtered set, and so is every path of a
 // claim through the workflow: a claim of another project's issue reads no record at all, as a
 // claim of an issue nobody records reads none. The reads that name a project (LiveIssues,
@@ -48,9 +48,9 @@ import (
 // NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
 // EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
 // DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and
-// ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
-// publication of the gates they empty (workflow's Engine.ClearGeneration, through
+// claim.ErrKeyOfAnotherProject. ClearGeneration, ClearGenerationKeepingWorkStart and
+// ClearTreeGeneration refuse one too. They write no outbox row because their caller queues the
+// publication of the gates they empty (workflow's clear, through
 // EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
 // DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
 // rows that internal/record and internal/store queue inside their own writes (package

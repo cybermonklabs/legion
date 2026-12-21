@@ -244,7 +244,7 @@ func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {
 	return ArchitectStartTask(start)
 }
 
-// A design task still needs the outbox's child architect first-start fence.
+// The task text is independent of the ChildDesign flag carried by the request.
 const DesignReportInstructionLabel = "Design report:"
 
 func (e *Engine) PrepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -267,7 +267,22 @@ func (e *Engine) prepareChildDesign(ctx context.Context, tx pgx.Tx, issue record
 	if childArchitectLive(issue, run.Claim) {
 		return ownerElsewhere, nil
 	}
-	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, true); err != nil {
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return ownerLeft, err
+	}
+	start.ChildDesign = true
+	if held := run.Claim; held != nil && held.Tree == issue.Tree && held.Pending.ChildDesignOf(start.Generation) {
+		start.Task = ""
+	} else {
+		var separator string
+		if start.Task != "" {
+			separator = "\n\n"
+		}
+		start.Task = start.Task + separator + DesignReportInstructionLabel + " Own the design of " + issue.Key +
+			". Report the completed design with handoff_complete and design_complete: true."
+	}
+	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, start); err != nil {
 		return ownerLeft, err
 	}
 	return ownerRestarted, nil
@@ -281,7 +296,16 @@ func childArchitectLive(issue record.Issue, held *record.RoleClaim) bool {
 	case "", supervise.StateFailed, supervise.StateRetired:
 		return false
 	case supervise.StateSuspended:
-		return held.SuspendedBy != supervise.SuspendedByDaemon
+		switch held.SuspendedBy {
+		case supervise.SuspendedByDaemon:
+			return false
+		case supervise.SuspendedByReleased, supervise.SuspendedByExit:
+			generation := issue.ArchitectGeneration()
+			return held.ServingGeneration == generation ||
+				supervise.HoldsWork(held.Pending) && held.Pending.Generation == generation
+		default:
+			return true
+		}
 	default:
 		return !supervise.SaidReady(held.State) || childArchitectServing(held, issue)
 	}
@@ -293,7 +317,11 @@ func (e *Engine) startChildArchitectForFirstPhase(ctx context.Context, tx pgx.Tx
 		run.Claim != nil && supervise.SaidReady(run.Claim.State) && childArchitectServing(run.Claim, issue) {
 		return err
 	}
-	return e.queueIssueBranchAndArchitect(ctx, tx, issue, false)
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.queueIssueBranchAndArchitect(ctx, tx, issue, start)
 }
 
 func childArchitectQueued(run record.RoleRun, tree string) bool {
@@ -310,21 +338,9 @@ func childArchitectServing(held *record.RoleClaim, issue record.Issue) bool {
 		supervise.HoldsWork(held.Pending) && held.Pending.StillWorked(issue.Generation, "", held.State))
 }
 
-func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, prepareDesign bool) error {
+func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, start record.SuperviseRequest) error {
 	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
 		return err
-	}
-	start, err := e.childArchitectStart(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	if prepareDesign {
-		var separator string
-		if start.Task != "" {
-			separator = "\n\n"
-		}
-		start.Task = start.Task + separator + DesignReportInstructionLabel + " Own the design of " + issue.Key +
-			". Report the completed design with handoff_complete and design_complete: true."
 	}
 	return e.enqueue(ctx, tx, issue.Key, start)
 }

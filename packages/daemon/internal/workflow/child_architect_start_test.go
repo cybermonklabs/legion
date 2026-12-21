@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,7 +102,7 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 		if start.Task == "" {
 			t.Fatalf("the child's architect start = %#v; want a design task", start)
 		}
-		want := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 4, Task: start.Task}
+		want := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 4, Task: start.Task, ChildDesign: true}
 		if !reflect.DeepEqual(start, want) {
 			t.Fatalf("the child's architect start = %#v; want %#v with no phase, entry or slot mark", start, want)
 		}
@@ -147,6 +148,10 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 			}
 			if !(branch[0] < current[0] && current[0] < planner[0]) {
 				t.Fatalf("want branch before architect before planner; outbox: %+v", queued)
+			}
+			start := queued[current[0]].payload.(record.SuperviseRequest)
+			if start.ChildDesign != (tc.generation == 4) {
+				t.Fatalf("current start ChildDesign = %t for a queued start at generation %d", start.ChildDesign, tc.generation)
 			}
 		})
 	}
@@ -212,6 +217,84 @@ func TestChildDesignRestartsOnlyWhenItsArchitectNoLongerWorks(t *testing.T) {
 			}
 			if got := startsOf(queued, claim.RolePlanner); len(got) != 0 {
 				t.Fatalf("planner starts %v before the design report, want none", got)
+			}
+		})
+	}
+}
+
+func TestChildDesignPreparationLeavesCurrentResumableArchitectsAlone(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name string
+		by   supervise.SuspendSource
+		gen  int
+		want int
+	}{
+		{"idle release", supervise.SuspendedByReleased, 4, 0},
+		{"exit suspension", supervise.SuspendedByExit, 4, 0},
+		{"idle release of an earlier generation", supervise.SuspendedByReleased, 3, 1},
+		{"workflow suspension", supervise.SuspendedByDaemon, 4, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedHeldTree(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+			seedAdmittedChild(t, pool, child)
+			seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateSuspended, tc.by)
+			if _, err := pool.Exec(t.Context(), `update claims set serving_generation = $2 where issue = $1 and role = 'architect'`, child, tc.gen); err != nil {
+				t.Fatalf("record the architect's serving generation: %v", err)
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+
+			for range 2 {
+				prepareChildDesign(t, pool, engine, child)
+			}
+			rows := queuedRows(t, pool)
+			if branches, starts := branchRowsOf(rows), startsOf(rows, claim.RoleArchitect); len(branches) != tc.want || len(starts) != tc.want {
+				t.Fatalf("design preparation queued %d branch rows and %d architect starts, want %d of each", len(branches), len(starts), tc.want)
+			}
+		})
+	}
+}
+
+func TestFailedChildArchitectRestartsWithoutAnotherCopyOfItsHeldDesign(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name, id string
+		gen      int
+		sendTask bool
+	}{
+		{"the same design", "child-design:outbox:17", 4, false},
+		{"a different task", "outbox:17", 4, true},
+		{"a design from an earlier generation", "child-design:outbox:17", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedHeldTree(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+			seedAdmittedChild(t, pool, child)
+			seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateFailed, "")
+			if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, generation, queued_at)
+				select token, $2, 'Take the outstanding assignment.', $3, now() from claims where issue = $1 and role = 'architect'`,
+				child, tc.id, tc.gen); err != nil {
+				t.Fatalf("record the task the failed architect holds: %v", err)
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+
+			applyFactsRaw(t, pool, engine)("child-architect-failed", intake.ClaimFailed{
+				Issue: child, Role: claim.RoleArchitect, Cause: supervise.CauseDied, Reason: "the architect's process stopped",
+			})
+			rows := queuedRows(t, pool)
+			starts := startsOf(rows, claim.RoleArchitect)
+			if len(starts) != 1 {
+				t.Fatalf("the failure queued %d architect starts, want one", len(starts))
+			}
+			start := rows[starts[0]].payload.(record.SuperviseRequest)
+			if !start.ChildDesign {
+				t.Fatalf("the restart was not marked as a child design start: %+v", start)
+			}
+			if (start.Task != "") != tc.sendTask {
+				t.Fatalf("restart carries a task: %t, want %t", start.Task != "", tc.sendTask)
 			}
 		})
 	}

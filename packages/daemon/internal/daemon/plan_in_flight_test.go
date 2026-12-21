@@ -79,7 +79,7 @@ var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code
 // claim keeps its session, and the counts of the issue in reviewing continue from the earlier
 // implementer's row on the backfilled default task. The step runs' migration supplies that plan and
 // stamps each run with its task, claim and role. It does not repeat completed work.
-// The control deletes the phase from an eighth issue seeded in testing: it starts at its first step.
+// The control has no start witness: it stays admitted until its architect reports.
 func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newInFlightRig(t)
@@ -133,6 +133,11 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
 	}
 
+	r.on(r.control.key)
+	if got := readIssue(t, r.st.Pool(), r.control.key); got.Phase != phase.Admitted || got.WorkStart != nil {
+		t.Fatalf("control %s before its design report stands at %s with receipt %+v, want admitted with no receipt", got.Key, got.Phase, got.WorkStart)
+	}
+	r.d.completeIssueDesign(r.control.key, r.workerOf(r.control.key, claim.RoleArchitect).grant())
 	r.waitPhaseOf(r.control.key, phase.Planning)
 	r.awaitLaunch(r.tokenOf(r.control.key, claim.RolePlanner))
 	err := r.wentOn(r.control)
@@ -313,6 +318,12 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to the branch's schema: %v", err)
+	}
+	for _, issue := range r.walks {
+		got := readIssue(t, st.Pool(), issue.key)
+		if got.WorkStart == nil || got.WorkStart.Generation != got.Generation || got.WorkStart.ReportedByArchitect() {
+			t.Fatalf("%s after migration has work-start receipt %+v, want a migrated receipt for generation %d", got.Key, got.WorkStart, got.Generation)
+		}
 	}
 	r.boot()
 	for _, issue := range append(slices.Clone(r.walks), r.control) {

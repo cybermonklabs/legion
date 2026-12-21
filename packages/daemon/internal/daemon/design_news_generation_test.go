@@ -126,6 +126,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 
 	endTurn(r.ctx, t, reviewer, token)
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 }
 
 // A prompt sent before re-entry belongs to that run even if its confirmation arrives later.
@@ -145,6 +146,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 
 	endTurn(r.ctx, t, reviewer, token)
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 }
 
 // storedOpening is whether the told table itself holds issue's holder as owed the opening, and
@@ -182,6 +184,7 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
 
 	r.reenter(pathChild)
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 	r.seedGenerationBaseline(pathChild, 4)
 	agent := r.toldOf(pathChild, record.AudienceHolder).Agent
 	r.inTx(func(tx pgx.Tx) error {

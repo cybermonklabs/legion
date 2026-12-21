@@ -63,6 +63,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
+	reportDesign(t, pool, key, engine)
 	factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

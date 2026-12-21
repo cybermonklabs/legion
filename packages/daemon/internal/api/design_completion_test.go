@@ -20,7 +20,7 @@ import (
 
 func TestDesignCompletionStartsWorkWithoutRequiredApproval(t *testing.T) {
 	t.Parallel()
-	assertDesignCompletion(t, false, false, false)
+	assertDesignCompletion(t, false, false, false, false)
 }
 
 func TestDesignCompletionAndApprovalMeetInEitherOrder(t *testing.T) {
@@ -31,15 +31,18 @@ func TestDesignCompletionAndApprovalMeetInEitherOrder(t *testing.T) {
 			name = "approval before design"
 		}
 		t.Run(name, func(t *testing.T) {
-			assertDesignCompletion(t, true, before, false)
+			assertDesignCompletion(t, true, before, false, false)
 		})
 	}
 	t.Run("approved before the daemon consumed the issue's events", func(t *testing.T) {
-		assertDesignCompletion(t, true, true, true)
+		assertDesignCompletion(t, true, true, true, false)
+	})
+	t.Run("approved before the daemon consumed events, with a backfilled receipt", func(t *testing.T) {
+		assertDesignCompletion(t, true, true, true, true)
 	})
 }
 
-func assertDesignCompletion(t *testing.T, needsApproval, approvedFirst, historical bool) {
+func assertDesignCompletion(t *testing.T, needsApproval, approvedFirst, historical, backfilled bool) {
 	t.Helper()
 	const key, spec, verification = "LEGION-208", "04d1fab2-4602-47df-b107-e3d4589742c1", "1ce35d8d-65a8-4e09-b104-f8bdc7564d66"
 	var steps []record.DesignStep
@@ -92,6 +95,13 @@ func assertDesignCompletion(t *testing.T, needsApproval, approvedFirst, historic
 		t.Fatal(err)
 	}
 	check("before either transition", false, false)
+	if backfilled {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().RecordWorkStart(ctx, tx, key, 1, record.WorkStart{At: time.Now().UTC(), Generation: 1})
+		}); err != nil {
+			t.Fatalf("seed the upgrade's receipt without an architect claim: %v", err)
+		}
+	}
 	if historical {
 		approval := dispatch.Review{State: "approved", Version: 1, Actor: dispatch.Actor{Kind: "user", ID: "reviewer"}}
 		h.handoffs.designReviews = map[string][]dispatch.Review{spec: {approval}, verification: {approval}}
@@ -110,6 +120,9 @@ func assertDesignCompletion(t *testing.T, needsApproval, approvedFirst, historic
 		}
 	}
 	complete(architect.grant(t))
+	if got := readIssue(t, h, key); got == nil || got.WorkStart == nil || got.WorkStart.Claim != architect.token {
+		t.Fatalf("issue after design completion = %+v, want the architect's report", got)
+	}
 	if needsApproval && !approvedFirst {
 		check("design completion without approval", true, false)
 		approve(spec, 2)

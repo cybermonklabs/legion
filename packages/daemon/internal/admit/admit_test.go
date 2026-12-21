@@ -808,8 +808,12 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleMerger, Claim: "merger", Summary: "READY #85 at gen1 (approved at gen1) for " + child}); err != nil {
 			t.Fatalf("seed the child's merger: %v", err)
 		}
+		if err := records.RecordWorkStart(ctx, tx, child, 1, designCompletion(t, testProject, child, 1).Start); err != nil {
+			t.Fatalf("record the original design of the mid-phase child: %v", err)
+		}
 	})
-	seedLegacyWorkStart(t, pool, key, child)
+	seedLegacyWorkStart(t, pool, key)
+	childBefore := issue(t, pool, child)
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
@@ -817,8 +821,9 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted || readmitted.WorkStart != nil {
 		t.Fatalf("readmitted = %#v, want generation 2, admitted without a receipt", readmitted)
 	}
-	if got := issue(t, pool, child).WorkStart; got != nil {
-		t.Fatalf("the returning tree's child retained its old receipt %+v", got)
+	if got := issue(t, pool, child); got.Generation != childBefore.Generation || got.WorkStart == nil || *got.WorkStart != *childBefore.WorkStart {
+		t.Fatalf("the returning child = generation %d with receipt %+v, want its original generation %d and receipt %+v",
+			got.Generation, got.WorkStart, childBefore.Generation, childBefore.WorkStart)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

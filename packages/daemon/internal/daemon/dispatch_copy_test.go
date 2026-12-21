@@ -210,14 +210,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	})
 }
 
-// An event that moves a child to another parent is in the copy before that same event's decisions
-// read it: P is a root at admitted whose design gate is open, and its one open child C, in backlog
-// under P in the copy at 5, holds P's first phase by the children-first rule
-// (record.ChildrenFirstCandidates, record.ChildWaitsOf), with a slot free. A fact that changes
-// nothing leaves P waiting. C's event at 6 shows C under another parent, and after that one fact P
-// has started its first phase: the event's own admission pass read C under its new parent, so the
-// wait ended in that pass and not at a later fact. With the mirror after admission in the handler
-// list, P would still wait after the event, so the test holds the order of the handlers.
+// If admission reads the child before the mirror applies its new parent, the old parent
+// remains blocked until a later event instead of starting on this event.
 func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	t.Parallel()
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
@@ -235,11 +229,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().RecordWorkStart(ctx, tx, root, 1, record.WorkStart{At: time.Now(), Generation: 1})
-	}); err != nil {
-		t.Fatalf("record %s's design completion while its child is open: %v", root, err)
-	}
+	reportDesign(t, pool, root, w.handlers...)
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
