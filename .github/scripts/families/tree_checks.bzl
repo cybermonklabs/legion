@@ -136,16 +136,19 @@ _WALK_CHECKS = {
     },
 }
 
-# The tree_files selectors that keep the files of these kinds: each field the union of the kinds'.
+# The tree_files selectors that keep the files of these kinds: each field the union of the kinds',
+# read from each kind's own fields, so a field bazel/kinds.bzl adds reaches the filter too.
 def _kind_selectors(kinds):
     selectors = {}
     for kind in kinds:
-        for field in ["dir_names", "directories", "name_prefixes", "name_suffixes", "names"]:
-            for value in getattr(KINDS[kind], field, []):
+        for field in dir(KINDS[kind]):
+            if field in ["to_json", "to_proto"]:
+                continue
+            if field == "exclude_name_suffixes":
+                fail("%s: a walk check cannot union a kind with exclusions" % kind)
+            for value in getattr(KINDS[kind], field):
                 if value not in selectors.setdefault(field, []):
                     selectors[field].append(value)
-        if getattr(KINDS[kind], "exclude_name_suffixes", []):
-            fail("%s: a walk check cannot union a kind with exclusions" % kind)
     return selectors
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
