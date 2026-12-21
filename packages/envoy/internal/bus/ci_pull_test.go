@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ciPullTestDurable is the pull durable these rows make on the notification stream, filtered to
@@ -91,9 +92,17 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	t.Parallel()
 	client := ciPullClient(t, true)
 	seqs := publishCIRuns(t, client, 3)
-	state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-	if err != nil || !state.Exists || state.NumPending != 3 || state.DeliveredStreamSeq != 0 {
-		t.Fatalf("the durable before any pull = %+v, %v; want existing, 3 pending, nothing delivered", state, err)
+	// The server answers a publish before it counts the message into a durable's pending count, so
+	// the first read waits for the count of the three messages.
+	state := testwait.Until(t, "the durable's pending count of the 3 published messages", func() (CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+		if err != nil {
+			t.Fatalf("read the info of %s: %v", ciPullTestDurable, err)
+		}
+		return state, state.NumPending == 3
+	})
+	if !state.Exists || state.DeliveredStreamSeq != 0 {
+		t.Fatalf("the durable before any pull = %+v; want existing, 3 pending, nothing delivered", state)
 	}
 	info, err := client.JS().ConsumerInfo(Stream, ciPullTestDurable)
 	if err != nil {
