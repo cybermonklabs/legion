@@ -102,6 +102,51 @@ theorem wf_inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
       rw [wfStateAt_succ _ _ _ _ _ e hk]
       exact workflow_keeps_inv l _ e (wf_inv l s0 h0 evs k)
 
+/-- The routed step preserves zero retry points for normal entries, including across a work-only retry. -/
+theorem route_keeps_normal_retry_points (l : Limits) (s : WorkflowState) (e : WorkflowEvent)
+    (h : NormalRetryPoints s.table) : NormalRetryPoints (stepWorkflow l s e).1.table := by
+  obtain ⟨evs, traced, -⟩ := route_follows l s e
+  have ht := traced.1
+  simp only at ht
+  rw [ht]
+  exact normal_retry_points_run l evs s.table h
+
+theorem wf_normal_retry_points (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) : ∀ k, NormalRetryPoints (wfStateAt stepWorkflow l s0 evs k).table
+  | 0 => by
+    show NormalRetryPoints s0.table
+    simp [h0, NormalRetryPoints, Table.empty]
+  | k + 1 => by
+    cases hk : evs[k]? with
+    | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_normal_retry_points l s0 h0 evs k
+    | some e =>
+      rw [wfStateAt_succ _ _ _ _ _ e hk]
+      exact route_keeps_normal_retry_points l _ e (wf_normal_retry_points l s0 h0 evs k)
+
+/-- Over a real routed run, an ordinary entry still uses its original work point for the owner check. -/
+theorem wf_normal_delivery_is_original (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) (k : Nat) (id : ID) (x : Entry)
+    (hx : find? id (wfStateAt stepWorkflow l s0 evs k).table.entries = some x)
+    (normal : ¬ WorkOnlyKind id.kind) : x.deliveryPoint = x.workPoint := by
+  have zero := wf_normal_retry_points l s0 h0 evs k x (find?_mem hx)
+    (by simpa only [find?_id hx] using normal)
+  simp [Entry.deliveryPoint, zero]
+
+/-- For a reachable normal entry, the original work point still triggers its owner notice exactly
+when the core did not end that obligation first. -/
+theorem wf_normal_owner_told_at_original_point (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) (k : Nat) (e : WorkflowEvent) (x : Entry)
+    (hp : e.part = partTable) (hk : e.table.kind = "point") (hw : e.table.point = pointWork)
+    (hx : find? e.table.ref (wfStateAt stepWorkflow l s0 evs k).table.entries = some x)
+    (normal : ¬ WorkOnlyKind e.table.ref.kind) (arrived : x.workPoint ≤ e.table.at_)
+    (notDue : x.workDue = false) (notTold : x.ownerTold = false) :
+    let s := wfStateAt stepWorkflow l s0 evs k
+    (∃ f ∈ (stepWorkflow l s e).2, f.part = partTable ∧ f.table.kind = "owner_notice" ∧
+      f.table.ref = e.table.ref ∧ f.table.to = x.owner) ↔ ¬ EndedByCore s e e.table.ref := by
+  have schedule := wf_normal_delivery_is_original l s0 h0 evs k _ x hx normal
+  exact (workflow_owner_told_at_check l _ e (wf_inv l s0 h0 evs k)).1
+    x hp hk hw hx normal (schedule.symm ▸ arrived) notDue notTold
+
 /-- An entry gone from the table stays gone across a routed step. -/
 theorem route_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     (hg : Gone s.table id) : Gone (stepWorkflow l s e).1.table id := by
