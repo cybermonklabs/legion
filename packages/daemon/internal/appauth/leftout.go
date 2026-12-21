@@ -3,7 +3,6 @@ package appauth
 import (
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 )
@@ -63,7 +62,7 @@ const noDirectoryReason = "no directory name"
 // from the suspended_at of the installation itself before any token is asked of it, and never
 // from a 403 to the token request, which is also GitHub's secondary rate limit); the
 // installation is granted none of what the lease asks for (errGrantedNone); and GitHub
-// refuses the narrowing the request carried, a permission or a repository
+// refuses the permissions the request carried
 // (ErrNarrowingRefused, NarrowingRefused).
 //
 // Nothing else is: GitHub's own trouble — an outage (a 5xx, a 408, a 429), no answer at all, any
@@ -111,47 +110,10 @@ const (
 	leaveOutNarrowingRefused
 )
 
-// leaveOutReasons is how each cause is said on log (sayLeftOut, sayRepositoriesLeftOut). A
-// deployment's checks read these words in the daemon's log, so they are a variable: a test
-// changes one and shows that no bundle changes with it
-// (TestTheRetryReadsTheRefusalAndNotItsWords).
+// leaveOutReasons is how each cause is said on log.
 var leaveOutReasons = map[leaveOut]string{
 	leaveOutNotInstalled:     "not installed",
 	leaveOutSuspended:        "suspended",
 	leaveOutGrantedNone:      "granted none",
 	leaveOutNarrowingRefused: "narrowing refused",
-}
-
-// The reasons a repository of the claim is left out of its owner's lease
-// (sayRepositoriesLeftOut): the owner's installation minted no lease naming it alone
-// (heldEntry), or the owner's lease was refused even without the repositories outside its
-// installation and the issue's own owner holds the lease of the issue's repository alone
-// (mintBundle).
-const (
-	outsideInstallationReason = "outside the installation"
-	issueAloneReason          = "the issue's repository alone"
-)
-
-// sayRepositoriesLeftOut says on log, at warn, each repository of hold that kept does not name,
-// by its owner/name, with reason and status, once per App role, repository and reason for the life
-// of the process, as sayLeftOut says a directory (saidLeftOut holds both).
-func sayRepositoriesLeftOut(log *slog.Logger, role AppRole, hold dirLease, kept []string, reason string, status error) {
-	if log == nil {
-		log = slog.Default()
-	}
-	for _, repository := range hold.repositories {
-		if slices.Contains(kept, repository) {
-			continue
-		}
-		name := hold.owner + "/" + repository
-		key := leftOutDirectory{role: role, owner: name, reason: reason}
-		saidLeftOutMu.Lock()
-		said := saidLeftOut[key]
-		saidLeftOut[key] = true
-		saidLeftOutMu.Unlock()
-		if !said {
-			log.Warn("appauth: a repository of the claim is left out of the role's gh bundle",
-				"app", string(role), "repository", name, "reason", reason, "status", status.Error())
-		}
-	}
 }

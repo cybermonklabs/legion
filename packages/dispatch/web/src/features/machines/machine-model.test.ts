@@ -67,9 +67,80 @@ test("the machine list counts each machine's sessions and how many of them are i
   ];
 
   expect(machineList(agents)).toEqual([
-    { host: "devbox", inTmux: 1, sessions: 2 },
-    { host: "laptop", inTmux: 1, sessions: 1 },
+    { inTmux: 1, machine: "devbox", sessions: 2 },
+    { inTmux: 1, machine: "laptop", sessions: 1 },
   ]);
+});
+
+test("the sessions one machine label names are one machine, whichever pod each runs in", () => {
+  const agents = [
+    session({
+      host: "example-pod-a",
+      machine_label: "example-devpods",
+      session_id: "pod-a",
+      tmux_place: place(),
+    }),
+    session({ host: "example-pod-b", machine_label: "example-devpods", session_id: "pod-b" }),
+    session({ host: "example-box", session_id: "unlabelled" }),
+  ];
+
+  expect(machineList(agents)).toEqual([
+    { inTmux: 0, machine: "example-box", sessions: 1 },
+    { inTmux: 1, machine: "example-devpods", sessions: 2 },
+  ]);
+  expect(machineGrouping(agents, "example-devpods").summary).toEqual({
+    inTmux: 1,
+    machine: "example-devpods",
+    sessions: 2,
+  });
+  expect(machineGrouping(agents, "example-pod-a").summary.sessions).toBe(0);
+});
+
+test("two pods under one label whose tmux servers share a socket and a pid are two servers", () => {
+  const model = machineGrouping(
+    [
+      session({
+        host: "example-pod-b",
+        machine_label: "example-devpods",
+        session_id: "in-b",
+        tmux_place: place(),
+      }),
+      session({
+        host: "example-pod-a",
+        machine_label: "example-devpods",
+        session_id: "in-a",
+        tmux_place: place(),
+      }),
+    ],
+    "example-devpods"
+  );
+
+  expect(
+    model.servers.map((server) => [
+      server.host,
+      server.socket,
+      server.serverPid,
+      server.showHost,
+      server.showPid,
+    ])
+  ).toEqual([
+    ["example-pod-a", SOCKET, "4242", true, false],
+    ["example-pod-b", SOCKET, "4242", true, false],
+  ]);
+  // `%0` in one pod is not `%0` in the other, so both are drawn and neither is a duplicate.
+  expect(
+    panesOf(model).map((pane) => [
+      pane.session.session_id,
+      pane.otherSessions.map((other) => other.session_id),
+    ])
+  ).toEqual([
+    ["in-a", []],
+    ["in-b", []],
+  ]);
+  expect(
+    machineGrouping([session({ session_id: "one", tmux_place: place() })], "devbox").servers[0]
+      .showHost
+  ).toBe(false);
 });
 
 test("two tmux servers on one machine are two groups, named by socket and by pid where they share one", () => {
@@ -245,7 +316,7 @@ test("a machine whose sessions all report no place says so instead of drawing a 
   expect(model.noneInTmux).toBe(true);
   expect(model.servers).toEqual([]);
   expect(machineDrawingAge(model, NOW)).toBeUndefined();
-  expect(model.summary).toEqual({ host: "devbox", inTmux: 0, sessions: 2 });
+  expect(model.summary).toEqual({ inTmux: 0, machine: "devbox", sessions: 2 });
 });
 
 test("a machine whose sessions report two directories is marked as a name many hosts may share", () => {
@@ -393,31 +464,56 @@ test("every session the model counts in a pane is a pane's own session or one of
 test("a window choice names its own server, so one window id on two servers picks one window", () => {
   // The machine the spec describes: a person's own server and a Legion daemon's beside it,
   // each with a window `@1` of its own, because tmux numbers windows per server.
-  const person = windowChoice(SOCKET, "100", "@1");
-  const daemon = windowChoice("/var/run/legion/tmux-daemon.sock", "200", "@1");
+  const personServer = { host: "devbox", serverPid: "100", socket: SOCKET };
+  const person = windowChoice(personServer, "@1");
+  const daemonServer = {
+    host: "devbox",
+    serverPid: "200",
+    socket: "/var/run/legion/tmux-daemon.sock",
+  };
+  const daemon = windowChoice(daemonServer, "@1");
 
   expect(person).not.toBe(daemon);
-  expect(chosenWindowId(person, SOCKET, "100")).toBe("@1");
+  expect(chosenWindowId(person, personServer)).toBe("@1");
   // The other server reads no choice of its own from it, so it draws its first window.
-  expect(chosenWindowId(person, "/var/run/legion/tmux-daemon.sock", "200")).toBeUndefined();
+  expect(chosenWindowId(person, daemonServer)).toBeUndefined();
   // Two servers on one socket are told apart by their pids here too.
-  expect(chosenWindowId(person, SOCKET, "200")).toBeUndefined();
+  expect(chosenWindowId(person, { ...personServer, serverPid: "200" })).toBeUndefined();
+  // And two pods under one label, whose servers share a socket and a pid, by their hosts.
+  expect(chosenWindowId(person, { ...personServer, host: "example-pod-a" })).toBeUndefined();
 });
 
 test("a window choice survives the address, socket path and all, and anything else names no window", () => {
   // A socket path holds `/`, and may hold a comma or a colon; the value is written and read
   // back through the address, so what the page compares is what the link wrote.
   const socket = "/tmp/tmux-1000/odd,name:2";
-  const choice = windowChoice(socket, "4242", "@11");
+  const server = { host: "example-box", serverPid: "4242", socket };
+  const choice = windowChoice(server, "@11");
   const roundTripped = new URLSearchParams(`?${new URLSearchParams({ window: choice })}`).get(
     "window"
   );
 
   expect(roundTripped).toBe(choice);
-  expect(chosenWindowId(roundTripped ?? "", socket, "4242")).toBe("@11");
-  // An absent choice, one of another shape, and one naming the server but no window: each
-  // leaves the server to draw its first window.
-  for (const value of ["", "@11", `${socket}:4242:`, `${socket}:4242`]) {
-    expect(chosenWindowId(value, socket, "4242")).toBeUndefined();
+  expect(chosenWindowId(roundTripped ?? "", server)).toBe("@11");
+  // An absent choice, one of another shape, one that names no host, and one naming the server
+  // but no window: each leaves the server to draw its first window.
+  for (const value of [
+    "",
+    "@11",
+    `${socket}:4242:@11`,
+    windowChoice(server, ""),
+    windowChoice(server, "").slice(0, -1),
+  ]) {
+    expect(chosenWindowId(value, server)).toBeUndefined();
   }
+});
+
+test("a colon in a reported host or socket never makes two servers' window choices one", () => {
+  const one = { host: "one", serverPid: "100", socket: "/sock:/two" };
+  const other = { host: "one:/sock", serverPid: "100", socket: "/two" };
+
+  expect(windowChoice(one, "@1")).not.toBe(windowChoice(other, "@1"));
+  expect(chosenWindowId(windowChoice(one, "@1"), other)).toBeUndefined();
+  expect(chosenWindowId(windowChoice(other, "@1"), one)).toBeUndefined();
+  expect(chosenWindowId(windowChoice(one, "@1"), one)).toBe("@1");
 });

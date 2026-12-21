@@ -27,13 +27,8 @@
 #      `.internal.example`, optionally `.com`, `.net` or `.org`) passes, and so does the NATS
 #      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
-#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff). In the Pi
-#      Envoy bundle, packages/pi-envoy/dist/envoy.js, which vendors the client too, the property
-#      passes once a run, as `this`, the property and `.push`, case-sensitively, while its line
-#      and the line on each side of it are the 62 bytes the client compiles to, as audited (their
-#      SHA-256 is listed below), whatever the bundle's other bytes are; a second copy of those
-#      lines, or a changed byte in them, is refused. The property passes nowhere else. A
-#      namespace passes too: a name holding a capital letter, then a segment spelled
+#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff).
+#      A namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
@@ -80,17 +75,22 @@
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
 # from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
-# scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
-# branch's copy of this script). A job that runs a pull request's own workflow files holds no
+# scan and for .github/workflows/private-names.yaml, which checks a pull request into any branch
+# with main's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
-# check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
-# handed a list anyway. Without it, with the variable unset or empty (no
+# check runs the rules it spells, on any event, keeps their exit, and fails with exit 2 if it was
+# handed a list anyway. It says so in a notice on stderr, and on stdout, which a caller or an agent
+# may read alone: the verdict line (after a finding, a line of its own) says the list was not
+# checked, names the jobs above that check it, and ends with the command below that runs the check
+# with it by hand. Without it, with the variable unset or empty (no
 # term left after the dropping above) the fourth rule cannot run, and GITHUB_EVENT_NAME decides what
 # follows. On a pull_request or a pull_request_review event, which GitHub runs with no secret for a
 # fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
-# that only the first three rules ran and keeps their exit. On any other event (a
-# pull_request_target, a merge_group, a push, a workflow_dispatch), it fails with exit 2 before it
-# scans anything: a job there that means to check the list and maps none would pass unread.
+# that only the first three rules ran, says on stdout beside its verdict that the list was not
+# checked (outside Actions, ending with the command below that reads it), and keeps their exit.
+# On any other event (a pull_request_target, a merge_group, a push, a workflow_dispatch), it fails
+# with exit 2 before it scans anything: a job there that means to check the list and maps none
+# would pass unread.
 #
 # PRIVATE_NAME_RULES selects the rules: `all`, the default, reads the four; `terms` reads the
 # fourth alone, to every line and path. .github/workflows/private-names.yaml runs check-pr-text.sh
@@ -104,15 +104,14 @@
 # With no arguments it scans the repository: every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
 # caught before it is added. The repository is the one this script sits in, or the directory
-# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
-# pull request's head and runs the base's copy of this script over the head that way, so the head's
+# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks main out beside the pull request's
+# head and runs main's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex or Oh My Pi plugin's whole package, out below a directory of its own for that
-# package, names that directory PRIVATE_NAME_SCAN_ROOT and passes the package's path. Claude and
-# Codex use packages/claude-envoy; the Pi plugins use packages/pi-envoy and packages/pi-legion.
+# or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
+# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
@@ -139,27 +138,20 @@
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
 # Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
-# under the broker's client, so the fourth rule runs too; a names run outside Actions with no list
-# names this command in its warning:
-#   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
-# CI runs it with the deployment's list over a pull request's head and its title, body, branch
-# name, commits, issue comments, reviews and review comments, with the base branch's copy of this
-# script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
-# before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
-# dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
-# over the whole packed Pi plugins in pi_envoy_names and pi_legion_names; and
-# over each release's rendered changelog entries, the file its publish
-# job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
-# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
-# PRIVATE_NAME_TERMS from its own `release` Environment.
+# under the broker's client with public-only off, so the fourth rule runs too: a public-only run
+# handed the list exits 2, and the caller's shell may export PRIVATE_NAME_PUBLIC_ONLY=yes. A names
+# run outside Actions with no list names this command in its warning and on stdout, and a
+# public-only run, in Actions or not, on stdout:
+#   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
 # private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
-# tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
+# tests/pack-check.sh) in ci.yaml's test-arm64 job; over a window reading's printed lines before
+# ci-proof-reader.yaml's read job publishes them, through ci-test-results proof
+# (tools/bazelci/cmd/ci-test-results); and over a pull request's text through
 # check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
 # a draft is marked ready and on the merge queue's group, and pr-title.yaml when an edit changes a
 # pull request's title or body); and in its tests, the Bazel tests check_private_names_test,
@@ -231,35 +223,6 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
-
-# The audited upstream matches: public text that a committed rule mistakes for a private name,
-# each held to the bytes it was audited in, so a changed copy, another path or another rule gains
-# nothing. permitted (below) reads them, each for the one rule it is listed under.
-#
-# The NATS client's property in the Pi Envoy bundle: one whole match of the host rule, read
-# case-sensitively, at that path from the scan root, while the match's line and the line on each
-# side of it are the 62 bytes the client compiles to (three lines, each ending in a line feed),
-# whose SHA-256 this is; and only the run's first such match there, so a second copy of those
-# lines is refused. The bundle's other bytes, its version stamp among them, may differ.
-pi_nats_bundle='packages/pi-envoy/dist/envoy.js'
-pi_nats_property='this[.]internal[.]push'
-pi_nats_bytes=62
-pi_nats_sha256=93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771
-pi_nats_used=no
-# permitted_pi_nats <file> <line> <match>: whether this whole match of the host rule is that
-# property in those 62 bytes, and the run's first.
-permitted_pi_nats() {
-  local text sum
-  local -a lines=()
-  [ "$pi_nats_used" = no ] && [ "$1" = "$pi_nats_bundle" ] && [[ $3 =~ ^$pi_nats_property$ ]] &&
-    [ "$2" -ge 2 ] || return 1
-  mapfile -s $(($2 - 2)) -n 3 lines < "$1" || return 1
-  printf -v text '%s' "${lines[@]}"
-  [ "$(byte_length "$text")" = "$pi_nats_bytes" ] || return 1
-  sum=$(printf '%s' "$text" | sha256sum) || return 1
-  [ "${sum%% *}" = "$pi_nats_sha256" ] || return 1
-  pi_nats_used=yes
-}
 
 # Six files of the compound-engineering package that the Pi Legion plugin bundles, as
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
@@ -529,7 +492,25 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A run that checks no list says so on stdout, beside its verdict: a pass of the rules this script
+# spells is no pass of the list, and the notice or warning below is stderr's. The command it names
+# runs the check with the list by hand, and turns public-only off, since a public-only run handed
+# the list exits 2.
+by_hand_command="agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no"
+by_hand_command+=" .github/scripts/check-private-names.sh [path...]"
+list_unchecked=''
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
+  list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since this run"
+  list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
+  list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
+  list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
+  list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
+  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
+  list_unchecked+=" job over the whole packed pi-legion package, and"
+  list_unchecked+=" release.yaml's claude_envoy_names job over the"
+  list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
+  list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
+  list_unchecked+=" $by_hand_command"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
     "the rules this script spells; the deployment's own list is checked where a pull request" \
     "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
@@ -545,8 +526,10 @@ elif [ ${#terms[@]} -eq 0 ]; then
       local_list=''
       if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
         local_list=". Where a secrets broker holds the list under that name, run the check under it:"
-        local_list+=" agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]"
+        local_list+=" $by_hand_command"
       fi
+      list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since it is"
+      list_unchecked+=" unset or empty$local_list"
       echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
         "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
       ;;
@@ -625,26 +608,14 @@ allowed() {
   [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
 }
 
-# permitted <rule> <file> <line> <match>: whether the audited upstream matches above let this
-# whole match of that committed rule pass. Two rules share the company's label, so the rule's own
-# name says which list applies.
-permitted() {
-  case $1 in
-    private_host_rule) permitted_pi_nats "$2" "$3" "$4" ;;
-    proper_noun_rule) permitted_audited "$2" "$3" "$4" ;;
-    *) return 1 ;;
-  esac
-}
-
 # search <label> <rule> <grep pattern option...>: appends one "line<TAB>label<TAB>path" record per
 # line of a file where the pattern (`-E -e <rule>`, or `-E -i -f <patterns file>`) matches,
 # searching every file of $files with one grep per batch xargs makes (an exit of 2 or more from any
 # batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS, so no option
 # this script's caller exported (xtrace, errexit) reaches it. <rule> names the committed rule
 # (repository_rule, company_rule, proper_noun_rule, private_host_rule or bare_host_rule), or is
-# `term` for the fourth rule. For a committed rule, a whole match that allowed names, or that
-# permitted lets pass for that rule, is dropped first; a term has no such exception. Each match
-# is its own record, so a dropped one leaves every other match on its line standing.
+# `term` for the fourth rule. A committed rule can drop one whole match without dropping
+# other matches on the same line. A term has no such exception.
 search() {
   local label=$1 rule=$2 file rest
   shift 2
@@ -655,7 +626,7 @@ search() {
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
-      if permitted "$rule" "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
+      if [[ $rule == proper_noun_rule ]] && permitted_audited "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
     fi
     printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"
   done < "$matches" >> "$hits"
@@ -736,6 +707,7 @@ if [ -s "$hits" ]; then
   echo "    that fits it (\"the deployment repository\", \"the company\", a placeholder id). The list"
   echo "    is an Actions secret, so this log never prints the term: read the reported line;"
   echo "  - for a file or directory whose path is reported with <name> in it, rename it."
+  if [ -n "$list_unchecked" ]; then echo "check-private-names: $list_unchecked"; fi
   exit 1
 fi
 
@@ -750,4 +722,4 @@ if [ ${#terms[@]} -gt 0 ]; then
   named+=" (${#terms[@]} terms)"
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
-  "host ($scanned)"
+  "host ($scanned)${list_unchecked:+; $list_unchecked}"
