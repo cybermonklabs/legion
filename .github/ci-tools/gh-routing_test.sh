@@ -78,7 +78,7 @@ fi
 
 [[ $# == 3 && $1 =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ && $2 =~ ^[1-9][0-9]*$ && $3 =~ ^[a-f0-9]{40}$ ]] ||
   fail 'usage: gh-routing_test.sh [OWNER/REPO PR_NUMBER HEAD_SHA]'
-: "${GH_TOKEN:?The test needs the job's GitHub token}"
+: "${GH_TOKEN:?Set GH_TOKEN to the GitHub Actions token}"
 repo=$1 pr=$2 sha=$3
 git init --quiet
 git remote add origin "https://github.com/$repo.git"

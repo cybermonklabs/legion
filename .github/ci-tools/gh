@@ -1,11 +1,13 @@
 #!/bin/sh
-# Stock gh discovers repositories through git remote -v. Hide only the
-# cache route from gh and its children, without changing the caller's Git.
+# A rewritten GitHub remote stops gh discovering its repository.
+# Hide the cache include only from gh and its children. Remove this launcher
+# when gh can identify GitHub repositories through the cache, or routing no longer rewrites them.
 count=${GIT_CONFIG_COUNT-0}
 case "$count" in
     ''|*[!0-9]*) ;;
     *)
         i=0
+        key= value=
         while [ "$i" -lt "$count" ] 2>/dev/null; do
             # Only the generated index is parsed by eval, not the pair's data.
             eval "key=\${GIT_CONFIG_KEY_$i-} value=\${GIT_CONFIG_VALUE_$i-}"
