@@ -199,23 +199,39 @@ func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
 
 func TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange(t *testing.T) {
 	t.Parallel()
+	const verification = "Dispatch verification"
+	for _, tc := range []struct {
+		conclusion        string
+		failed, cancelled []string
+	}{
+		{conclusion: "failure", failed: []string{verification, "lint"}},
+		{conclusion: "cancelled", failed: []string{"lint"}, cancelled: []string{verification}},
+	} {
+		t.Run(tc.conclusion, func(t *testing.T) {
+			assertWindowRegroupsMarkedRun(t, tc.conclusion, tc.failed, tc.cancelled)
+		})
+	}
+}
+
+func assertWindowRegroupsMarkedRun(t *testing.T, conclusion string, failed, cancelled []string) {
+	t.Helper()
 	r, ci := seedWindowChecksOrder(t, "")
 	const verification = "Dispatch verification"
 	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "head-7", Generation: 2,
 		Checks: map[string]cistore.Check{
 			"ci-ok":      {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
 			"lint":       {Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "failure"},
-			verification: {Name: verification, CheckRunID: 2, Status: "completed", Conclusion: "failure", Verification: true},
+			verification: {Name: verification, CheckRunID: 2, Status: "completed", Conclusion: conclusion, Verification: true},
 		}}
 	ci.set(state, true, nil)
 	apps := []string{"5341305"}
 	for _, row := range []struct {
-		apps   []string
-		failed []string
+		apps              []string
+		failed, cancelled []string
 	}{
-		{apps, []string{"lint"}},
-		{nil, []string{verification, "lint"}},
-		{apps, []string{"lint"}},
+		{apps: apps, failed: []string{"lint"}},
+		{failed: failed, cancelled: cancelled},
+		{apps: apps, failed: []string{"lint"}},
 	} {
 		r.WithVerificationApps(row.apps)
 		runWindowChecksRead(t, r)
@@ -225,6 +241,9 @@ func TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange(t *te
 		}
 		if !slices.Equal(got.view.Failed.Checks, row.failed) {
 			t.Fatalf("App list %v: failed group = %v, want %v at the same generation", row.apps, got.view.Failed.Checks, row.failed)
+		}
+		if !slices.Equal(got.view.Cancelled.Checks, row.cancelled) {
+			t.Fatalf("App list %v: cancelled group = %v, want %v at the same generation", row.apps, got.view.Cancelled.Checks, row.cancelled)
 		}
 		if row.apps == nil {
 			// A replay of the listener's earlier grouping must not undo Dispatch's direct read.
