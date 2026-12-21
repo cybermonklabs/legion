@@ -44,9 +44,9 @@ const RollupGraphQLTimePerMinute = 10 * time.Second
 // lookup, the grant read and the mint. Between the check of its share before a wait and the check
 // before the query it reads the shared limits once and leaves one pause (RequestPace), so the read
 // ends within its share, one read of the shared limits, one pause and that one call, which can
-// include the client's wait for room in the App's shared GraphQL time (githubapp.GraphQLTime). The
-// pace after a query counts only GitHub's time, not that wait. Every head the read did not class
-// stays unread, and where nothing failed before, the read's failure names its share.
+// include the client's wait for room in the App's shared GraphQL time (githubapp.GraphQLTime).
+// The pace uses the client's measurement of the GitHub request alone. Every head the read
+// did not class stays unread, and where nothing failed before, the read's failure names its share.
 const RollupShare = 5
 
 // rollupsPerQuery is the most heads one query of the CI rollups asks about (rollupQuery): a
@@ -437,7 +437,7 @@ const rollupsRead = "read of the CI rollups"
 
 // queryRollups sends one query of the CI rollups of batch, heads of one installation, with token
 // (rollupQuery), and writes in read the class GitHub answered for each head and the first
-// failure. It answers how long the query took on the pass's clock, which sets the wait before the
+// failure. It answers the request duration measured by the client, which sets the wait before the
 // next query (askRollups), and false where the query failed or met a rate limit or the pass's end
 // (RollupShare lists them), which ends the read and leaves every head of batch unread. An errors
 // entry names no head of batch where its path is empty or does not begin with the field h<i> of
@@ -448,14 +448,9 @@ const rollupsRead = "read of the CI rollups"
 // did, and else the first.
 func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool) {
 	query, variables := rollupQuery(batch)
-	clock := r.deadlineClock()
-	waited, waits := githubapp.WithGraphQLWaits(ctx)
-	began := clock.Now()
-	body, status, header, err := r.GitHub.GraphQL(waited, token, query, variables)
-	// The client's wait for room in the App's shared GraphQL time is no time GitHub took.
-	took = max(clock.Now().Sub(began)-waits(), 0)
-	// A query a limit the shared ledger holds was not sent (githubapp.Client.GraphQL).
-	if limited, ok := githubapp.AsRateLimit(err); !ok || !limited.Held {
+	body, status, header, times, err := r.GitHub.GraphQLTimed(ctx, token, query, variables)
+	took = times.GitHub
+	if times.Sent {
 		c.queries++
 	}
 	if err == nil {

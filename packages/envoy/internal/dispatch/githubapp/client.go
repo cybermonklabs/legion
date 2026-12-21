@@ -24,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -349,29 +348,13 @@ type Limits interface {
 // made with an installation token (graphQLAs); a query made with a user access token is its
 // user's, which GitHub budgets apart.
 type GraphQLTime interface {
-	// TakeGraphQLTime records a query sent at now under scope and answers its id where the budget
-	// has room for it, and else records nothing and answers how long to wait first.
-	TakeGraphQLTime(ctx context.Context, scope string, now time.Time) (id int64, wait time.Duration, err error)
+	// TakeGraphQLTime returns a reservation if wait is zero, or a place in line with its wait.
+	// The first take passes zero for ticket. A retry passes the waiting id.
+	TakeGraphQLTime(ctx context.Context, scope string, now time.Time, ticket int64) (id int64, wait time.Duration, err error)
 	// SettleGraphQLTime records took, the time GitHub took to answer query id.
 	SettleGraphQLTime(ctx context.Context, id int64, took time.Duration) error
-}
-
-// graphQLWaitsKey is the context key of the total WithGraphQLWaits makes.
-type graphQLWaitsKey struct{}
-
-// WithGraphQLWaits is ctx carrying a total, and the function that reads it: each query sent under
-// ctx adds to it the time it waited for room in the shared GraphQL budget (GraphQLTime), so a
-// reader can tell that wait from GitHub's own time.
-func WithGraphQLWaits(ctx context.Context) (context.Context, func() time.Duration) {
-	total := new(atomic.Int64)
-	return context.WithValue(ctx, graphQLWaitsKey{}, total), func() time.Duration { return time.Duration(total.Load()) }
-}
-
-// addGraphQLWait adds wait to the total ctx carries (WithGraphQLWaits), where it carries one.
-func addGraphQLWait(ctx context.Context, wait time.Duration) {
-	if total, ok := ctx.Value(graphQLWaitsKey{}).(*atomic.Int64); ok {
-		total.Add(int64(wait))
-	}
+	// CancelGraphQLWait releases a place in line that has not been admitted.
+	CancelGraphQLWait(ctx context.Context, id int64) error
 }
 
 // AppScope is the scope of every call the primary App's JWT signs: installation lookups, token
@@ -401,7 +384,7 @@ func InstallationScope(id int64) string { return "installation:" + strconv.Forma
 // GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
 // minted is held for that installation: a primary limit under GraphQLInstallationScope, a
 // secondary limit under InstallationScope and, met with an installation token, also under this
-// scope for GitHub's own wait, since GitHub counts the App's GraphQL processing time together
+// scope for GitHub's own wait, because Dispatch applies the GraphQL processing limit per App
 // (recordGraphQLLimit). A person's user access token (UserCredential) never reads or records it:
 // GitHub budgets that token's queries as its user's.
 const GraphQLScope = "graphql"
@@ -566,12 +549,12 @@ type Client struct {
 	// counter (githubrate.WithApp): the numeric id where the configuration names one, else the
 	// client ID, the one id the JWT itself names (an end-to-end App has no numeric id).
 	rateApp string
-	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
-	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
-	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
-	// App's JWT (appJWT) and ages the token and installation caches (token, ttlCache), so that a
-	// test's fake moves the wait and the write's bound and nothing else: the token cache compares
-	// now with the expiry GitHub answered, which cireconcile's stand-in for GitHub stamps on the
+	// limitClock measures GraphQL request and budget wait time (graphQLAs), measures a
+	// rate-limited answer's wait (limitNow), and bounds the write of a limit to the shared ledger
+	// (limitRecordContext). It is clock.Real() unless WithRateLimitClock replaces it. It is apart
+	// from now, which signs the App's JWT (appJWT) and ages the token and installation caches
+	// (token, ttlCache). The token cache compares now with the expiry GitHub answered, which
+	// cireconcile's stand-in for GitHub stamps on the
 	// wall clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
 	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
 	// AbsentAppRecheck.
@@ -1196,6 +1179,21 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // answer's body as the first result beside the error, and reads the data there if at all.
 // A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+	body, status, header, _, err := c.GraphQLTimed(ctx, token, query, variables)
+	return body, status, header, err
+}
+
+// GraphQLTimes separates the time spent sending a request and reading its answer from the
+// elapsed sleep for room in the shared GraphQL budget. Neither duration includes ledger work.
+type GraphQLTimes struct {
+	GitHub time.Duration
+	Wait   time.Duration
+	// Sent reports whether the request reached the HTTP client, even if the transport failed.
+	Sent bool
+}
+
+// GraphQLTimed is GraphQL with the request and budget times, including time spent before an error.
+func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables map[string]any) ([]byte, int, http.Header, GraphQLTimes, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
 }
 
@@ -1208,13 +1206,14 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 // A query made with an installation token also waits, on limitClock, for room in the shared
 // GraphQL budget where the client's Limits keep one (GraphQLTime, takeGraphQLTime), reading the
 // held limits again after each wait, and records the time GitHub took to answer it there.
-func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, GraphQLTimes, error) {
+	var times GraphQLTimes
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return nil, 0, nil, times, ErrNoAppKey
 	}
 	payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
+		return nil, 0, nil, times, fmt.Errorf("encode GraphQL request: %w", err)
 	}
 	installation := c.scopeOf(as)
 	graphQL := graphQLScope(installation)
@@ -1224,55 +1223,68 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	budget, paced := c.limits.(GraphQLTime)
 	paced = paced && as.user == 0
-	var taken int64
+	var taken, ticket int64
 	for {
 		if held := c.heldGraphQL(ctx, scopes); held != nil {
 			noteFailure(ctx, held)
-			return nil, 0, nil, held
+			return nil, 0, nil, times, held
 		}
 		if !paced {
 			break
 		}
-		id, wait, err := c.takeGraphQLTime(ctx, budget)
+		id, wait, err := c.takeGraphQLTime(ctx, budget, ticket)
 		if err != nil {
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", GraphQLScope, "error", err)
+			if ticket != 0 {
+				cancelGraphQLWait(ctx, budget, ticket)
+				ticket = 0
+			}
 			break
 		}
 		if wait <= 0 {
-			taken = id
+			taken, ticket = id, 0
 			break
 		}
-		addGraphQLWait(ctx, wait)
-		if err := c.limitClock.Sleep(ctx, wait); err != nil {
-			return nil, 0, nil, fmt.Errorf("wait %s for room in the shared GitHub GraphQL time: %w", wait, err)
+		if ticket == 0 {
+			defer func() {
+				if ticket != 0 {
+					cancelGraphQLWait(ctx, budget, ticket)
+				}
+			}()
+		}
+		ticket = id
+		began := c.limitClock.Now()
+		err = c.limitClock.Sleep(ctx, wait)
+		times.Wait += c.limitClock.Now().Sub(began)
+		if err != nil {
+			return nil, 0, nil, times, fmt.Errorf("wait %s for room in the shared GitHub GraphQL time: %w", wait, err)
 		}
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
-	begin := c.limitClock.Now()
-	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
+	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
 	if taken != 0 {
-		c.settleGraphQLTime(ctx, budget, taken, c.limitClock.Now().Sub(begin))
+		c.settleGraphQLTime(ctx, budget, taken, times.GitHub)
 	}
 	retainPrice(body)
 	if err != nil {
-		return body, status, header, err
+		return body, status, header, times, err
 	}
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 		}
-		return body, status, header, nil
+		return body, status, header, times, nil
 	}
 	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
 	if limited == nil {
-		return body, status, header, nil
+		return body, status, header, times, nil
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	// Noted once recorded, so the cause carries the wait every process now holds, which a strike
 	// can make longer than GitHub's own.
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
-	return body, status, header, limited
+	return body, status, header, times, limited
 }
 
 // heldGraphQL is the limit in force on the first of scopes that holds one (limitWait), as the
@@ -1298,10 +1310,18 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 // at limitClock's moment (GraphQLTime.TakeGraphQLTime). Its statements are bounded by
 // LimitRecordTimeout on the real clock, as limitWait's read is, so a test's fake limit clock never
 // cuts them short.
-func (c *Client) takeGraphQLTime(ctx context.Context, budget GraphQLTime) (int64, time.Duration, error) {
+func (c *Client) takeGraphQLTime(ctx context.Context, budget GraphQLTime, ticket int64) (int64, time.Duration, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return budget.TakeGraphQLTime(read, GraphQLScope, c.limitClock.Now())
+	return budget.TakeGraphQLTime(read, GraphQLScope, c.limitClock.Now(), ticket)
+}
+
+func cancelGraphQLWait(ctx context.Context, budget GraphQLTime, id int64) {
+	record, cancel := clock.Real().WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+	defer cancel()
+	if err := budget.CancelGraphQLWait(record, id); err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub GraphQL wait was not canceled", "id", id, "error", err)
+	}
 }
 
 // settleGraphQLTime records took, the time GitHub took to answer query id, in the shared budget,
@@ -1343,9 +1363,9 @@ func (c *Client) settleGraphQLTime(ctx context.Context, budget GraphQLTime, id i
 // Strike rather than Record because GitHub asks a client that keeps meeting one to back off
 // further each time. Met with an installation token (user false), it also holds every process's
 // queries with any installation's token for GitHub's own wait, its retry-after else its minute,
-// under GraphQLScope: GitHub counts the App's GraphQL processing time together, which the shared
-// GraphQL time estimates (GraphQLTime), so a secondary limit one reader meets is every reader's. A
-// user access token's limit holds its user alone, since GitHub budgets a user's queries as that
+// under GraphQLScope. Dispatch applies the GraphQL processing limit per App, so a secondary
+// limit one installation meets is recorded for all the App's installations. A user access token's
+// limit holds its user alone, since GitHub budgets a user's queries as that
 // user's. Met with a token that names no installation, it falls back to GraphQLScope alone:
 // holding the App's queries is less than GitHub asks for, and it is all this client knows to hold.
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
@@ -1682,7 +1702,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // limit on scope before starting the per-call timeout. It returns the bytes it received beside a
 // read error or a body past the bound, so GraphQL can retain the price they carry before it
 // returns the error. GraphQL reads and records limits in the answer separately.
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held := c.heldLimit(ctx, scope); held != nil {
 		noteFailure(ctx, held)
 		return nil, 0, nil, held
@@ -1698,14 +1718,18 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	request.Header.Set("Accept", mediaTypeJSON)
 	request.Header.Set("Content-Type", "application/json")
 	githubreads.NoteSent(ctx)
+	times.Sent = true
+	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
 	if err != nil {
+		times.GitHub = c.limitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	times.GitHub = c.limitClock.Now().Sub(began)
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)

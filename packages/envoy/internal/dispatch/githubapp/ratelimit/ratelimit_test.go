@@ -205,6 +205,7 @@ func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 	// next is each reader's next attempt; inFlight its query not yet settled (id 0 for none) and
 	// when that query's answer comes.
 	next := []time.Time{start, start}
+	var tickets [2]int64
 	type query struct {
 		id     int64
 		answer time.Time
@@ -228,20 +229,19 @@ func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 				inFlight[j] = query{}
 			}
 		}
-		id, wait, err := readers[i].TakeGraphQLTime(t.Context(), app, now)
+		id, wait, err := readers[i].TakeGraphQLTime(t.Context(), app, now, tickets[i])
 		if err != nil {
 			t.Fatalf("reader %d's take at %s: %v", i, now.Sub(start), err)
 		}
+		if id == 0 {
+			t.Fatalf("reader %d's take at %s answered no row and a wait of %s", i, now.Sub(start), wait)
+		}
 		if wait > 0 {
-			if id != 0 {
-				t.Fatalf("reader %d's take at %s answered both a wait of %s and the query %d", i, now.Sub(start), wait, id)
-			}
+			tickets[i] = id
 			next[i] = now.Add(wait)
 			continue
 		}
-		if id == 0 {
-			t.Fatalf("reader %d's take at %s answered no wait and no query", i, now.Sub(start))
-		}
+		tickets[i] = 0
 		sent = append(sent, now)
 		inFlight[i] = query{id: id, answer: now.Add(took)}
 		next[i] = now.Add(took)

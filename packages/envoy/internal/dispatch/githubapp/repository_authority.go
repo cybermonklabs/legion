@@ -13,7 +13,7 @@ import (
 // data. A PRIVATE or INTERNAL answer under a user's token proves that user's read access.
 // A PUBLIC answer proves only public visibility. Missing visibility proves nothing.
 func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, repo string) (Repository, error) {
-	body, status, _, err := c.graphQLAs(ctx, as,
+	body, status, _, _, err := c.graphQLAs(ctx, as,
 		"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }",
 		map[string]any{"owner": owner, "name": repo}, responseLimit)
 	if err != nil {

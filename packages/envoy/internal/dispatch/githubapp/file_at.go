@@ -171,7 +171,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 		variables["e"+strconv.Itoa(index)] = candidate.Ref
 		variables["p"+strconv.Itoa(index)] = candidate.Path
 	}
-	body, status, _, err := c.graphQLAs(ctx, as, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates))
+	body, status, _, _, err := c.graphQLAs(ctx, as, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates))
 	if err != nil {
 		return FileAtRef{}, err
 	}

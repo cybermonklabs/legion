@@ -231,9 +231,13 @@ A rate limit, the pass's deadline or a cancellation stops the list or the direct
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a primary limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) before any is sent (`github_rate_limits`); a secondary limit met on GraphQL holds every installation's queries for GitHub's own wait.
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
-Every Dispatch process's queries with the App's installation tokens, the window's among them, share the App's GraphQL processing time: GitHub's secondary limit allows an App 60 seconds of it a minute, and Dispatch records each query's response time in `github_graphql_time` and keeps the queries of the trailing minute at or under 50 seconds together (`ratelimit.GraphQLBudget`).
-A query waits only while the recorded queries leave no room, counting each from when it was sent and one still in flight at GitHub's per-query most, 10 seconds (`ratelimit.GraphQLQueryMost`); the window's pass and refresh log that wait as `wait`, apart from GitHub's own time (`github_time`), and pace themselves by nothing else.
-A query refused while another is in flight asks again no later than 10 seconds after that one was sent, when it can have settled, since its own time usually frees most of what it was counted at.
+GitHub documents a secondary limit of 60 seconds of CPU time for GraphQL per minute.
+Dispatch applies that limit per App and reserves up to 50 seconds of response time for its installation tokens in the trailing minute (`ratelimit.GraphQLBudget`).
+A query waits for room in the shared budget, which counts each query from the time it was sent and reserves 10 seconds for each query still in flight (`ratelimit.GraphQLQueryMost`).
+The pass and refresh log the elapsed wait for budget as `wait` and the time spent sending the request and reading the answer as `github_time`.
+Neither measure includes the time spent reading or writing the budget ledger.
+Once first in line, a reader refused behind a query in flight retries no later than 10 seconds after the oldest query in flight was sent, or one second from now, whichever is later.
+A waiting reader keeps its place across processes until its query is admitted, it cancels, or it misses its next scheduled retry by one second.
 A secondary limit any query meets holds every process's queries, with any installation's token, for GitHub's retry-after or else its minute (`githubapp.GraphQLScope`), beside the doubling strike on the installation whose token met it.
 A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
@@ -243,7 +247,7 @@ The same day it priced the approval check's selection alone on a list page of 10
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It also logs each attempted repository's completion, stage, error and wall time as `dispatch: merge window repository read`.
-GitHub read errors name the stage and the call or pacing wait that was cut short.
+GitHub read errors name the stage and the call or wait for the shared budget that was cut short.
 It counts head lookups GitHub answered separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`); a lookup GitHub refused counts in none of them.
 Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure (`WindowReconcile.logUnread`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.

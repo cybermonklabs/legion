@@ -61,6 +61,7 @@ go_test(
         "export_test.go",
         "file_at_test.go",
         "file_test.go",
+        "graphql_budget_test.go",
         "graphql_wait_test.go",
         "installations_test.go",
         "issue_close_events_test.go",

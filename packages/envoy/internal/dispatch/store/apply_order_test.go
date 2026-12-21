@@ -625,6 +625,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"state": "'unlinked'"},
 		},
 	},
+	"github_graphql_time": {
+		meets: "github_graphql_time_waiting_unsettled, one sent query and one waiting reader",
+		rows: []map[string]string{
+			{"waiting_until": "null"},
+			{"took": "null", "waiting_until": "timestamptz '2000-01-01 UTC'"},
+		},
+	},
 	"github_graphql_time.took": {meets: "the type interval, which the seed has no rule for", literal: "interval '1 second'"},
 	"github_read_attempts": {
 		meets: "github_read_attempts_read_check, each read once as the key; github_read_attempts_cause_when_failed, a success with no cause and a failure with one",

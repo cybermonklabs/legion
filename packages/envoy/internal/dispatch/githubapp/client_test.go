@@ -1153,6 +1153,72 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 }
 
+func TestGraphQLTimingsExcludeLedgerWork(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	ledger := &slowGraphQLLedger{clock: fake}
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		fake.Advance(time.Second)
+		_, _ = io.WriteString(w, `{"data":{"rateLimit":{"cost":1}}}`)
+	}})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base,
+		WithLimits(ledger), WithRateLimitClock(oversleepingGraphQLClock{fake}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.mu.Lock()
+	client.rememberTokenLocked("installation-token", 7, client.now().Add(time.Hour))
+	client.mu.Unlock()
+	_, status, _, times, err := client.GraphQLTimed(t.Context(), "installation-token", "query { rateLimit { cost } }", nil)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GraphQL returned %d and %v, want 200 and no error", status, err)
+	}
+	if times.GitHub != time.Second || times.Wait != 7*time.Second || ledger.settled != time.Second {
+		t.Fatalf("GitHub time %s, budget wait %s, settled time %s; want 1s, 7s and 1s", times.GitHub, times.Wait, ledger.settled)
+	}
+}
+
+type slowGraphQLLedger struct {
+	holdingLimits
+	clock   *clocktest.Fake
+	takes   int
+	settled time.Duration
+}
+
+func (l *slowGraphQLLedger) Wait(context.Context, string) (time.Duration, time.Time, error) {
+	l.clock.Advance(2 * time.Second)
+	return 0, time.Time{}, nil
+}
+
+func (l *slowGraphQLLedger) TakeGraphQLTime(context.Context, string, time.Time, int64) (int64, time.Duration, error) {
+	l.clock.Advance(3 * time.Second)
+	l.takes++
+	if l.takes == 1 {
+		return 1, 5 * time.Second, nil
+	}
+	return 1, 0, nil
+}
+
+func (l *slowGraphQLLedger) SettleGraphQLTime(_ context.Context, _ int64, took time.Duration) error {
+	l.clock.Advance(5 * time.Second)
+	l.settled = took
+	return nil
+}
+
+func (*slowGraphQLLedger) CancelGraphQLWait(context.Context, int64) error { return nil }
+
+type oversleepingGraphQLClock struct{ *clocktest.Fake }
+
+func (c oversleepingGraphQLClock) Sleep(ctx context.Context, requested time.Duration) error {
+	c.Advance(requested + 2*time.Second)
+	return ctx.Err()
+}
+
 func TestGraphQLWithoutAnAppKeyIsErrNoAppKey(t *testing.T) {
 	var client *Client
 	if _, _, _, err := client.GraphQL(context.Background(), "token", "query { viewer { login } }", nil); !errors.Is(err, ErrNoAppKey) {

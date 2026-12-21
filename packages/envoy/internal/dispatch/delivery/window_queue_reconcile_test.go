@@ -351,7 +351,7 @@ func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	const took = 1234 * time.Millisecond
 	pace := newWindowPace(took)
-	r.clock = pace.clock
+	r.clock = pace
 	fake.mu.Lock()
 	fake.beforeQuery = pace.query
 	fake.mu.Unlock()
@@ -374,7 +374,7 @@ func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 		}
 		queries, spent = queries+n, spent+refresh
 	}
-	if armed := pace.clock.Armed(); len(armed) != 0 {
+	if armed := pace.Armed(); len(armed) != 0 {
 		t.Fatalf("armed on the reconcile's clock after both refreshes = %v, want nothing", armed)
 	}
 	var waiting int

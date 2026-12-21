@@ -1161,8 +1161,8 @@ func TestTwoClientsTogetherKeepToTheGraphQLBudget(t *testing.T) {
 }
 
 // A secondary limit GitHub answers one process's query with holds every process's queries, with
-// any installation's token, for GitHub's retry-after, else the minute GitHub asks for: GitHub
-// counts the App's GraphQL time together (ratelimit.GraphQLBudget). Fails where the limit holds
+// any installation's token, for GitHub's retry-after or the minute GitHub asks for. Dispatch
+// counts GraphQL time per App (ratelimit.GraphQLBudget). Fails where the limit holds
 // only the installation whose token met it: B's query with installation 8's token is sent.
 func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
 	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
