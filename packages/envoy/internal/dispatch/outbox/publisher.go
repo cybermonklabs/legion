@@ -1948,7 +1948,7 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
-	if events.RecordsOnly(event.Type) || goalLifecycleEvent(event.Type) {
+	if events.RecordsOnly(event.Type) || strings.HasPrefix(event.Type, "goal.") {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {

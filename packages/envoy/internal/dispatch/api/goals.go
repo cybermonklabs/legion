@@ -106,9 +106,8 @@ func (s *server) startOrMoveGoal(ctx context.Context, tx pgx.Tx, issue string, s
 	if err != nil {
 		return nil, nil, err
 	}
-	kind := goalSessionHolder
+	holder := model.GoalHolder{Kind: goalSessionHolder, SessionID: session}
 	if managed {
-		kind = goalArchitectHolder
 		architect, err := goalArchitect(ctx, tx, issue)
 		if err != nil {
 			return nil, nil, err
@@ -119,7 +118,7 @@ func (s *server) startOrMoveGoal(ctx context.Context, tx pgx.Tx, issue string, s
 		if session != nil && *session != *architect {
 			return nil, nil, errorf(apicode.GoalHolderForbidden, "the goal on this issue belongs to its architect")
 		}
-		session = nil
+		holder = model.GoalHolder{Kind: goalArchitectHolder, SessionID: architect}
 	} else if session == nil || !validGoalSession(*session) {
 		return nil, nil, errorf(apicode.GoalInput, "start a goal by naming one session_id")
 	}
@@ -134,9 +133,9 @@ func (s *server) startOrMoveGoal(ctx context.Context, tx pgx.Tx, issue string, s
 	if err != nil {
 		return nil, nil, err
 	}
-	at := goalTime(s)
 	if active == nil {
-		active, err = createGoalRow(ctx, tx, issue, kind, session, actor, at)
+		at := goalTime(s)
+		active, err = createGoalRow(ctx, tx, issue, holder, actor, at)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -160,31 +159,13 @@ func (s *server) startOrMoveGoal(ctx context.Context, tx pgx.Tx, issue string, s
 		}
 		return active, written, nil
 	}
-	from := active.Holder
-	if kind == goalArchitectHolder {
-		if from.Kind == kind {
-			return active, nil, nil
-		}
-		if _, err := tx.Exec(ctx, `update dispatch_goals set holder_kind = 'architect_role', holder_session = null where goal_id = $1`, active.ID); err != nil {
-			return nil, nil, err
-		}
-		active, err = readActiveGoal(ctx, tx, issue)
-	} else {
-		if from.Kind == kind && from.SessionID != nil && *from.SessionID == *session {
-			return active, nil, nil
-		}
-		err = moveGoalRow(ctx, tx, active, *session)
+	if from := active.Holder; from.Kind == holder.Kind &&
+		(managed || from.SessionID != nil && *from.SessionID == *holder.SessionID) {
+		return active, nil, nil
 	}
+	ev, err := s.moveGoal(ctx, tx, active, holder, actor)
 	if err != nil {
 		return nil, nil, err
-	}
-	ev := issueOwner(issue).event("goal.moved", actor, model.GoalMoved{
-		GoalEvent: model.GoalEvent{ID: active.ID, Issue: issue, At: at}, From: from, To: active.Holder,
-	})
-	if managed {
-		// Binding the running issue to its architect is a grant, not a wake.
-		ev = startedGoalEvent(active, at)
-		ev.Actor = actor
 	}
 	appended, err := s.appendEvent(ctx, tx, ev)
 	return active, []model.Event{appended}, err
@@ -218,6 +199,16 @@ func validGoalSession(session string) bool {
 }
 
 func goalTime(s *server) time.Time { return s.clock().Now().UTC().Truncate(time.Microsecond) }
+
+func (s *server) moveGoal(ctx context.Context, tx pgx.Tx, g *model.Goal, to model.GoalHolder, by model.Actor) (model.Event, error) {
+	from, at := g.Holder, goalTime(s)
+	if err := moveGoalRow(ctx, tx, g, to); err != nil {
+		return model.Event{}, err
+	}
+	return issueOwner(g.Issue).event("goal.moved", by, model.GoalMoved{
+		GoalEvent: model.GoalEvent{ID: g.ID, Issue: g.Issue, At: at}, From: from, To: to,
+	}), nil
+}
 
 func startedGoalEvent(g *model.Goal, at time.Time) model.Event {
 	return issueOwner(g.Issue).event("goal.started", g.StartedBy, model.GoalStarted{

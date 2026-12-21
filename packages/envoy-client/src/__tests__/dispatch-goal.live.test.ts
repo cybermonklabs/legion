@@ -454,6 +454,8 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         goal_id: reopened.goal_id,
         holder: { kind: "architect_role", session_id: HOLDER },
       });
+      expect(await eventRows(target, "goal.moved")).toEqual([]);
+      expect(await eventRows(target, "goal.started")).toHaveLength(2);
       const heldGoals = (await holderClient.getSessionGoals(HOLDER)).goals;
       expect(heldGoals).toHaveLength(2);
       expect(heldGoals.map(({ goal }) => goal.goal_id).sort()).toEqual(
@@ -523,6 +525,64 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       await until("the person's Inbox contains the control reply", async () =>
         JSON.stringify(await asPerson("GET", inboxPath)).includes(inboxControl.id)
       );
+
+      const promoted = (await createIssue(PROJECT, "Legion takes over an issue with a goal")).key;
+      const previous = printed<IssueGoal>(await start(promoted, NEXT)).goal;
+      if (!previous) throw new Error("The person's start did not return the direct goal.");
+      expect(previous.holder).toEqual({ kind: "session", session_id: NEXT });
+      await asPerson("PATCH", `/api/v1/issues/${promoted}`, { labels: ["legion"] });
+      const promotedRole = roleToken(PROJECT.toLowerCase(), promoted, "architect");
+      const promotedClaim = await fetch(`${listenerURL}/v1/roles/set`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: promotedRole, session_id: ARCHITECT }),
+      });
+      expect(promotedClaim.status, await promotedClaim.text()).toBe(200);
+      const holder = {
+        role: "architect",
+        session: ARCHITECT,
+        claim: promotedRole,
+        works_step: true,
+      };
+      const roleSetPath = `/api/v2/issues/${promoted}/role-holder-session-set`;
+      const roleSetBody = JSON.stringify({ actor: DAEMON_ACTOR, holders: [holder] });
+      const firstRoleSet = await daemonClient.sendRoute("PUT", roleSetPath, roleSetBody);
+      expect(firstRoleSet).toMatchObject({ payload: { issue: promoted, holders: [holder] } });
+      const architectGoal = {
+        ...previous,
+        holder: { kind: "architect_role", session_id: ARCHITECT },
+      } satisfies NonNullable<IssueGoal["goal"]>;
+      expect(await architectClient.getIssueGoal(promoted)).toEqual({ goal: architectGoal });
+      expect((await nextClient.getSessionGoals(NEXT)).goals).toEqual([]);
+      await expect(
+        nextClient.recordGoalLocalEnd(previous.goal_id, {
+          session_id: NEXT,
+          kind: "drop",
+          host_goal_id: "host-goal-before-promotion",
+        })
+      ).rejects.toMatchObject({ status: 403 });
+
+      const repeatedRoleSet = await daemonClient.sendRoute("PUT", roleSetPath, roleSetBody);
+      expect(repeatedRoleSet).toMatchObject({
+        payload: {
+          issue: promoted,
+          holders: [holder],
+          write_recipients: { known: true, event_ids: [], items: [] },
+        },
+      });
+      expect(await architectClient.getIssueGoal(promoted)).toEqual({ goal: architectGoal });
+      await checkDelivery(promoted, "goal.started", [legacyAgentSubject(NEXT)], {
+        goal_id: previous.goal_id,
+        holder: previous.holder,
+      });
+      await checkDelivery(promoted, "goal.moved", [legacyAgentSubject(NEXT)], {
+        goal_id: previous.goal_id,
+        issue: promoted,
+        from: previous.holder,
+        to: architectGoal.holder,
+      });
+      expect(await eventRows(promoted, "goal.ended")).toEqual([]);
+      expect(await eventRows(promoted, "goal.stopped")).toEqual([]);
     } finally {
       subscription.unsubscribe();
     }

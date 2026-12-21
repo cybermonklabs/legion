@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -97,6 +98,46 @@ func TestGoalLifecycleSendsOnlyToTheSessionsForEachEvent(t *testing.T) {
 		if got := storedCopies(t, rig.client, topic); got != want {
 			t.Errorf("%s stored %d copies, want %d", topic, got, want)
 		}
+	}
+}
+
+func TestGoalMoveToArchitectSendsOnlyToFormerDirectSession(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue, role = "TT-1", "legion-tt-tt-1-architect"
+	const formerTopic = "notifications.agent.former-direct"
+	seedIssue(t, rig.database, issue, new("session:ordinary-route"))
+	rig.claim(t, role, "current-architect", session.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, "notifications.role.>")
+	received := subscribe(t, rig.conn, formerTopic)
+	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "architect_role", nil, nil)
+	event := appendEvent(t, rig.database, rig.broker, goalDeliveryEvent(issue, "goal.moved", firstGoalID, map[string]any{
+		"from": map[string]any{"kind": "session", "session_id": "former-direct"},
+		"to":   map[string]any{"kind": "architect_role", "session_id": "current-architect"},
+	}))
+
+	holding(t, rig.deps()).scan(t.Context(), unfenced{})
+
+	requireGoalDestinations(t, rig.database, event, formerTopic)
+	if got := storedCopies(t, rig.client, formerTopic); got != 1 {
+		t.Fatalf("%s stored %d copies, want one", formerTopic, got)
+	}
+	if got := storedCopies(t, rig.client, "notifications.agent.>"); got != 1 {
+		t.Errorf("agent subjects stored %d copies, want only the former holder's copy", got)
+	}
+	if got := storedCopies(t, rig.client, "notifications.dispatch.issue.>"); got != 0 {
+		t.Errorf("issue subjects stored %d copies, want none", got)
+	}
+	envelope, payload := eventPayload(t, received, formerTopic)
+	want := map[string]any{
+		"goal_id": firstGoalID,
+		"issue":   issue,
+		"at":      fixtureTime.Format(time.RFC3339Nano),
+		"from":    map[string]any{"kind": "session", "session_id": "former-direct"},
+		"to":      map[string]any{"kind": "architect_role", "session_id": "current-architect"},
+	}
+	if envelope.SourceEventID != fmt.Sprint(event.ID) || !reflect.DeepEqual(payload, want) {
+		t.Fatalf("event %s carried %v, want event %d with %v", envelope.SourceEventID, payload, event.ID, want)
 	}
 }
 

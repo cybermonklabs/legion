@@ -86,21 +86,28 @@ func goalArchitect(ctx context.Context, q store.Queryer, issue string) (*string,
 	return session, err
 }
 
-func createGoalRow(ctx context.Context, tx pgx.Tx, issue, kind string, holder *string, by model.Actor, at time.Time) (*model.Goal, error) {
+func createGoalRow(ctx context.Context, tx pgx.Tx, issue string, holder model.GoalHolder, by model.Actor, at time.Time) (*model.Goal, error) {
 	_, err := tx.Exec(ctx, `insert into dispatch_goals (issue_key, holder_kind, holder_session, started_by, started_at)
-		values ($1, $2, $3, $4, $5)`, issue, kind, holder, by.Recorded(), at)
+		values ($1, $2, $3, $4, $5)`, issue, holder.Kind, storedGoalSession(holder), by.Recorded(), at)
 	if err != nil {
 		return nil, goalAssignmentError(err)
 	}
 	return readActiveGoal(ctx, tx, issue)
 }
 
-func moveGoalRow(ctx context.Context, tx pgx.Tx, goal *model.Goal, session string) error {
-	_, err := tx.Exec(ctx, `update dispatch_goals set holder_kind = 'session', holder_session = $2 where goal_id = $1`, goal.ID, session)
+func moveGoalRow(ctx context.Context, tx pgx.Tx, goal *model.Goal, to model.GoalHolder) error {
+	_, err := tx.Exec(ctx, `update dispatch_goals set holder_kind = $2, holder_session = $3 where goal_id = $1`, goal.ID, to.Kind, storedGoalSession(to))
 	if err != nil {
 		return goalAssignmentError(err)
 	}
-	goal.Holder = model.GoalHolder{Kind: goalSessionHolder, SessionID: &session}
+	goal.Holder = to
+	return nil
+}
+
+func storedGoalSession(holder model.GoalHolder) *string {
+	if holder.Kind == goalSessionHolder {
+		return holder.SessionID
+	}
 	return nil
 }
 

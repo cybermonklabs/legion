@@ -33,6 +33,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestAcceptanceReservedGoalDoesNotUseOwnerTopic(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const project, issue = "TT", "TT-1"
+	seedIssue(t, rig.database, issue, nil)
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	appendEvents(t, rig.database, rig.broker,
+		model.Event{IssueKey: new(issue), Type: "issue.updated", Actor: actor, Payload: map[string]any{"key": issue}},
+		model.Event{IssueKey: new(issue), Type: "goal.wake", Actor: actor, Payload: map[string]any{
+			"goal_id": firstGoalID, "issue": issue, "item_id": "fixture-item", "wake_id": "fixture-wake", "revision": 1, "reason": "check_due",
+		}},
+	)
+	holding(t, rig.deps()).scan(t.Context(), unfenced{})
+	for _, topics := range [][2]string{
+		{contracts.LegacyDispatchIssueSubject(issue, "issue.updated"), contracts.LegacyDispatchIssueSubject(issue, "goal.wake")},
+		{contracts.DispatchIssueSubject(project, issue, "issue.updated"), contracts.DispatchIssueSubject(project, issue, "goal.wake")},
+	} {
+		if copies := storedCopies(t, rig.client, topics[0]); copies != 1 {
+			t.Fatalf("control %s stored %d copies, want one", topics[0], copies)
+		}
+		if copies := storedCopies(t, rig.client, topics[1]); copies != 0 {
+			t.Errorf("reserved %s stored %d copies, want none", topics[1], copies)
+		}
+	}
+}
+
 // answered is a channel already holding err, the outcome of a test publisher that answers each
 // publish before it returns: the outbox reads such an answer the moment it sends, as it reads one
 // a bus.Client.WindowUntil window's PublishAsync decides before anything is sent.

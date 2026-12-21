@@ -62,11 +62,16 @@ func (s *server) prepareArchitectGoal(ctx context.Context, tx pgx.Tx, issue stri
 	if err != nil {
 		return nil, err
 	}
+	holder := model.GoalHolder{Kind: goalArchitectHolder, SessionID: architect}
+	if !regrant && last != nil && last.EndedAt == nil && last.Holder.Kind == goalSessionHolder {
+		ev, err := s.moveGoal(ctx, tx, last, holder, by)
+		return &ev, err
+	}
 	if last != nil && (!regrant || last.EndedAt == nil) {
 		return nil, nil
 	}
 	at := goalTime(s)
-	goal, err := createGoalRow(ctx, tx, issue, goalArchitectHolder, nil, by, at)
+	goal, err := createGoalRow(ctx, tx, issue, holder, by, at)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +81,12 @@ func (s *server) prepareArchitectGoal(ctx context.Context, tx pgx.Tx, issue stri
 
 func (s *server) grantArchitectGoalOnRepeatedSet(ctx context.Context, issue string, actor model.Actor) error {
 	var mayNeedGoal bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select not exists (select 1 from dispatch_goals where issue_key = $1)`, issue).Scan(&mayNeedGoal); err != nil || !mayNeedGoal {
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(
+			(select holder_kind = 'session' from dispatch_goals where issue_key = $1 and ended_at is null),
+			not exists (select 1 from dispatch_goals where issue_key = $1)
+		)
+	`, issue).Scan(&mayNeedGoal); err != nil || !mayNeedGoal {
 		return err
 	}
 	tx, err := s.begin(ctx)

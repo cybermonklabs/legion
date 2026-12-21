@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type goalTestAnswer struct {
@@ -212,5 +214,99 @@ func TestGoalStopRefusesAnOlderGoalID(t *testing.T) {
 	}
 	if got := checkGoalResponse(t, rig.asPerson(t, http.MethodGet, path, nil), http.StatusOK); got.Goal == nil || got.Goal.ID != current.Goal.ID || got.Goal.EndedAt != nil {
 		t.Fatalf("late stop changed the new goal: %+v", got.Goal)
+	}
+}
+
+func TestGoalPublicationAndPersonStartWithAFormerDirectGoal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                             string
+		publishEarly, withHistory, personStarts, stopped bool
+	}{
+		{name: "unchanged_publication", publishEarly: true, withHistory: true},
+		{name: "person_start", publishEarly: true, personStarts: true},
+		{name: "stopped_direct_goal", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+			issue := createPlainIssue(t, rig.handler, brokerTestProject)
+			base := "/api/v2/issues/" + issue
+			goalURL := base + "/goal"
+			caller := newBrokerCaller(t)
+			daemon := liveDaemonToken(caller.jkt)
+			rig.broker.Says("daemon", daemon)
+			const architect = "goal-architect"
+			publish := func() {
+				t.Helper()
+				req := caller.presenting(t, http.MethodPut, base+"/role-holder-session-set", "daemon", map[string]any{
+					"actor": model.Actor{Kind: "session", ID: daemon.Session},
+					"holders": []issueRoleHolderSetEntry{{
+						Role: "architect", Session: architect, WorksStep: true,
+						Claim: legionclaim.RoleToken(strings.ToLower(brokerTestProject), issue, "architect"),
+					}},
+				})
+				requireTaken(t, "publish the architect", rig.serve(req), http.StatusOK)
+			}
+			if tc.publishEarly {
+				publish()
+			}
+			start := func() string {
+				t.Helper()
+				started := checkGoalResponse(t, rig.asPerson(t, http.MethodPut, goalURL, map[string]string{"session_id": "former-direct"}), http.StatusOK).Goal
+				if started == nil || started.Holder.Kind != "session" || started.Holder.Session != "former-direct" {
+					t.Fatalf("start did not assign a direct goal: %+v", started)
+				}
+				return started.ID
+			}
+			goalID := start()
+			wantEvents := []string{"goal.started"}
+			if tc.withHistory || tc.stopped {
+				stopped := rig.asPerson(t, http.MethodDelete, goalURL+"?goal_id="+goalID, nil)
+				requireTaken(t, "stop the direct goal", stopped, http.StatusOK)
+				wantEvents = append(wantEvents, "goal.stopped")
+			}
+			if tc.withHistory {
+				goalID = start()
+				wantEvents = append(wantEvents, "goal.started")
+			}
+			managed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"labels": []string{"legion"}})
+			requireTaken(t, "give the issue to Legion", managed, http.StatusOK)
+
+			if tc.personStarts {
+				started := rig.asPerson(t, http.MethodPut, goalURL, nil)
+				requireTaken(t, "start the managed goal as a person", started, http.StatusOK)
+			} else {
+				publish()
+			}
+			goal := checkGoalResponse(t, rig.asPerson(t, http.MethodGet, goalURL, nil), http.StatusOK).Goal
+			if tc.stopped {
+				if goal != nil {
+					t.Fatalf("publication restarted the stopped goal: %+v", goal)
+				}
+			} else {
+				if goal == nil || goal.ID != goalID || goal.Holder.Kind != "architect_role" || goal.Holder.Session != architect {
+					t.Fatalf("want active goal %s held by architect %s; got %+v", goalID, architect, goal)
+				}
+				wantEvents = append(wantEvents, "goal.moved")
+				stopped := checkGoalResponse(t, rig.asPerson(t, http.MethodDelete, goalURL+"?goal_id="+goalID, nil), http.StatusOK).Goal
+				if stopped == nil || stopped.ID != goalID || stopped.EndedAt == nil {
+					t.Fatalf("stop did not end the promoted goal: %+v", stopped)
+				}
+				wantEvents = append(wantEvents, "goal.stopped")
+			}
+			publish()
+			if goal := checkGoalResponse(t, rig.asPerson(t, http.MethodGet, goalURL, nil), http.StatusOK).Goal; goal != nil {
+				t.Fatalf("repeated publication revived a person's stopped goal: %+v", goal)
+			}
+			var gotEvents []string
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select array_agg(type order by seq) from events where issue_key = $1 and type like 'goal.%'
+			`, issue).Scan(&gotEvents); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(gotEvents, wantEvents) {
+				t.Fatalf("goal lifecycle = %v, want %v", gotEvents, wantEvents)
+			}
+		})
 	}
 }
