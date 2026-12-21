@@ -33,6 +33,7 @@ interface RelayInput {
   readonly streamID?: string;
   readonly eventID?: string;
   readonly reply?: string;
+  readonly firstHandlingEpoch?: string;
   /** The frame's bytes, for a row driving what the client does with a frame it cannot read. */
   readonly payload?: string;
 }
@@ -45,6 +46,9 @@ function relay(input: RelayInput): RelayMessage {
     "Envoy-Delivered": String(input.delivered ?? 1),
     "Envoy-Stored-At": new Date(input.storedAt ?? T0 + MINUTE).toISOString(),
     ...(input.gap === true ? { "Envoy-Gap": "true" } : {}),
+    ...(input.firstHandlingEpoch === undefined
+      ? {}
+      : { "Envoy-First-Handling": input.firstHandlingEpoch }),
   };
   return {
     data: new TextEncoder().encode(
@@ -211,6 +215,67 @@ function setup(
 const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.streamSeq);
 const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
+
+test("the reserved frame claims first handling before any plain receipt", () => {
+  const { delivery, replies, state } = setup();
+  const reply = "_INBOX.ses_a.ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  state.deliver = (frame) => {
+    expect(replies).toEqual([]);
+    const claim = frame.claimFirstHandling?.();
+    expect(claim?.token).toBe("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    expect(claim?.key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(repliesTo(replies, reply)).toEqual([`first:v1:${claim?.key}`]);
+    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id }));
+  expect(replies.map(([, body]) => body.startsWith("first:v1:") ? "first" : body))
+    .toEqual(["first", "done"]);
+});
+
+test("an unhandled queued frame claims the relay's replacement reply token", async () => {
+  const { delivery, handed, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const firstToken = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const nextToken = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
+  const firstReply = `_INBOX.first.${firstToken}`;
+  const nextReply = `_INBOX.replacement.${nextToken}`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  state.deliver = (frame) => {
+    if (frame.streamSeq === 1) return promise;
+    const claim = frame.claimFirstHandling?.();
+    expect(claim?.token).toBe(nextToken);
+    expect(repliesTo(replies, nextReply)).toEqual([`first:v1:${claim?.key}`]);
+    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, firstHandlingEpoch }));
+  delivery.receive(relay({ seq: 2, reply: nextReply, firstHandlingEpoch }));
+  expect(seqs(handed)).toEqual([1]);
+  resolve();
+  await settled();
+  expect(seqs(handed)).toEqual([1, 2]);
+  expect(repliesTo(replies, nextReply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+});
+
+test("a legacy frame, an earlier epoch and a card replay cannot claim first handling", () => {
+  const { delivery, replies, state } = setup();
+  const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  state.deliver = (frame) => {
+    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    // The card reached the host but its done reply was lost before the next frame arrived.
+    frame.done();
+  };
+  const epoch = delivery.epoch().id;
+  delivery.receive(relay({ seq: 1, reply: `_INBOX.first.${token}` }));
+  delivery.receive(relay({ seq: 1, reply: `_INBOX.replay.${token}`, firstHandlingEpoch: epoch }));
+  delivery.beginEpoch();
+  delivery.receive(relay({ seq: 2, reply: `_INBOX.prior-epoch.${token}`, firstHandlingEpoch: epoch }));
+  expect(replies.map(([, body]) => body)).toEqual([
+    "received", "done", "received", "done", "received", "done",
+  ]);
+});
 
 describe("relay frames", () => {
   test("the relay subject is the session's deliver subject", () => {
