@@ -151,7 +151,13 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		return body + suffix, nil
 	}
 	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
-	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
+	logLine := ""
+	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {
+		// The failed build's log line is one item, whole on its line, though its text may hold ", ".
+		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
+		room -= text.Units16(logLine)
+	}
+	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
 }
 
 // mergeBotTellRunLine names the staging run a departure came from, or that none was selected.
@@ -170,14 +176,14 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
-// mergeBotTellEvidence fences the comma-joined paths, labels or work names the
+// mergeBotTellEvidence fences the paths, labels, work names or log line the
 // staging recorded. Its fence is longer than every retained backtick run.
 // Keep only whole, single-line items, reserving room for the omission count.
-func mergeBotTellEvidence(joined string, limit int) string {
+func mergeBotTellEvidence(items []string, limit int) string {
 	var content bytes.Buffer
 	units, width, kept, omitted := 0, 3, 0, 0
-	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(joined)+1))
-	for item := range strings.SplitSeq(joined, ", ") {
+	markerRoom := len(fmt.Sprintf("\n... %d items omitted", len(items)))
+	for _, item := range items {
 		if omitted > 0 {
 			omitted++
 			continue

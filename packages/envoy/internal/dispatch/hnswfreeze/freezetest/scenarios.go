@@ -699,10 +699,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 
 func (h Harness) two(ctx context.Context) (err error) {
 	// The two homes serve one database, so both processes need the same signing key.
-	signingKey, err := auth.NewSigningKey()
-	if err != nil {
-		return fmt.Errorf("generate the two-process fixture's signing key: %w", err)
-	}
+	signingKey := auth.NewSigningKey()
 	start := h.Start
 	h.Start = func(label string, env map[string]string) (Process, error) {
 		env["DISPATCH_SIGNING_KEY"] = signingKey

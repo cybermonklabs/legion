@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v55`, replacing
+    `leak-check-v54`. `legion gh`'s read rule is proven against the new tag.
+    The check now reads the destination of a push made under an agent-secrets GitHub profile
+    (`agent-secrets GITHUB_WRITE --target <owner>/<repo> -- git push ...`) with the push's own
+    credential. Where the run sets `CIPHER_GIT_PLACEHOLDER` and the push's own git answers the push
+    URL with it, the check makes one `GET https://api.github.com/repos/<owner>/<repo>` with that
+    placeholder as its bearer token, through the proxy the push's git names for
+    `https://api.github.com/`, which must be the proxy the push takes, and takes the destination's
+    visibility and fork parent from that answer. Before, gh read them with the pod's own token,
+    which lists only its tree's repositories, so a private repository of another owner that the
+    push could write read as unknown, and the push to it was scanned as a push to a public
+    repository. Where that read gives no answer, gh reads as before, and the refusal of a
+    theorem-labs destination whose visibility stays unknown, or the summary line of a push scanned
+    as public for that reason, also says why the push's own read failed. Every other read is
+    unchanged: the held fuzz target list, another remote's visibility, the gh guard's reads, and
+    every read of a push made outside such a profile.
+    The `gh` read classification, the visibility and fork-parent lookups' gh calls, and the install
+    command forms are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v55`'s
+    manifest digest, `c820728a2513806695a314ebe0ac4183ca11942748ab889c897091fc86e3b67a`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-20T11:44:38Z
+custom:
+    Issue: INFRA-8499
