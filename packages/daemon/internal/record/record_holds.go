@@ -295,21 +295,15 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
-// SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), its owner
-// among it, nil for none. It is the one writer of the field, and no other code assigns it: the
-// store's read of the row writes the wait it reads here (scanIssue), the move into
-// awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
-// open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
-// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
-// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
-// leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
-// it, owner and all. A wait written where i holds none is a move into it, so it begins there:
-// ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
-// holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
-// it stands. It reads no phase of i.
+func TerminalChildStart(start phase.Phase) bool {
+	return start == phase.Retro || start == phase.Merging
+}
+
+// SetChildrenWait writes or clears the saved start and its task identity together.
+// A nonterminal wait marks ChildrenWaitedAt, which outlives release and fences late reports.
+// A deferred retro or merge supersedes no earlier step and leaves that fence unchanged.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
-	if held := i.ChildrenWait; wait != nil && held == nil {
+	if wait != nil && i.ChildrenWait == nil && !TerminalChildStart(wait.Start) {
 		since := wait.Since
 		i.ChildrenWaitedAt = &since
 	}

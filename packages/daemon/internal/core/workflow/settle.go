@@ -146,7 +146,7 @@ func (st *stepping) settleSignOffs() {
 // signOffHeld says whether one of the three holds on the issue's acceptance holds it
 // (acceptanceHoldOf, the one reader of the holds).
 func signOffHeld(s State) bool {
-	_, _, holds := acceptanceHoldOf(s)
+	_, _, holds := acceptanceHoldOf(s, ownPullMerged(s.PullRequest))
 	return holds
 }
 
