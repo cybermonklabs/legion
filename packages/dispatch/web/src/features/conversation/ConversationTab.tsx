@@ -88,16 +88,18 @@ import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
+export type ConversationIssue = Pick<
+  IssueDetails,
+  "closed_at" | "key" | "priority" | "priority_from" | "resolved_priority" | "status" | "title"
+>;
+
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
    *  what `IssuePage` has - and where each stands. A comment's anchor names one of them, and its
    *  link is built from it. */
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   focusItemId?: string;
-  issue: Pick<
-    IssueDetails,
-    "closed_at" | "key" | "priority" | "priority_from" | "resolved_priority" | "status" | "title"
-  >;
+  issue: ConversationIssue;
   /** Called once, when the tab first places the reader at the newest card (`useFollowLatest`'s
    *  `onFirstPlacement`), before the parent's layout effects of that commit run. */
   onFirstPlacement?: () => void;
