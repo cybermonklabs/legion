@@ -3191,21 +3191,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
-	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
-	// (processes.Live) for the whole test with no heartbeat of its own. It registers at this
-	// build's owner lock protocol, so only the mismatched signing keys refuse the boot.
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
-		store.OwnerLockProtocol); err != nil {
-		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
-	}
-
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		SigningKey: "a-key-the-peer-does-not-share",
-		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
-	})
-	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	process, _ := startProcessTheRegistryRefuses(t, database)
 	observed := time.Now()
 	// The process's live window and its whole wait (processes.Register), at its own pace.
 	liveWindow := 3 * quickProcessHeartbeat
@@ -3242,6 +3228,98 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 			t.Fatalf("the refused process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
 		}
 	}
+}
+
+// The outbox's publisher hold as duty_holds names it (outbox's publisherHold), and the line the
+// outbox logs as it takes it (outbox.Outbox.publish).
+const (
+	outboxHoldName     = "dispatch-outbox"
+	outboxHoldTookLine = `msg="dispatch outbox: took the publisher hold"`
+)
+
+// A process that the registry of live server processes refuses takes no publisher hold of the
+// outbox: the outbox starts on the signal that admits the process (startOutbox waits for it), so
+// for the whole wait for admission, and after the exit, no duty_holds row of the hold stands and
+// the process logged no line of taking it. Once the live peer is gone, a process the registry
+// admits takes the row and logs the line, so the reads that find neither for the refused process
+// find both where the outbox runs.
+func TestAProcessTheRegistryRefusesTakesNoPublisherHold(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	refused, peer := startProcessTheRegistryRefuses(t, database)
+	observed := time.Now()
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		requireNoOutboxHold(t, database, refused, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
+		select {
+		case <-refused.Exited:
+			exited = true
+		default:
+		}
+		return readWith(since, refused.Output), exited
+	})
+	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("the refused process exited %d; want 1:\n%s", code, refused.Output.String())
+	}
+	requireNoOutboxHold(t, database, refused, "after the refused process exited")
+
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, peer); err != nil {
+		t.Fatalf("remove the live peer: %v", err)
+	}
+	admitted := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{})
+	admitted.waitHealthy(t)
+	awaitRegistryAdmission(t, database, admitted)
+	// The outbox tries for the hold as soon as the process is admitted; the bound makes a renamed
+	// line fail here, not at the package's deadline.
+	admitted.waitForLog(t, 30*time.Second, outboxHoldTookLine)
+	if holds := outboxHoldRows(t, database); holds != 1 {
+		t.Fatalf("the admitted process logged that it took the publisher hold, and duty_holds holds %d rows of %s; want 1:\n%s", holds, outboxHoldName, admitted.Output.String())
+	}
+}
+
+// startProcessTheRegistryRefuses starts a process beside a live peer that does not share its
+// signing keys, waits for the registry's first refusal, and answers the process and the peer's
+// instance.
+func startProcessTheRegistryRefuses(t *testing.T, database *store.Store) (*dispatchProcess, string) {
+	t.Helper()
+	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
+	// (processes.Live) for the whole test with no heartbeat of its own. It registers at this
+	// build's owner lock protocol, so only the mismatched signing keys refuse the boot.
+	var peer string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)
+		returning instance::text`,
+		store.OwnerLockProtocol).Scan(&peer); err != nil {
+		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
+	}
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		SigningKey: "a-key-the-peer-does-not-share",
+		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
+	})
+	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	return process, peer
+}
+
+// requireNoOutboxHold fails the test when the outbox took its publisher hold: a duty_holds row of
+// the hold, or a line of process's saying it took it. when says at which moment the test reads them.
+func requireNoOutboxHold(t *testing.T, database *store.Store, process *dispatchProcess, when string) {
+	t.Helper()
+	if holds, logged := outboxHoldRows(t, database), process.logged(outboxHoldTookLine); holds != 0 || logged {
+		t.Fatalf("%s, duty_holds holds %d rows of %s and the process logged that it took the hold: %v; want neither:\n%s",
+			when, holds, outboxHoldName, logged, process.Output.String())
+	}
+}
+
+// outboxHoldRows counts the duty_holds rows of the outbox's publisher hold.
+func outboxHoldRows(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from duty_holds where name = $1`, outboxHoldName).Scan(&rows); err != nil {
+		t.Fatalf("read the rows of the outbox's publisher hold: %v", err)
+	}
+	return rows
 }
 
 // requireNoKeywordFillWrite fails the test when the keyword fill took its hold or wrote: a

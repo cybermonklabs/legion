@@ -494,7 +494,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // reader cannot date the start to better than a millisecond plus whatever ran in between.
 //
 // Rows wait on these messages' words (tookHold, releasedHold and lostHold in
-// cmd/dispatch/multiprocess_test.go), so a change to them is a change to those rows too.
+// cmd/dispatch/multiprocess_test.go, outboxHoldTookLine in cmd/dispatch/main_test.go, and
+// outboxHoldLine in scripts/e2e/dispatch-delivery-intents.ts), so a change to them is a change to
+// those rows too.
 func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	started := o.holdTime().Now()
 	o.hold.Store(hold)
