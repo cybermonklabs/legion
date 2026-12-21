@@ -100,8 +100,8 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 	if _, _, err := selected(m, depth, leg); err != nil {
 		return FitResult{Jobs: jobs, Reason: err.Error()}
 	}
-	s := scheduleOf(m, depth, leg, jobs, TranspileHeapGiB)
-	worst, peak := s.end.Minutes(), s.peakHeap
+	sp := legSpan(m, depth, leg, jobs, TranspileHeapGiB)
+	worst, peak := sp.high.Minutes(), sp.peakHeap
 	limit := 0.8 * float64(r.LimitMinutes)
 	var terms []string
 	if jobs > r.CPUs {
@@ -131,7 +131,7 @@ func WorstCase(m Model, depth string, stages []string, jobs int) time.Duration {
 			props = append(props, p)
 		}
 	}
-	return newSchedule(jobs, TranspileHeapGiB).run(m, depth, stages, props).end
+	return spanOf(m, depth, stages, props, jobs, TranspileHeapGiB).high
 }
 
 func figure(x float64) string { return strconv.FormatFloat(math.Round(x*100)/100, 'f', -1, 64) }
@@ -179,11 +179,59 @@ func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	return stages, props, nil
 }
 
-// scheduleOf runs the leg's schedule at --jobs jobs, with the run's transpile server at
-// transpileHeap GiB.
-func scheduleOf(m Model, depth, leg string, jobs int, transpileHeap float64) *schedule {
+// legSpan runs the leg's schedule at --jobs jobs in every start order (spanOf), with the run's
+// transpile server at transpileHeap GiB.
+func legSpan(m Model, depth, leg string, jobs int, transpileHeap float64) span {
 	stages, props, _ := selected(m, depth, leg)
-	return newSchedule(jobs, transpileHeap).run(m, depth, stages, props)
+	return spanOf(m, depth, stages, props, jobs, transpileHeap)
+}
+
+// PeakSlots is the most --jobs slots the leg's schedule holds at once at --jobs jobs, over its
+// start orders.
+func PeakSlots(m Model, depth, leg string, jobs int) int {
+	return legSpan(m, depth, leg, jobs, TranspileHeapGiB).peakSlots
+}
+
+// quintLanes are the stages of a Quint run that start together once typecheck ends: test,
+// inductive, simulate, exhaustive and go-tests. Which of them asks for its first slots first is a
+// race between their goroutines, decided by the scratch trees each copies first.
+const quintLanes = 5
+
+// A span is what one leg's schedule gives over every order of its quintLanes' first requests: the
+// latest end, and the largest peaks of heap and of slots.
+type span struct {
+	high      time.Duration
+	peakHeap  float64
+	peakSlots int
+}
+
+func spanOf(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64) span {
+	orders := [][]int{nil}
+	if m.Kind != "lean" {
+		orders = permutations(quintLanes)
+	}
+	var sp span
+	for _, order := range orders {
+		s := newSchedule(jobs, transpileHeap)
+		s.order = order
+		s.run(m, depth, stages, props)
+		sp.high, sp.peakHeap, sp.peakSlots = max(sp.high, s.end), max(sp.peakHeap, s.peakHeap), max(sp.peakSlots, s.peakSlots)
+	}
+	return sp
+}
+
+// permutations lists every order of 0 to n-1.
+func permutations(n int) [][]int {
+	if n == 0 {
+		return [][]int{{}}
+	}
+	var out [][]int
+	for _, p := range permutations(n - 1) {
+		for i := 0; i <= len(p); i++ {
+			out = append(out, append(append(slices.Clone(p[:i]), n-1), p[i:]...))
+		}
+	}
+	return out
 }
 
 // A schedule is one discrete-event run of the runner's scheduling rules: one --jobs pool whose
@@ -193,6 +241,7 @@ func scheduleOf(m Model, depth, leg string, jobs int, transpileHeap float64) *sc
 // transpile and serves to the run's end. It counts the heap of every JVM running at once.
 type schedule struct {
 	jobs          int
+	order         []int // The order of the quintLanes' first requests.
 	now, end      time.Duration
 	events        events
 	seq           int
@@ -514,34 +563,50 @@ func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool,
 	}
 	tlcHeap += TLCOverheadGiB
 
-	lanes := func() {
-		s.testLane(m, depth, runs)
-		if indOn {
-			s.inductiveLane(m, d, runs("inductive") && d.Inductive.Faults, proved)
-		}
-		simulated, exhausted := s.latch("stage:simulate"), s.latch("stage:exhaustive")
-		if simOn {
-			s.simulateLane(m, d, searched, simBound, simulated)
-		} else {
-			s.open(simulated)
-		}
-		if tlcOn {
-			s.exhaustiveLane(m, d, stageList, searched, simOn, workers, tlcHeap, tlcBound, exhausted)
-		} else {
-			s.open(exhausted)
-		}
-		if runs("exhaustive") && runsFamilies(m, depth, props) {
-			famWorkers, famHeap := workers, tlcHeap
-			if !tlcOn {
-				famWorkers, famHeap = 1, 1+TLCOverheadGiB
+	simulated, exhausted, goTested := s.latch("stage:simulate"), s.latch("stage:exhaustive"), s.latch("stage:go-tests")
+	starts := [quintLanes]func(){
+		func() { s.testLane(m, depth, runs) },
+		func() {
+			if indOn {
+				s.inductiveLane(m, d, runs("inductive") && d.Inductive.Faults, proved)
 			}
-			s.await([]*latch{exhausted}, func() { s.families(m, famWorkers, famHeap) })
+		},
+		func() {
+			if simOn {
+				s.simulateLane(m, d, searched, simBound, simulated)
+			} else {
+				s.open(simulated)
+			}
+		},
+		func() {
+			if tlcOn {
+				s.exhaustiveLane(m, d, stageList, searched, simOn, workers, tlcHeap, tlcBound, exhausted)
+			} else {
+				s.open(exhausted)
+			}
+			if runs("exhaustive") && runsFamilies(m, depth, props) {
+				famWorkers, famHeap := workers, tlcHeap
+				if !tlcOn {
+					famWorkers, famHeap = 1, 1+TLCOverheadGiB
+				}
+				s.await([]*latch{exhausted}, func() { s.families(m, famWorkers, famHeap) })
+			}
+		},
+		func() {
+			if goOn {
+				s.goLane(m, props, goTested)
+			} else {
+				s.open(goTested)
+			}
+		},
+	}
+	lanes := func() {
+		order := s.order
+		if order == nil {
+			order = []int{0, 1, 2, 3, 4}
 		}
-		goTested := s.latch("stage:go-tests")
-		if goOn {
-			s.goLane(m, props, goTested)
-		} else {
-			s.open(goTested)
+		for _, i := range order {
+			starts[i]()
 		}
 		faultWorkers := 1
 		if tlcOn {

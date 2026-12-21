@@ -50,10 +50,12 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	mu   sync.Mutex
-	done bool
-	dir  string
-	err  error
+	// ready closes once the entry is transpiled. The checks that reach the entry meanwhile wait on
+	// it, not on a lock the transpile holds: a goroutine waiting for a lock is not durably blocked,
+	// so a synctest fake clock would not advance past the transpile.
+	ready chan struct{}
+	dir   string
+	err   error
 
 	runsMu sync.Mutex
 	runs   int
@@ -104,16 +106,15 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
-		m = &tlaModule{}
+		m = &tlaModule{ready: make(chan struct{})}
 		if cache.modules == nil {
 			cache.modules = make(map[tlaKey]*tlaModule)
 		}
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.done {
+	if ok {
+		<-m.ready
 		return m, checker.Output{}, m.err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
@@ -121,7 +122,8 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 		// The entry's bound, not this check's: name the field that raises it.
 		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
-	m.done, m.dir, m.err = true, target, err
+	m.dir, m.err = target, err
+	close(m.ready)
 	return m, ran, err
 }
 
