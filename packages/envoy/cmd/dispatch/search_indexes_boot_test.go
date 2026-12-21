@@ -64,14 +64,14 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 	requireBootSearchIndexesReady(t, database, true, "once the process is healthy")
 }
 
-// A boot whose search_items reads as larger than searchIndexSyncLimit (the test hook
-// DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, since no test can afford such a table) leaves the search
-// indexes to a background task and serves at once. The test holds the build's key on a session of
-// its own, as the backend of a process killed in mid-build holds it, so the task finds it held:
-// the process serves, logs that another session holds the key, and answers a search of the present
-// 200 from the indexes that are built, none, marked degraded indexes_building. Once the test lets
-// the key go, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index, and
-// the same search answers 200 unmarked.
+// A boot whose search_items reads as larger than the store's bound, store.LargeTableBytes (the test
+// hook DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, since no test can afford such a table), leaves the
+// search indexes to a background task and serves at once. The test holds the build's key on a
+// session of its own, as the backend of a process killed in mid-build holds it, so the task finds
+// it held: the process serves, logs that another session holds the key, and answers a search of the
+// present 200 from the indexes that are built, none, marked degraded indexes_building. Once the test
+// lets the key go, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index,
+// and the same search answers 200 unmarked.
 func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)

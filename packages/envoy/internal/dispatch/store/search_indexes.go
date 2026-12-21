@@ -593,7 +593,7 @@ func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
 
 // SearchItemsSize is pg_total_relation_size of search_items: its heap, its TOAST and every index
 // it has, in bytes, which the boot reads to decide whether it builds the search indexes before it
-// serves (cmd/dispatch's searchIndexSyncLimit).
+// serves: it does where the size is at most the store's bound (Store.LargeTableBytes).
 func (s *Store) SearchItemsSize(ctx context.Context) (int64, error) {
 	var size int64
 	if err := s.Pool.QueryRow(ctx, `select pg_total_relation_size('search_items')`).Scan(&size); err != nil {

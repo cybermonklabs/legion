@@ -37,26 +37,28 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 	t.Parallel()
-	want := map[string]int{
-		"sharedPoolSize":            sharedPoolSize,
-		"RoomsPoolSize":             RoomsPoolSize,
-		"roomAppendsPoolSize":       roomAppendsPoolSize,
-		"healthPoolSize":            healthPoolSize,
-		"LeasePoolSize":             LeasePoolSize,
-		"outboxPoolSize":            outboxPoolSize,
-		"compactionPoolSize":        compactionPoolSize,
-		"textTreePoolSize":          textTreePoolSize,
-		"registryPoolSize":          registryPoolSize,
-		"horizonPoolSize":           horizonPoolSize,
-		"listenerConnections":       listenerConnections,
-		"HNSWFreezeConnections":     HNSWFreezeConnections,
-		"ConnectionsPerProcess":     ConnectionsPerProcess,
-		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
-		"listenerConnections - 1":   listenerConnections - 1,
+	want := map[string]string{
+		"sharedPoolSize":            strconv.Itoa(sharedPoolSize),
+		"RoomsPoolSize":             strconv.Itoa(RoomsPoolSize),
+		"roomAppendsPoolSize":       strconv.Itoa(roomAppendsPoolSize),
+		"healthPoolSize":            strconv.Itoa(healthPoolSize),
+		"LeasePoolSize":             strconv.Itoa(LeasePoolSize),
+		"outboxPoolSize":            strconv.Itoa(outboxPoolSize),
+		"compactionPoolSize":        strconv.Itoa(compactionPoolSize),
+		"textTreePoolSize":          strconv.Itoa(textTreePoolSize),
+		"registryPoolSize":          strconv.Itoa(registryPoolSize),
+		"horizonPoolSize":           strconv.Itoa(horizonPoolSize),
+		"listenerConnections":       strconv.Itoa(listenerConnections),
+		"HNSWFreezeConnections":     strconv.Itoa(HNSWFreezeConnections),
+		"ConnectionsPerProcess":     strconv.Itoa(ConnectionsPerProcess),
+		"2 * ConnectionsPerProcess": strconv.Itoa(2 * ConnectionsPerProcess),
+		"listenerConnections - 1":   strconv.Itoa(listenerConnections - 1),
+		"LargeTableBytes":           strconv.FormatInt(LargeTableBytes, 10),
+		"SmallIndexBuildBudget":     SmallIndexBuildBudget.String(),
 	}
 	got := storeLimitValues()
-	for name, count := range want {
-		if value := strconv.Itoa(count); got[name] != value {
+	for name, value := range want {
+		if got[name] != value {
 			t.Errorf("store limit %q = %q, want %q", name, got[name], value)
 		}
 	}

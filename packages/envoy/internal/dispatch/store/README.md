@@ -440,7 +440,7 @@ A pod that stops or is killed in mid-build sends neither, and its backend finish
 
 After the migrations, a boot that finds every index valid builds nothing.
 Otherwise it reads `pg_total_relation_size('search_items')`.
-At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
+At most 64 MiB (`store.LargeTableBytes`, [`index_builds.go`](index_builds.go)), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
 Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.

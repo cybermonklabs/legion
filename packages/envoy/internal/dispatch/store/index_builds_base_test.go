@@ -1,0 +1,228 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Open refuses a large-table bound that is not positive, and extra migrations holding a file of a
+// version the embedded set carries, a file of an embedded file's name among them: the runner records
+// a migration by its version, so it would apply only one of the two. Each refusal comes before
+// anything connects, so the URL names no server. The options it accepts reach the store: a positive
+// bound, the extra files joined to the embedded set in version order, the step's budget and the
+// names no longer owed; a store opened without them, and a Store literal, read LargeTableBytes and
+// the embedded set, with no budget.
+func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const unreachable = "postgres://user@127.0.0.1:1/never-opened"
+	for _, bad := range []int64{0, -1} {
+		if _, err := Open(ctx, unreachable, WithLargeTableBytes(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithLargeTableBytes(%d)", bad)) {
+			t.Errorf("Open with WithLargeTableBytes(%d): %v; want the refusal naming the option and its bound", bad, err)
+		}
+	}
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("the embedded set: %v", err)
+	}
+	newest := embedded[len(embedded)-1]
+	for _, row := range []struct{ what, name string }{
+		{"the name of an embedded migration", newest.Name},
+		{"another name for an embedded migration's version", fmt.Sprintf("%d_another_name.up.sql", newest.Version)},
+	} {
+		extra := fstest.MapFS{row.name: {Data: []byte("create table extra_refused (id integer)")}}
+		_, err := Open(ctx, unreachable, WithExtraMigrations(extra))
+		if err == nil || !strings.Contains(err.Error(), row.name) || !strings.Contains(err.Error(), newest.Name) {
+			t.Errorf("Open with an extra migration of %s (%s): %v; want the refusal naming it and %s", row.what, row.name, err, newest.Name)
+		}
+	}
+
+	// gap is the newest embedded migration with a free version just below it, which an extra file
+	// takes, so the joined set must put that file between two embedded ones.
+	gap := len(embedded) - 1
+	for gap > 0 && embedded[gap].Version-embedded[gap-1].Version < 2 {
+		gap--
+	}
+	if gap == 0 {
+		t.Fatal("the embedded set leaves no version free between two of its migrations")
+	}
+	between := fmt.Sprintf("%d_extra_between.up.sql", embedded[gap].Version-1)
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	const added = "29991231000001_extra_open.up.sql"
+	opened, err := Open(ctx, databaseURL, WithLargeTableBytes(1), WithIndexBuildBudget(),
+		WithExtraMigrations(fstest.MapFS{
+			added:   {Data: []byte("create table extra_open (id integer)")},
+			between: {Data: []byte("create table extra_between (id integer)")},
+		}),
+		WithNoLongerOwedIndexes("public.extra_open_id"), WithNoLongerOwedIndexes("public.extra_open_note"))
+	if err != nil {
+		t.Fatalf("Open with a positive bound and an extra migration of its own version: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the opened store's pool to come back, so the pool closes", opened.Pool.Close)
+	})
+	if got := opened.LargeTableBytes(); got != 1 {
+		t.Errorf("a store opened with WithLargeTableBytes(1) reads the bound %d; want 1", got)
+	}
+	if opened.budget != SmallIndexBuildBudget {
+		t.Errorf("a store opened with WithIndexBuildBudget has the budget %v; want %v", opened.budget, SmallIndexBuildBudget)
+	}
+	if want := []string{"public.extra_open_id", "public.extra_open_note"}; !slices.Equal(opened.noLongerOwed, want) {
+		t.Errorf("a store opened with WithNoLongerOwedIndexes lists %q as no longer owed; want %q", opened.noLongerOwed, want)
+	}
+	set, err := opened.migrationSet()
+	if err != nil {
+		t.Fatalf("the set of a store opened with WithExtraMigrations: %v", err)
+	}
+	if len(set) != len(embedded)+2 || set[gap].Name != between || set[gap+1].Name != embedded[gap].Name || set[len(set)-1].Name != added {
+		t.Fatalf("a store opened with WithExtraMigrations applies %d migrations, %s at %d and %s last; want the embedded set's %d with %s before %s, and %s last", len(set), set[gap].Name, gap, set[len(set)-1].Name, len(embedded), between, embedded[gap].Name, added)
+	}
+	if !slices.IsSortedFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) }) {
+		t.Error("a store opened with WithExtraMigrations applies its set out of version order")
+	}
+
+	plain, err := Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("Open with no option: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the plain store's pool to come back, so the pool closes", plain.Pool.Close)
+	})
+	for what, s := range map[string]*Store{"a store opened with no option": plain, "a Store literal": {}} {
+		if got := s.LargeTableBytes(); got != LargeTableBytes {
+			t.Errorf("%s reads the bound %d; want LargeTableBytes, %d", what, got, LargeTableBytes)
+		}
+		if s.budget != 0 || s.noLongerOwed != nil {
+			t.Errorf("%s has the budget %v and lists %q as no longer owed; want no budget and none", what, s.budget, s.noLongerOwed)
+		}
+		set, err := s.migrationSet()
+		if err != nil || len(set) != len(embedded) || &set[0] != &embedded[0] {
+			t.Errorf("%s applies %d migrations (%v); want the embedded set as embeddedMigrations loaded it, %d", what, len(set), err, len(embedded))
+		}
+	}
+}
+
+// Migrate and MigrateThrough apply the store's own set (migrationSet), which Open loads once for the
+// store: MigrateThrough of its first version applies that migration alone, and Migrate the rest.
+// The test gives an empty database's store a set of two migrations, so neither applies the
+// embedded set.
+func TestMigrateAndMigrateThroughApplyTheStoresOwnSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	set, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"1_own_first.up.sql":  {Data: []byte("create table own_first (id integer)")},
+		"2_own_second.up.sql": {Data: []byte("create table own_second (id integer)")},
+	}, ".")
+	if err != nil {
+		t.Fatalf("load the store's set: %v", err)
+	}
+	s.migrations = set
+	if err := s.MigrateThrough(ctx, 1); err != nil {
+		t.Fatalf("MigrateThrough(1): %v", err)
+	}
+	if left := existingTables(t, s, "own_first", "own_second"); !slices.Equal(left, []string{"own_first"}) {
+		t.Fatalf("MigrateThrough(1) of the store's set left %v; want own_first alone", left)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if left := existingTables(t, s, "own_first", "own_second"); !slices.Equal(left, []string{"own_first", "own_second"}) {
+		t.Fatalf("Migrate of the store's set left %v; want own_first and own_second", left)
+	}
+}
+
+// tableBytes reads an ordinary table as pg_total_relation_size does, its indexes counted, by its
+// name as a migration writes it, qualified or not, and as pgx.Identifier writes it; a name that
+// resolves to no relation reads 0.
+func TestTableBytesReadsAnOrdinaryTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	for _, statement := range []string{
+		"create table measured_plain (id integer primary key, note text)",
+		"create index measured_plain_note on measured_plain (note)",
+		"insert into measured_plain select i, repeat('x', 200) from generate_series(1, 2000) i",
+	} {
+		if _, err := s.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var want, heap int64
+	if err := s.Pool.QueryRow(ctx, "select pg_total_relation_size('measured_plain'), pg_relation_size('measured_plain')").Scan(&want, &heap); err != nil {
+		t.Fatalf("read the size of measured_plain: %v", err)
+	}
+	if want <= heap {
+		t.Fatalf("measured_plain's total size %d is not past its heap's %d; want its indexes counted", want, heap)
+	}
+	for _, name := range []string{"measured_plain", "public.measured_plain", pgx.Identifier{"public", "measured_plain"}.Sanitize()} {
+		if got, err := tableBytes(ctx, s.Pool, name); err != nil || got != want {
+			t.Errorf("tableBytes(%s) = %d, %v; want pg_total_relation_size's %d", name, got, err, want)
+		}
+	}
+	if got, err := tableBytes(ctx, s.Pool, "no_such_table"); err != nil || got != 0 {
+		t.Errorf("tableBytes(no_such_table) = %d, %v; want 0", got, err)
+	}
+}
+
+// tableBytes reads a partitioned table as the sum of pg_total_relation_size over its partitions at
+// every level, where pg_total_relation_size of the partitioned table itself reads 0: so does a
+// partition that is partitioned in turn, over its own; a leaf partition reads as an ordinary table.
+func TestTableBytesSumsAPartitionedTablesPartitions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openEmptyTestStore(t)
+	for _, statement := range []string{
+		"create table measured (id integer not null, note text) partition by range (id)",
+		"create table measured_low partition of measured for values from (0) to (1000)",
+		"create table measured_high partition of measured for values from (1000) to (3000) partition by range (id)",
+		"create table measured_high_a partition of measured_high for values from (1000) to (2000)",
+		"create table measured_high_b partition of measured_high for values from (2000) to (3000)",
+		"create index measured_note on measured (note)",
+		"insert into measured select i, repeat('x', 200) from generate_series(0, 2999) i",
+	} {
+		if _, err := s.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	size := func(leaves ...string) int64 {
+		t.Helper()
+		var bytes int64
+		if err := s.Pool.QueryRow(ctx, "select coalesce(sum(pg_total_relation_size(name::regclass)), 0)::bigint from unnest($1::text[]) name", leaves).Scan(&bytes); err != nil {
+			t.Fatalf("read the size of %v: %v", leaves, err)
+		}
+		return bytes
+	}
+	if parent := size("measured"); parent != 0 {
+		t.Fatalf("pg_total_relation_size(measured) = %d; want 0, a partitioned table having no storage of its own", parent)
+	}
+	low, highA, highB := size("measured_low"), size("measured_high_a"), size("measured_high_b")
+	if low == 0 || highA == 0 || highB == 0 {
+		t.Fatalf("the leaves read %d, %d and %d bytes; want each filled", low, highA, highB)
+	}
+	for _, row := range []struct {
+		table string
+		want  int64
+	}{
+		{"measured", low + highA + highB},
+		{"public.measured", low + highA + highB},
+		{"measured_high", highA + highB},
+		{"measured_low", low},
+	} {
+		if got, err := tableBytes(ctx, s.Pool, row.table); err != nil || got != row.want {
+			t.Errorf("tableBytes(%s) = %d, %v; want %d", row.table, got, err, row.want)
+		}
+	}
+}

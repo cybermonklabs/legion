@@ -62,6 +62,23 @@ type Store struct {
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
+	// largeTableBytes is the bound WithLargeTableBytes gave Open; zero, as Open leaves it without
+	// that option and as in a Store literal, reads as LargeTableBytes (Store.LargeTableBytes).
+	largeTableBytes int64
+	// budget is the one budget of each migration run's marked builds of tables at or below the
+	// store's bound: SmallIndexBuildBudget under WithIndexBuildBudget. Zero, as Open leaves it
+	// without that option and as in a Store literal, builds each of them in the step with no
+	// budget. A store test sets a shorter one.
+	budget time.Duration
+	// noLongerOwed is the names WithNoLongerOwedIndexes adds to NoLongerOwedIndexes for this store;
+	// nil, as Open leaves it without that option and as in a Store literal, adds none.
+	noLongerOwed []string
+	// migrations is the set Migrate and MigrateThrough apply (migrationSet): the embedded set joined
+	// by WithExtraMigrations' files, which Open loaded once for the store (extendedMigrations). Nil,
+	// as Open leaves it without that option and as in a Store literal, is the embedded set
+	// (embeddedMigrations). Nothing writes to the slice or to its elements' fields, as
+	// embeddedMigrations says of that set.
+	migrations []pgmigrate.Migration
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
@@ -110,7 +127,8 @@ const poolSizeParam = "pool_max_conns"
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
-// OpenOption configures the database pools Open creates.
+// OpenOption configures the store Open returns: its database pools, and the migrations its runner
+// applies and how it builds their indexes.
 type OpenOption func(*openOptions)
 
 type openOptions struct {
@@ -118,6 +136,11 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	largeTableBytes    int64
+	hasLargeTableBytes bool
+	extraMigrations    fs.FS
+	indexBuildBudget   time.Duration
+	noLongerOwed       []string
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -156,7 +179,9 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
 // before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
 // is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// parse answers too), since Dispatch logs it. A large-table bound that is not positive
+// (WithLargeTableBytes) and extra migrations the store's set cannot hold (WithExtraMigrations) are
+// refused before anything connects too.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -175,7 +200,25 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
+		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
+	}
+	var migrations []pgmigrate.Migration
+	if options.extraMigrations != nil {
+		var err error
+		if migrations, err = extendedMigrations(options.extraMigrations); err != nil {
+			return nil, fmt.Errorf("the extra migrations refused: %w", err)
+		}
+	}
+	s, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if err != nil {
+		return nil, err
+	}
+	s.largeTableBytes = options.largeTableBytes
+	s.budget = options.indexBuildBudget
+	s.noLongerOwed = options.noLongerOwed
+	s.migrations = migrations
+	return s, nil
 }
 
 // open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
@@ -320,7 +363,7 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 	return declared, nil
 }
 
-// Migrate applies embedded migrations in version order. Unmarked files commit with their
+// Migrate applies the store's migrations in version order. Unmarked files commit with their
 // version record in one transaction; marked concurrent index builds and drops run outside a
 // transaction under the same advisory key until their version is recorded. Every wait for that key
 // polls, for the reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before
@@ -334,22 +377,24 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
 // start reads the set that way).
 //
-// It loads and checks the embedded set once per process (embeddedMigrations): every later call of
-// it, or of MigrateThrough, applies the set that load read, or refuses with the error that load
-// gave. The files are fixed in the binary, so a second load would read the same set, and a process
-// that runs many database subcommands, as cmd/dispatch's tests do, would otherwise read, hash and
-// check every file again at each, about 100 ms of each run on a database that owes no migration.
+// It applies the store's set (migrationSet): the embedded set, which it loads and checks once per
+// process (embeddedMigrations), joined in a store opened with WithExtraMigrations by that option's
+// files, which Open loaded once for the store. Every later call of it, or of MigrateThrough,
+// applies the set that load read, or refuses with the error that load gave. The files are fixed in
+// the binary, so a second load would read the same set, and a process that runs many database
+// subcommands, as cmd/dispatch's tests do, would otherwise read, hash and check every file again
+// at each, about 100 ms of each run on a database that owes no migration.
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
+	return s.migrateSet(ctx, s.migrationSet, math.MaxInt)
 }
 
-// MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
-// the schema a release whose newest migration is version leaves, and a later Migrate applies the
-// rest, as the next release's boot does over that deployment. It refuses a version no embedded
-// migration carries, which names no release. Tests read a store as an earlier release left it
-// through it (cmd/dispatch's supertag node tests).
+// MigrateThrough is Migrate for the migrations of the store's set numbered version or below alone:
+// it leaves the schema a release whose newest migration is version leaves, and a later Migrate
+// applies the rest, as the next release's boot does over that deployment. It refuses a version no
+// migration of the set carries, which names no release. Tests read a store as an earlier release
+// left it through it (cmd/dispatch's supertag node tests).
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
-	return s.migrateSet(ctx, embeddedMigrations, version)
+	return s.migrateSet(ctx, s.migrationSet, version)
 }
 
 // MigrateSet is Migrate over set, a directory laid out as the embedded one (its files under
@@ -383,6 +428,50 @@ var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	}
 	return set, nil
 })
+
+// migrationSet is the set Migrate and MigrateThrough apply: the one Open loaded for the store with
+// WithExtraMigrations' files, or the embedded set (embeddedMigrations) where the store has none.
+func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
+	if s.migrations != nil {
+		return s.migrations, nil
+	}
+	return embeddedMigrations()
+}
+
+// extendedMigrations is the embedded set (embeddedMigrations) with the forward migrations and
+// rollback scripts at the root of extra joined to it in version order, as pgmigrate.LoadBuilt reads
+// extra. It refuses the embedded set's refusal, extra's, and each file of extra whose version an
+// embedded file carries, a file of an embedded file's name among them: the runner records a
+// migration by its version, so it would apply the first of the two and pass over the other as
+// already applied.
+func extendedMigrations(extra fs.FS) ([]pgmigrate.Migration, error) {
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		return nil, err
+	}
+	added, err := pgmigrate.LoadBuilt(extra, ".")
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[int]string, len(embedded))
+	for _, migration := range embedded {
+		names[migration.Version] = migration.Name
+	}
+	var problems []error
+	for _, migration := range added {
+		if name, ok := names[migration.Version]; ok {
+			problems = append(problems, fmt.Errorf(
+				"the extra migration %s carries version %d, as the embedded migration %s does: a runner records a migration by its version, so it would apply one of the two and pass over the other as already applied; give it a version no embedded migration carries",
+				migration.Name, migration.Version, name))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, errors.Join(problems...)
+	}
+	set := slices.Concat(embedded, added)
+	slices.SortStableFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
+	return set, nil
+}
 
 // EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
 // a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
