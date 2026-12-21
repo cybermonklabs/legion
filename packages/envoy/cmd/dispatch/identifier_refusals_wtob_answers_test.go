@@ -1755,9 +1755,9 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // ---- WB-4b: keyed answers send Vary as one merged line ----
 
-// The keyed layer's own refusals, KEY_REUSED and KEY_COMMITTED, are written by refuseKeyed, which
-// skips keyedAnswer's Vary merge (api/request_keys.go:247-253,2070-2078 at B), so they are in no
-// state of this entry.
+// The keyed layer's own refusals, KEY_REUSED, KEY_COMMITTED and KEY_IN_FLIGHT (writeKeyInFlight,
+// api/request_keys.go:1448-1456 at B), are written by refuseKeyed, which skips keyedAnswer's Vary
+// merge (:246-252,2069-2078), so they are in no state of this entry.
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {
 		return nil
@@ -1765,7 +1765,7 @@ func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeObject && c.Shape != wtobShapeRefusal {
 		return nil
 	}
-	if code := identifierWToBAnswerCode(c.B); code == "KEY_REUSED" || code == "KEY_COMMITTED" {
+	if code := identifierWToBAnswerCode(c.B); code == "KEY_REUSED" || code == "KEY_COMMITTED" || code == "KEY_IN_FLIGHT" {
 		return nil
 	}
 	rule := wtobRule("WB-4b")
