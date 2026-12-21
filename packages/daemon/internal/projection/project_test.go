@@ -388,15 +388,22 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if view.Key != issue {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
-	// No round is open over either claim, which every claim view says of itself
-	// (api.UpdateStateOf).
-	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
-	if !reflect.DeepEqual(view.Architect, &architectView) {
-		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
+	// Compare what the current contract serves, not the private state the view keeps for
+	// the API's below-entry response.
+	architectWire := map[string]any{
+		"session": "session-1", "state": "running", "inTurn": false, "pluginContract": 0, "updateState": "none",
 	}
-	implementerView := api.ClaimView{Session: "session-2", State: string(supervise.StateIdle), UpdateState: api.UpdateStateNone}
-	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
+	if got, want := canonical(t, wire(t, view.Architect)), canonical(t, architectWire); got != want {
+		t.Fatalf("operator-spawned architect = %s, want %s", got, want)
+	}
+	implementerWire := map[string]any{
+		"claim": map[string]any{
+			"session": "session-2", "state": "running", "inTurn": false, "pluginContract": 0, "updateState": "none",
+		},
+		"pass": 0, "rounds": 0,
+	}
+	if got, want := canonical(t, wire(t, view.Workers[claim.RoleImplementer])), canonical(t, implementerWire); got != want {
+		t.Fatalf("operator-spawned implementer = %s, want %s", got, want)
 	}
 	// The row is listed for the claim's sake and says the workflow does not record its issue.
 	// Empty strings here refuse the whole state document at every client — no phase enum value is
@@ -540,8 +547,12 @@ func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	if view == nil {
 		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunching) || view.Locator != nil {
-		t.Fatalf("the architect launching with no process = %#v, want its state with no locator", view)
+	if view.State != "starting" || view.InTurn == nil || *view.InTurn || view.Locator != nil {
+		t.Fatalf("the architect launching with no process = %#v, want starting, not in a turn, with no locator", view)
+	}
+	document := wire(t, view)
+	if _, present := document["locator"]; present {
+		t.Fatalf("the architect launching with no process serialized a locator: %s", canonical(t, document))
 	}
 }
 

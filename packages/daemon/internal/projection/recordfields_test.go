@@ -401,7 +401,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,
-			"state":             string(current.State),
+			"state":             "failed to start",
+			"inTurn":            false,
 			"locator":           current.Locator,
 			"servingGeneration": current.ServingGeneration,
 			"pluginContract":    current.PluginContract,
