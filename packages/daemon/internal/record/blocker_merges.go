@@ -13,20 +13,27 @@ import (
 // sequence and the GitHub reads of its pull requests. It is evidence, not a decision. Known is
 // false when any read failed, and such a read proves nothing.
 type BlockerMerge struct {
-	Issue      string             `json:"-"`
-	ReadAt     time.Time          `json:"-"`
-	Seq        int64              `json:"seq"`
-	Known      bool               `json:"known"`
-	Done       bool               `json:"done"`
-	Repo       string             `json:"repo"`
-	Partner    string             `json:"partner,omitempty"`
-	LegionRun  bool               `json:"legionRun"`
-	CreatedAt  time.Time          `json:"createdAt,omitzero"`
-	Reopened   []time.Time        `json:"reopened,omitempty"`
-	Plans      []BlockerPlan      `json:"plans,omitempty"`
-	Merges     []BlockerTaskMerge `json:"merges,omitempty"`
-	Pulls      []BlockerPull      `json:"pulls,omitempty"`
-	Dependents []BlockerDependent `json:"dependents,omitempty"`
+	Issue       string              `json:"-"`
+	ReadAt      time.Time           `json:"-"`
+	Seq         int64               `json:"seq"`
+	Known       bool                `json:"known"`
+	Done        bool                `json:"done"`
+	Repo        string              `json:"repo"`
+	Partner     string              `json:"partner,omitempty"`
+	LegionRun   bool                `json:"legionRun"`
+	CreatedAt   time.Time           `json:"createdAt,omitzero"`
+	Reopened    []time.Time         `json:"reopened,omitempty"`
+	Generations []BlockerGeneration `json:"generations"`
+	Plans       []BlockerPlan       `json:"plans,omitempty"`
+	Merges      []BlockerTaskMerge  `json:"merges,omitempty"`
+	Pulls       []BlockerPull       `json:"pulls,omitempty"`
+	Dependents  []BlockerDependent  `json:"dependents,omitempty"`
+}
+
+// BlockerGeneration records the first step's start, which may precede the first plan.
+type BlockerGeneration struct {
+	Generation uint64    `json:"generation"`
+	StartedAt  time.Time `json:"startedAt"`
 }
 
 // BlockerPlan is one version of a blocker's plan as Dispatch holds it, in force from MadeAt.
@@ -51,7 +58,7 @@ type BlockerTaskMerge struct {
 type BlockerPull struct {
 	Repo          string           `json:"repo"`
 	Number        int              `json:"number,omitempty"`
-	Attributed    bool             `json:"attributed,omitempty"`
+	Attributed    bool             `json:"attributed,omitempty"` // Includes explicit links; not branch-only candidates.
 	HeadRepo      string           `json:"headRepo,omitempty"`
 	Branch        string           `json:"branch,omitempty"`
 	Base          string           `json:"base,omitempty"`
@@ -117,6 +124,13 @@ func (m *BlockerMerge) planAt(at time.Time) *BlockerPlan {
 		if !p.MadeAt.IsZero() && !p.MadeAt.After(at) && (selected == nil ||
 			p.Generation > selected.Generation || p.Generation == selected.Generation && p.MadeAt.After(selected.MadeAt)) {
 			selected = p
+		}
+	}
+	if selected != nil {
+		for _, generation := range m.Generations {
+			if generation.Generation > selected.Generation && !generation.StartedAt.IsZero() && !generation.StartedAt.After(at) {
+				return nil
+			}
 		}
 	}
 	return selected

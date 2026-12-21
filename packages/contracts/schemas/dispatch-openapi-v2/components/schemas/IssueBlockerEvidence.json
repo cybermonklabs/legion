@@ -11,6 +11,12 @@
       },
       "type": "array"
     },
+    "generations": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerGeneration"
+      },
+      "type": "array"
+    },
     "merges": {
       "items": {
         "$ref": "#/components/schemas/IssueBlockerMerge"
@@ -40,6 +46,7 @@
   "required": [
     "created_at",
     "reopened_at",
+    "generations",
     "plans",
     "merges",
     "pull_requests",

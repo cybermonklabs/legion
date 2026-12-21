@@ -119,6 +119,53 @@ func TestBlockerMergeBoundPlanPullStartsDependentLive(t *testing.T) {
 	r.wantBlockerOpen(t, blocker)
 }
 
+func TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	blocker, dependent := r.pair(t, "open linked pull", 61)
+	r.wantHeld(t, dependent, blocker)
+	r.github.open(62, "another-branch", r.dispatchTime(t))
+	seq := r.patchIssue(t, blocker, map[string]any{
+		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/62"}},
+	})
+	r.awaitMirrored(t, blocker, seq)
+	r.mergeAttributed(t, 61)
+	r.tick(t)
+
+	ctx := cutoverContext(t)
+	var cached bool
+	err := r.dispatchDB.QueryRow(ctx, `select exists (
+		select 1 from pull_request_heads where lower(repo) = 'acme/widgets' and number = 62
+	)`).Scan(&cached)
+	if err != nil || cached {
+		t.Fatalf("linked pull #62 must have no cached head: exists=%v, %v", cached, err)
+	}
+	wantKnown := func(want bool) {
+		t.Helper()
+		var known bool
+		err := r.st.Pool().QueryRow(ctx, `
+			select (evidence->>'known')::boolean from blocker_merge_reads
+			where project = $1 and issue = $2 and dispatch_seq = $3
+		`, r.cfg.Project, blocker, seq).Scan(&known)
+		if err != nil || known != want {
+			t.Fatalf("blocker evidence for %s is known=%v, %v; want %v", blocker, known, err, want)
+		}
+	}
+	wantKnown(true)
+	r.wantHeld(t, dependent, blocker)
+
+	r.github.unreadablePull.Store(62)
+	r.tick(t)
+	wantKnown(false)
+	r.wantHeld(t, dependent, blocker)
+	r.github.unreadablePull.Store(0)
+
+	r.github.finish(62, r.dispatchTime(t), false)
+	r.tick(t)
+	r.wantStarted(t, dependent)
+	r.wantBlockerOpen(t, blocker)
+}
+
 func TestBlockerMergeBusyBlockerStillStartsDependentLive(t *testing.T) {
 	t.Parallel()
 	r := newBlockerCutoverLive(t, true)
@@ -699,10 +746,11 @@ func (r *blockerCutoverLive) wantStarted(t *testing.T, dependent string) {
 }
 
 type cutoverGitHub struct {
-	t         *testing.T
-	mu        sync.Mutex
-	pulls     map[int]githubrest.PullRequest
-	pullReads atomic.Int32
+	t              *testing.T
+	mu             sync.Mutex
+	pulls          map[int]githubrest.PullRequest
+	pullReads      atomic.Int32
+	unreadablePull atomic.Int32
 }
 
 const cutoverHead = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -778,6 +826,10 @@ func (g *cutoverGitHub) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/"):
 		g.pullReads.Add(1)
 		number, err := strconv.Atoi(strings.TrimPrefix(path, "/pulls/"))
+		if number == int(g.unreadablePull.Load()) && number > 0 {
+			http.NotFound(w, req)
+			return
+		}
 		g.mu.Lock()
 		pull, found := g.pulls[number]
 		g.mu.Unlock()

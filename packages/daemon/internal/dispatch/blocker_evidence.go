@@ -11,13 +11,20 @@ import (
 
 // BlockerEvidence is Dispatch's issue snapshot and the records that can end a wait on it.
 type BlockerEvidence struct {
-	Issue        Issue              `json:"-"`
-	CreatedAt    time.Time          `json:"created_at"`
-	ReopenedAt   []time.Time        `json:"reopened_at"`
-	Plans        []BlockerPlan      `json:"plans"`
-	Merges       []BlockerMerge     `json:"merges"`
-	PullRequests []BlockerPull      `json:"pull_requests"`
-	Dependents   []BlockerDependent `json:"dependents"`
+	Issue        Issue               `json:"-"`
+	CreatedAt    time.Time           `json:"created_at"`
+	ReopenedAt   []time.Time         `json:"reopened_at"`
+	Generations  []BlockerGeneration `json:"generations"`
+	Plans        []BlockerPlan       `json:"plans"`
+	Merges       []BlockerMerge      `json:"merges"`
+	PullRequests []BlockerPull       `json:"pull_requests"`
+	Dependents   []BlockerDependent  `json:"dependents"`
+}
+
+// BlockerGeneration records the first step's start, which may precede the first plan.
+type BlockerGeneration struct {
+	Generation uint64    `json:"generation"`
+	StartedAt  time.Time `json:"started_at"`
 }
 
 // BlockerPlan is one version of the blocker's plan, in force from MadeAt.
@@ -91,7 +98,7 @@ func (c *HTTPClient) BlockerEvidence(ctx context.Context, key string) (BlockerEv
 		return BlockerEvidence{}, err
 	}
 	issue, evidence := response.issue(), response.Evidence
-	if issue.Key != key || issue.LastSeq <= 0 || issue.Status == "" || evidence == nil || !evidence.complete() {
+	if issue.Key != key || issue.LastSeq <= 0 || issue.Status == "" || !issue.LinksKnown || evidence == nil || !evidence.complete() {
 		return BlockerEvidence{}, fmt.Errorf("incomplete blocker evidence for %s", key)
 	}
 	evidence.Issue = issue
@@ -99,11 +106,17 @@ func (c *HTTPClient) BlockerEvidence(ctx context.Context, key string) (BlockerEv
 }
 
 func (e *BlockerEvidence) complete() bool {
-	if e.CreatedAt.IsZero() || e.ReopenedAt == nil || e.Plans == nil || e.Merges == nil || e.PullRequests == nil || e.Dependents == nil {
+	if e.CreatedAt.IsZero() || e.ReopenedAt == nil || e.Generations == nil || e.Plans == nil ||
+		e.Merges == nil || e.PullRequests == nil || e.Dependents == nil {
 		return false
 	}
 	for _, at := range e.ReopenedAt {
 		if at.IsZero() {
+			return false
+		}
+	}
+	for _, generation := range e.Generations {
+		if generation.Generation == 0 || generation.StartedAt.IsZero() {
 			return false
 		}
 	}

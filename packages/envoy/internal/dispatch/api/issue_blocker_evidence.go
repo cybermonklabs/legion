@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -15,12 +14,18 @@ type issueBlockerEvidence struct {
 	// CreatedAt provides the lower time bound when the issue has never reopened.
 	CreatedAt time.Time `json:"created_at"`
 	// ReopenedAt lists the moves out of done in event sequence order.
-	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
+	ReopenedAt  []time.Time              `json:"reopened_at" nullable:"false"`
+	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
 	// Plans includes prior versions of a generation, not just its newest plan.
 	Plans        []issueBlockerPlan      `json:"plans" nullable:"false"`
 	Merges       []issueBlockerMerge     `json:"merges" nullable:"false"`
 	PullRequests []issueBlockerPull      `json:"pull_requests" nullable:"false"`
 	Dependents   []issueBlockerDependent `json:"dependents" nullable:"false"`
+}
+
+type issueBlockerGeneration struct {
+	Generation int64     `json:"generation"`
+	StartedAt  time.Time `json:"started_at"`
 }
 
 type issueBlockerPlan struct {
@@ -96,23 +101,32 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	if err != nil {
 		return nil, err
 	}
+	generations := []issueBlockerGeneration{}
 	merges := []issueBlockerMerge{}
 	for _, step := range steps {
-		if step.Kind == workflowstore.StepKindMerge && step.StartedAt != nil && step.PullRequest != nil {
+		if step.StartedAt == nil {
+			continue
+		}
+		startedAt := step.StartedAt.UTC()
+		// IssueSteps orders runs by generation and then by start.
+		if len(generations) == 0 || generations[len(generations)-1].Generation != step.Generation {
+			generations = append(generations, issueBlockerGeneration{Generation: step.Generation, StartedAt: startedAt})
+		}
+		if step.Kind == workflowstore.StepKindMerge && step.PullRequest != nil {
 			merges = append(merges, issueBlockerMerge{
 				Generation: step.Generation, Task: step.Task, Repo: step.PullRequest.Repo,
-				Number: step.PullRequest.Number, StartedAt: step.StartedAt.UTC(),
+				Number: step.PullRequest.Number, StartedAt: startedAt,
 			})
 		}
 	}
 
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, pool, key, delivery.HeadAnswers{})
+	requests, err := s.deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
 		return nil, err
 	}
-	pulls := make([]issueBlockerPull, len(heads))
-	for i, head := range heads {
-		pulls[i] = issueBlockerPull{Repo: head.Repo, Number: head.Number}
+	pulls := make([]issueBlockerPull, len(requests))
+	for i, pull := range requests {
+		pulls[i] = issueBlockerPull(pull)
 	}
 
 	rows, err = pool.Query(ctx, `
@@ -126,7 +140,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	return &issueBlockerEvidence{
-		CreatedAt: createdAt, ReopenedAt: reopened, Plans: plans, Merges: merges,
+		CreatedAt: createdAt, ReopenedAt: reopened, Generations: generations, Plans: plans, Merges: merges,
 		PullRequests: pulls, Dependents: dependents,
 	}, nil
 }

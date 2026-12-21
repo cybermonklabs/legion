@@ -37,8 +37,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
-			"It also lists every plan version, started merge steps with pull requests, open or merged pull requests " +
-			"attributed or linked to the issue, and current dependents with their link times. Each list is empty when it has no entries." +
+			"It also lists the first step start of each generation, in generation order, every plan version, " +
+			"started merge steps with pull requests, and current dependents with their link times. " +
+			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
+			"Each list is empty when it has no entries." +
 			" A plan task's needs is null if the plan did not record its dependencies." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +

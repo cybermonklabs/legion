@@ -65,6 +65,81 @@ func TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment(t *testing.T) {
 	}
 }
 
+func TestBlockerMergeWaitsForTheNewGenerationPlan(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := BlockerMerge{
+		Known: true, LegionRun: true, Repo: repo, CreatedAt: start, ReadAt: at(10),
+		Generations: []BlockerGeneration{{Generation: 1, StartedAt: at(1)}},
+		Plans:       []BlockerPlan{{Generation: 1, MadeAt: at(2), NeedsKnown: true, Merging: []string{"ship"}}},
+		Merges:      []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 1, StartedAt: at(3)}},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+				State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
+		},
+	}
+	if !merge.MergedAt(at(9)) {
+		t.Fatal("the first generation alone should release")
+	}
+	merge.Generations = append(merge.Generations, BlockerGeneration{Generation: 2, StartedAt: at(7)})
+	if merge.MergedAt(at(7)) || merge.MergedAt(at(9)) {
+		t.Fatal("the next generation cannot inherit the old plan while waiting for its own")
+	}
+	if !merge.MergedSince(at(3)) || merge.MergedSince(at(8)) {
+		t.Fatal("a link before the first generation merged can use its window; a link in the next generation cannot")
+	}
+}
+
+func TestUnplannedBlockerMergeNoWindowWhenPullOpenThroughReopen(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := BlockerMerge{
+		Known: true, Repo: repo, CreatedAt: start, ReadAt: at(10), Reopened: []time.Time{at(6)},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+				Attributed: true, State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
+		},
+	}
+	if !merge.MergedSince(at(1)) {
+		t.Fatal("the first pull alone gives a window before the reopen")
+	}
+	merge.Pulls = append(merge.Pulls, BlockerPull{
+		Repo: repo, Number: 2, HeadRepo: repo, Branch: "feature/two", Base: "main", DefaultBranch: "main",
+		Attributed: true, State: PullRequestClosed, CreatedAt: at(2), ClosedAt: at(8),
+	})
+	if merge.MergedSince(at(1)) {
+		t.Fatal("a pull closed after the reopen was open throughout the only possible merge window")
+	}
+}
+
+func TestUnplannedBlockerMergeWaitsForOpenLinkedPull(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := BlockerMerge{
+		Known: true, Repo: repo, CreatedAt: start, ReadAt: at(10),
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+				Attributed: true, State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
+		},
+	}
+	if !merge.MergedAt(merge.ReadAt) {
+		t.Fatal("the first pull alone should release")
+	}
+	merge.Pulls = append(merge.Pulls, BlockerPull{
+		Repo: "acme/tools", Number: 2, HeadRepo: "contributor/tools", Branch: "feature/two",
+		Base: "main", DefaultBranch: "main", Attributed: true, State: PullRequestOpen, CreatedAt: at(2),
+	})
+	if merge.MergedAt(merge.ReadAt) {
+		t.Fatal("the linked fork pull from another repository is still open")
+	}
+}
+
 func TestBlockerMergeWindowChangesWhenABranchPullCloses(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "acme/widgets", "feature/one"

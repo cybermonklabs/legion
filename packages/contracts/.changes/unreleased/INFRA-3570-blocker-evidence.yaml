@@ -1,5 +1,8 @@
 kind: Added
-body: The Dispatch issue read schema describes how to request blocker evidence and lists the history and dependent links it returns.
+body: >-
+  The Dispatch issue read can include blocker evidence: each generation's first step start,
+  plan and merge history, and each dependent's link time. It lists attributed pull requests in
+  every state and every linked GitHub pull request, including links without a cached head.
 time: 2026-12-21T10:48:25Z
 custom:
   Issue: INFRA-3570

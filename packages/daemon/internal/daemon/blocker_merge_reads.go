@@ -62,6 +62,10 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 			read.Dependents = append(read.Dependents, record.BlockerDependent(dependent))
 		}
 	}
+	read.Generations = make([]record.BlockerGeneration, len(evidence.Generations))
+	for i, generation := range evidence.Generations {
+		read.Generations[i] = record.BlockerGeneration(generation)
+	}
 	read.Plans = make([]record.BlockerPlan, len(evidence.Plans))
 	for i, version := range evidence.Plans {
 		tasks := make([]stepplan.Task, len(version.Tasks))
@@ -85,12 +89,12 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	return read, nil
 }
 
-func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.BlockerMerge, attributed []dispatch.BlockerPull) error {
-	if len(read.Merges) == 0 && len(attributed) == 0 {
+func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.BlockerMerge, attributedOrLinked []dispatch.BlockerPull) error {
+	if len(read.Merges) == 0 && len(attributedOrLinked) == 0 {
 		return nil
 	}
-	read.Pulls = make([]record.BlockerPull, 0, len(read.Merges)+len(attributed))
-	seen := make(map[pullRead]int, len(read.Merges)+len(attributed))
+	read.Pulls = make([]record.BlockerPull, 0, len(read.Merges)+len(attributedOrLinked))
+	seen := make(map[pullRead]int, cap(read.Pulls))
 	clients := make(map[string]githubrest.Client)
 	type branchRef struct{ repo, head string }
 	branches := make(map[branchRef]ghrepo.Repository)
@@ -130,7 +134,7 @@ func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.Blo
 			return err
 		}
 	}
-	for _, pull := range attributed {
+	for _, pull := range attributedOrLinked {
 		if err := add(pull.Repo, pull.Number, false); err != nil {
 			return err
 		}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -298,7 +297,7 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 	})
 }
 
-func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
+func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	const project, repo, linkedRepo = "PULL", "acme/widgets", "acme/tools"
@@ -317,7 +316,7 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 	}
 	createdAt := blockerEvidenceTime(t, database, `select created_at from issues where key = $1`, key)
 	wantEmpty := map[string]any{
-		"created_at": createdAt, "reopened_at": []any{}, "plans": []any{},
+		"created_at": createdAt, "reopened_at": []any{}, "generations": []any{}, "plans": []any{},
 		"merges": []any{}, "pull_requests": []any{}, "dependents": []any{},
 	}
 	if got := readBlockerEvidence(t, handler, key); !reflect.DeepEqual(got, wantEmpty) {
@@ -354,6 +353,9 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 	patch(map[string]any{"title": "A renamed code dependency"})
 	closeIssue(t, handler, key)
 	secondReopen := reopen()
+	linkPullRequests(t, handler, key, linkedURL, "https://github.com/acme/widgets/pull/41",
+		"https://github.com/acme/widgets/pull/46", "https://github.com/ACME/Widgets/pull/46",
+		"https://github.com/acme/tools/pull/47", "https://github.com/acme/tools/issues/48")
 
 	actor := daemonSessionOf(project)
 	firstPlan, secondPlan, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -385,11 +387,14 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("ship", 2), map[string]any{
 		"started_at": secondStart, "repo": repo, "pull_request": 12,
 	}))
-	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("ship", 2), map[string]any{
+	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("ship", 3), map[string]any{
 		"ended_at": secondStart, "result": "failed", "repo": repo, "pull_request": 14,
 	}))
 	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(actor), map[string]any{
-		"repo": repo, "pull_request": 13,
+		"started_at": firstStart.Add(-time.Minute), "repo": repo, "pull_request": 13,
+	}))
+	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(actor), map[string]any{
+		"generation": 2, "started_at": secondStart.Add(-time.Second),
 	}))
 
 	writePullRequestHeads(t, database,
@@ -399,6 +404,8 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 		pullRequestHead{repo: repo, number: 43, state: "merged", issue: other},
 		pullRequestHead{repo: repo, number: 44, state: "closed", issue: key},
 		pullRequestHead{repo: linkedRepo, number: 45, state: "open"},
+		pullRequestHead{repo: "Acme/Widgets", number: 49, state: "open", issue: other},
+		pullRequestHead{repo: repo, number: 49, state: "open", issue: key},
 	)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into issue_links (issue_key, kind, target_key, created_at) values
@@ -407,17 +414,12 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 		t.Fatalf("seed the dependency links: %v", err)
 	}
 	got := readBlockerEvidence(t, handler, key)
-	if pulls, ok := got["pull_requests"].([]any); ok {
-		for _, value := range pulls {
-			if pull, ok := value.(map[string]any); ok && pull["number"] == float64(41) {
-				if name, ok := pull["repo"].(string); ok {
-					pull["repo"] = strings.ToLower(name)
-				}
-			}
-		}
-	}
 	want := map[string]any{
 		"created_at": createdAt, "reopened_at": []any{firstReopen, secondReopen},
+		"generations": []any{
+			map[string]any{"generation": float64(1), "started_at": firstStart.Add(-time.Minute).Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(2), "started_at": secondStart.Add(-time.Second).Format(time.RFC3339Nano)},
+		},
 		"plans": []any{
 			map[string]any{"generation": float64(1), "made_at": firstMade, "tasks": []any{
 				map[string]any{"id": "old", "needs": nil},
@@ -435,9 +437,12 @@ func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 			map[string]any{"generation": float64(2), "task": "ship", "repo": repo, "number": float64(12), "started_at": secondStart.Format(time.RFC3339Nano)},
 		},
 		"pull_requests": []any{
-			map[string]any{"repo": repo, "number": float64(42)},
-			map[string]any{"repo": repo, "number": float64(41)},
 			map[string]any{"repo": linkedRepo, "number": float64(45)},
+			map[string]any{"repo": linkedRepo, "number": float64(47)},
+			map[string]any{"repo": "Acme/Widgets", "number": float64(41)},
+			map[string]any{"repo": repo, "number": float64(42)},
+			map[string]any{"repo": repo, "number": float64(44)},
+			map[string]any{"repo": repo, "number": float64(46)},
 		},
 		"dependents": []any{
 			map[string]any{"key": first, "linked_at": secondStart.Format(time.RFC3339Nano)},
