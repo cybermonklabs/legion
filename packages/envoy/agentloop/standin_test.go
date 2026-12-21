@@ -52,7 +52,8 @@ type standIn struct {
 }
 
 // reply is one response a stand-in gives: an SSE stream, or an error status with a body, or none
-// at all where hold is set.
+// at all where hold is set. A reply that sets reset closes the connection once its body is out,
+// with no end to the response, as a connection that breaks in the middle of a stream.
 type reply struct {
 	status  int
 	body    []byte
@@ -61,7 +62,8 @@ type reply struct {
 	// request arrives, and answers only when the request's context ends, which is no answer, as
 	// an endpoint that has not answered when the run's time runs out. The row receives that send
 	// before it moves the run's clock past the run's bound.
-	hold chan<- struct{}
+	hold  chan<- struct{}
+	reset bool
 }
 
 // noMoreReplies is a stand-in's answer to a request that finds its script spent: a 400, which the
@@ -241,6 +243,11 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	// a write error here rather than one the server meets after the handler has returned.
 	_, err := w.Write(next.body)
 	settle(err == nil && http.NewResponseController(w).Flush() == nil)
+	if next.reset {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
 }
 
 // requests are the model calls the stand-in got, in order: every request but one whose answer was

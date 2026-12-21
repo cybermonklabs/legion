@@ -1,0 +1,275 @@
+package agentloop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	aisdk "github.com/grafana/ai-sdk"
+	"github.com/grafana/ai-sdk/provider"
+	"github.com/grafana/ai-sdk/schema"
+)
+
+// ToolSpec is a tool a Call offers the model: the name the model calls it by, what the model is
+// told it is for, and the JSON schema of its arguments. A Call runs no tool, so nothing here runs.
+type ToolSpec struct {
+	Name, Description string
+	Schema            json.RawMessage
+}
+
+// ToolChoiceType is what a Call's reply may or must do with the tools the call offers.
+type ToolChoiceType string
+
+// The tool choices a Call may send.
+const (
+	// ToolChoiceAuto, the zero value, lets the model call any tool the call offers, or none.
+	ToolChoiceAuto ToolChoiceType = ""
+	// ToolChoiceNone offers the tools and lets the model call none of them.
+	ToolChoiceNone ToolChoiceType = "none"
+	// ToolChoiceRequired makes the model call at least one of the tools the call offers.
+	ToolChoiceRequired ToolChoiceType = "required"
+	// ToolChoiceTool makes the model call the one tool ToolChoice.Name names.
+	ToolChoiceTool ToolChoiceType = "tool"
+)
+
+// ToolChoice is the tool choice a Call sends: its Type, and for ToolChoiceTool the Name of the
+// tool, one of CallRequest.Tools.
+type ToolChoice struct {
+	Type ToolChoiceType
+	Name string
+}
+
+// CallRequest is one model call: what to call, what to send it, the tools it is offered and the
+// limits of the call.
+type CallRequest struct {
+	// Model is the model to call and the endpoint to call it at.
+	Model Model
+	// System is the system prompt.
+	System string
+	// History is the conversation the caller sent before, the stable part marked for caching,
+	// and Input the messages added since: the cache marks fall as on a Run's first call (doc.go,
+	// "Cache marks"), the newest message's on the last of Input, or on the history's last
+	// message where Input is empty.
+	History []Message
+	Input   []Message
+	// Tools are the tools the model is offered, each named once, and ToolChoice what it may or
+	// must do with them (doc.go, "One call").
+	Tools      []ToolSpec
+	ToolChoice ToolChoice
+	// Final is the JSON schema the reply must be exactly one object of, held to the strict subset
+	// as a Run's Final is, and read back as CallResult.Value where the reply calls no tool. On
+	// anthropic-messages and azure-anthropic a call that offers the model a tool carries no
+	// schema (doc.go, "The structured reply"). A nil Final asks for free text.
+	Final json.RawMessage
+	// NoCache turns this package's cache marks off, as on a Run.
+	NoCache bool
+	// OutputTokens is the most tokens the reply may hold, and Time the bound of the whole call,
+	// its one retry included. Both are required.
+	OutputTokens int
+	Time         time.Duration
+	// StreamLimit is the most bytes of the response the call reads, and ReplyLimit the most
+	// bytes of the reply it builds, as on a Run; zero sets no limit.
+	StreamLimit int64
+	ReplyLimit  int
+	// OnText is given the reply's prose as it streams, and OnWait each wait the call makes itself
+	// on a 429, as on a Run. A nil callback is not called. An error or a panic from OnText ends
+	// the call, and Call returns it.
+	OnText func(delta string) error
+	OnWait func(until time.Time)
+	// Log takes the warning for a Final schema that could not be put back in Final's order. A nil
+	// Log logs to slog.Default().
+	Log *slog.Logger
+	// Clock is the time the call's waits run on. A nil Clock is the wall clock.
+	Clock Clock
+
+	// base is the transport the call goes out through: http.DefaultTransport where nil, as every
+	// caller outside this package leaves it.
+	base http.RoundTripper
+}
+
+// CallResult is the outcome of one Call. A reply the provider sent whole is in Step, and so it is
+// on no fault and on FaultLength, FaultRefusal, FaultMalformed and a FaultContentFilter the
+// provider stopped the reply for; on every other fault, a stream that broke, a call that never
+// answered, a response or a reply past its limit, a call past its time, Step is zero and
+// FinishRaw empty, so a caller saves nothing of a reply it does not hold whole.
+type CallResult struct {
+	// Step is the reply: its blocks in the order the model produced them, each tool call unrun,
+	// a call the SDK refused (an unknown tool, input that is no JSON or does not fit the tool's
+	// schema) with its error result after the calls; the provider's own output items (Native);
+	// its usage, priced; its finish reason; and the model that served it.
+	Step Step
+	// Value is the object the reply was required to be, where CallRequest.Final asked for one and
+	// the reply called no tool.
+	Value json.RawMessage
+	// FinishRaw is the provider's own word for why the reply ended, which tells apart what Finish
+	// reads alike: Anthropic's max_tokens from model_context_window_exceeded, its compaction stop
+	// and its pause_turn. It is empty where the provider names none, as openai-responses names
+	// none for a response it completed.
+	FinishRaw string
+	// Fault is why the call ended short of a reply, Detail what happened, Status the HTTP error
+	// status of the call's final attempt, and RetryAfter the wait the provider named before the
+	// call is made again, each as on a Run's Result. A call whose reply calls a tool has no fault.
+	Fault      Fault
+	Detail     string
+	Status     int
+	RetryAfter time.Duration
+}
+
+// Call makes one model call and runs no tool: the model is offered Tools, and every tool call it
+// makes comes back in the Step unrun (doc.go, "One call"). Every outcome of the call is a
+// CallResult: the reply, or a Fault saying why the call ended short of one. The error is for a
+// request Call cannot make at all, for the caller's context ending, and for an OnText that
+// returned an error or panicked; the CallResult is then zero.
+func Call(ctx context.Context, req CallRequest) (CallResult, error) {
+	if err := req.validate(); err != nil {
+		return CallResult{}, err
+	}
+	c, err := newCaller(callSpec{
+		model: req.Model, system: req.System, history: req.History, input: req.Input,
+		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
+		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
+		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
+	})
+	if err != nil {
+		return CallResult{}, err
+	}
+	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
+	if anthropicKind(c.kind) && !req.NoCache && len(c.messages) > 0 {
+		markCache(c.messages, len(c.messages)-1)
+	}
+	opts := append(c.opts, aisdk.WithModelMessages(c.messages...), aisdk.WithStopWhen(aisdk.StepCountIs(1)))
+	tools, err := toolSpecs(req.Tools)
+	if err != nil {
+		return CallResult{}, err
+	}
+	if len(tools) > 0 {
+		opts = append(opts, aisdk.WithTools(tools))
+	}
+	if choice, active := req.providerChoice(); choice != nil {
+		opts = append(opts, aisdk.WithToolChoice(*choice))
+	} else if active != nil {
+		opts = append(opts, aisdk.WithActiveTools(active...))
+	}
+
+	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
+	defer cancel()
+	c.cancel = cancel
+	stream := aisdk.StreamText(callCtx, c.model, opts...)
+	c.drain(stream)
+	result := c.result()
+	end, err := c.ended(ctx, callCtx, stream, len(result.Steps) > 0, "call", req.Time)
+	if err != nil {
+		return CallResult{}, err
+	}
+	if end.fault != "" {
+		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter}, nil
+	}
+	return c.callResult(result, stream, req), nil
+}
+
+// callResult reads the one model call of a stream that ended on no fault of its own into a
+// CallResult: the fault its reply ended on, if any, and the object the reply is where the call
+// asked for one. A reply that ended in an error, or whose chunks could not be read, is no reply.
+// So is one the stream ended with output but no finish reason, which the SDK marks Other with no
+// raw reason, as an openai-responses stream that ends cleanly before response.completed does: the
+// reply may be cut anywhere. Anthropic's compaction stop, which is Other too, names its raw reason.
+func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req CallRequest) CallResult {
+	c.native(result.Steps)
+	reason := c.lastReason()
+	out := CallResult{Step: result.Steps[0], FinishRaw: reason.Raw}
+	out.Fault, out.Detail = c.replyFault(1, "call", req.OutputTokens)
+	switch {
+	case out.Fault == FaultProviderError:
+		return CallResult{Fault: out.Fault, Detail: out.Detail}
+	case out.Fault != "":
+	case reason.Unified == provider.FinishReasonOther && reason.Raw == "":
+		return CallResult{Fault: FaultProviderError, Detail: "the stream ended before the provider said why the reply ended"}
+	case reason.Unified != provider.FinishReasonToolCalls && req.Final != nil:
+		out.Value, out.Fault, out.Detail = finalValue(stream, result.Text)
+	}
+	return out
+}
+
+// validate is whether the request is one Call can make at all: it has its output token and time
+// bounds, a model it can call (callable), tools that are each named once, and a tool choice of a
+// known type that names, for ToolChoiceTool, a tool the call offers, and finds, for
+// ToolChoiceRequired, a tool to call.
+func (req CallRequest) validate() error {
+	if req.OutputTokens <= 0 || req.Time <= 0 {
+		return errors.New("agentloop: the call has no output token or time bound")
+	}
+	if err := callable(req.Model); err != nil {
+		return err
+	}
+	named := make(map[string]bool, len(req.Tools))
+	for _, t := range req.Tools {
+		switch {
+		case t.Name == "":
+			return errors.New("agentloop: a tool has no name")
+		case named[t.Name]:
+			return fmt.Errorf("agentloop: tool %s is offered twice", t.Name)
+		}
+		named[t.Name] = true
+	}
+	switch choice := req.ToolChoice; choice.Type {
+	case ToolChoiceAuto, ToolChoiceNone:
+	case ToolChoiceRequired:
+		if len(req.Tools) == 0 {
+			return errors.New("agentloop: the call requires a tool call and offers no tool")
+		}
+	case ToolChoiceTool:
+		if !named[choice.Name] {
+			return fmt.Errorf("agentloop: the call's tool choice names tool %q, which it does not offer", choice.Name)
+		}
+	default:
+		return fmt.Errorf("agentloop: the call's tool choice is %q, which is none of auto, none, required and tool", choice.Type)
+	}
+	return nil
+}
+
+// providerChoice is the request's tool choice as the SDK sends it, and the tools the call offers
+// where it offers fewer than all: none where the choice is auto, which the provider takes as its
+// default. A model that answers a forced choice with a 400 (refusesForcedToolUse) is sent no
+// forced choice: for ToolChoiceRequired it is offered every tool with the default choice, and for
+// ToolChoiceTool it is offered that tool alone with the default choice, as a Run's answer to a
+// CallOneOf refusal is (run.prepareStep). Either way its reply may call no tool.
+func (req CallRequest) providerChoice() (*provider.ToolChoice, []string) {
+	choice := req.ToolChoice
+	forced := choice.Type == ToolChoiceRequired || choice.Type == ToolChoiceTool
+	switch {
+	case forced && refusesForcedToolUse(req.Model.Endpoint.Kind, req.Model.ID):
+		if choice.Type == ToolChoiceTool {
+			return nil, []string{choice.Name}
+		}
+		return nil, nil
+	case choice.Type == ToolChoiceNone:
+		return &provider.ToolChoice{Type: provider.ToolChoiceNone}, nil
+	case choice.Type == ToolChoiceRequired:
+		return &provider.ToolChoice{Type: provider.ToolChoiceRequired}, nil
+	case choice.Type == ToolChoiceTool:
+		return &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: choice.Name}, nil
+	}
+	return nil, nil
+}
+
+// toolSpecs is the tools a Call offers as the SDK offers them, each with no Execute, which the
+// SDK takes as a tool whose calls go back to the caller unrun; nil where the call offers none. A
+// schema the SDK refuses is a call the caller cannot make, and is reported before the model call.
+func toolSpecs(specs []ToolSpec) (aisdk.ToolSet, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	set := make(aisdk.ToolSet, len(specs))
+	for _, t := range specs {
+		input, err := schema.SchemaFromJSON(t.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("agentloop: tool %s's schema: %w", t.Name, err)
+		}
+		set[t.Name] = aisdk.Tool{Description: t.Description, InputSchema: input}
+	}
+	return set, nil
+}

@@ -8,37 +8,41 @@ import (
 )
 
 // EncodeState is a checkpoint's core_state: the encoding internal/core/leancodec writes and the
-// Lean copy reads (an int64 as 8 bytes little-endian, a bool as one byte, a count, an enum's value
-// or a length as an unsigned varint, a string as its length and UTF-8 bytes, a list as its length
-// and elements, a struct as its fields in declaration order), so the copy loads a checkpoint's own
-// bytes. Every string must be UTF-8, or Init refuses the state.
+// Lean copy reads (an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned
+// varint, a string as its length and UTF-8 bytes, a list as its length and elements, a struct as
+// its fields in declaration order, and an enum as its value in an int64), so the copy loads a
+// checkpoint's own bytes. Every string must be UTF-8, or Init refuses the state.
 func EncodeState(s State) []byte {
 	var w writer
 	w.int64(s.Seq)
 	w.string(s.Parent)
 	w.int64(s.Turn)
-	w.count(int(s.Phase))
-	w.count(int(s.Code))
+	w.int64(int64(s.Phase))
+	w.int64(int64(s.Code))
+	w.string(string(s.EndedBy))
 	w.int64(s.Step)
 	w.bool(s.Calling)
-	w.count(int(s.Cancel))
+	w.int64(int64(s.Cancel))
+	w.ints(s.Started)
 	w.ints(s.Taken)
+	w.ints(s.Joined)
 	w.ints(s.Waiting)
 	w.count(len(s.Calls))
 	for _, c := range s.Calls {
 		w.string(string(c.ID))
-		w.count(int(c.Placement))
+		w.int64(int64(c.Placement))
 		w.int64(c.Turn)
-		w.count(int(c.Status))
+		w.int64(int64(c.Status))
 		w.int64(c.Opened)
 		w.int64(c.Closed)
+		w.bool(c.EndsTurn)
 	}
 	w.int64(s.Floor)
 	w.bool(s.Compacting)
 	w.string(s.Method)
 	w.int64(s.CoversTo)
-	w.count(int(s.Session))
-	w.count(int(s.EndCode))
+	w.int64(int64(s.Session))
+	w.int64(int64(s.EndCode))
 	w.bool(s.Lost)
 	return w.buf
 }
@@ -54,18 +58,21 @@ func Init(state []byte) (State, error) {
 		Parent:  r.string(),
 		Turn:    r.int64(),
 		Phase:   Phase(r.enum(uint64(Ending))),
-		Code:    TurnCode(r.enum(uint64(CodeRefusedLoop))),
+		Code:    TurnCode(r.enum(uint64(CodeClosed))),
+		EndedBy: CallID(r.string()),
 		Step:    r.int64(),
 		Calling: r.bool(),
 		Cancel:  CancelState(r.enum(uint64(Cancelled))),
+		Started: r.ints(),
 		Taken:   r.ints(),
+		Joined:  r.ints(),
 		Waiting: r.ints(),
 	}
 	if n := r.count(); n > 0 {
 		s.Calls = make([]Call, n)
 		for i := range s.Calls {
 			s.Calls[i] = Call{ID: CallID(r.string()), Placement: Placement(r.enum(uint64(PlaceDriver))), Turn: r.int64(),
-				Status: CallStatus(r.enum(uint64(Done))), Opened: r.int64(), Closed: r.int64()}
+				Status: CallStatus(r.enum(uint64(Done))), Opened: r.int64(), Closed: r.int64(), EndsTurn: r.bool()}
 		}
 	}
 	s.Floor = r.int64()
@@ -73,7 +80,7 @@ func Init(state []byte) (State, error) {
 	s.Method = r.string()
 	s.CoversTo = r.int64()
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
-	s.EndCode = TurnCode(r.enum(uint64(CodeRefusedLoop)))
+	s.EndCode = TurnCode(r.enum(uint64(CodeClosed)))
 	s.Lost = r.bool()
 	if r.err == nil && len(r.buf) > 0 {
 		r.err = fmt.Errorf("%d bytes remain after the state", len(r.buf))
@@ -166,12 +173,12 @@ func (r *reader) count() int {
 }
 
 func (r *reader) enum(last uint64) uint64 {
-	v := r.varint()
-	if v > last {
-		r.fail(fmt.Errorf("the value %d is above the enum's last, %d", v, last))
+	v := r.int64()
+	if v < 0 || uint64(v) > last {
+		r.fail(fmt.Errorf("the value %d is no value of an enum whose last is %d", v, last))
 		return 0
 	}
-	return v
+	return uint64(v)
 }
 
 func (r *reader) string() string {

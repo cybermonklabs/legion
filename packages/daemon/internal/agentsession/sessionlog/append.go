@@ -497,12 +497,14 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	}
 }
 
-// resultStatus reports whether a result of status may come through door: may_have_run is the
-// driver's alone.
+// resultStatus reports whether a result of status may come through door: not_started is the
+// executor's alone and may_have_run the driver's alone.
 func resultStatus(through door, status event.ResultStatus) bool {
 	switch status {
 	case event.StatusOK, event.StatusError, event.StatusCancelled, event.StatusTimeout:
 		return true
+	case event.StatusNotStarted:
+		return through == executorDoor
 	case event.StatusMayHaveRun:
 		return through == leaseDoor
 	}

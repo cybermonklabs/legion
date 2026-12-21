@@ -39,10 +39,10 @@ const partialEveryDelta = 16 << 10
 // snapshots of two calls is the order OnPartial is given them in.
 type finalPartials struct {
 	aisdk.Output
-	// limit is Request.ReplyLimit, zero for none, and over ends the run once a reply's text
-	// passes it: the SDK hands drain a structured reply's text only as its snapshot changes,
-	// and none of a reply that is no JSON until its end, so the text is measured here, on
-	// every delta, whether or not it is parsed.
+	// limit is the request's ReplyLimit, zero for none, and over ends the stream once a reply's
+	// text passes it: the SDK hands drain a structured reply's text only as its snapshot changes,
+	// and none of a reply that is no JSON until its end, so the text is measured here, on every
+	// delta, whether or not it is parsed.
 	limit int
 	over  func()
 	// call is the model call whose reply is read, counted from the run's first call as

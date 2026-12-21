@@ -43,76 +43,22 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err := req.validate(); err != nil {
 		return Result{}, err
 	}
-	kind := req.Model.Endpoint.Kind
-	history, err := toProvider(req.History, kind)
-	if err != nil {
-		return Result{}, fmt.Errorf("agentloop: the request's history: %w", err)
-	}
-	input, err := toProvider(req.Input, kind)
-	if err != nil {
-		return Result{}, fmt.Errorf("agentloop: the request's input: %w", err)
-	}
-	messages := append(history, input...)
-
-	// Every wait of the run is on one clock: Bounds.Time, armed below, and the transport's one
-	// retry, whose pause runs on it and which reads the run's time left from end on it.
-	c := cmp.Or[Clock](req.Clock, clock.Real())
-	end := c.Now().Add(req.Bounds.Time)
-	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
-	if req.base != nil {
-		transport.base = req.base
-	}
-	transport.deployment, transport.streamLimit = deploymentOf(req.Model), req.StreamLimit
-	model, options, err := languageModel(req, transport.client())
+	c, err := newCaller(callSpec{
+		model: req.Model, system: req.System, history: req.History, input: req.Input,
+		noCache: req.NoCache, final: req.Final, outputTokens: req.Bounds.OutputTokens, time: req.Bounds.Time,
+		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
+		onText: req.OnText, onPartial: req.OnPartial, onStep: req.OnStep, onWait: req.OnWait,
+		log: req.Log, clock: req.Clock, base: req.base,
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	if !req.NoCache {
-		switch {
-		case anthropicKind(kind):
-			markAnthropicHistory(messages, len(history))
-		case kind == OpenAIResponses:
-			markOpenAIHistory(messages, len(history))
-		}
-	}
-
 	r := &run{
-		req: req, kind: kind, history: len(history), bound: req.Bounds.Calls,
+		caller: c, req: req, bound: req.Bounds.Calls,
 		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
-		unforced: refusesForcedToolUse(kind, req.Model.ID),
+		unforced: refusesForcedToolUse(c.kind, req.Model.ID),
 	}
-	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
-	// recover every callback is called under.
-	if req.OnWait != nil {
-		transport.onWait = func(until time.Time) {
-			r.callback("OnWait", func() error {
-				req.OnWait(until)
-				return nil
-			})
-		}
-	}
-	opts := []aisdk.StreamOption{
-		aisdk.WithMaxOutputTokens(req.Bounds.OutputTokens),
-		aisdk.WithProviderOptions(options),
-		aisdk.WithMaxRetries(0),
-		aisdk.WithPrepareStep(r.prepareStep),
-		aisdk.OnStepFinish(r.stepFinished),
-	}
-	if readsRawChunks(kind) {
-		opts = append(opts, aisdk.WithIncludeRawChunks())
-	}
-	if req.System != "" {
-		opts = append(opts, aisdk.WithSystem(req.System))
-	}
-	if req.Final != nil {
-		final, err := finalOutput(req.Final)
-		if err != nil {
-			return Result{}, err
-		}
-		final.limit, final.over = req.ReplyLimit, r.pastReplyLimit
-		opts = append(opts, aisdk.WithOutput(final))
-		r.final = final
-	}
+	opts := slices.Concat(c.opts, []aisdk.StreamOption{aisdk.WithPrepareStep(r.prepareStep)})
 	set, err := r.toolSet()
 	if err != nil {
 		return Result{}, err
@@ -121,52 +67,22 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithTools(set))
 	}
 
-	runCtx, cancel := c.WithTimeout(ctx, req.Bounds.Time)
+	runCtx, cancel := c.clock.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
-	r.cancel = cancel
+	c.cancel = cancel
+	messages := c.messages
 	for {
-		stream := r.ask(runCtx, model, opts, messages)
+		stream := r.ask(runCtx, opts, messages)
 		result := r.result()
 		// Every return below hands back the steps the run finished, a fault's among them, so
 		// each is given its call's own output items before the run decides whether to return.
-		r.native(&result)
-		failure := r.failure()
-		switch {
-		case transport.overLimit():
-			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", req.StreamLimit)
-		case r.replyOverLimit.Load():
-			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", req.ReplyLimit)
+		r.native(result.Steps)
+		end, err := c.ended(ctx, runCtx, stream, len(result.Steps) > r.before, "run", req.Bounds.Time)
+		result.Fault, result.Detail, result.Status, result.RetryAfter = end.fault, end.detail, end.status, end.retryAfter
+		if err != nil {
+			return result, err
 		}
-		// A callback that failed ended the run whatever else did, so Run returns its error, a
-		// size fault that tripped in the same run kept on the result beside it.
-		switch {
-		case failure != nil:
-			return result, failure
-		case result.Fault == FaultTooLarge:
-		case ctx.Err() != nil:
-			return result, fmt.Errorf("agentloop: %w", ctx.Err())
-		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
-		case transport.contentFiltered() && (stream.Err() != nil || len(result.Steps) == r.before):
-			// The provider's own words name the filter's verdict, such as the label it blocked
-			// the call for; the SDK's error says no more than the status, so it is the detail
-			// only where the body said nothing this package reads.
-			result.Fault, result.Status = FaultContentFilter, transport.failedStatus()
-			result.Detail = fmt.Sprintf("the provider's content filter refused the call with %d", result.Status)
-			if words := transport.contentFilterWords(); words != "" {
-				result.Detail += " (" + words + ")"
-			} else if err := stream.Err(); err != nil {
-				result.Detail += ": " + transport.failure(err).Error()
-			}
-		case stream.Err() != nil:
-			// The status is the transport's record of the call's final attempt, not the SDK's
-			// error: the Anthropic provider gives an error event in a stream the endpoint
-			// answered 200 a status of its own (a rate_limit_error reads 429).
-			result.Fault, result.Detail = FaultProviderError, transport.failure(stream.Err()).Error()
-			result.Status, result.RetryAfter = transport.failedStatus(), transport.namedWait()
-		case len(result.Steps) == r.before:
-			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
-		default:
+		if end.fault == "" {
 			r.finish(&result, stream)
 		}
 		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
@@ -202,8 +118,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 // ask makes the model calls of one ask, the run's first, one after Request.Check refused a
 // reply, or one after a dropped call: a stream of the messages the run holds so far, stopped at
 // the model calls the run has left, read to its end.
-func (r *run) ask(ctx context.Context, model provider.LanguageModel, opts []aisdk.StreamOption, messages []provider.Message) *aisdk.StreamTextResult {
-	stream := aisdk.StreamText(ctx, model, slices.Concat([]aisdk.StreamOption{
+func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []provider.Message) *aisdk.StreamTextResult {
+	stream := aisdk.StreamText(ctx, r.model, slices.Concat([]aisdk.StreamOption{
 		aisdk.WithModelMessages(messages...),
 		aisdk.WithStopWhen(aisdk.StepCountIs(r.bound - r.before)),
 	}, opts)...)
@@ -266,11 +182,8 @@ func (req Request) validate() error {
 	if req.Bounds.Time <= 0 || req.Bounds.Calls <= 0 || req.Bounds.OutputTokens <= 0 {
 		return errors.New("agentloop: the request has no time, call or output token bound")
 	}
-	if err := req.Model.validate(); err != nil {
+	if err := callable(req.Model); err != nil {
 		return err
-	}
-	if kind := req.Model.Endpoint.Kind; !sdkLinked(kind) {
-		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
 	}
 	if req.Check != nil && req.Final == nil {
 		return errors.New("agentloop: the request checks a final object it does not ask for")
@@ -290,23 +203,35 @@ func (req Request) validate() error {
 	return nil
 }
 
-// languageModel is the model the run calls and the provider options that call carries, for the
-// protocol the run's endpoint speaks: the endpoint's base URL, the run's own HTTP client, which
-// puts the token on every request, and the vendor client's own retries off, so the only retry is
-// the transport's. anthropic-messages, azure-anthropic and openai-responses are built by the SDK
-// the binary registered (sdks.go), which validate has found. A protocol Run does not serve is a
-// request it cannot make.
-func languageModel(req Request, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
-	endpoint := req.Model.Endpoint
+// callable is whether a Run or a Call can call the model at all: it names a model, its endpoint
+// reads a token, and the SDK its protocol runs on is registered in this binary (sdkLinked).
+func callable(model Model) error {
+	if err := model.validate(); err != nil {
+		return err
+	}
+	if kind := model.Endpoint.Kind; !sdkLinked(kind) {
+		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
+	}
+	return nil
+}
+
+// languageModel is the model a Run or a Call calls and the provider options that call carries,
+// for the protocol the model's endpoint speaks: the endpoint's base URL, the caller's own HTTP
+// client, which puts the token on every request, and the vendor client's own retries off, so the
+// only retry is the transport's. anthropic-messages, azure-anthropic and openai-responses are
+// built by the SDK the binary registered (sdks.go), which callable has found. A protocol neither
+// serves is a request it cannot make.
+func languageModel(m Model, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
+	endpoint := m.Endpoint
 	switch endpoint.Kind {
 	case AnthropicMessages:
 		sdk := anthropicSDK()
-		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(req.Model.Effort), nil
+		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(m.Effort), nil
 	case OpenAIResponses:
 		sdk := responsesSDK()
-		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(openaiEffort(req.Model.Effort)), nil
+		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(openaiEffort(m.Effort)), nil
 	case OpenAIChat:
-		// The run's own transport puts the token on every request and adds the
+		// The caller's own transport puts the token on every request and adds the
 		// endpoint's query parameters, so the client is given neither headers nor query
 		// parameters of its own: on this protocol the transport is the only thing that
 		// authorizes a call. (On azure-anthropic the provider's own credential
@@ -315,35 +240,35 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 		// WithIncludeUsage asks the stream for its token counts, and
 		// WithStructuredOutputs lets a Final reply's schema ride as
 		// response_format.json_schema rather than being downgraded to a bare json_object.
-		model := openaicompatible.New(req.Model.ID,
+		model := openaicompatible.New(m.ID,
 			openaicompatible.WithBaseURL(endpoint.BaseURL), openaicompatible.WithAPIKey(placeholderKey),
 			openaicompatible.WithHTTPClient(client), openaicompatible.WithIncludeUsage(true),
 			openaicompatible.WithStructuredOutputs(true))
-		return model, chatOptions(req.Model.Effort), nil
+		return model, chatOptions(m.Effort), nil
 	case AzureAnthropic:
 		// The deployment name is given only where it differs from the model id.
 		deployment := endpoint.Deployment
 		if deployment == "" {
-			deployment = req.Model.ID
+			deployment = m.ID
 		}
 		sdk := anthropicSDK()
-		model, err := sdk.AzureModel(endpoint.BaseURL, req.Model.ID, deployment, endpoint.Token, client)
+		model, err := sdk.AzureModel(endpoint.BaseURL, m.ID, deployment, endpoint.Token, client)
 		if err != nil {
 			return nil, nil, fmt.Errorf("agentloop: the %s endpoint: %w", endpoint.Kind, err)
 		}
-		return model, sdk.Options(req.Model.Effort), nil
+		return model, sdk.Options(m.Effort), nil
 	default:
 		return nil, nil, fmt.Errorf("agentloop: the loop makes no run on the %s protocol", endpoint.Kind)
 	}
 }
 
-// finalOutput is Request.Final as the SDK's output: the schema is held to the strict
+// finalOutput is a request's Final as the SDK's output: the schema is held to the strict
 // structured-output subset both providers enforce (strict.go), the last reply is validated
 // against it and read back as the object itself, and its snapshots as it streams are parsed
 // within finalPartials' bounds, each tagged with its call. A schema outside that subset, or one
 // the SDK refuses, is a request the loop cannot run: no model call is made. The check runs here,
-// before the run's first call, because the SDK sends a schema on as it is written and a provider
-// that cannot compile a constraint drops it silently. Each Run builds its own, since
+// before the first call, because the SDK sends a schema on as it is written and a provider that
+// cannot compile a constraint drops it silently. Each Run and each Call builds its own, since
 // finalPartials keeps the state of the reply it is reading.
 func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	if err := strictFinal(final); err != nil {
@@ -360,25 +285,170 @@ func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	return &finalPartials{Output: out}, nil
 }
 
-// run is one Run's state across its model calls.
-type run struct {
-	req  Request
+// callSpec is what a Run and a Call each make their model calls of: the model, the conversation,
+// the schema the reply is read against, the bounds of one call, the callbacks that hear of the
+// stream, and the plumbing. A Call leaves onPartial and onStep nil, and sets blocks, which keeps
+// each Anthropic call's content blocks as its output items (Step.Native).
+type callSpec struct {
+	model          Model
+	system         string
+	history, input []Message
+	noCache        bool
+	final          json.RawMessage
+	outputTokens   int
+	time           time.Duration
+	streamLimit    int64
+	replyLimit     int
+	onText         func(delta string) error
+	onPartial      func(call int, snapshot json.RawMessage) error
+	onStep         func(Step) error
+	onWait         func(until time.Time)
+	log            *slog.Logger
+	clock          Clock
+	base           http.RoundTripper
+	blocks         bool
+}
+
+// caller is what one Run or one Call holds across the stream of its model calls: what it calls
+// them through, and what it reads back off the stream.
+type caller struct {
 	kind Kind
-	// calls are the raw provider chunks of each model call the run started, in order, and
+	// raw is whether the stream's raw provider chunks are read, and blocks whether an Anthropic
+	// call's content blocks are built from them (callSpec.blocks).
+	raw, blocks bool
+	// transport carries every model call, model is what they call, and opts are the stream
+	// options every one of them carries. messages are the request's history and input converted
+	// for the protocol, the history's cache marks placed, and history is how many of them the
+	// history converted to; afterHistory finds where they end in a step's messages, and the
+	// marks a step moves are the ones after them. clock is what every wait runs on.
+	transport *modelTransport
+	model     provider.LanguageModel
+	opts      []aisdk.StreamOption
+	messages  []provider.Message
+	history   int
+	clock     Clock
+	// price, replyLimit and the callbacks are the spec's.
+	price      Price
+	replyLimit int
+	onText     func(delta string) error
+	onPartial  func(call int, snapshot json.RawMessage) error
+	onStep     func(Step) error
+	// calls are the raw provider chunks of each model call the stream started, in order, and
 	// hold as much of them as the protocol reads back. Only drain writes them, part by
-	// part as the stream carries them, and only finish reads them, once drain has
-	// returned: the two run one after the other in the calling goroutine, so the mutex
+	// part as the stream carries them, and only what reads the stream once drain has returned
+	// reads them: the two run one after the other in the calling goroutine, so the mutex
 	// below does not cover them. A step's chunks go on the stream before that step's
 	// OnStepFinish is called, but drain need not have read them by then, which is why
 	// stepFinished reads none of this.
 	calls []rawCall
-	// cancel ends the run's own context, which is how a callback's error stops the run.
+	// cancel ends the caller's own context, which is how a callback's error stops the stream.
 	cancel context.CancelFunc
+	// final is the Final object's output, nil where the request asks for none: a Run's
+	// prepareStep tells it each model call the SDK makes (finalPartials.begin), on the goroutine
+	// the SDK parses the reply on.
+	final *finalPartials
 
-	// history is how many messages the request's history converted to before the first
-	// call; afterHistory finds where they end in a step's messages, and the marks a step
-	// moves are the ones after them.
-	history int
+	mu sync.Mutex
+	// steps are the model calls that finished, in order; text and reason are the last of
+	// them's reply and finish reason; failed is the first error a callback returned.
+	steps  []Step
+	text   string
+	reason provider.FinishReason
+	failed error
+
+	// replied is the bytes of the reply the model call in flight has built, which only drain
+	// counts; replyOverLimit is set once a call's reply passed the reply limit, which ends the
+	// stream.
+	replied        int
+	replyOverLimit atomic.Bool
+}
+
+// newCaller is what a Run or a Call makes its model calls through, for spec, whose model callable
+// has found: the conversation converted for the protocol, with the history's cache marks unless
+// spec turns them off; the transport, on spec's clock, whose end is spec's time from now; the
+// model the protocol's SDK builds over the transport's client; and the stream options every call
+// carries. A conversation the protocol cannot take, an endpoint its SDK cannot build a model
+// for, and a Final schema outside the strict subset are a request the caller cannot make: no
+// model call is made.
+func newCaller(spec callSpec) (*caller, error) {
+	kind := spec.model.Endpoint.Kind
+	history, err := toProvider(spec.history, kind)
+	if err != nil {
+		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
+	}
+	input, err := toProvider(spec.input, kind)
+	if err != nil {
+		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
+	}
+	messages := append(history, input...)
+
+	// Every wait is on one clock: the time bound, which the caller arms, and the transport's one
+	// retry, whose pause runs on it and which reads the time left from end on it.
+	clk := cmp.Or[Clock](spec.clock, clock.Real())
+	transport := newModelTransport(spec.model.Endpoint, spec.final, spec.log, clk, clk.Now().Add(spec.time))
+	if spec.base != nil {
+		transport.base = spec.base
+	}
+	transport.deployment, transport.streamLimit = deploymentOf(spec.model), spec.streamLimit
+	model, options, err := languageModel(spec.model, transport.client())
+	if err != nil {
+		return nil, err
+	}
+	if !spec.noCache {
+		switch {
+		case anthropicKind(kind):
+			markAnthropicHistory(messages, len(history))
+		case kind == OpenAIResponses:
+			markOpenAIHistory(messages, len(history))
+		}
+	}
+
+	blocks := spec.blocks && anthropicKind(kind)
+	c := &caller{
+		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
+		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		price: spec.model.Price, replyLimit: spec.replyLimit,
+		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
+	}
+	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
+	// recover every callback is called under.
+	if spec.onWait != nil {
+		transport.onWait = func(until time.Time) {
+			c.callback("OnWait", func() error {
+				spec.onWait(until)
+				return nil
+			})
+		}
+	}
+	c.opts = []aisdk.StreamOption{
+		aisdk.WithMaxOutputTokens(spec.outputTokens),
+		aisdk.WithProviderOptions(options),
+		aisdk.WithMaxRetries(0),
+		aisdk.OnStepFinish(c.stepFinished),
+	}
+	if c.raw {
+		c.opts = append(c.opts, aisdk.WithIncludeRawChunks())
+	}
+	if spec.system != "" {
+		c.opts = append(c.opts, aisdk.WithSystem(spec.system))
+	}
+	if spec.final != nil {
+		final, err := finalOutput(spec.final)
+		if err != nil {
+			return nil, err
+		}
+		final.limit, final.over = spec.replyLimit, c.pastReplyLimit
+		c.opts = append(c.opts, aisdk.WithOutput(final))
+		c.final = final
+	}
+	return c, nil
+}
+
+// run is one Run's state across its model calls, over the caller it makes them through.
+type run struct {
+	*caller
+	req Request
+
 	// before is how many model calls the run made before its current ask, which prepareStep
 	// adds to a step's own number, counted from the ask's first, to find the run's last
 	// call; asked is how many times the run has asked again, and cut how many times it has
@@ -395,18 +465,6 @@ type run struct {
 	required []string
 	oneOf    string
 	unforced bool
-	// final is the Final object's output, nil where the request asks for none: prepareStep tells
-	// it each model call the SDK makes (finalPartials.begin), on the goroutine the SDK parses
-	// the reply on.
-	final *finalPartials
-
-	mu sync.Mutex
-	// steps are the model calls that finished, in order; text and reason are the last of
-	// them's reply and finish reason; failed is the first error a callback returned.
-	steps  []Step
-	text   string
-	reason provider.FinishReason
-	failed error
 
 	// order runs a step's tool calls one at a time, in the order the model asked for them.
 	order callOrder
@@ -416,115 +474,132 @@ type run struct {
 	numbering sync.Mutex
 	indexes   map[string]int
 	next      int
-
-	// replied is the bytes of the reply the model call in flight has built, which only drain
-	// counts; replyOverLimit is set once a call's reply passed Request.ReplyLimit, which ends
-	// the run.
-	replied        int
-	replyOverLimit atomic.Bool
 }
 
 // readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
-// which the run then asks the stream for: openai-responses for each call's output items, and
-// openai-chat for a refusal. No other protocol says anything there that the SDK's own parts do
-// not carry.
+// which the caller then asks the stream for: openai-responses for each call's output items, and
+// openai-chat for a refusal. An Anthropic call's content blocks are read there too where the
+// caller keeps them (callSpec.blocks).
 func readsRawChunks(kind Kind) bool {
 	return kind == OpenAIResponses || kind == OpenAIChat
 }
 
 // rawCall is what one model call's raw provider chunks held of what its protocol reads back:
 // the output items an openai-responses stream reported done, each byte for byte as the event
-// carried it, and the refusal an openai-chat stream carried, pieced together as the model wrote it.
+// carried it; the content blocks an anthropic-messages or azure-anthropic stream carried, built
+// from its events as they came, and the first error building them met, unread; and the refusal an
+// openai-chat stream carried, pieced together as the model wrote it.
 type rawCall struct {
 	items   []json.RawMessage
+	content AnthropicContent
+	unread  error
 	refusal []byte
 }
 
-// drain reads both of the run's streams to their end, which the SDK needs for the run to finish
-// at all: the Final object's snapshots in a goroutine, each given to OnPartial with the model
-// call whose reply it is, which it carries on that stream (finalPartials), and the stream's own
-// parts here. Each is read to the end whether or not the caller takes it, and after a callback
-// has failed. The parts a protocol reads its reply back out of are kept as they go by, because
-// the stream is the only place they are said. Each call's prose, reasoning and tool arguments
-// are counted as they go by, and a call whose reply passes Request.ReplyLimit ends the run.
-func (r *run) drain(stream *aisdk.StreamTextResult) {
+// native is the call's own output items: an openai-responses call's items, an Anthropic call's
+// content blocks, and none of an openai-chat call.
+func (c rawCall) native() []json.RawMessage {
+	if c.content != nil {
+		return c.content.Blocks()
+	}
+	return c.items
+}
+
+// drain reads both of the caller's streams to their end, which the SDK needs for the stream to
+// finish at all: the Final object's snapshots in a goroutine, each given to OnPartial with the
+// model call whose reply it is, which it carries on that stream (finalPartials), and the stream's
+// own parts here. Each is read to the end whether or not the caller takes it, and after a
+// callback has failed. The parts a protocol reads its reply back out of are kept as they go by,
+// because the stream is the only place they are said. Each call's prose, reasoning and tool
+// arguments are counted as they go by, and a call whose reply passes the reply limit ends the
+// stream.
+func (c *caller) drain(stream *aisdk.StreamTextResult) {
 	partials := make(chan struct{})
 	go func() {
 		defer close(partials)
 		for tagged := range stream.PartialOutputStream() {
-			if r.req.OnPartial == nil || r.failure() != nil {
+			if c.onPartial == nil || c.failure() != nil {
 				continue
 			}
 			call, snapshot := untag(tagged)
-			r.callback("OnPartial", func() error { return r.req.OnPartial(call, snapshot) })
+			c.callback("OnPartial", func() error { return c.onPartial(call, snapshot) })
 		}
 	}()
 	for part := range stream.FullStream() {
 		switch part := part.(type) {
 		case aisdk.StreamStartStep:
-			r.calls = append(r.calls, rawCall{})
-			r.replied = 0
+			var call rawCall
+			if c.blocks {
+				call.content = anthropicSDK().Content()
+			}
+			c.calls = append(c.calls, call)
+			c.replied = 0
 		case aisdk.StreamRaw:
-			r.readRaw(part.RawValue)
+			c.readRaw(part.RawValue)
 		case aisdk.StreamReasoningDelta:
-			r.reply(len(part.Text))
+			c.reply(len(part.Text))
 		case aisdk.StreamToolInputDelta:
-			r.reply(len(part.Delta))
+			c.reply(len(part.Delta))
 		case aisdk.StreamTextDelta:
-			r.reply(len(part.Text))
-			if r.req.OnText == nil || r.failure() != nil {
+			c.reply(len(part.Text))
+			if c.onText == nil || c.failure() != nil {
 				continue
 			}
-			r.callback("OnText", func() error { return r.req.OnText(part.Text) })
+			c.callback("OnText", func() error { return c.onText(part.Text) })
 		}
 	}
 	<-partials
 }
 
-// reply counts bytes more of the reply of the model call in flight, and ends the run once they
-// pass Request.ReplyLimit.
-func (r *run) reply(bytes int) {
-	r.replied += bytes
-	if r.req.ReplyLimit > 0 && r.replied > r.req.ReplyLimit {
-		r.pastReplyLimit()
+// reply counts bytes more of the reply of the model call in flight, and ends the stream once they
+// pass the reply limit.
+func (c *caller) reply(bytes int) {
+	c.replied += bytes
+	if c.replyLimit > 0 && c.replied > c.replyLimit {
+		c.pastReplyLimit()
 	}
 }
 
-// pastReplyLimit ends the run because a call's reply passed Request.ReplyLimit, once, whichever
+// pastReplyLimit ends the stream because a call's reply passed the reply limit, once, whichever
 // of drain, a Final reply's own measure (finalPartials) or stepFinished learned it first.
-func (r *run) pastReplyLimit() {
-	if !r.replyOverLimit.Swap(true) {
-		r.cancel()
+func (c *caller) pastReplyLimit() {
+	if !c.replyOverLimit.Swap(true) {
+		c.cancel()
 	}
 }
 
 // callback calls one of the caller's stream callbacks, which call wraps: an error it returns ends
-// the run, and so does a panic, recovered here, logged with its stack and returned as an error
+// the stream, and so does a panic, recovered here, logged with its stack and returned as an error
 // naming it. The SDK calls OnStep on a goroutine of its own, where a panic would end the process.
-func (r *run) callback(name string, call func() error) {
+func (c *caller) callback(name string, call func() error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("agentloop: a callback panicked", "callback", name, "panic", recovered, "stack", string(debug.Stack()))
-			r.fail(fmt.Errorf("agentloop: the %s callback panicked: %v", name, recovered))
+			c.fail(fmt.Errorf("agentloop: the %s callback panicked: %v", name, recovered))
 		}
 	}()
 	if err := call(); err != nil {
-		r.fail(err)
+		c.fail(err)
 	}
 }
 
 // readRaw reads one raw provider chunk of the model call the stream is in into that call's own
-// chunks: an openai-responses event that reported an output item done carries that item, and an
-// openai-chat chunk carries a piece of a refusal, in the choice's streamed delta or on the whole
-// message a gateway answers a stream request with. A chunk the provider could not read back as
-// JSON arrives empty, and holds nothing either way.
-func (r *run) readRaw(raw json.RawMessage) {
-	if len(r.calls) == 0 || len(raw) == 0 {
+// chunks: an openai-responses event that reported an output item done carries that item, an
+// Anthropic event carries the start, a delta or the end of a content block, and an openai-chat
+// chunk carries a piece of a refusal, in the choice's streamed delta or on the whole message a
+// gateway answers a stream request with. A chunk the provider could not read back as JSON arrives
+// empty, and holds nothing either way.
+func (c *caller) readRaw(raw json.RawMessage) {
+	if len(c.calls) == 0 || len(raw) == 0 {
 		return
 	}
-	call := &r.calls[len(r.calls)-1]
-	switch r.kind {
-	case OpenAIResponses:
+	call := &c.calls[len(c.calls)-1]
+	switch {
+	case call.content != nil:
+		if err := call.content.Add(raw); err != nil && call.unread == nil {
+			call.unread = err
+		}
+	case c.kind == OpenAIResponses:
 		var event struct {
 			Type string          `json:"type"`
 			Item json.RawMessage `json:"item"`
@@ -532,7 +607,7 @@ func (r *run) readRaw(raw json.RawMessage) {
 		if json.Unmarshal(raw, &event) == nil && event.Type == "response.output_item.done" {
 			call.items = append(call.items, event.Item)
 		}
-	case OpenAIChat:
+	case c.kind == OpenAIChat:
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
@@ -552,20 +627,20 @@ func (r *run) readRaw(raw json.RawMessage) {
 	}
 }
 
-// fail keeps the first error a callback returned and ends the run; failure is that error.
-func (r *run) fail(err error) {
-	r.mu.Lock()
-	if r.failed == nil {
-		r.failed = err
+// fail keeps the first error a callback returned and ends the stream; failure is that error.
+func (c *caller) fail(err error) {
+	c.mu.Lock()
+	if c.failed == nil {
+		c.failed = err
 	}
-	r.mu.Unlock()
-	r.cancel()
+	c.mu.Unlock()
+	c.cancel()
 }
 
-func (r *run) failure() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.failed
+func (c *caller) failure() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failed
 }
 
 // prepareStep forgets the tool calls the step before announced and never ran (callOrder), offers
@@ -658,28 +733,28 @@ func afterHistory(messages []provider.Message, history int) int {
 }
 
 // stepFinished keeps one model call that finished and gives it to the caller's OnStep. The
-// call's own output items are read once the run is over, so the step the callback is given
-// carries no Native. A call whose reply passed Request.ReplyLimit ends the run instead, and is
+// call's own output items are read once the stream is over, so the step the callback is given
+// carries no Native. A call whose reply passed the reply limit ends the stream instead, and is
 // given to no OnStep: the SDK can finish a step before drain has counted its parts.
-func (r *run) stepFinished(state aisdk.OnStepFinishState) {
+func (c *caller) stepFinished(state aisdk.OnStepFinishState) {
 	step := Step{
-		Blocks: blocksOf(state.Content, r.kind),
-		Usage:  priced(state.Usage, r.req.Model.Price),
+		Blocks: blocksOf(state.Content, c.kind),
+		Usage:  priced(state.Usage, c.price),
 		Finish: string(state.FinishReason.Unified),
 		Model:  state.Response.ModelID,
 	}
-	r.mu.Lock()
-	r.steps = append(r.steps, step)
-	r.text, r.reason = state.Text, state.FinishReason
-	r.mu.Unlock()
-	if r.req.ReplyLimit > 0 && replyBytes(step.Blocks) > r.req.ReplyLimit {
-		r.pastReplyLimit()
+	c.mu.Lock()
+	c.steps = append(c.steps, step)
+	c.text, c.reason = state.Text, state.FinishReason
+	c.mu.Unlock()
+	if c.replyLimit > 0 && replyBytes(step.Blocks) > c.replyLimit {
+		c.pastReplyLimit()
 		return
 	}
-	if r.req.OnStep == nil || r.failure() != nil {
+	if c.onStep == nil || c.failure() != nil {
 		return
 	}
-	r.callback("OnStep", func() error { return r.req.OnStep(step) })
+	c.callback("OnStep", func() error { return c.onStep(step) })
 }
 
 // replyBytes is the bytes of the reply blocks hold: its prose, its reasoning and its tool calls'
@@ -697,98 +772,176 @@ func replyBytes(blocks []Block) int {
 	return bytes
 }
 
-// result is the run's steps, their usage summed and the last reply's text, as they stand.
-func (r *run) result() Result {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	result := Result{Text: r.text, Steps: slices.Clone(r.steps)}
-	for _, step := range r.steps {
+// result is the steps that finished, their usage summed and the last reply's text, as they stand.
+func (c *caller) result() Result {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	result := Result{Text: c.text, Steps: slices.Clone(c.steps)}
+	for _, step := range c.steps {
 		result.Usage = SumUsage(result.Usage, step.Usage)
 	}
 	return result
 }
 
-// finish reads the last model call into result: the refusal the call may have ended on, the
-// fault it ended on, and the object the reply was required to be when the request asked for one.
-// It runs once drain has returned, so every chunk of every call is in by now; the output items
-// those chunks carry are native's, which Run gives every result.
-func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
-	r.mu.Lock()
-	reason := r.reason
-	r.mu.Unlock()
-	if readsRawChunks(r.kind) && len(r.calls) < len(result.Steps) {
-		// A step whose chunks never came is a step that cannot be given its own, which
-		// is an error rather than a guess.
-		result.Fault, result.Detail = FaultProviderError,
-			fmt.Sprintf("%d model calls finished but %d sent their chunks", len(result.Steps), len(r.calls))
-		return
+// lastReason is the finish reason of the last model call that finished.
+func (c *caller) lastReason() provider.FinishReason {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reason
+}
+
+// ending is why a stream of model calls ended short of a reply, in the words a Result and a
+// CallResult carry it: its fault, what happened, and the status and the named wait of the final
+// attempt of a call the provider refused.
+type ending struct {
+	fault      Fault
+	detail     string
+	status     int
+	retryAfter time.Duration
+}
+
+// ended is why the stream of model calls ended, read once drain has returned and before any reply
+// is: a response or a reply past its limit, the caller's own context ending, the time bound of the
+// what, a Run or a Call, passed under callCtx, the provider's content filter or an error status
+// refusing the call, a stream that broke, and a stream on which no call finished (replied false).
+// An ending with no fault is a stream whose last reply is read next. A callback that failed ended
+// the stream whatever else did, so its error is returned, a size fault that tripped in the same
+// stream kept on the ending beside it; the caller's context ending is the other error.
+func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextResult, replied bool, what string, bound time.Duration) (ending, error) {
+	var end ending
+	switch {
+	case c.transport.overLimit():
+		end.fault, end.detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", c.transport.streamLimit)
+	case c.replyOverLimit.Load():
+		end.fault, end.detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", c.replyLimit)
 	}
-	switch r.kind {
+	if failure := c.failure(); failure != nil {
+		return end, failure
+	}
+	switch {
+	case end.fault == FaultTooLarge:
+	case ctx.Err() != nil:
+		return end, fmt.Errorf("agentloop: %w", ctx.Err())
+	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
+		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
+	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
+		// The provider's own words name the filter's verdict, such as the label it blocked
+		// the call for; the SDK's error says no more than the status, so it is the detail
+		// only where the body said nothing this package reads.
+		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()
+		end.detail = fmt.Sprintf("the provider's content filter refused the call with %d", end.status)
+		if words := c.transport.contentFilterWords(); words != "" {
+			end.detail += " (" + words + ")"
+		} else if err := stream.Err(); err != nil {
+			end.detail += ": " + c.transport.failure(err).Error()
+		}
+	case stream.Err() != nil:
+		// The status is the transport's record of the call's final attempt, not the SDK's
+		// error: the Anthropic provider gives an error event in a stream the endpoint
+		// answered 200 a status of its own (a rate_limit_error reads 429).
+		end.fault, end.detail = FaultProviderError, c.transport.failure(stream.Err()).Error()
+		end.status, end.retryAfter = c.transport.failedStatus(), c.transport.namedWait()
+	case !replied:
+		end.fault, end.detail = FaultProviderError, "the model made no reply"
+	}
+	return end, nil
+}
+
+// replyFault is the fault the last of steps model calls' reply ended on, read off its raw chunks
+// and its finish reason, and "" where it ended on none of these: a call whose chunks never came or
+// could not be read, which cannot be given its own output items, a refusal the chunks say, and a
+// reply the provider cut for length, stopped for content or ended in an error. what names the
+// Run or the Call whose output token bound, outputTokens, a length fault's detail names. It runs
+// once drain has returned, so every chunk of every call is in by now.
+func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
+	if c.raw {
+		// A step whose chunks never came is a step that cannot be given its own, which is an
+		// error rather than a guess, and so is one whose chunks could not be read.
+		if len(c.calls) < steps {
+			return FaultProviderError, fmt.Sprintf("%d model calls finished but %d sent their chunks", steps, len(c.calls))
+		}
+		for _, call := range c.calls[:steps] {
+			if call.unread != nil {
+				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", call.unread)
+			}
+		}
+	}
+	switch c.kind {
 	case OpenAIResponses:
-		if refused(r.calls[len(result.Steps)-1].items) {
-			result.Fault, result.Detail = FaultRefusal, "the last reply is a refusal"
-			return
+		if refused(c.calls[steps-1].items) {
+			return FaultRefusal, "the last reply is a refusal"
 		}
 	case OpenAIChat:
 		// Chat Completions says a refusal in the reply's chunks alone: it stops for
 		// "stop" with no content, which is otherwise an empty answer or, where the
 		// request asked for a Final object, a malformed one.
-		if refusal := r.calls[len(result.Steps)-1].refusal; len(refusal) > 0 {
-			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
-			return
+		if refusal := c.calls[steps-1].refusal; len(refusal) > 0 {
+			return FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
 		}
 	}
+	reason := c.lastReason()
 	switch reason.Unified {
 	case provider.FinishReasonLength:
 		// The provider's own reason is in the detail because more than one maps to
-		// length: Anthropic ends a reply this way both for max_tokens, the run's own
+		// length: Anthropic ends a reply this way both for max_tokens, the caller's own
 		// bound, and for a prompt past the model's context window.
-		result.Fault, result.Detail = FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the run's output token bound at %d",
-			reason.Raw, r.req.Bounds.OutputTokens)
-		return
+		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
+			reason.Raw, what, outputTokens)
 	case provider.FinishReasonContentFilter:
 		// The SDK reads Anthropic's refusal stop reason as content-filter too, and that is the
 		// model refusing; every other provider word for it is the provider's content filter.
 		if reason.Raw == "refusal" {
-			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
-			return
+			return FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
 		}
-		result.Fault, result.Detail = FaultContentFilter, fmt.Sprintf("the provider's content filter stopped the last reply: %s", reason.Raw)
-		return
+		return FaultContentFilter, fmt.Sprintf("the provider's content filter stopped the last reply: %s", reason.Raw)
 	case provider.FinishReasonError:
-		result.Fault, result.Detail = FaultProviderError, fmt.Sprintf("the last reply ended in an error: %s", reason.Raw)
+		return FaultProviderError, fmt.Sprintf("the last reply ended in an error: %s", reason.Raw)
+	}
+	return "", ""
+}
+
+// finalValue is the object the reply that ended the stream, whose prose is text, is, read against
+// the Final schema the caller asked for: FaultMalformed where the reply does not fit it or is no
+// object of it.
+func finalValue(stream *aisdk.StreamTextResult, text string) (json.RawMessage, Fault, string) {
+	if err := stream.OutputError(); err != nil {
+		return nil, FaultMalformed, fmt.Sprintf("%v: %.500q", err, text)
+	}
+	value, ok := stream.OutputValue().(json.RawMessage)
+	if !ok {
+		return nil, FaultMalformed, fmt.Sprintf("the last reply is no object of the form: %.500q", text)
+	}
+	return value, "", ""
+}
+
+// finish reads the last model call into result: the refusal the call may have ended on, the
+// fault it ended on, a last call that still called a tool, and the object the reply was required
+// to be when the request asked for one. The output items the calls' chunks carry are native's,
+// which Run gives every result.
+func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
+	if result.Fault, result.Detail = r.replyFault(len(result.Steps), "run", r.req.Bounds.OutputTokens); result.Fault != "" {
 		return
-	case provider.FinishReasonToolCalls:
+	}
+	if r.lastReason().Unified == provider.FinishReasonToolCalls {
 		result.Fault, result.Detail = FaultCalls, fmt.Sprintf("the last of %d model calls still called a tool", r.bound)
 		return
 	}
 	if r.req.Final == nil {
 		return
 	}
-	if err := stream.OutputError(); err != nil {
-		result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("%v: %.500q", err, result.Text)
-		return
-	}
-	value, ok := stream.OutputValue().(json.RawMessage)
-	if !ok {
-		result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the last reply is no object of the form: %.500q", result.Text)
-		return
-	}
-	result.Value = value
+	result.Value, result.Fault, result.Detail = finalValue(stream, result.Text)
 }
 
-// native gives each step of result, on a kind whose steps carry their call's own output items
-// (OpenAI Responses), those items, which drain kept from the call's raw chunks. A step is in the
-// result only once its call finished, so the items of that call are whole; r.calls may hold one
-// call more than the steps, the one in progress when the run ended, which no step names, and a
-// step whose chunks never came gets none (finish faults such a run).
-func (r *run) native(result *Result) {
-	if r.kind != OpenAIResponses {
-		return
-	}
-	for i := range result.Steps {
-		if i < len(r.calls) {
-			result.Steps[i].Native = r.calls[i].items
+// native gives each of steps, where its call's own output items were kept (openai-responses, and
+// on a Call anthropic-messages and azure-anthropic), those items, which drain kept from
+// the call's raw chunks. A step is in steps only once its call finished, so the items of that
+// call are whole; c.calls may hold one call more than the steps, the one in progress when the
+// stream ended, which no step names, and a step whose chunks never came gets none (replyFault
+// faults such a stream).
+func (c *caller) native(steps []Step) {
+	for i := range steps {
+		if i < len(c.calls) {
+			steps[i].Native = c.calls[i].native()
 		}
 	}
 }

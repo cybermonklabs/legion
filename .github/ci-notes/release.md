@@ -186,7 +186,7 @@ dispatch-grant-backfill.yaml keep their `ref` job.
 ## What legion_build releases and why it holds no credential
 
 The Go `legion`: linux and darwin archives of the binary, which embeds its role prompts, with
-its THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
+`legion-toolwrap` beside it and their THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
 committed: a Go module carries no version file, so the tag alone records the version, and
 `legion version` names it. Only main releases one: a workflow_dispatch from another branch fails
 this job.
@@ -228,14 +228,17 @@ count and every entry's number and slug against the stamp. An unstamped archive 
 
 ## What the legion build writes and why it is static
 
-CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
+CGO_ENABLED=0: static binaries, as the worker image builds them, so a linux archive runs on any
 distribution. One archive per target .github/go-release-targets.json lists (the pull
 request's notices check reads the same list), each holding one top-level directory,
-`legion-<os>-<arch>`, with `legion` and THIRD_PARTY_NOTICES in it: mise's github backend
-strips that one directory, leaving the binary. THIRD_PARTY_NOTICES is the license of every
-Go module that target's binary compiles in (scripts/go-third-party-notices.sh, run with the
-build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
-publish writes SHA256SUMS over the archives it accepts.
+`legion-<os>-<arch>`, with `legion`, `legion-toolwrap` and THIRD_PARTY_NOTICES in it: mise's
+github backend strips that one directory, leaving the two binaries side by side. A harness
+executor starts `legion-toolwrap` for each tool call from the directory of its own executable,
+so `legion` cannot run a harness tool without it. THIRD_PARTY_NOTICES is the license of every
+Go module that target's binaries compile in (scripts/go-third-party-notices.sh over both
+commands, run with the build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one
+cannot be determined. The smoke test runs both binaries. publish writes SHA256SUMS over the
+archives it accepts.
 
 ## What legion_names checks
 

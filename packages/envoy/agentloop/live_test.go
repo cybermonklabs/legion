@@ -1,9 +1,9 @@
 //go:build modellive
 
-// This file is the package's live proof: one real model call on each protocol Run serves, and one
-// real decision, against a model gateway an operator names. It sits behind the modellive build
-// tag, so no ordinary test run and no CI job makes a model call; CI vets this file and never runs
-// it.
+// This file is the package's live proof: one real model call on each protocol Run serves, one
+// real pair of Calls, and one real decision, against a model gateway an operator names. It sits
+// behind the modellive build tag, so no ordinary test run and no CI job makes a model call; CI
+// vets this file and never runs it.
 //
 // The operator names the gateway in the environment, and every test here skips unless each of its
 // own inputs is set, since nothing is compiled in: a base URL is a deployment's address and a
@@ -161,6 +161,81 @@ func liveProof(t *testing.T, kind Kind) {
 		result.Usage.Input, result.Usage.Output, result.Usage.CacheWrite, result.Usage.CacheRead,
 		result.Usage.Reasoning, result.Usage.Metered)
 	t.Logf("cost: $%.6f, at the price the request carried", result.Usage.CostUSD)
+}
+
+// A live anthropic-messages Call returns the tool call unrun, and a second Call that carries the
+// tool's result, which the caller ran, answers with the object it is asked for.
+func TestLiveCallAnthropicMessages(t *testing.T) { liveCallProof(t, AnthropicMessages) }
+
+// A live openai-responses Call does the same on the Responses API.
+func TestLiveCallOpenAIResponses(t *testing.T) { liveCallProof(t, OpenAIResponses) }
+
+// liveCallProof is a caller's own loop of two real Calls on kind: the first offers the inventory
+// tool and requires a call of it, and its reply must come back with the call unrun and the
+// provider's own output items; the caller then runs the tool itself and sends the reply and the
+// tool's result back as the history of a second Call, which offers the tool with the choice none
+// and must answer with the object carrying the fact only the tool holds. So the proof covers
+// what a caller of Call does: it runs the tool, and it sends the reply back from Step.Blocks.
+func liveCallProof(t *testing.T, kind Kind) {
+	t.Helper()
+	base, keyFile, id := liveInputs(t, liveBaseURLEnv, liveKeyFileEnv, liveModelEnv)
+	tool := (&liveInventory{}).register()
+	req := CallRequest{
+		Model: Model{
+			Endpoint: Endpoint{Kind: kind, BaseURL: liveBaseURL(base, kind), Token: fileToken(keyFile)},
+			ID:       id, Price: livePrice,
+		},
+		System:       "You answer questions about what a warehouse holds. Call the inventory tool for the item the question names, and then answer with the object you are asked for, carrying the count and the aisle the tool gave you. Never guess either.",
+		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "How many " + liveItem + "s are in stock, and in which aisle are they?"}}}},
+		Tools:        []ToolSpec{{Name: tool.Name, Description: tool.Description, Schema: tool.Schema}},
+		ToolChoice:   ToolChoice{Type: ToolChoiceRequired},
+		OutputTokens: 2000, Time: liveTime(t),
+	}
+
+	first, err := Call(context.Background(), req)
+	if err != nil || first.Fault != "" {
+		t.Fatalf("the first call answered %v, fault %s: %s", err, first.Fault, first.Detail)
+	}
+	var results []Block
+	for _, block := range first.Step.Blocks {
+		switch {
+		case block.Kind == ToolResultBlock:
+			t.Fatalf("the first reply holds a result for call %s: a Call runs no tool", block.ToolCallID)
+		case block.Kind == ToolCallBlock && block.Name == tool.Name:
+			output, _ := tool.Run(context.Background(), ToolCall{ID: block.ToolCallID, Input: block.Input})
+			results = append(results, Block{Kind: ToolResultBlock, ToolCallID: block.ToolCallID, Name: block.Name, Text: output})
+		}
+	}
+	if len(results) == 0 {
+		t.Fatalf("the first reply calls no %s tool: %+v", tool.Name, first.Step.Blocks)
+	}
+	if len(first.Step.Native) == 0 || first.Step.Finish != "tool-calls" || !first.Step.Usage.Metered {
+		t.Errorf("the first step has %d output items, finish %q, usage %+v; want the provider's items, tool-calls, metered",
+			len(first.Step.Native), first.Step.Finish, first.Step.Usage)
+	}
+
+	req.History = append(req.Input, Message{Role: Assistant, Blocks: first.Step.Blocks}, Message{Role: ToolRole, Blocks: results})
+	req.Input, req.ToolChoice, req.Final = nil, ToolChoice{Type: ToolChoiceNone}, json.RawMessage(liveFinal)
+	second, err := Call(context.Background(), req)
+	if err != nil || second.Fault != "" {
+		t.Fatalf("the second call answered %v, fault %s: %s", err, second.Fault, second.Detail)
+	}
+	var answer liveAnswer
+	reply := json.NewDecoder(bytes.NewReader(second.Value))
+	reply.DisallowUnknownFields()
+	if err := reply.Decode(&answer); err != nil {
+		t.Fatalf("the reply is no object of the form the request asked for: %v", err)
+	}
+	if answer.Item == "" || answer.Count != liveStock || answer.Aisle != liveAisle {
+		t.Errorf("the answer is %+v, want it to name the item and to carry the tool's own %d and %s", answer, liveStock, liveAisle)
+	}
+
+	for i, result := range []CallResult{first, second} {
+		t.Logf("call %d: served by %s, finish %s (raw %q), %d blocks, %d output items, usage %+v",
+			i+1, result.Step.Model, result.Step.Finish, result.FinishRaw, len(result.Step.Blocks), len(result.Step.Native), result.Step.Usage)
+	}
+	t.Logf("the first reply's output items: %s", first.Step.Native)
+	t.Logf("the reply: %s", second.Value)
 }
 
 // A live decision puts one noul question about a short state to System One and reads the answer

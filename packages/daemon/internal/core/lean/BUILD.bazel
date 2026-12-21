@@ -38,6 +38,7 @@ lean_cores(
             "//packages/daemon/internal/core/leancopy:leancopy_test",
             "//packages/daemon/internal/core/leanlink:leanlink_test",
         ],
+        "step-agentsession": ["//packages/daemon/internal/core/agentsession/leancopy:leancopy_test"],
         "step-daemon": [
             "//packages/daemon/internal/core/daemon:daemon_test",
             "//packages/daemon/internal/core/daemon/leancopy:leancopy_test",

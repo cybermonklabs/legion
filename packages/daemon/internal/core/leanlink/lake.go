@@ -4,6 +4,7 @@ package leanlink
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -23,9 +24,10 @@ var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}
 var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
-// that Check runs. The first Check builds the module with lake build and prints the axioms of every
-// theorem in one Lean process; each Check then reads its own. Made with NewTheorems, every Theorems
-// of the same project in the test binary shares one lake build and one Lean process instead.
+// that Check runs. The first Check builds the module with lake build, unless Built holds, and
+// prints the axioms of every theorem in one Lean process; each Check then reads its own. Made with
+// NewTheorems, every Theorems of the same project in the test binary shares one build and one Lean
+// process instead.
 type Theorems struct {
 	// Project is the Lake project's directory, relative to the test's package directory.
 	Project string
@@ -65,17 +67,38 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 	return th
 }
 
-// printAxioms builds modules with lake build in the Lake project at project, and prints the axioms of
-// names in one Lean process that imports them all.
+// Built says that the Lake project at dir has its modules built and checked already, so a
+// Theorems of it runs no lake build: LEGION_LEAN_BUILT names that project's directory.
+// entry-test.sh sets it to the daemon cores' project in its copy, as each module's lean_module
+// action (internal/core/lean/cores.bzl) built it with lake build, which fails on a proof that does
+// not hold and on a `#guard_msgs in #print axioms` line that prints another axiom; any other
+// project, such as a test's own, is built as before. Lake's start alone reads the thousands of
+// files of its own library: on a loaded runner a lake build that found every module built took
+// about a minute, and `lake env` about two more.
+func Built(dir string) bool {
+	named := os.Getenv("LEGION_LEAN_BUILT")
+	if named == "" {
+		return false
+	}
+	a, errA := filepath.EvalSymlinks(named)
+	b, errB := filepath.EvalSymlinks(dir)
+	return errA == nil && errB == nil && a == b
+}
+
+// printAxioms builds modules with lake build in the Lake project at project, unless Built holds,
+// and prints the axioms of names in one Lean process that imports them all. Lean reads the
+// project's builds from its LEAN_PATH, so the print starts no Lake.
 func printAxioms(project string, modules, names []string) printed {
 	dir, err := filepath.Abs(project)
 	if err != nil {
 		return printed{err: err}
 	}
-	build := exec.Command("lake", append([]string{"build"}, modules...)...)
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
+	if !Built(dir) {
+		build := exec.Command("lake", append([]string{"build"}, modules...)...)
+		build.Dir = dir
+		if out, err := build.CombinedOutput(); err != nil {
+			return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
+		}
 	}
 	var src strings.Builder
 	for _, module := range modules {
@@ -84,8 +107,9 @@ func printAxioms(project string, modules, names []string) printed {
 	for _, name := range names {
 		fmt.Fprintf(&src, "#print axioms %s\n", name)
 	}
-	print := exec.Command("lake", "env", "lean", "--stdin")
+	print := exec.Command("lean", "--stdin")
 	print.Dir = dir
+	print.Env = append(os.Environ(), "LEAN_PATH="+filepath.Join(dir, ".lake", "build", "lib", "lean"))
 	print.Stdin = strings.NewReader(src.String())
 	out, err := print.CombinedOutput()
 	if err != nil {

@@ -4,7 +4,9 @@
 // (internal/cipher/judge). It is the engine and nothing more. It keeps no conversation store,
 // carries no tools of its own and routes nothing: a caller hands it an endpoint, a model, the
 // messages, the tools the model may call and the bounds of the run, and reads back the reply,
-// every step and what the run cost.
+// every step and what the run cost. Call is the same engine with no loop: one model call whose
+// tool calls come back unrun, for a caller that runs the tools and keeps the conversation itself,
+// as the daemon's agent-session driver does (see "One call").
 //
 // The package itself links neither Anthropic's SDK nor OpenAI's. anthropic-messages and
 // azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
@@ -12,7 +14,7 @@
 // runs any of those three imports agentloop/protocols, whose init registers both (UseAnthropic,
 // UseResponses). Dispatch's server imports it for Rewrite and Define's Anthropic model groups.
 // The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
-// Without the required SDK registered, Run refuses the request before any model call.
+// Without the required SDK registered, Run and Call refuse the request before any model call.
 // The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither
 // SDK. The registry keeps both SDKs out of a binary that links agentloop without running those
 // protocols, such as cmd/dispatch-seed, which links it through the reviewer.
@@ -96,14 +98,53 @@
 // Step.Native is the output items an openai-responses call sent, each byte for byte as its
 // stream carried it, on every step a run returns, a run that ended on a fault or an error
 // included, and a Chat Completions refusal is what an openai-chat call says in place of
-// a reply. Both are read off the SDK's stream of raw provider chunks, which the run asks for on
-// those two protocols and no other. The HTTP transport keeps no response body of its own: it is
+// a reply. On a Call to anthropic-messages or azure-anthropic, Step.Native is the reply's content
+// blocks, each the provider's own JSON: the content_block its start event carried, with what its
+// deltas carried put in by Anthropic's own SDK (BetaMessage.Accumulate) and every other byte as
+// the event carried it, so a tool_use block's input is the bytes the model wrote and a thinking
+// block's signature the one its delta carried. All of these are read off the SDK's stream of raw
+// provider chunks, which the run asks for on openai-responses and openai-chat, and a Call on
+// those and on the two Anthropic kinds. The HTTP transport keeps no response body of its own: it is
 // the token, the endpoint's query parameters, the Final schema's place and order (see "The
 // structured reply"), the retry, the error status of each call's final attempt (Result.Status),
 // whether the first 64 KiB of that refusal's body name the provider's content filter
 // (FaultContentFilter), and the few hundred bytes of that body that say the filter's verdict -
 // each error's code and message and the labels it flagged (ContentFilterRefusal), which
 // Result.Detail names - and nothing else.
+//
+// # One call
+//
+// Call makes one model call and runs no tool. Each tool the request offers goes to the SDK with no
+// Execute, so every tool call of the reply comes back in Step.Blocks as a ToolCallBlock, unrun,
+// and the stream stops after the one call (aisdk.StepCountIs(1)). A tool call the SDK refuses
+// before any tool would run it - an unknown tool, input that is no JSON, input that does not fit
+// the tool's schema - comes with a ToolResultBlock marked IsError after the calls, matched by
+// ToolCallID: a call answered and never run. A reply that calls a tool is a reply, with no fault:
+// FaultCalls is a Run's. Check, AskAgain, LastCall, CallAgainWhenCut and the drop of a reply out
+// of form are a Run's loop, and a Call does none of them.
+//
+// The tool choice comes from CallRequest.ToolChoice alone, and no call is forced to answer. A
+// model that answers a forced choice with a 400 (claude-opus-5-5 among them) is sent the
+// provider's default choice instead, offered every tool for ToolChoiceRequired and the named tool
+// alone for ToolChoiceTool, so its reply may call none. A reply that calls no tool on a forced
+// choice the provider was sent is FaultProviderError: the SDK holds the reply to the choice. A
+// change of the tool choice, as of the thinking settings or the effort, invalidates Anthropic's
+// cache of the message blocks, so a caller that keeps a conversation's cache keeps them fixed.
+//
+// Final is sent and read back as on a Run, with the same rule for a Messages API call that offers
+// a tool, and a reply that calls no tool is read against it into CallResult.Value, or
+// FaultMalformed.
+//
+// The transport, the retry, the bounds and the cache marks are a Run's, for one call: the history
+// keeps its marks and the newest message takes the last. A reply the provider sent whole is in
+// CallResult.Step, with its raw output items (see "The provider's own chunks") and its
+// CallResult.FinishRaw, the provider's own word for its end, which tells Anthropic's max_tokens
+// from model_context_window_exceeded and its compaction stop from a stream cut short. A stream
+// that broke, before or after its first byte, is FaultProviderError and the CallResult holds no
+// step at all, no block, no output item and no usage, so a caller saves nothing of the reply and
+// runs none of its tools. So is a stream that ends with output but no finish reason, which the
+// SDK marks Other with no raw reason, as an openai-responses stream that ends before
+// response.completed is: Call decides on the raw reason, not on Other alone.
 //
 // # Cache marks
 //

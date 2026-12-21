@@ -42,6 +42,13 @@ go_test(
         # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
         "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
+        "//packages/daemon/internal/agentsession/driver:all_files",  # keep
+        "//packages/daemon/internal/agentsession/executor:all_files",  # keep
+        "//packages/daemon/internal/agentsession/gateway:all_files",  # keep
+        "//packages/daemon/internal/agentsession/sessionlog:all_files",  # keep
+        "//packages/daemon/internal/agentsession/toolwrap:all_files",  # keep
+        "//packages/daemon/internal/core/agentsession:all_files",  # keep
+        "//packages/daemon/internal/core/agentsession/leancopy:all_files",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
@@ -52,5 +59,9 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":manifest"],
+    # The workspace tests run the go command over generated workspaces, about 700 s in one process,
+    # too close to the deadline on a loaded runner; rules_go's test main deals the package's tests
+    # round-robin over the shards (TEST_SHARD_INDEX, TEST_TOTAL_SHARDS).
+    shard_count = 4,
     deps = ["//tools/internal/testcheckout"],
 )

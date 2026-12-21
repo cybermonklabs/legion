@@ -15,7 +15,7 @@ import (
 // and, with it, the header the endpoint's token is sent in.
 type Kind string
 
-// The protocols this package speaks. The first four are Run's; SystemOne is Decide's.
+// The protocols this package speaks. The first four are Run's and Call's; SystemOne is Decide's.
 const (
 	// AnthropicMessages is Anthropic's Messages API, directly or through a gateway that
 	// serves its shape.
@@ -435,8 +435,9 @@ type Usage struct {
 type Step struct {
 	// Blocks is the reply, in the order the model produced it.
 	Blocks []Block
-	// Native is the provider's own output items for the call, byte for byte, for a caller
-	// that must hand them back exactly as they came.
+	// Native is the provider's own output items for the call, for a caller that must hand them
+	// back exactly as they came: an openai-responses call's items byte for byte, and a Call's
+	// Anthropic content blocks (doc.go, "The provider's own chunks").
 	Native []json.RawMessage
 	// Usage is this call's own, priced.
 	Usage Usage
