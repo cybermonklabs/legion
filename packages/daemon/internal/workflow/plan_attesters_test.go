@@ -47,30 +47,37 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
-	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: 1, Source: record.PlanSourceDefault,
-		Tasks: []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer"}}, {ID: "c", Steps: []string{"tester"}}}}
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a"}, {Task: "c", Needs: []string{"a"}}},
 		Steps: map[string][]record.PlanStep{
 			"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 			"c": {{Position: 1, Role: "tester", Type: "testing"}},
 		}}
 
-	written := withAttesters(node, stored)
+	walks := walksOf(issue.Key, stored)
+	written := planNode(issue, walks, stored)
 	want := [][]record.PlanAttester{{{Task: "a", Place: 2}, {Task: "c", Place: 1}}, {}}
+	if len(written.Tasks) != len(want) {
+		t.Fatalf("plan node has %d tasks, want %d", len(written.Tasks), len(want))
+	}
 	for i, task := range written.Tasks {
 		if task.Attesters == nil || !reflect.DeepEqual(*task.Attesters, want[i]) {
 			t.Fatalf("task %s of the node carries attesters %v, want %v", task.ID, task.Attesters, want[i])
 		}
 	}
 	(*written.Tasks[0].Attesters)[0].Place = 9
-	if again := withAttesters(node, stored); (*again.Tasks[0].Attesters)[0].Place != 2 {
-		t.Fatalf("a change to one node's attesters reached the next: %v", *again.Tasks[0].Attesters)
+	again := planNode(issue, walks, stored)
+	if got := again.Tasks[0].Attesters; got == nil || !reflect.DeepEqual(*got, want[0]) {
+		t.Fatalf("a change to one node's attesters reached the next: %v, want %v", got, want[0])
 	}
 
 	legacy := *stored
 	legacy.TaskAttestations = false
 	for _, plan := range []*record.StoredPlan{&legacy, nil} {
-		for _, task := range withAttesters(node, plan).Tasks {
+		written := planNode(issue, walks, plan)
+		if len(written.Tasks) != len(want) {
+			t.Fatalf("unattested plan node has %d tasks, want %d", len(written.Tasks), len(want))
+		}
+		for _, task := range written.Tasks {
 			if task.Attesters != nil {
 				t.Errorf("task %s of a run that takes no task attestations (stored plan %v) carries attesters %v, want none, not recorded",
 					task.ID, plan != nil, *task.Attesters)

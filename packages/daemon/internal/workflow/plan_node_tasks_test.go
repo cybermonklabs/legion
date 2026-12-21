@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -105,5 +106,79 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{want}) {
 			t.Fatalf("the plan nodes of the carried %s = %+v, want the one node holding a and b, b needing a: %+v", root.Key, got, want)
 		}
+	})
+}
+
+func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
+	a, c, d := block("a", ""), block("c", "", "a"), block("d", "", "a", "c")
+	c.Steps = []plan.Step{{Role: "tester"}}
+	a.BlockID, c.BlockID, d.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1"
+	records := record.NewStore()
+	evidence := record.Attestation{Issue: root.Key, Generation: root.Generation, Task: "a", Attester: "c", Position: 1,
+		Entry: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if _, err := tx.Exec(ctx, `update plan_tasks set block_id = $1 || '/plan-md#' || task || '@1' where issue = $1`, issue.Key); err != nil {
+			return err
+		}
+		for range 3 {
+			var err error
+			evidence.Attempt, err = records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "c", engine.now())
+			if err != nil {
+				return err
+			}
+		}
+		return records.PutAttestation(ctx, tx, evidence)
+	})
+	stopTasks(t, pool, root.Key, root.Generation, "c")
+	apply := applyFacts(t, pool, engine)
+	register := func(version int, tasks ...plan.Task) {
+		t.Helper()
+		mustTake(t, "register plan", apply(planID(root.Key, root.Generation, version),
+			laterVersion(t, root.Key, root.Generation, version, tasks...)))
+	}
+	c.Text = "The same task with changed instructions."
+	register(2, a, c, d)
+	read := func(want string, present bool) {
+		t.Helper()
+		stored, ok := tasksOf(t, pool, engine, root.Key)["c"]
+		if ok != present || ok && stored.BlockID != want {
+			t.Fatalf("task c = %+v, present %t; want block %q, present %t", stored, ok, want, present)
+		}
+	}
+	read(c.BlockID, true)
+	// The owner explicitly removes c, then gives another task the same slug.
+	d.Needs = []string{"a"}
+	register(3, a, d)
+	read("", false)
+	d.Needs = []string{"a", "c"}
+	c.BlockID = root.Key + "/plan-md#c@4"
+	register(4, a, c, d)
+	read(c.BlockID, true)
+	recreated := tasksOf(t, pool, engine, root.Key)["c"]
+	if recreated.JoinAttempt >= evidence.Attempt || evidence.Attempt != 3 {
+		t.Fatalf("recreated task's attempt %d, old attempt %d; want the counter to start over", recreated.JoinAttempt, evidence.Attempt)
+	}
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		before, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || len(before) != 0 {
+			t.Fatalf("the new task inherited evidence: %+v (%v)", before, err)
+		}
+		evidence.Attempt, evidence.Verdict = recreated.JoinAttempt, "fail"
+		if err := records.PutAttestation(ctx, tx, evidence); err != nil {
+			return err
+		}
+		current, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || len(current) != 1 || current[0].AttesterBlockID != c.BlockID ||
+			current[0].Verdict != "fail" || current[0].SourceHead != evidence.SourceHead {
+			t.Fatalf("the new task's verdict was not stored at the same source head: %+v (%v)", current, err)
+		}
+		return nil
 	})
 }

@@ -37,16 +37,34 @@ func PlanID(issue string, generation uint64) string {
 // serves, which refuses a need naming a task the node does not hold. The node is written at the
 // start of work and again, whole, at each later version Legion takes. Both read every task's walk
 // with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
-func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
+func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
 		version := walks[0].Version
 		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
+	var attestersByTask map[string][]record.PlanAttester
+	var attesterLists [][]record.PlanAttester
+	// An empty list means no attesters are required. A run that does not take attestations
+	// must omit the list so Dispatch treats the requirement as unrecorded.
+	if stored != nil && stored.TaskAttestations {
+		attestersByTask = stored.PlanAttesters()
+		attesterLists = make([][]record.PlanAttester, len(walks))
+	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		if task, ok := stored.TaskOf(w.Task); ok {
+			node.Tasks[i].BlockID = task.BlockID
+		}
+		if attesterLists != nil {
+			attesterLists[i] = attestersByTask[w.Task]
+			if attesterLists[i] == nil {
+				attesterLists[i] = []record.PlanAttester{}
+			}
+			node.Tasks[i].Attesters = &attesterLists[i]
+		}
 	}
 	return node
 }
@@ -224,7 +242,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
-		BlockID: "default:" + PlanID(issue.Key, issue.Generation),
+		BlockID:        "default:" + PlanID(issue.Key, issue.Generation),
 		StepsByDefault: true, State: record.TaskWaiting}
 	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
@@ -396,41 +414,7 @@ func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.I
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, withAttesters(planNode(issue, walks), stored))
-}
-
-// withAttesters is node with each task's attesters: the steps of stored whose attested inputs hold
-// the task (record.StoredPlan.PlanAttesters, the engine's own rule), [] for a task no step attests.
-// A run that takes no task attestations, or has no stored plan, attests nothing, so its node names
-// no attesters, which Dispatch reads as not recorded and its check refuses: an empty list would
-// read as none required and let the run's pull requests through with no attestation. Each write
-// of the node, at the start of work and at each later version, carries them whole, so Dispatch
-// holds the attesters of the version in force. It sets them on a copy of node's tasks, so the
-// node the caller passed keeps the attesters it had.
-func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
-	if stored == nil {
-		return node
-	}
-	var attesters map[string][]record.PlanAttester
-	if stored.TaskAttestations {
-		attesters = stored.PlanAttesters()
-	}
-	node.Tasks = slices.Clone(node.Tasks)
-	lists := make([][]record.PlanAttester, len(node.Tasks))
-	for i := range node.Tasks {
-		if task, ok := stored.TaskOf(node.Tasks[i].ID); ok {
-			node.Tasks[i].BlockID = task.BlockID
-		}
-		if attesters == nil {
-			continue
-		}
-		lists[i] = attesters[node.Tasks[i].ID]
-		if lists[i] == nil {
-			lists[i] = []record.PlanAttester{}
-		}
-		node.Tasks[i].Attesters = &lists[i]
-	}
-	return node
+	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in

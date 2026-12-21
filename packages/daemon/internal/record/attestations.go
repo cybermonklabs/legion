@@ -270,20 +270,20 @@ func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
 // is a reviewer's completed read, not an approval. Only the round's approval changes it to pass.
 // A new entry or join attempt supersedes that step's earlier report, not another input's report.
 type Attestation struct {
-	Issue      string
-	Generation uint64
-	Task       string
-	Attester   string
+	Issue           string
+	Generation      uint64
+	Task            string
+	Attester        string
 	TaskBlockID     string
 	AttesterBlockID string
-	Step           string
-	Position   int
-	Entry      int64
-	Attempt    int
-	SourceHead string
-	ReadHead   string
-	Verdict    string
-	Report     string
+	Step            string
+	Position        int
+	Entry           int64
+	Attempt         int
+	SourceHead      string
+	ReadHead        string
+	Verdict         string
+	Report          string
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold

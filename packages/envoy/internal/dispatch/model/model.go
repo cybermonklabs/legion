@@ -4728,22 +4728,22 @@ type StepAnswer struct {
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
 // null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Place           int       `json:"place"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
 // IssueAttestations answers each generation's attestations of the tasks in its registered plan,

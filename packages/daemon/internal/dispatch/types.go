@@ -357,15 +357,15 @@ type PlanAttester struct {
 // the handoff its completion named, left out for none. It mirrors the record's own
 // AttestationRecord.
 type AttestationWrite struct {
-	Step       string `json:"step"`
+	Step            string `json:"step"`
 	TaskBlockID     string `json:"task_block_id,omitempty"`
 	AttesterBlockID string `json:"attester_block_id,omitempty"`
-	Entry      int64  `json:"entry"`
-	Attempt    int    `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
 // AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested

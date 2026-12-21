@@ -19,6 +19,12 @@ body: >-
   Dispatch until Legion takes a later version of its plan. No repository may
   require the check for a project while a run of that project without task
   attestations (`run_retros.task_attestations` false, or no plan rows) is open.
+  Do not require the check while a project's open plans or `default_steps` leave
+  an implementation task without an attesting step: `[]` does not require a
+  verdict. Stop requiring the check before rolling the daemon back, because
+  the previous release does not publish revocations to Dispatch.
+  Do not require the check until replacing a task cannot reuse an earlier
+  verdict and replay cannot attach a verdict to a different role's step record.
   The rollback deletes the project's queued attestation rows and strips
   `attesters` from its queued plan rows
   (docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md).

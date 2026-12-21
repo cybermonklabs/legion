@@ -765,9 +765,9 @@ func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
 		ID:      t.Task,
 		BlockID: t.BlockID,
-		Needs:  t.Needs,
-		Merges: t.Merges,
-		Text:   t.BlockText,
+		Needs:   t.Needs,
+		Merges:  t.Merges,
+		Text:    t.BlockText,
 	}
 }
 

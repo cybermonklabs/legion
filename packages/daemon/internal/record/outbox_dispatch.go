@@ -323,19 +323,19 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
 // queued row of the kind.
 type AttestationRecord struct {
-	Generation uint64 `json:"generation"`
-	Task       string `json:"task"`
-	Attester   string `json:"attester"`
+	Generation      uint64 `json:"generation"`
+	Task            string `json:"task"`
+	Attester        string `json:"attester"`
 	TaskBlockID     string `json:"task_block_id,omitempty"`
 	AttesterBlockID string `json:"attester_block_id,omitempty"`
-	Place      int    `json:"place"`
-	Step       string `json:"step"`
-	Entry      int64  `json:"entry"`
-	Attempt    int    `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report,omitempty"`
+	Place           int    `json:"place"`
+	Step            string `json:"step"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }

@@ -25,8 +25,8 @@ const (
 // blocks alone, since only a typed block keeps its id from one read of the version to the next.
 type Block struct {
 	ID, BlockID, Type string
-	Attributes map[string]string
-	Text       string
+	Attributes        map[string]string
+	Text              string
 }
 
 // FromBlocks reads one version of the plan document from its blocks: each `plan_task` block is a

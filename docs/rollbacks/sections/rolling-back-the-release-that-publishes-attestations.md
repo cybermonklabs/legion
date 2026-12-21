@@ -13,11 +13,19 @@ Dispatch's check of a Legion pull request will refuse a plan whose attesters are
 A run that takes no task attestations (`run_retros.task_attestations` false, or no plan rows) publishes no attesters either, so its plan reads as not recorded and the check will fail closed for as long as the run stands, so a repository that requires the check holds that run's pull requests until a later run of the issue replaces it.
 No repository may require Dispatch's check of a pull request for a project until that project's daemon runs this release and has written the plan of each run that check gates: a run whose plan an earlier release wrote has no attesters in Dispatch until Legion takes a later version of its plan.
 No repository may require the check for a project while a run of that project without task attestations (`run_retros.task_attestations` false, or no plan rows) is open.
+Do not require the check while an open run's plan or the project's `default_steps` leaves an implementation task without an attesting step.
+That task publishes `[]`, so the check would require no attestation.
+Checking new plan input does not update plans already in force.
+Do not require the Dispatch check until replacing a task cannot reuse an earlier verdict and replay cannot attach the verdict to a different role's step record.
 At each boot this release queues the attestations of each open run that no queued row writes (`QueueOpenAttestations` in `record/attestations.go`), so an attestation an earlier release wrote reaches Dispatch at the first boot of this release.
+
+Before rolling back a project's daemon, stop requiring the Dispatch check in every repository that project serves.
+The earlier daemon can revoke a pass without publishing the revocation, so Dispatch could still read the old pass during the rollback.
 
 At the rollback, with the project's daemon stopped and before the earlier image is pinned, run [attestation_record_way_back.sql](../../../packages/daemon/internal/store/attestation_record_way_back.sql) once, with `<PROJECT>` the key of the project whose daemon rolls back.
 It deletes each queued `attestation_record` row of that project, and takes `attesters` off each task of each queued `plan_record` row of that project, leaving the rest of the row as it was.
 The outbox is shared by every project's daemon on the database, so both statements filter on `project`, the stored column that derives the project key from the issue key.
+Both statements commit together, so a failed plan update leaves the queued attestation records intact.
 A second run changes nothing.
 
 From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):

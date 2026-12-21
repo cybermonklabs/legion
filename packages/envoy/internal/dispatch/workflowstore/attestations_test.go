@@ -66,7 +66,7 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 // attestationOf is write as the read answers it, written by the daemon at at.
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
-		ID: AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID),
+		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID),
 		Issue: write.Issue, TaskBlockID: write.TaskBlockID, AttesterBlockID: write.AttesterBlockID,
 		Project: write.Project, Generation: write.Generation, Task: write.Task, Attester: write.Attester,
 		Place: write.Place, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
