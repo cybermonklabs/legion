@@ -372,7 +372,8 @@ once and stores its lending, whatever the repository's input.
 
 A configured queue cap orders pull requests only while the base branch requires `merge-window`.
 The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
-At equal rank, the earliest standing approval time that satisfies readiness goes first, with an unknown time last, then the lower pull request number.
+At equal rank, the earlier [recorded readiness time](/legion/dispatch/server/merge-window/#the-merge-window-check-run) goes first, with an unknown time last.
+The lower pull request number breaks a tie.
 Other pull requests take places only after every pull request ready for priority has one.
 Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its
 pull requests, then the repository's name and the head.

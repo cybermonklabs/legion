@@ -369,7 +369,11 @@ A pull request the recorded queue names whose move waits for a read, a dequeue o
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
 With a place for each other pull request, each is freed and no rank is compared.
-With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
+With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
+At equal rank, the earlier recorded readiness time goes first.
+In review mode this is when the required reviews stood, and in check mode it is when the trusted approval check completed.
+Pull requests with no recorded time follow those with a time.
+The lower pull request number breaks a tie.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
 Places go in that order until one does not fit: it waits, and so does every pull request after it.
 A head that needs more places than the cap takes them when it is first in that order and the queue is empty.
