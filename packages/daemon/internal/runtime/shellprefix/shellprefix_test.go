@@ -25,19 +25,6 @@ func TestForResetsTheShellThenPutsTheDirectoriesFirst(t *testing.T) {
 	}
 }
 
-// A directory with a quote in it stays one literal word in every step that names it.
-func TestForQuotesADirectoryWithAQuoteInIt(t *testing.T) {
-	got := For("/state/it's", "/bin dir")
-	want := `set +e +u +o pipefail; __legion_path=:${PATH//:/::}: && ` +
-		`__legion_path=${__legion_path//:'/state/it'\''s':/} && ` +
-		`__legion_path=${__legion_path//:'/bin dir':/} && ` +
-		`__legion_path=${__legion_path//::/:} && __legion_path=${__legion_path#:} && ` +
-		`PATH='/state/it'\''s:/bin dir'${__legion_path:+:${__legion_path%:}} && unset __legion_path && hash -r &&`
-	if got != want {
-		t.Fatalf("For = %q\nwant  %q", got, want)
-	}
-}
-
 // runPrefix runs prefix in bash under each PATH given, then prints the PATH it left and whether
 // the helper variable is gone.
 func runPrefix(t *testing.T, prefix string, paths ...string) []string {

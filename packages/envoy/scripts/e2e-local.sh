@@ -98,6 +98,7 @@ fi
 usage() {
   cat <<'EOF'
 Usage: e2e-local.sh [--binaries DIR] [--help]
+       e2e-local.sh --merge-state [e2e-merge-state.sh option...]
 
 Boot a throwaway NATS and the local Envoy listener, submit signed public GitHub
 fixtures plus three direct messages to a session that takes them from its own
@@ -116,12 +117,20 @@ projects wake only the shared subject and are counted, and project wake
 publishes are refused — and write raw and rendered acceptance evidence to
 packages/envoy/out/e2e/. NATS is a server of this checkout's own build
 (internal/testnats/cmd/natsd), so no container runtime is needed.
+
+--merge-state runs e2e-merge-state.sh beside this script instead: the same
+stack with envoy-dispatch's merge-state reader and a GitHub stand-in, proving
+that a session subscribed to a pull request's topics is told once when a push
+makes its head conflict with its base. It needs LEGION_TEST_PG_DSN.
 EOF
 }
 
 binaries_dir=""
 case "${1:-}" in
   "") ;;
+  --merge-state)
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/e2e-merge-state.sh" "${@:2}"
+    ;;
   --binaries)
     if [[ $# != 2 || ! -d "$2" ]]; then
       printf 'ERR: --binaries needs a directory containing listener, natsd and fixturebuckets.\n' >&2

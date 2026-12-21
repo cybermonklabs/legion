@@ -152,6 +152,12 @@ type podSessionResponse struct {
 // registrar included in neither. A write the generation rule refused changed nothing, so it is
 // not logged as registered: it logs a line of its own at Warn, naming the registrar and what it
 // sent beside the row it left as it was.
+//
+// An applied write also keeps the verified pod's account and the URL of the issuer whose token
+// proved it with the name's permanent binding (oauthstore.PodEvidence), which a registered-session
+// delegation holds to the account's current entry. A token whose issuer Deps.Enroll cannot name
+// as a URL (enroll.Service.IssuerURL) is still registered, since the pod's own trade needs the
+// registration, but its applied write keeps no evidence and clears any earlier pod's.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -189,7 +195,11 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, claims.Subject, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	verified := oauthstore.PodEvidence{Account: claims.Subject}
+	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); named {
+		verified.Issuer = issuer
+	}
+	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
 	var held *oauthstore.PodSessionHeldError
 	switch {
 	case errors.Is(err, exchange.ErrNoPodBinding):

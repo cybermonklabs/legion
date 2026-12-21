@@ -111,7 +111,10 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 }
 
 // TestABrokerOfAnotherResultsEntryServesNoGrant: broker A, with a result entry, grants run 7 a
-// placeholder. Each broker below shares A's database and passes its own start check.
+// placeholder. Each broker below shares A's database and passes its own start check. Each holds
+// another policy configuration or profiles file than the one before it, so each serves its
+// profiles at the next profile generation, as a deployment's must: B at 1, C at 2, and D, which
+// serves A's again, at 3.
 //
 //   - B holds the profile DISPATCH_RESULTS_TOKEN bound to evil.ci-results.test and the private
 //     destination of that host: A's placeholder through B to that host is answered 407
@@ -154,9 +157,10 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	}
 	b := startEntryBroker(t, binary, append(append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_RESOLVE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW",
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS", "BROKER_PROXY_PRIVATE_UPSTREAM"), routing...),
-		"BROKER_PROFILES_FILE="+profilesFile(t, resultsProfilesBinding(`"`+otherResultsHost+`"`)),
+		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfilesBinding(`"`+otherResultsHost+`"`), 1)),
 		"BROKER_PROXY_PRIVATE_UPSTREAM="+otherResultsHost+"=https://"+otherResultsHost))
-	c := startEntryBroker(t, binary, append(withoutSettings(e.env, "BROKER_AIRLOCK_TEST_DIAL_ALLOW", "BROKER_PROXY_PRIVATE_UPSTREAM"),
+	c := startEntryBroker(t, binary, append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW", "BROKER_PROXY_PRIVATE_UPSTREAM"),
+		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 2)),
 		"BROKER_PROXY_PRIVATE_UPSTREAM="+resultsBoundHost+"=https://"+elsewhere.Addr(),
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+elsewhere.Addr()))
 
@@ -194,7 +198,9 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	}
 
 	// Control: D, of A's own profile and destination, serves A's grant, and its token is counted.
-	d := e.start(t)
+	later := *e
+	later.env = append(withoutSettings(e.env, "BROKER_PROFILES_FILE"), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 3)))
+	d := later.start(t)
 	answer, body := g.write(t, g.client(t, d))
 	assertResultStored(t, "A's run's write through D", answer, body)
 	if received := len(e.dispatch.service.Requests()); received != 1 {
