@@ -16,8 +16,14 @@ go_analysis_test(
     name = "headcuts_test",
     srcs = ["headcuts_test.go"],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
+        "//packages/envoy/internal/dispatch/embed:go_files",  # keep
+        "//packages/envoy/internal/dispatch/itemblocks:go_files",  # keep
+        "//packages/envoy/internal/dispatch/mergewindow:go_files",  # keep
+        "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
     ],
     deps = [
         ":headcuts",
