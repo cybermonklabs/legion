@@ -794,6 +794,9 @@ walks of the return step over it by name. -/
 def markedEvidence (st : Stepping) (id attester : String) (place : Int64) : Stepping :=
   { st with s.evidence := markReturned st.s.evidence id attester place }
 
+@[simp] theorem markedEvidence_effects (st : Stepping) (id attester : String) (place : Int64) :
+    (markedEvidence st id attester place).effects = st.effects := rfl
+
 /-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
 pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
 `returnInput` returns it, and its fail keeps the receipt of that return (`markReturned`). -/
@@ -875,7 +878,7 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
         (returnWhy st.s t row id) carried true =
       returnInputStep st t row carried id := by
   rw [returnInputStep_moved st t row carried id h]
-  unfold returnInput returnedInput returnWhy
+  unfold returnInput returnedInput returnWhy markedEvidence
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, Bool.false_eq_true, ↓reduceIte]
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
@@ -1579,6 +1582,7 @@ theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried :
   refine ⟨entered, oweFailedFrom (q.effects ++ entered) q.effects.length id (returnWhy p.s t row id),
     he, oweFailedFrom_last_returned_owe _ _ _ _, ?_⟩
   rw [returnInputStep_moved p t row carried id hmove]
+  rw [markedEvidence_effects]
   show (markAgentWait X q.effects.length id (returnWhy p.s t row id)).effects = _
   rw [hw]
   show oweFailedFrom _ _ _ _ = _
