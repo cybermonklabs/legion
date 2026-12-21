@@ -169,7 +169,7 @@ CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules
 The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
+run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the repository root, "Go's
 package deadline").
 
 The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
