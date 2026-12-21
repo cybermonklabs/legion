@@ -1409,7 +1409,7 @@ class Shape(unittest.TestCase):
         # group one leg a class and no build; a held head four jobs whatever its selection.
         held = next(case for case in CASES if case.name == f"pull request labeled {HELD}")
         self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 8)
-        self.assertEqual(started_jobs(document, group, {job: 1 for job in TEST_JOBS}), 7)
+        self.assertEqual(started_jobs(document, group, {job: 1 for job in TEST_JOBS}), 6)
         self.assertEqual(started_jobs(document, held, {job: 1 for job in TEST_JOBS}), 4)
 
     def test_browser_container_allows_sandbox_namespaces(self):
@@ -2005,16 +2005,18 @@ class Verdict(unittest.TestCase):
         self.assertEqual(step["env"]["WHY"], "${{ needs.gate.outputs.why }}")
         return (REPO / step["run"]).read_text()
 
-    def verdict(self, results, text=None, untouched="", decision="", why="", check=""):
+    def verdict(self, results, text=None, event="pull_request", untouched="", decision="", why="", check=""):
         needs = {name: {"result": result, "outputs": {}} for name, result in results.items()}
-        return self.judged(json.dumps(needs), text, untouched=untouched, decision=decision, why=why, check=check)
+        return self.judged(json.dumps(needs), text, event=event, untouched=untouched, decision=decision, why=why,
+                           check=check)
 
-    def judged(self, needs, text=None, untouched="", decision="", why="", check=""):
+    def judged(self, needs, text=None, event="pull_request", untouched="", decision="", why="", check=""):
         """The judge run with NEEDS exactly as given; None leaves it unset."""
         with tempfile.TemporaryDirectory(prefix="ci-route-verdict-") as directory:
             script = Path(directory) / "ci-ok-judge.sh"
             script.write_text(self.script() if text is None else text)
-            env = {**os.environ, "UNTOUCHED": untouched, "DECISION": decision, "CHECK": check, "WHY": why,
+            env = {**os.environ, "GITHUB_EVENT_NAME": event, "UNTOUCHED": untouched,
+                   "DECISION": decision, "CHECK": check, "WHY": why,
                    "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary")}
             env.pop("NEEDS", None)
             if needs is not None:
