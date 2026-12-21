@@ -201,7 +201,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})
