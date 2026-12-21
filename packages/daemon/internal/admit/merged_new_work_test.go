@@ -1590,6 +1590,13 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 		mnwClosedRoot(t, pool, true, false)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 		child.HandedOver = false
+		// The child entered verifying at its merge, at fixedNow in generation 1, as the merge stamps
+		// the entry (workflow's enterWait): a read counts only after an entry of its generation.
+		entry, err := json.Marshal(record.StoredWait{Entered: fixedNow, EnteredGeneration: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child.CloseWait = entry
 		putIssue(t, pool, child)
 		mnwSnapshot(t, pool, mnwChild)
 
@@ -2008,17 +2015,18 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 }
 
 // A request after a park of the run an earlier request started leaves no request behind. In the
-// first two rows a person's todo on a closed root whose work merged starts its change 2, carrying
-// that person's request. The root is parked during that change, by the person's backlog or by the
-// controller's restart (backlog, then todo), and the later todo starts change 3. A park ends no
-// request: only the person's done ends a person's request with no pull request (R1). So change 3
-// must answer the parked change's request too, and its merge with its check passing ends both
-// requests and starts no third change. Carried by the parked change 2 alone, which never merges,
-// the first request would be a reason again once change 3 merged (record.CarriedNow), and the
-// judge of the close would start change 4 on it with nobody asking: the owner cannot withdraw a
-// person's request, so only another pull request or the person's done would end it.
+// first row a person's todo on a closed root whose work merged starts its change 2, carrying that
+// person's request. The person parks the root during that change (backlog), and the person's later
+// todo starts change 3. A park ends no request: only the person's done ends a person's request with
+// no pull request (R1). So change 3 must answer the parked change's request too, and its merge with
+// its check passing ends both requests and starts no third change. Carried by the parked change 2
+// alone, which never merges, the first request would be a reason again once change 3 merged
+// (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
+// owner cannot withdraw a person's request, so only another pull request or the person's done would
+// end it. The controller parks no running change: its backlog is set back and the change runs on
+// (workflow's closeWaitDoor; guarantee 5: an agent stops only for a person's move).
 //
-// The third row holds the same rule in a rerun on today's path. A person's todo on a closed root
+// The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
 // with no proof of its merge waits for the merge read; the person's backlog keeps the request and
 // confirms that the work never merged, and the todo after it reruns the work at generation 2, which
 // carries the request. That rerun is parked and asked again, so the second rerun at generation 3
@@ -2027,33 +2035,58 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	t.Parallel()
-	for _, who := range []string{"person", "controller"} {
-		t.Run("parked by the "+who, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 4)
-			mnwClosedRoot(t, pool, true, false)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, who), mnwMove(mnwRoot, "", "todo", mnwSeq+3, who))
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
-				t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-			}
+	t.Run("parked by the person", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
 
-			rcMerging(t, pool, mnwRoot, 30)
-			rcMerge(t, pool, admission, mnwRoot, 30)
-			rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
+		rcMerging(t, pool, mnwRoot, 30)
+		rcMerge(t, pool, admission, mnwRoot, 30)
+		rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
 
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
-				t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
+			t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
+			t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
+		}
+	})
+
+	t.Run("the controller's backlog of the running change is set back", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		before := issue(t, pool, mnwRoot)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "controller"))
+		got := issue(t, pool, mnwRoot)
+		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != before.Phase || got.Status != before.Status {
+			t.Fatalf("%s after the controller's backlog stands at generation %d in %s at %s, change %d of %d; want its change 2 running as before, in %s at %s",
+				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, before.Phase, before.Status)
+		}
+		var setBacks int
+		for _, e := range effects(t, pool) {
+			if write, ok := e.payload.(record.StatusWrite); ok && e.issue == mnwRoot && write.Kind == record.ReassertStatusRow && write.ObservedStatus == "backlog" {
+				setBacks++
 			}
-			requests := mnwRequests(t, pool, mnwRoot)
-			if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
-				t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
-			}
-		})
-	}
+		}
+		if setBacks != 1 {
+			t.Fatalf("the set-backs of the controller's backlog on %s = %d, want one", mnwRoot, setBacks)
+		}
+		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].withdrawn != "" {
+			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
+		}
+	})
 
 	t.Run("a person's rerun on today's path, parked and asked again", func(t *testing.T) {
 		pool := migratedPool(t)

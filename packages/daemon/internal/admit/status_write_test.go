@@ -135,14 +135,81 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// Where no tree runs — on a child of a running tree, a root still waiting for its slot, or a
-// lingering root — a session with no claim there writes a status as a person does: the child parks
-// and its architect is told, the waiting root leaves the line, the lingering root is re-admitted.
-// A session that holds a claim only in another tree, that tree's architect among them, is such a
-// session. So is an earlier session of the tree's own architect, which a fresh session replaced:
-// the claims row names the later session alone. Each case compares the session's write with a
-// person's on the same record: the issue, its root, the slots and every queued effect must come
-// out the same.
+// A session that holds no claim of a running tree writes a status on a child of that tree. The
+// tree runs, so the write is no person's move: whether it lands on a running tree is asked of the
+// child's root (workflow's sessionStatusWrite, record.TreeRunning), never of the child, which no
+// tree is rooted at. The child runs on in its phase, the daemon writes its own status back over the
+// write, and the tree's architect is told who wrote what. A session outside Legion, a session of
+// another tree, that tree's architect among them, and an earlier session of the tree's own
+// architect, which a fresh session replaced, are such sessions. Each case first applies a person's
+// same write on the same records, which takes the child out of the workflow, so the case can fail:
+// asked of the child, every such session's write was taken as that person's.
+func TestAnOutsideSessionsStatusOnAChildOfARunningTreeIsSetBack(t *testing.T) {
+	t.Parallel()
+	parent := "LEGION-1"
+	for _, tc := range []struct {
+		name, actor, status string
+		claims              []ownerClaim
+	}{
+		{name: "a session outside Legion parks the child", actor: "ses-outsider", status: "backlog"},
+		{name: "a session outside Legion closes the child", actor: "ses-outsider", status: record.DoneStatus},
+		{name: "another tree's architect closes the child", actor: "ses-architect-of-9", status: record.DoneStatus,
+			claims: []ownerClaim{{tree: "LEGION-9", issue: "LEGION-9", role: claim.RoleArchitect, session: "ses-architect-of-9", state: supervise.StateWorking}}},
+		{name: "an earlier session of the tree's architect closes its child", actor: "ses-architect-before", status: record.DoneStatus,
+			claims: []ownerClaim{{tree: "LEGION-1", issue: "LEGION-1", role: claim.RoleArchitect, session: "ses-architect-now", state: supervise.StateWorking}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kind := "issue.updated"
+			if tc.status == record.DoneStatus {
+				kind = "issue.closed"
+			}
+			write := func(actor string) (record.Issue, int, []record.Notice) {
+				pool := migratedPool(t)
+				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				seedSlottedInPhase(t, pool, testProject, parent, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = 1 })
+				putIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2",
+					Tree: parent, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1})
+				seedSessionClaims(t, pool, tc.claims...)
+				apply(t, pool, admission, "written", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: kind, Status: tc.status, Title: "LEGION-2",
+					Parent: parent, Rank: "B", HandedOver: true, ActorSession: actor}, engine)
+				var reasserted int
+				var told []record.Notice
+				for _, effect := range effects(t, pool) {
+					if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-2" && write == record.ReassertStatusWrite("in_progress", tc.status, 2) {
+						reasserted++
+					}
+					if notice, ok := effect.payload.(record.Notice); ok && effect.issue == "LEGION-2" && notice.Kind == "status-reasserted" {
+						told = append(told, notice)
+					}
+				}
+				return issue(t, pool, "LEGION-2"), reasserted, told
+			}
+			if got, reasserted, _ := write(""); got.Phase != phase.Done || got.Status != tc.status || reasserted != 0 {
+				t.Fatalf("the child after a person's %s = phase %s, status %s, %d set-backs; want it out of the workflow: the case would compare nothing", tc.status, got.Phase, got.Status, reasserted)
+			}
+			got, reasserted, told := write(tc.actor)
+			if got.Phase != phase.Implementing || got.Status != "in_progress" || got.LastDispatchSeq != 2 || reasserted != 1 {
+				t.Fatalf("the child after %s's %s = phase %s, status %s, seq %d, %d set-backs; want implementing, in_progress kept, seq 2, in_progress written back once",
+					tc.actor, tc.status, got.Phase, got.Status, got.LastDispatchSeq, reasserted)
+			}
+			if len(told) != 1 || told[0].Role != claim.RoleArchitect || !strings.Contains(told[0].Reason, tc.actor) || !strings.Contains(told[0].Reason, tc.status) {
+				t.Fatalf("status-reasserted notices %+v after %s's %s, want one for the architect naming the session and the status", told, tc.actor, tc.status)
+			}
+		})
+	}
+}
+
+// Where no tree runs — on a child of a tree whose lifecycle is not open, though its root holds a
+// slot, a root still waiting for its slot, or a lingering root — a session with no claim there
+// writes a status as a person does: the child parks and its architect is told, the waiting root
+// leaves the line, the lingering root is re-admitted. A session that holds a claim only in another
+// tree, that tree's architect among them, is such a session. So is an earlier session of the tree's
+// own architect, which a fresh session replaced: the claims row names the later session alone. Each
+// case compares the session's write with a person's on the same record: the issue, its root, the
+// slots and every queued effect must come out the same. On a child of a tree that runs, such a
+// write is set back (TestAnOutsideSessionsStatusOnAChildOfARunningTreeIsSetBack).
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
@@ -163,7 +230,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 		// closed issue with no merge in its record runs as today only on that confirmation.
 		neverMerged []string
 	}{
-		{name: "a running tree's child parked", key: "LEGION-2", status: "backlog",
+		{name: "a child of a tree whose lifecycle is not open parked", key: "LEGION-2", status: "backlog",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
@@ -191,7 +258,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 					t.Fatalf("lingering root after a person's todo = %#v, want it re-admitted at generation 2", got)
 				}
 			}},
-		{name: "another tree's architect closes a running tree's child", key: "LEGION-2", status: "done",
+		{name: "another tree's architect closes a child of a tree whose lifecycle is not open", key: "LEGION-2", status: "done",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
@@ -203,7 +270,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 					t.Fatalf("child after a person's done = %#v, want it closed", got)
 				}
 			}},
-		{name: "an earlier session of the tree's architect closes its child", key: "LEGION-2", status: "done",
+		{name: "an earlier session of the tree's architect closes its child, the tree's lifecycle not open", key: "LEGION-2", status: "done",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},

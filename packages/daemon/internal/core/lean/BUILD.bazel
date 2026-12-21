@@ -33,6 +33,7 @@ filegroup(
 # go_test target of each package of its go.packages, which its test holds to them.
 lean_cores(
     go_tests = {
+        "close-wait": ["//packages/daemon/internal/record/leancopy:leancopy_test"],
         "harness": [
             "//packages/daemon/internal/core/leancodec:leancodec_test",
             "//packages/daemon/internal/core/leancopy:leancopy_test",

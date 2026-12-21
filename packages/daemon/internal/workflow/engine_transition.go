@@ -38,8 +38,7 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // transitionSnapshot is the snapshot a transition of a task standing at at (TaskScope.at) looks
 // its walk's row up with, pr that task's pull-request row: the one builder transition and
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
-// transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
-// merge alone, which no sign-off's row reads.
+// transition takes.
 func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -68,16 +67,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// another task's step at the same phase.
 	ended := w.endingRole(at)
 	snapshot := transitionSnapshot(at, pr)
-	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
-	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
-		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
-		if err != nil {
-			return err
-		}
-		snapshot.CloseWaits = !view.wait.Done()
-	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work

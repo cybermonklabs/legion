@@ -1486,7 +1486,7 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	}
 
 	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
 
 	rig.started(waitRoot, changeGeneration+1, 2)
 	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[1].carriedBy != changeGeneration+1 {
@@ -1707,6 +1707,79 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	}
 	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
 		t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration)
+	}
+}
+
+// A check that failed at the merge the change follows passes, in the change's own generation, at a
+// later merge of the issue's repository that contains it, which the record does not name: the read
+// carries the daemon's ancestry proof of that containing merge (record.MergeAncestry), so the pass
+// counts for the recorded merge, the carried reason resolves and the change ends with no pull
+// request. Without that proof the same pass counts for no merge: the read is unread, the carried
+// fail still holds, and the change stays open where it stood.
+//
+// The fault it catches: a change held open by the fail of an older merge while every later merge
+// passes the same check, which leaves the issue in its change's phase with nothing of its own to
+// merge and no result that can end it.
+func TestAPassAtAContainingMergeEndsTheChangeTheOlderFailStarted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		bound bool
+	}{
+		{name: "the pass at a containing merge", bound: true},
+		{name: "the same pass with no ancestry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedRoot(t, rig)
+			recorded := rig.issue(waitRoot).Merge
+			rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+			rig.started(waitRoot, changeGeneration, 1)
+			firstStep(t, rig.pool, rig.engine, waitRoot)
+			rig.stands(waitRoot, phase.Planning, "in_progress")
+			carried := rig.stored(waitRoot).NextChange
+			if carried == nil || carried.Generation != changeGeneration || len(carried.Reasons) != 1 ||
+				carried.Reasons[0].Kind != record.DefectKindCheck || carried.Reasons[0].Check != "c-after" ||
+				carried.Reasons[0].Head != waitRootMerge {
+				t.Fatalf("the change at its start = %+v, want it carrying the fail of c-after at %s", carried, waitRootMerge)
+			}
+
+			answer := answerOf(waitRoot, nil, passing("c-after", waitLaterMerge))
+			if tc.bound {
+				answer.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+			}
+			rig.readAt(waitRoot, changeGeneration, answer)
+
+			if !tc.bound {
+				rig.stands(waitRoot, phase.Planning, "in_progress")
+				open := rig.issue(waitRoot)
+				wait := rig.stored(waitRoot)
+				if open.NextChange != changeGeneration || wait.Ended != nil || wait.Unread == nil ||
+					wait.NextChange == nil || !reflect.DeepEqual(wait.NextChange.Reasons, carried.Reasons) {
+					t.Fatalf("an unbound pass ended or rewrote the change: issue %+v, wait %+v", open, wait)
+				}
+				return
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			ended := rig.issue(waitRoot)
+			if ended.Generation != changeGeneration || ended.NextChange != 0 || ended.Merge != recorded {
+				t.Fatalf("%s after the containing merge's pass = %+v, want generation %d with no change open at the recorded merge %s",
+					waitRoot, ended, changeGeneration, recorded.SHA)
+			}
+			if wait := rig.stored(waitRoot); wait.Ended == nil || wait.Ended.Generation != changeGeneration || wait.Ended.PullRequest != 0 ||
+				wait.NextChange != nil {
+				t.Fatalf("the stored wait after the containing merge's pass = %+v, want change %d ended with no pull request", wait, changeGeneration)
+			}
+
+			// The end stamps a new entry, so the close reads the checks again. That read's same
+			// pass answers the check's reason, and nothing of the older merge's fail is left.
+			rig.readAt(waitRoot, changeGeneration, answer)
+			closedOnChecks(t, rig, waitRoot)
+			if wait := rig.stored(waitRoot); len(wait.Checks) != 0 || len(wait.Defects) != 0 || wait.Unread != nil {
+				t.Fatalf("the close after the end = %+v, want no check, no reason and no unread read held by the older merge's fail", wait)
+			}
+		})
 	}
 }
 
@@ -2025,9 +2098,12 @@ func TestAProductionReasonNeedsAReadOfItsChangeGeneration(t *testing.T) {
 	assertOpen := func() {
 		t.Helper()
 		rig.started(waitRoot, changeGeneration, 1)
-		if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
-			stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {
-			t.Fatalf("the stored wait = %+v, want the production change %d still open on a readable check read", stored, changeGeneration)
+		// The newest read is of the generation before the change, which does not count for the
+		// change (CL-20): the stored wait says so, and the change stays open on its reason.
+		if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread == nil ||
+			!strings.Contains(stored.Unread.Cause, fmt.Sprintf("generation %d, not of generation %d", waitGeneration, changeGeneration)) ||
+			stored.NextChange == nil || stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {
+			t.Fatalf("the stored wait = %+v, want the production change %d still open, unread on a read of generation %d", stored, changeGeneration, waitGeneration)
 		}
 		if got := rig.check(waitRoot); !reflect.DeepEqual(got, checkBefore) {
 			t.Fatalf("the passed retained-merge assessment = %+v, want it unchanged, %+v", got, checkBefore)
@@ -2508,7 +2584,7 @@ func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			facts := record.CloseFacts{Entered: entered, Read: tc.read, Generation: issue.Generation, OpenChange: true}
+			facts := record.CloseFacts{Entered: entered, EnteredGeneration: issue.Generation, Read: tc.read, Generation: issue.Generation, OpenChange: true}
 			view := closeView{facts: facts, wait: record.CloseWaitOf(facts)}
 			if got := changeUnresolved(issue, view); got != tc.want {
 				t.Fatalf("changeUnresolved with its one reason withdrawn and %s = %q, want %q", tc.name, got, tc.want)

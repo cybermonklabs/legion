@@ -1,0 +1,109 @@
+package store
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+)
+
+const closeEntryVersion = 20261221080954
+const closeEntryRelease = "the release that counts a read of an issue's checks only in the generation its entry was stamped in"
+
+func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.migrate(ctx, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version == closeEntryVersion
+	})); err != nil {
+		t.Fatalf("migrate to the release without the close entry stamp: %v", err)
+	}
+	put := func(key, phase string, generation int64, nextChange any, wait any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, next_change, close_wait)
+			values ($1, $1, 'LEGION', $1, $2, $3, 'testing', 'A', 1, $4, $5::jsonb)`, key, phase, generation, nextChange, wait); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const earlier = `"2026-12-01T00:00:00Z"`
+	put("LEGION-1", "verifying", 2, nil, nil)
+	put("LEGION-2", "verifying", 3, nil, `{"entered": `+earlier+`, "checks": [{"id": "c1"}]}`)
+	put("LEGION-3", "verifying", 2, nil, `{"entered": `+earlier+`, "enteredGeneration": 2}`)
+	put("LEGION-4", "implementing", 2, 2, `{"entered": `+earlier+`, "enteredGeneration": 1}`)
+	put("LEGION-5", "implementing", 2, nil, nil)
+	put("LEGION-6", "verifying", 2, nil, `{"entered": "0001-01-01T00:00:00Z", "enteredGeneration": 2}`)
+	put("LEGION-7", "implementing", 4, 4, nil)
+	put("LEGION-8", "verifying", 5, nil, `null`)
+	var before time.Time
+	if err := st.Pool().QueryRow(ctx, "select now()").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		record.StoredWait
+		EnteredGeneration uint64 `json:"enteredGeneration"`
+	}
+	stored := func(key string) (entry, []byte) {
+		t.Helper()
+		var raw []byte
+		if err := st.Pool().QueryRow(ctx, `select close_wait from issues where key = $1`, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var wait entry
+		if raw != nil {
+			if err := json.Unmarshal(raw, &wait); err != nil {
+				t.Fatalf("%s: decode stored wait %s: %v", key, raw, err)
+			}
+		}
+		return wait, raw
+	}
+	wantStamped := func(key string, generation uint64) {
+		t.Helper()
+		wait, raw := stored(key)
+		if wait.Entered.Before(before) || wait.EnteredGeneration != generation {
+			t.Errorf("%s: close entry after migration = %s, want the upgrade time in generation %d", key, raw, generation)
+		}
+	}
+	stamps := []struct {
+		key        string
+		generation uint64
+	}{{"LEGION-1", 2}, {"LEGION-2", 3}, {"LEGION-4", 2}, {"LEGION-6", 2}, {"LEGION-7", 4}, {"LEGION-8", 5}}
+	for _, stamp := range stamps {
+		wantStamped(stamp.key, stamp.generation)
+	}
+	if wait, raw := stored("LEGION-2"); len(wait.Checks) != 1 || wait.Checks[0].ID != "c1" {
+		t.Errorf("LEGION-2: stored wait = %s, want check c1 preserved", raw)
+	}
+	if wait, raw := stored("LEGION-3"); !wait.Entered.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || wait.EnteredGeneration != 2 {
+		t.Errorf("LEGION-3: stored wait = %s, want the existing entry in generation 2", raw)
+	}
+	if _, raw := stored("LEGION-5"); raw != nil {
+		t.Errorf("LEGION-5: stored wait = %s, want none for an issue that is not waiting", raw)
+	}
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, closeEntryVersion, closeEntryRelease)); err != nil {
+		t.Fatal(err)
+	}
+	const generations = `select count(*)::text from issues where close_wait ? 'enteredGeneration'`
+	const version = `select count(*)::text from schema_version where version = $1`
+	if got := append(rowsAsText(t, st, generations), rowsAsText(t, st, version, closeEntryVersion)...); !slices.Equal(got, []string{"0", "0"}) {
+		t.Fatalf("generation stamps and migration rows after rollback = %v, want [0 0]", got)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, stamp := range stamps {
+		wantStamped(stamp.key, stamp.generation)
+	}
+	wantStamped("LEGION-3", 2)
+}

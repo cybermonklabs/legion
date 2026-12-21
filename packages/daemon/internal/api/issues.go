@@ -30,7 +30,10 @@ type IssueStatusResponse struct{}
 // INVALID_ISSUE, 403 ISSUE_OF_ANOTHER_PROJECT), which makes no Dispatch call; then a status other
 // than todo, backlog or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch,
 // fenced on the caller's reading of the issue at expectedSequence (setDispatchStatus), for the
-// controller session or the operator that minted the grant.
+// controller session or the operator that minted the grant. The controller's backlog or icebox on a
+// merged issue whose close waits lands in Dispatch, and the record takes it as the workflow takes
+// any writer's that is no person's: it sets it back and judges the close (workflow's
+// closeWaitDoor). The operator's write is a person's.
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
