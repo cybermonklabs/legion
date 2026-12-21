@@ -470,8 +470,8 @@ func runBackground(args []string) error {
 	}
 	var file backgroundFile
 	var drainErr error
-	switch {
-	case *phase == backgroundPhaseDrain:
+	switch *phase {
+	case backgroundPhaseDrain:
 		read := httpDocumentReader(&http.Client{Timeout: time.Minute}, *dispatchURL, token)
 		file = backgroundFile{Phase: *phase, Multiple: *multiple, At: time.Now().UTC()}
 		file.Drained, drainErr = drainPhaseLoops(ctx, conn, js, phaseDrains, phaseDrainPoll, read, sleepFor)

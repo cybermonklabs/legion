@@ -56,7 +56,7 @@ func TestEachStandInCountsWhatItServed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		var out map[string]standInServed
 		if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
 			t.Fatal(err)

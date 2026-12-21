@@ -787,10 +787,10 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			continue
 		}
 		res, table := holeResolver(e.Route, hole)
-		switch {
-		case res == "":
+		switch res {
+		case "":
 			why = append(why, fmt.Sprintf("its placeholder {%s} has no resolver", hole))
-		case res == resolveUUID:
+		case resolveUUID:
 			if how, none := table.held(); how == "" {
 				why = append(why, fmt.Sprintf("its {%s} names %s", hole, none))
 			} else if !correlation.fills(hole) && redactedHole(e.source, hole) {

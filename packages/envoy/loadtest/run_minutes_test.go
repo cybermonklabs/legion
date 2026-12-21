@@ -24,7 +24,7 @@ func TestTheRunsSummaryCountsEachMinutesFailures(t *testing.T) {
 		} else {
 			w.WriteHeader(http.StatusCreated)
 		}
-		fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
 	mix, err := parseEventMix("comment=1")

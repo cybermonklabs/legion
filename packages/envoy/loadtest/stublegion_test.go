@@ -173,7 +173,7 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var served map[string]standInServed
 	if err := json.NewDecoder(response.Body).Decode(&served); err != nil {
 		t.Fatal(err)

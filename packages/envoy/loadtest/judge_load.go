@@ -135,7 +135,7 @@ func loadMeasures(in judgeInput) []measure {
 		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, nil, "the run names no mix total or rate multiple"))
 	}
 	var held *float64
-	heldReason, of := f.SessionsHeldReason, ""
+	var heldReason, of string
 	switch {
 	case f.SessionsHeld == nil:
 		heldReason = joinReasons(f.SessionsHeldReason, f.SubscribersReason)

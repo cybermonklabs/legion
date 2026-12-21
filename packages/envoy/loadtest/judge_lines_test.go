@@ -191,7 +191,8 @@ func TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing(t *testing.
 
 // TestTheLiveSessionsAreTheListenersAtTheWindowsEnd: the load lines read the sessions the
 // listener lists at the window's end, not the registrations the run made, and a run that could not
-// read them has its live-sessions lines unmeasured with the reason, never a count.
+// read them has its live-sessions lines unmeasured with the reason, never a count, beside the
+// reason of a loadgen pr-subscribers record that cannot say how many of its sessions it held.
 func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
 	sum := summary{Mix: &mixRecord{Sessions: 23_000}, Sessions: sessionsSummary{Registered: 30_000, ActiveAtWindowEnd: new(int64(22_000))}}
 	f := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
@@ -203,6 +204,17 @@ func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
 	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
 		if m := measureByID(t, ms, id); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "connection refused") {
 			t.Errorf("%s with no reading is %+v, want unmeasured with the reason", id, m)
+		}
+	}
+	unread := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
+	unread.Subscribers, unread.SubscribersReason = prSubscribersHeld(prSubscribersRecord{Sessions: make([]prSubscriberRecord, 740)}, winStart.Add(time.Hour))
+	ms = runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Load: unread, Floors: floorsTenfold})
+	for _, id := range []string{measureLoadLiveSessions, measureLoadSessionsScheduled} {
+		m := measureByID(t, ms, id)
+		for _, want := range []string{"connection refused", "holds no end of loadgen pr-subscribers"} {
+			if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, want) {
+				t.Errorf("%s with no reading and a subscribers record of no end is %+v, want unmeasured saying %q", id, m, want)
+			}
 		}
 	}
 }

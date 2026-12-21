@@ -107,10 +107,10 @@ func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	col := quoteIdent(c.name)
 	var held, before, after string
 	elem := func(x string) string {
-		switch {
-		case c.typ == "json" || c.typ == "jsonb":
+		switch c.typ {
+		case "json", "jsonb":
 			return fmt.Sprintf("pg_temp.loadtest_rename(%s::text)::%s", x, c.typ)
-		case c.typ == "bytea":
+		case "bytea":
 			return fmt.Sprintf("pg_temp.loadtest_rename_bytea(%s)", x)
 		default:
 			return fmt.Sprintf("pg_temp.loadtest_rename(%s)::%s", x, quoteIdent(c.typ))

@@ -123,7 +123,9 @@ func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
 		}
 		w := bufio.NewWriter(f)
 		for _, word := range slices.Sorted(maps.Keys(words)) {
-			w.WriteString(word + "\n")
+			if _, err := w.WriteString(word + "\n"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := w.Flush(); err != nil {
 			t.Fatal(err)

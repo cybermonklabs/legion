@@ -320,7 +320,7 @@ func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a client trusting the stand-in's certificate alone: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var answer struct {
 		Choices []struct {
 			Message struct {
