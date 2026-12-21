@@ -33,27 +33,41 @@ import (
 // measure refs.BacklinkCounts against the release before this change, and under main's index of
 // targets.
 //
+// A pair is strict (Pair, PairSeries: the after median below the before median) where its after
+// text is faster beyond the run-to-run spread: the references read, refs.Closure, whose in
+// statement and loaders this change rewrote, and the statements earlier changes made many times
+// faster and this change leaves as they are (the asks' backlink count, five of refs.Edges' in
+// reads, the in read of the probe fixture's issue and Closure's out statement), so that a return
+// to their old cost fails. A pair is bounded (PairWithin: the after median at most the before
+// median times 1.10 plus 0.505 ms, benchtime's withinBound) where its two texts' medians differ
+// by less than their spread, since a strict gate there fails by chance: refs.BacklinkCounts over
+// an issue read its after text in 2.374 ms against 2.338 ms for its before text on the seed at
+// --scale 1 (run 20261219T020537Z-dcc3ad6e471d-c85f) and 2.516 against 2.365 ms before it, a
+// statement whose two texts differ by less than either's own spread there.
+//
 // Which protocol each measurement is under, and why:
 //
-//   - The two backlink counts are protocol 1 pairs. The release before this change counts over
-//     the whole graph_edges view (refstest holds that read as ViewBacklinkCountSQL, with the arm
-//     over a counted item's own current blocks), and that text runs on this release's schema, so
-//     one database holds both sides.
-//     The before side is read with ask_followers_session_id present, the index migration
-//     20261101182419 adds for the followed_by arm, which only helps it, so each pair is the
-//     conservative reading of the head text's own gain.
-//   - Five of refs.Edges' in reads are strict protocol 1 pairs (Pair): the seed's root message
-//     with the most replies, subjects.AnchoredDocument as the route reads it, the ask whose
-//     current parts most links end at, the same ask as its panel reads it, and the comment whose
-//     current blocks most links end at. The before side is main's statement for the same Query,
-//     held in graph_test.go letter for letter as b459fa923705 wrote it and bound with the
+//   - The two backlink counts are protocol 1 pairs: the issue's is bounded and the asks' is
+//     strict. The release before the change that made them count each node's own edges counted
+//     over the whole graph_edges view (refstest holds that read as ViewBacklinkCountSQL, with the
+//     arm over a counted item's own current blocks), and that text runs on this release's schema,
+//     so one database holds both sides. The before side is read with ask_followers_session_id
+//     present, the index migration 20261101182419 adds for the followed_by arm, which only helps
+//     it. This change leaves both counts as they are. The asks' count reads many times faster
+//     than its before text (60.96 times on the seed at --scale 1), so a strict pair holds it there;
+//     the issue's two texts are within their spread (above).
+//   - Five of refs.Edges' in reads are strict protocol 1 pairs (Pair): the seed's root
+//     message with the most replies, subjects.AnchoredDocument as the route reads it, the ask
+//     whose current parts most links end at, the same ask as its panel reads it, and the comment
+//     whose current blocks most links end at. The before side is main's statement for the same
+//     Query, held in graph_test.go letter for letter as b459fa923705 wrote it and bound with the
 //     arguments its comment names; the after side is the statement readEdgeRows sends at the
 //     head, recorded as it sent it, and it must bind the node, the ids and the lists main's binds,
-//     in its own order and with the acting credential (headArgs). Both texts run on
-//     this release's schema, so one database holds both sides. Each is strict because the earlier
-//     builds Job that measured these pairs read the head at least 8 times main's own spread below
-//     main's lowest median there, the closest being the root message, 141.6 ms below 147.248 ms
-//     against a spread of 17.6 ms.
+//     in its own order and with the acting credential (headArgs). Both texts run on this
+//     release's schema, so one database holds both sides. Each is strict because the change that
+//     wrote them read the head at least 8 times main's own spread below main's lowest median, the
+//     closest being the root message, 141.6 ms below 147.248 ms against a spread of 17.6 ms; this
+//     change leaves readEdgeRows as it is.
 //   - The same document's in read as refs.ReferencedBy sends it (WholeDocuments, Kinds mentions)
 //     is a bounded pair (PairWithin), built the same way. It is bounded because the head's 4.715
 //     ms there was 0.482 ms below main's lowest median, 5.197 ms, while two runs of main's own
@@ -66,21 +80,32 @@ import (
 //     sent them (the out statement, the in statement and each loader that names their nodes),
 //     each after the set_config statement the route's budget sends before it
 //     (closureBudgetStatement). Both texts run on this release's schema, so one database holds
-//     both sides. It is strict because the change makes the read faster: the earlier builds Job
-//     read the whole new read, its set_config statements included, in 5.820 ms against main's
-//     39.754 ms for subjects.Issue and in 9.674 ms against 40.100 ms for the issue with the most
-//     links in, at --scale 1 with jit off.
-//   - The out statement alone is a strict series pair against mainClosureQuery too, the
+//     both sides. It is strict because this change rewrites its in statement and its loaders and
+//     makes the read faster: an earlier builds Job read the whole new read, its set_config
+//     statements included, in 5.820 ms against main's 39.754 ms for subjects.Issue and in 9.674
+//     ms against 40.100 ms for the issue with the most links in, at --scale 1 with jit off. Its
+//     control: with mainClosureQuery put back in place of the in statement, the slower text in
+//     the place of the statement this change rewrote, the pair fails over both subjects.
+//   - The out statement alone is a strict series pair against mainClosureQuery, the
 //     like-for-like comparison, since main's statement names no node; it read 1.70 ms against
-//     main's 49.7 ms for subjects.Issue. The in statement alone is an AfterSeries, one side that
-//     is held to no bound: it reads the links into the issue and its own content, new work that
-//     no statement of main did, so it has no before side.
-//   - The four loaders the change keys, loadCommentNodes, loadAskNodes, loadMessageNodes and
-//     loadBlockNodes, are bounded pairs (PairWithin): main's statement, held in graph_test.go
-//     letter for letter, against the head's, recorded as the loader sent it for the same ids
-//     (timedLoader.statement). They are bounded because the change keys their reads, each join
-//     a probe by key that stops at its first row, rather than making them faster, so a slower
-//     head is a regression and a faster one is not required. The bound is main's median times
+//     main's 49.7 ms for subjects.Issue, and this change leaves it as it is. The in statement
+//     alone is an AfterSeries, one side that is held to no bound: it reads the links into the
+//     issue and its own content, new work that no statement of main did, so it has no before
+//     side.
+//   - The four loaders an earlier change keyed and this change rewrites again, loadCommentNodes,
+//     loadAskNodes, loadMessageNodes and loadBlockNodes, are bounded pairs (PairWithin): main's
+//     statement at 18d523222b3c, which main 4032c7a72b41, this branch's merge base, sends letter
+//     for letter, held in graph_test.go and bound as that build binds it (mainLoaderStatement),
+//     against the head's, recorded as the loader sent it for the same ids (timedLoader.statement).
+//     Their before text is current main's, and not the b459fa923705 text the edges pairs measure
+//     against, because that build's loaders read no row of graph_nodes: a pair against them
+//     charged this build the visibility every build has read since, and the block loader at 256
+//     ids failed on it. They are bounded
+//     although this change rewrites them, because their gain is no constant of the statement: it
+//     grows with the list, from nothing at 1 id to the store's probes of every node at 10,581,
+//     and at a few ids
+//     it is within the spread, so a strict pair could fail on a correct head; a slower head is a
+//     regression at every size, which the bound holds. The bound is main's median times
 //     1.10 plus 0.505 ms (benchtime's withinBound): the absolute term is the largest spread of a
 //     loader statement against itself below 25 ms that the earlier builds Job read at --scale 1
 //     with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms, and the tenth
@@ -96,14 +121,17 @@ import (
 //     pair with its sides swapped fails and shows the measurement tells the two apart. A longer
 //     list filled from a table, which no read passes, is no pair: on the comments filled that
 //     way main against itself read +14.6% in one round, beyond the bound.
-//   - The two index pairs on subjects.Issue, refs.BacklinkCounts over it and refs.Edges' in read
-//     of it, are bounded pairs whose text is the same on both sides and whose sides differ by
-//     their index of block_refs' targets alone. Each reads block_refs by to_kind and to_id, which
-//     block_refs_to keyed whole and the wider block_refs_to_source keys by its first two columns,
-//     so neither has a gain to show and each is held to no loss. subjects.Issue is linked by
-//     children and blockers rather than built so that documents mention it in their text and in
-//     their blocks, so the probe's gain does not hide that read's cost there, as it does on the
-//     probe fixture's issue.
+//   - The two index pairs on the probe fixture's issue, refs.BacklinkCounts over it and refs.Edges'
+//     in read of it, are pairs whose text is the same on both sides and whose sides differ by
+//     their index of block_refs' targets alone. The count reads block_refs by to_kind and to_id,
+//     which block_refs_to keyed whole and the wider block_refs_to_source keys by its first two
+//     columns, so it has no gain to show and is a bounded pair, held to no loss. The in read runs
+//     heldByABlock's probe for each of the 1,000 documents, which is many times faster under the
+//     head's index (below), so it is a strict pair (Pair). Their subject is the
+//     fixture's issue, which 1,000 documents mention, and not subjects.Issue: subjects.Issue is
+//     linked by children and blockers rather than mentioned by documents, so heldByABlock's probe
+//     never runs for it, no scan that runs reads either index of targets, and a pair over it would
+//     time graph_edges' arm over the rows naming no node instead (requireTargetIndexRead).
 //     Each side's Setup builds its index for the one read, in the transaction benchtime's explain
 //     opens for the run and rolls back, so one database holds both sides: the before side's puts
 //     main's index back (mainsTargetIndex: block_refs_to_source dropped and block_refs_to built),
@@ -114,16 +142,15 @@ import (
 //     Setup, not the index: under such pairs the after median of a bounded pair on the probe
 //     fixture reached 94% to 98% of its bound in several rounds at --scale 1, and with a Setup on
 //     each side it was 0.095 ms above the before median, inside main's own spread.
-//   - heldByABlock's probe of block_refs is a strict pair on the probe fixture (writeProbeFixture):
-//     the in read of an issue that 1,000 documents mention, each in its own row and in two of its
-//     blocks, the text the same on both sides, the before side under main's index and the after
-//     side under the head's, each built by its side's Setup as the index pairs build them.
-//     Through block_refs_to the probe read every block link into the issue and kept its
-//     document's by a filter; round 12 of the earlier measurement read 105.034 ms against 10.661
-//     ms.
+//   - heldByABlock's probe of block_refs is what those two pairs weigh, and the fixture is written
+//     for it (writeProbeFixture): an issue that 1,000 documents mention, each in its own row and
+//     in two of its blocks, so the probe runs for every one of them. Through block_refs_to the
+//     probe read every block link into the issue and kept its document's by a filter; round 12 of
+//     the earlier measurement read 105.034 ms against 10.661 ms. This change leaves the index and
+//     the read as they are.
 //
-// Before the index pairs, and again once the fixture is written, the test reads the plan under
-// each of the two Setups and stops unless it reads the index that Setup builds
+// Once the fixture is written, and before its pairs, the test reads the plan under each of the two
+// Setups and stops unless heldByABlock's probe ran and read the index that Setup builds
 // (requireTargetIndexRead), so the after side is held to the same rule as the before side.
 //
 // The closure's and the loaders' pairs run after the edges pairs and before the index pairs, so
@@ -148,9 +175,9 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatal("backlinkArms declares no arm for an issue, so the issue read's count has no statement")
 	}
 	issueIDs := []string{subjects.Issue}
-	runner.Pair(t, "refs.BacklinkCounts over an issue",
-		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
-		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
+	runner.PairWithin(t, "refs.BacklinkCounts over an issue",
+		[]benchtime.Statement{{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}}},
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}}})
 
 	// The ask page's count: every ask of one issue at once, each ask's own clarification thread
 	// and its own parts excluded, which is what the page's cards show. Its subject is the issue
@@ -187,7 +214,7 @@ func TestStatementTimings(t *testing.T) {
 	// pairs measure their statements, and their loaders' statements bind the loaders' lists below.
 	messageQuery := Query{Direction: "in", Kind: "message", ID: message, ExcludeKinds: part}
 	documentQuery := Query{Direction: "in", Kind: "artifact", ID: document, ExcludeKinds: part}
-	strict := []timedEdgesRead{
+	edgesReads := []timedEdgesRead{
 		{"refs.Edges in, the root message with the most replies",
 			messageQuery,
 			mainEdgesInMessage, []any{"message", message, message, part}, []any{message, message, seen, part}},
@@ -209,13 +236,13 @@ func TestStatementTimings(t *testing.T) {
 		mainEdgesInWholeDocument, []any{"artifact", document, []string{"mentions"}}, []any{document, seen, []string{"mentions"}}}
 	// Every side is recorded and checked before any is measured, so a read whose two sides bind
 	// different arguments stops the run before it spends its time on the others.
-	strictSides := make([][2]benchtime.Statement, len(strict))
-	for index, read := range strict {
-		strictSides[index][0], strictSides[index][1] = read.sides(t, runner)
+	edgesSides := make([][2]benchtime.Statement, len(edgesReads))
+	for index, read := range edgesReads {
+		edgesSides[index][0], edgesSides[index][1] = read.sides(t, runner)
 	}
 	referencedByBefore, referencedByAfter := referencedBy.sides(t, runner)
-	for index, read := range strict {
-		runner.Pair(t, read.name, strictSides[index][0], strictSides[index][1])
+	for index, read := range edgesReads {
+		runner.Pair(t, read.name, edgesSides[index][0], edgesSides[index][1])
 	}
 	runner.PairWithin(t, referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter})
 
@@ -250,23 +277,22 @@ func TestStatementTimings(t *testing.T) {
 	// passes fewer, which its name then counts.
 	comments.pair(t, runner, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))])
 
-	// The index pairs on subjects.Issue, after the plan under each side's Setup is known to read
-	// the index that Setup builds.
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", subjects.Issue, false)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", subjects.Issue, false)
-	issueEdges := []any{"issue", subjects.Issue}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
-	runner.PairWithin(t, "refs.Edges in, the issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
-
-	// The probe fixture's pairs, after every pair that measures the seed as it is.
+	// The index pairs, on the probe fixture's issue, after every pair that measures the seed as
+	// it is: that issue is the subject whose read reads the index the pairs compare. For
+	// subjects.Issue, linked by children and blockers and mentioned by no document,
+	// heldByABlock's probe never runs (loops 0 in the analyzed plan) and the only scan of
+	// block_refs that runs is graph_edges' arm over the rows naming no node, which the planner
+	// reads through block_refs_node_address on `node_kind is null`: under either Setup that read
+	// reads neither index of targets, so a pair over it would time another read, which
+	// requireTargetIndexRead stops the test for.
 	fixture := writeProbeFixture(t)
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue, true)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
+	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue)
+	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue)
+	probeIDs := []string{fixture.issue}
 	probeEdges := []any{"issue", fixture.issue}
+	runner.PairWithin(t, "refs.BacklinkCounts over an issue 1,000 documents mention, under main's index of targets",
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
 	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
@@ -522,6 +548,18 @@ var (
 // the plan mode it names for more (blockNodesAddressed).
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
+	head := loader.render(t, runner, ids)
+	if !reflect.DeepEqual(head.args, loader.wants(ids)) {
+		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
+	}
+	return head
+}
+
+// render is the one statement loader sends for ids, recorded as it sent it, with no check of
+// what it binds: passedBy compares it with each list a read bound, most of which are no ids of
+// the loader's kind at all.
+func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
+	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
 	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
@@ -529,15 +567,17 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 	if len(recorder.statements) != 1 {
 		t.Fatalf("%s sent %d statements; its pairs measure its one", loader.name, len(recorder.statements))
 	}
-	head := recorder.statements[0]
-	want := []any{ids, VisibilityArg(model.Actor{})}
+	return recorder.statements[0]
+}
+
+// wants is what loader binds for ids: the ids and the acting credential, or for the block loader
+// what blockNodesAddressed names.
+func (loader timedLoader) wants(ids []string) []any {
 	if loader.kind == BlockNodeKind {
-		_, want = blockNodesAddressed(ids, model.Actor{})
+		_, _, want := blockNodesAddressed(ids, model.Actor{})
+		return want
 	}
-	if !reflect.DeepEqual(head.args, want) {
-		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
-	}
-	return head
+	return []any{ids, VisibilityArg(model.Actor{})}
 }
 
 // loaderList is the ids a graph read passed a loader, in the order it passed them, and the read's
@@ -548,23 +588,36 @@ type loaderList struct {
 	ids    []string
 }
 
-// passedBy is the list read passed loader: the ids loader's statement bound, found among the
-// statements read sent by the text loader sends for a list. It logs how many, and fails naming the
-// read and the loader when the read passed the loader no id, since the seed then holds no list a
-// graph read passes it.
+// passedBy is the list read passed loader: the ids of the statement among read's whose text and
+// arguments are the ones loader sends for those ids (render). The block loader's text and
+// arguments depend on the ids it is passed - one id bound as itself, a read of blocks of few
+// documents each binding the ids alone, a read of many blocks of one document binding the
+// documents too (blockNodesAddressed) - so each list a statement of the read bound, and each one
+// id it bound, is rendered and compared, rather than one text rendered for no id; a list that is
+// no ids of the loader's kind renders another text or other arguments, and is passed over. It logs
+// how many, and fails naming the read and the loader when the read passed the loader no id, since
+// the seed then holds no list a graph read passes it.
 func (loader timedLoader) passedBy(t *testing.T, runner *benchtime.Runner, read recordedGraphRead) loaderList {
 	t.Helper()
-	text := loader.statement(t, runner, nil).sql
 	for _, statement := range read.sent {
-		if statement.sql != text {
-			continue
-		}
 		for _, arg := range statement.args {
-			if ids, _ := arg.([]string); len(ids) > 0 {
-				t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
-					read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
-				return loaderList{loader: loader, read: read.name, ids: ids}
+			var ids []string
+			switch bound := arg.(type) {
+			case []string:
+				ids = bound
+			case string:
+				ids = []string{bound}
 			}
+			if len(ids) == 0 {
+				continue
+			}
+			sent := loader.render(t, runner, ids)
+			if sent.sql != statement.sql || !reflect.DeepEqual(sent.args, statement.args) || !reflect.DeepEqual(sent.args, loader.wants(ids)) {
+				continue
+			}
+			t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
+				read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
+			return loaderList{loader: loader, read: read.name, ids: ids}
 		}
 	}
 	t.Fatalf("%s, refs.Edges' %s read of %s %s, passed %s no id, so the loader's pairs have no list a graph read passes it",
@@ -620,8 +673,9 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
 	head := list.loader.statement(t, runner, ids)
+	mainSQL, mainArgs := mainLoaderStatement(t, list.loader.kind, list.loader.main, ids)
 	runner.PairWithin(t, name,
-		[]benchtime.Statement{{SQL: list.loader.main, Args: []any{ids}}},
+		[]benchtime.Statement{{SQL: mainSQL, Args: mainArgs}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
@@ -658,10 +712,10 @@ var headsTargetIndex = []string{
 // rolls back, and stops the test unless the scans of block_refs that ran read targetIndex, the
 // index of block_refs' targets setup builds: block_refs_to under mainsTargetIndex, the before
 // side's Setup of the pairs under main's index of targets, and block_refs_to_source under
-// headsTargetIndex, their after side's. With probe false, at least one scan of block_refs that
-// ran reads targetIndex and none that ran reads block_refs sequentially; with probe true, at
-// least one of heldByABlock's probes, the scans of block_refs whose conditions name artifact_id,
-// ran, and each probe that ran reads targetIndex.
+// headsTargetIndex, their after side's. It holds the plan to this: at least one of heldByABlock's
+// probes, the scans of block_refs whose conditions name artifact_id, ran, and each probe that ran
+// reads targetIndex. The pairs' subject is the probe fixture's issue, which 1,000 documents
+// mention, so every one of them is a probe the plan runs.
 //
 // Both sides of those pairs change the index, each in its own rolled-back transaction, because a
 // side with no Setup runs just after the other side's rollback and reads slower whatever index it
@@ -682,7 +736,7 @@ var headsTargetIndex = []string{
 // planner may then not use it in that transaction: a side under that Setup would time a
 // sequential read, or another index, in its place, and read as targetIndex when it is not. The
 // failure names targetIndex's indcheckxmin and its value, which says whether that is why.
-func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string, probe bool) {
+func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string) {
 	t.Helper()
 	ctx := context.Background()
 	under := "the Setup `" + strings.Join(setup, "; ") + "`"
@@ -710,32 +764,20 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 	scans := blockRefsScans(t, explaintest.OnePlan(t, raw))
 	ran := func(scan blockRefsScan) bool { return scan.node.Loops > 0 }
 	readsIt := func(scan blockRefsScan) bool { return slices.Contains(scan.indexes, targetIndex) }
-	var failure, judged string
-	if probe {
-		judged = "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
-		probes := 0
-		for _, scan := range scans {
-			if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
-				continue
-			}
-			probes++
-			if !readsIt(scan) {
-				failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
-			}
+	judged := "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
+	var failure string
+	probes := 0
+	for _, scan := range scans {
+		if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
+			continue
 		}
-		if probes == 0 {
-			failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
+		probes++
+		if !readsIt(scan) {
+			failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
 		}
-	} else {
-		judged = "a scan of block_refs that ran reads " + targetIndex + " and none that ran reads block_refs sequentially"
-		for _, scan := range scans {
-			if ran(scan) && scan.node.Type == "Seq Scan" {
-				failure = scan.String() + " ran and reads block_refs sequentially"
-			}
-		}
-		if failure == "" && !slices.ContainsFunc(scans, func(scan blockRefsScan) bool { return ran(scan) && readsIt(scan) }) {
-			failure = "no scan of block_refs that ran reads " + targetIndex
-		}
+	}
+	if probes == 0 {
+		failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
 	}
 	described := make([]string, len(scans))
 	for index, scan := range scans {

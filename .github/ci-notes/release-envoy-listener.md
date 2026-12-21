@@ -650,7 +650,7 @@ read-back, or a digest mismatch, which leaves the tag naming another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
-The release just tagged is the previous build every pull request and merge group from now on
+The release just tagged is the previous build every merge group and train from now on
 resolves for the release-comparison targets of ci.yaml's test-x86_64 legs, and those legs only
 restore it: the fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed
 and built the release before. So the

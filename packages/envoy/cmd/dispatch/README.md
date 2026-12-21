@@ -31,6 +31,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
 
+- [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
+
 ## Sections that moved
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.

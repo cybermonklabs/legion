@@ -28,9 +28,8 @@ var approvalInventoryFile = filepath.Join("..", "..", "..", "..", "contracts", "
 // artifact_reviews, to an anchor that stands in it, and fails on an anchor whose text its file
 // does not hold; go vet gives it no file outside the module, so it reads the anchors from its own
 // list. Another package's scans read the anchors of its files: a daemon file's in
-// TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory (packages/daemon/internal/dispatch), a
-// contracts file's in "every anchor of a contracts file cites text that file holds"
-// (packages/contracts/src/approval-readers.test.ts), and one of a file under a tree of
+// TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory (packages/daemon/internal/dispatch),
+// and one of a file under a tree of
 // deployed_sources in the approval-readers test of the package that holds the tree, through
 // deployedApprovalReaders (packages/envoy-client/test/approval-readers.ts).
 func TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys(t *testing.T) {

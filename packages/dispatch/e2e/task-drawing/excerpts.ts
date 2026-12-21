@@ -260,17 +260,11 @@ function taskOf(tree: DocumentJSON):
   return undefined;
 }
 
-/** Asserts `tree`, a read's tree of `excerpt` from `build`'s server, keeps the task's checked
- *  state and the block after its comment, and holds the comment as the build draws it: left out
- *  where the head hides it, the node alone in the task's first paragraph where it keeps it, and
- *  no `html` node at all in the body mode. Pinned main's server keeps every comment, so its tree
- *  is held to keeping it wherever it is not read in the body mode. */
-export function expectExcerptTree(
-  tree: DocumentJSON,
-  excerpt: SeededExcerpt,
-  build: "head" | "pinned main",
-  what: string
-): void {
+/** Asserts `tree`, a read's tree of `excerpt` from the head's server, keeps the task's checked
+ *  state and the block after its comment, and holds the comment as the head draws it: left out
+ *  where it hides it, the node alone in the task's first paragraph where it keeps it, and no
+ *  `html` node at all in the body mode. */
+export function expectExcerptTree(tree: DocumentJSON, excerpt: SeededExcerpt, what: string): void {
   const task = taskOf(tree);
   expect(task, `${what}: the tree holds the task`).toBeDefined();
   if (task === undefined) return;
@@ -284,7 +278,7 @@ export function expectExcerptTree(
     expect(task.first, `${what}: the task's first paragraph is empty`).toEqual([]);
     return;
   }
-  if (excerpt.hidden && build === "head") {
+  if (excerpt.hidden) {
     expect(
       html.filter((occurrence) => occurrence.value === COMMENT),
       `${what}: the tree leaves the comment out`

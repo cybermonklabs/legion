@@ -43,7 +43,7 @@ import { useTakeViewPress, useViewPress } from "./view-press";
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
  * controls keep the page's inset. At 760 px and below it stays at the top of the screen as the
  * page scrolls; above, it scrolls away with the header. While it stays it stands over the page
- * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
+ * and under the navigation's backdrop (`app.tsx`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  */
 export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {

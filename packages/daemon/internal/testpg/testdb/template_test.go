@@ -14,9 +14,7 @@ import (
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	ServerDSN(t)
 	var fixture Template
 	migrations := 0
 	var databases []string
@@ -136,9 +134,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 // does not hold another Template's drops, which run on that other's pool.
 func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	ServerDSN(t)
 	noSchema := func(context.Context, string) error { return nil }
 	var holder, other Template
 	slotsHeld, released, holderDone := make(chan struct{}), make(chan struct{}), make(chan int, 1)

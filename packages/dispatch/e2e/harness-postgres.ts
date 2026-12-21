@@ -8,8 +8,8 @@
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
  *    CI job that runs the suite on the runner rather than in the browser image and declares no
  *    Postgres of its own - the `visual`, `multiprocess` and `embedder` jobs of
- *    `.github/workflows/dispatch-browser.yaml`, and the ask-card and cross-build targets of
- *    ci.yaml's test-x86_64 legs (//packages/dispatch:e2e_ask_card, :e2e_cross_build_previous and
+ *    `.github/workflows/dispatch-browser.yaml`, and the cross-build targets of ci.yaml's
+ *    test-x86_64 legs (//packages/dispatch:e2e_cross_build_previous and
  *    :e2e_cross_build_first_rollout) - since the binaries of an image a job does not run in are no
  *    route for it.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`

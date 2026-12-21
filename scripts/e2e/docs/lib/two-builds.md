@@ -1,11 +1,8 @@
 # lib/two-builds.sh
 
-The harness the live two-builds proofs share:
-`dispatch-two-builds.sh`, `dispatch-search-two-builds.sh`, `dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
-Everything the proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place:
-the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
-`dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh` ask the shared build to stamp each binary with its commit, since they read each build's commit back from `/healthz` and from its registry row;
-the other two proofs build both binaries unstamped, as they always have.
+The harness the five live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh`, `dispatch-historical-search-two-builds.sh`, [`dispatch-references-two-builds.sh`](../dispatch-references-two-builds.md) and `dispatch-cosine-retirement-two-releases.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+Everything the proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
+`dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh` ask the shared build to stamp each binary with its commit, since they read each build's commit back from `/healthz` and from its registry row; the other three proofs build both binaries unstamped, as they always have.
 The retirement proof also builds a third binary, the reader release between its base and its head, stamped the same way, starts it through `start_server` too, and stops it, with its maintenance session, through `cleanup_hook` before the harness stops the rest.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 

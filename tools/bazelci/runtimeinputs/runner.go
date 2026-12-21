@@ -47,8 +47,10 @@ var runnerTools = strings.Fields(runnerToolsList)
 var runnerToolsList string
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
-// PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
-// beyond the standard library load. For `import yaml`, each module's source by its name, and as
+// PYTHON* variable), to name the files the tests' imports beyond the standard library load from
+// the runner itself. A test that names bazel/tools/defs.bzl's pyyaml tool gets PYTHONPATH from
+// with-tools.sh and imports the declared PyYAML instead; the runner's yaml is for the others. For
+// `import yaml`, each module's source by its name, and as
 // "<name> bytecode" the cached bytecode python3 runs in its place whenever its header matches the
 // source. For libpq, the file ctypes loads as scripts/e2e/lib/loopback-dsn.py loads it: the mapping
 // that holds PQconninfoParse, whatever the file behind the library's name is called. It prints
