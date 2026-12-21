@@ -30,8 +30,8 @@ import { runningIssueStatuses } from "../project/issues-table-model";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
+import { PriorityIssuesTable, preloadPriorityIssuesTable } from "./PriorityIssuesTable";
 import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
-import { preloadPriorityIssuesTable, PriorityIssuesTable } from "./PriorityIssuesTable";
 
 const PrioritiesTable = lazy(() =>
   importWhenOnline(() => import("./PrioritiesTable")).then((module) => ({
@@ -170,7 +170,9 @@ const TAB_LABELS: Record<PrioritiesTab, string> = {
 const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABELS, value);
 
 /** Only the chosen fault reads its listing; the request and the table load can run together. */
-function FaultTable(props: Omit<ComponentProps<typeof PriorityIssuesTable>, "openRead">): ReactNode {
+function FaultTable(
+  props: Omit<ComponentProps<typeof PriorityIssuesTable>, "openRead">
+): ReactNode {
   const openRead = useListingRead(props.listing, true);
   return (
     <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
