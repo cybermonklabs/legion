@@ -762,7 +762,11 @@ var productionPoolSizes = PoolSizes{
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
 //   - TextTrees, 1: the fill never asks for a second connection while it holds one (Pool.TextTrees).
-//   - Horizon, 1: one connection serves every observation (horizonPoolSize).
+//   - Horizon, 1: the observations, marks and reads take turns on one connection. The observation
+//     started in place of one its callers passed over waits there until the passed-over one's
+//     statements end (horizonPoolSize): it is late, but no deadlock, since those statements ask
+//     for no second connection and wait for no caller. Production's second connection is what lets
+//     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
