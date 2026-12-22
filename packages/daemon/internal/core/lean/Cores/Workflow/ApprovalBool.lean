@@ -746,6 +746,91 @@ private theorem completionPull_approval_source (decides : Bool) (pr : PullReques
   · simp only [h, ↓reduceIte, old] at new
     contradiction
 
+private theorem carryLegacyApproval_source (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
+    let task := st.s.tasks.getD ti default
+    let row := rowAt st.s.rows task.id (rolePlace task Reviewer) Reviewer
+    let approval := (carryLegacyApproval st ti head discarded).s.pullRequest.approval
+    approval = st.s.pullRequest.approval ∨
+      completionApproves row head = true ∧ approval = { yes := true, head } := by
+  have rerunKeeps (x : Stepping) (why : String) (places : List Int64) (fresh : Bool) :
+      (rerunAgain x ti why places fresh).s.pullRequest.approval = x.s.pullRequest.approval :=
+    (Ak.rerunAgain (ak_exact (st := x) rfl rfl)).1
+  let t := st.s.tasks.getD ti default
+  have reviewPlace {p : Int64} (hp : p ≠ 0) (h : (legacyReviewPlace t (mergePlace t)).1 = p) :
+      p = rolePlace t Reviewer := by
+    unfold legacyReviewPlace at h
+    dsimp only at h
+    split at h
+    · exact (hp h.symm).elim
+    · exact h.symm
+  change _ = _ ∨ completionApproves (rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer) head = true ∧ _
+  unfold carryLegacyApproval markApprovalRerunUnavailable
+  dsimp only [Id.run, pure, bind]
+  rcases h : legacyReviewPlace t (mergePlace t) with ⟨place, eligible⟩
+  simp only [show st.s.tasks.getD ti default = t from rfl, h, apply_ite Stepping.s,
+    apply_ite State.pullRequest, apply_ite PullRequest.approval, rerunKeeps, ite_self]
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | (refine Or.inr ⟨?_, rfl⟩
+       have hp : place ≠ 0 := by
+         intro hz
+         simp_all [hz]
+       have hcheck : completionApproves (rowAt st.s.rows t.id place Reviewer) head = true := by assumption
+       have hkey := reviewPlace hp (congrArg Prod.fst h)
+       simpa only [hkey] using hcheck)
+
+private theorem resetOn_keeps_no (st : Stepping) (ti : Nat) (event : OwnEvent)
+    (old : st.s.pullRequest.approval.yes = false) : (resetOn st ti event).s.pullRequest.approval.yes = false := by
+  obtain ⟨a, frame, yes, no⟩ := resetOn_frame st ti event (m0 := st.s.pullRequest.mergerTold) (Or.inl rfl)
+  rw [frame.1]
+  cases h : (resetBy event).isSome
+  · rw [no h]
+    exact old
+  · exact yes h
+
+private theorem changeOn_new_yes (st : Stepping) (p : PullRequestEvent)
+    (old : st.s.pullRequest.approval.yes = false)
+    (new : (changeOn st (taskIndex st.s.tasks p.task).1 p).s.pullRequest.approval.yes = true) :
+    ForwardApprovalSource st.s p (changeOn st (taskIndex st.s.tasks p.task).1 p).s.pullRequest.approval := by
+  let ti := (taskIndex st.s.tasks p.task).1
+  let t := st.s.tasks.getD ti default
+  have discard : discardUnbackedApproval st t = (false, st) := by
+    unfold discardUnbackedApproval
+    dsimp only
+    simp only [old, Bool.not_false, Bool.or_true, Bool.true_or, ↓reduceIte]
+  unfold changeOn at new ⊢
+  dsimp only [Id.run, pure, bind] at new ⊢
+  by_cases own : (taskOwnsApproval t p.pullRequest && st.s.pullRequest.task == t.id &&
+      st.s.ownsPullRequest p.pullRequest) = true
+  · simp only [own, ↓reduceIte, discard, ite_self, tellMergerApproval_approval,
+      Bool.false_or] at new ⊢
+    by_cases moved : (st.s.pullRequest.head != p.pullRequest.head) = true
+    · cases work : p.newWork
+      · simp only [work, moved, Bool.not_false, Bool.false_and, Bool.true_and, ↓reduceIte] at new ⊢
+        let observed : Stepping := { st with s.pullRequest := { p.pullRequest with
+          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
+          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt, seenId := st.s.pullRequest.seenId } }
+        rcases carryLegacyApproval_source observed ti st.s.pullRequest.head false with h | ⟨hrow, happroval⟩
+        · have hy := congrArg Approval.yes h
+          change (carryLegacyApproval observed ti st.s.pullRequest.head false).s.pullRequest.approval.yes =
+            st.s.pullRequest.approval.yes at hy
+          rw [new, old] at hy
+          contradiction
+        · exact ⟨rfl, bne_iff_ne.mp moved, hrow, happroval⟩
+      · simp only [work, moved, Bool.not_true, Bool.and_false, Bool.true_and, ↓reduceIte,
+          Bool.false_eq_true] at new
+        have hn := resetOn_keeps_no { st with s.pullRequest := { p.pullRequest with
+          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
+          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt, seenId := st.s.pullRequest.seenId } }
+          ti _ old
+        rw [new] at hn
+        contradiction
+    · have hm : (st.s.pullRequest.head != p.pullRequest.head) = false := Bool.eq_false_iff.mpr moved
+      simp only [hm, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, old] at new
+  · simp only [own, ↓reduceIte] at new
+    split at new <;> simp [old] at new
+
 /-- (2) R13 (v117, D7): an approval that reads no reads yes after a step only where the step's event is a review that
 approves the head of the task's pull request. With `step_reset_reads_no`: after a reset event the approval stays no until
 such a review. -/
