@@ -141,6 +141,7 @@ env:
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
+    --patch-path skills/legion-goal-check/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
@@ -148,6 +149,7 @@ env:
     skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
+    skills/legion-goal-check/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-

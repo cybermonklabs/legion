@@ -22,6 +22,15 @@ test("only the architect's row holds brainstorming", () => {
   expect(holders).toEqual(["architect"]);
 });
 
+test("only the architect role names a resolvable goal-check skill", () => {
+  const skill = "legion-goal-check";
+  const holders = ROLE_SKILL_ROWS.filter((row) => roleSkills(row).legion.includes(skill));
+  expect(holders).toEqual(["architect"]);
+  const file = path.resolve(import.meta.dir, "../../../skills", skill, "SKILL.md");
+  const metadata = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, "utf8"));
+  expect(Bun.YAML.parse(metadata?.[1] ?? "")).toHaveProperty("name", skill);
+});
+
 // The specification's row "No role": the daemon makes each role's workspace and merges its work,
 // no role debugs the package, and each role prompt stands in for the start text.
 test("no row holds a skill that no role sees", () => {
