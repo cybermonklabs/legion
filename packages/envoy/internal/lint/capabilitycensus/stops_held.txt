@@ -309,11 +309,6 @@ atcall docs.Service.ApplyOps	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
 atcall docs.Service.ApplyOps	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
 atcall docs.Service.ApplyOps	the function literal #1 in docs.verifyTableAnchorSnapshots 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
-atcall docs.Service.IndexDocumentReferences	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
-atcall docs.Service.IndexDocumentReferences	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
-atcall docs.Service.IndexDocumentReferences	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-atcall docs.Service.IndexDocumentReferences	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-atcall docs.Service.IndexDocumentReferences	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 atcall docs.Service.JoinWrite	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
 atcall docs.Service.JoinWrite	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
 atcall docs.Service.KeepAskBlockInStep	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
@@ -836,23 +831,6 @@ atcall docs.Service.RejectSuggestion	the function literal #1 in docs.Service.app
 atcall docs.Service.RejectSuggestion	the function literal #1 in docs.Service.applySuggestion 409 DOC_SCHEMA	1
 atcall docs.Service.RejectSuggestion	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 atcall docs.Service.RejectSuggestion	the function literal #7 in docs.Service.applySuggestion 400 INVALID_OP	1
-atcall docs.Service.SeedText	docs.askRefusalInstead 400 INVALID_ASK_BLOCK	1
-atcall docs.Service.SeedText	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
-atcall docs.Service.SeedText	docs.gateAppend 409 ISSUE_CLOSED	1
-atcall docs.Service.SeedText	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
-atcall docs.Service.SeedText	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
-atcall docs.Service.SeedText	docs.refuseCICheckBlocks 400 INVALID_CI_CHECK	1
-atcall docs.Service.SeedText	docs.refuseCICheckText 400 INVALID_CI_CHECK	2
-atcall docs.Service.SeedText	docs.refuseCheckBranches 400 INVALID_CHECK_BRANCHES	2
-atcall docs.Service.SeedText	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
-atcall docs.Service.SeedText	docs.renderTreeError 409 DOC_SCHEMA	1
-atcall docs.Service.SeedText	docs.seedRendering 400 INVALID_ASK_BLOCK	1
-atcall docs.Service.SeedText	docs.uploadedInput 400 INVALID_MARKDOWN	1
-atcall docs.Service.SeedText	docs.weigh 413 REQUEST_TOO_LARGE	2
-atcall docs.Service.SeedText	pmdoc.CheckBlockPointers 400 INVALID_MARKDOWN	5
-atcall docs.Service.SeedText	pmdoc.CheckIssueTies 400 INVALID_MARKDOWN	2
-atcall docs.Service.SeedText	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-atcall docs.Service.SeedText	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall docs.Service.SetAskBlockText	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 atcall docs.Service.SetAskBlockText	api.specFormResult.refusal 409 SPEC_FORM	1
@@ -1324,8 +1302,8 @@ atcall graphstore.Write	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POI
 atcall graphstore.Write	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 atcall pmdoc.ParseRendering	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall pmdoc.ParseRendering	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-atcall specform.ExtractDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-atcall specform.ExtractDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+atcall specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+atcall specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 notfound api.SpecForm.approvedSpecTexts	refs.IssueDescendants 404 NOT_FOUND	1
 notfound api.artifactMetadata	docs.ScanArtifact 404 NOT_FOUND	1
 notfound api.commentAnchorDocument	api.commentAnchorDocument 404 NOT_FOUND	1
@@ -1339,16 +1317,24 @@ notfound api.resultRetractionRefusal	api.standingRetraction 404 NOT_FOUND	1
 notfound api.scanMessageDelivery	api.scanMessageDelivery 404 NOT_FOUND	1
 notfound api.server.answerDefinitionFrame	api.server.answerDefinitionFrame 404 NOT_FOUND	3
 notfound api.server.loadIssue	api.scanIssueRow 404 NOT_FOUND	1
-notfound api.server.outageJoin	api.createParentStatusConflict 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.refuseParentTooDeep 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.resolveIssueRef 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.scanIssueRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.server.joinExistingOutage 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.server.readIssueCreate 404 NOT_FOUND	2
+notfound api.server.outageJoin	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.ScanArtifact 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.addressOfDocument 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.appendGateRead.scan 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound api.server.outageJoin	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
+notfound api.server.outageJoin	refs.IssueDescendants 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound api.server.outageJoin	refs.readBlockStand 404 NOT_FOUND	1
 notfound api.server.recordPendingMessageDelivery	api.server.recordPendingMessageDelivery 404 NOT_FOUND	5
@@ -1356,17 +1342,14 @@ notfound api.server.recordResultUnderOwnerLocks	api.insertCheckResult 404 NOT_FO
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
-notfound docs.CarryUploadedApproval	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.stateBeforeRetraction 404 NOT_FOUND	1
-notfound docs.MoveApprovalAsk	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.ScanArtifact	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.AcceptSuggestion	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1382,7 +1365,6 @@ notfound docs.Service.ApplyOps	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.ApplyOps	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.currentHeadAndDeletes 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
@@ -1402,25 +1384,17 @@ notfound docs.Service.Blocks	docs.currentHeadAndDeletes 404 NOT_FOUND	1
 notfound docs.Service.Blocks	docs.lockArtifactOwner 404 NOT_FOUND	1
 notfound docs.Service.Blocks	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.Blocks	docs.scanDocumentStamp 404 NOT_FOUND	1
-notfound docs.Service.ClosedIssueVersions	docs.latestVersion 404 NOT_FOUND	1
 notfound docs.Service.ClosedIssueVersions	docs.lockArtifactOwner 404 NOT_FOUND	1
 notfound docs.Service.FollowClosedIssueVersions	docs.ScanArtifact 404 NOT_FOUND	1
-notfound docs.Service.FollowClosedIssueVersions	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.FollowClosedIssueVersions	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound docs.Service.FollowClosedIssueVersions	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound docs.Service.FollowClosedIssueVersions	refs.IssueDescendants 404 NOT_FOUND	1
-notfound docs.Service.IndexDocumentReferences	docs.addressOfDocument 404 NOT_FOUND	1
-notfound docs.Service.IndexDocumentReferences	docs.stateBeforeRetraction 404 NOT_FOUND	1
-notfound docs.Service.IndexDocumentReferences	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
-notfound docs.Service.IndexDocumentReferences	refs.ReadIndexedVersion 404 NOT_FOUND	1
-notfound docs.Service.IndexDocumentReferences	refs.readBlockStand 404 NOT_FOUND	1
 notfound docs.Service.JoinWrite	docs.lockArtifactOwner 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.KeepAskBlockInStep	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1438,7 +1412,6 @@ notfound docs.Service.MarkQuote	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.MarkQuote	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1453,7 +1426,6 @@ notfound docs.Service.NamedVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.NamedVersion	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1471,7 +1443,6 @@ notfound docs.Service.ProjectMark	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.ProjectMark	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1487,7 +1458,6 @@ notfound docs.Service.RejectDeletedCommentSuggestion	docs.ScanArtifact 404 NOT_F
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.RejectDeletedCommentSuggestion	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1503,7 +1473,6 @@ notfound docs.Service.RejectSuggestion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.RejectSuggestion	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1514,15 +1483,11 @@ notfound docs.Service.RejectSuggestion	processes.ExcerptsOwedByRow 404 NOT_FOUND
 notfound docs.Service.RejectSuggestion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	refs.readBlockStand 404 NOT_FOUND	1
-notfound docs.Service.SeedText	docs.addressOfDocument 404 NOT_FOUND	1
-notfound docs.Service.SeedText	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.SeedText	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.SetAskBlockText	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1538,8 +1503,6 @@ notfound docs.Service.SettleVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.SettleVersion	docs.approvedVersion 404 NOT_FOUND	1
-notfound docs.Service.SettleVersion	docs.latestVersion 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1556,8 +1519,6 @@ notfound docs.Service.SnapshotVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.SnapshotVersion	docs.approvedVersion 404 NOT_FOUND	1
-notfound docs.Service.SnapshotVersion	docs.latestVersion 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1602,7 +1563,6 @@ notfound docs.Service.WriteIssueAskStates	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.Service.WriteIssueAskStates	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1618,7 +1578,6 @@ notfound docs.WriteDocumentText	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.addressOfDocument 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.appendGateRead.scan 404 NOT_FOUND	1
-notfound docs.WriteDocumentText	docs.approvedVersion 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
@@ -1681,6 +1640,7 @@ returns api.server.recordPendingMessageDelivery	graphstore.encodeAttributes retu
 returns api.server.recordPendingMessageDelivery	graphstore.queueRefusal returns parameter a function literal captures	1
 returns api.server.recordPendingMessageDelivery	refs.postMarks.deleted returns call model.DeletedPostMark	1
 returns api.server.recordPendingMessageDelivery	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
+returns api.specFormMarkdown	versions.Text returns row the census cannot follow	1
 returns asks.Follow	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
 returns asks.Follow	graphstore.queueRefusal returns parameter a function literal captures	1
 returns asks.PlannedFollow.Queue	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
@@ -1725,6 +1685,7 @@ returns docs.Service.Blocks	store.lockOwnersAt returns call internal/dispatch/st
 returns docs.Service.Blocks	the function literal #1 in docs.memoryUpdates returns call context.Context.Err error	1
 returns docs.Service.Blocks	the function literal #3 in docs.fold returns call github.com/reearth/ygo/crdt.DiffUpdateV1 error	1
 returns docs.Service.ClosedIssueVersions	store.lockOwnersAt returns call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	1
+returns docs.Service.ClosedIssueVersions	versions.scanVersion returns row scanned into destinations its call does not give inert	1
 returns docs.Service.FollowClosedIssueVersions	asks.encodeAnswer returns call encoding/json.Marshal error	1
 returns docs.Service.FollowClosedIssueVersions	asks.scanHeldAnswer returns call encoding/json.Unmarshal error	1
 returns docs.Service.FollowClosedIssueVersions	docs.EncodeApproval returns call encoding/json.Marshal error	1
@@ -1745,6 +1706,7 @@ returns docs.Service.FollowClosedIssueVersions	pmdoc.parseMarkdownSource returns
 returns docs.Service.FollowClosedIssueVersions	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns docs.Service.FollowClosedIssueVersions	pmdoc.renderDocument returns field pmdoc.renderer.err error	1
 returns docs.Service.FollowClosedIssueVersions	specform.Check returns call context.Context.Err error	1
+returns docs.Service.FollowClosedIssueVersions	versions.Text returns row the census cannot follow	1
 returns docs.Service.KeptText	docs.ScanAsk returns call encoding/json.Unmarshal error	1
 returns docs.Service.KeptText	docs.Service.askedFrom returns field docs.askedRead.err error	1
 returns docs.Service.KeptText	docs.Service.askedFrom returns field docs.renderedDocument.tokenErr error	1
@@ -1752,6 +1714,12 @@ returns docs.Service.KeptText	docs.askHistories returns call encoding/json.Unmar
 returns docs.Service.KeptText	docs.assembleRenderedBlocks returns field docs.treeTokens.blocksErr error	1
 returns docs.Service.KeptText	docs.loadAskBlocks returns row the census cannot follow	1
 returns docs.Service.KeptText	docs.readCopiedAskSources returns row the census cannot follow	1
+returns docs.Service.KeptText	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns docs.Service.KeptText	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.KeptText	pmdoc.markdownReader.parse returns local err error	1
+returns docs.Service.KeptText	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns docs.Service.KeptText	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.KeptText	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns docs.Service.KeptText	pmdoc.renderDocument returns field pmdoc.renderer.err error	1
 returns docs.Service.KeptText	pmdoc.tokenEncoder.value returns call encoding/json.Marshal error	1
 returns docs.Service.KeptTexts	docs.ScanAsk returns call encoding/json.Unmarshal error	1
@@ -1761,6 +1729,12 @@ returns docs.Service.KeptTexts	docs.askHistories returns call encoding/json.Unma
 returns docs.Service.KeptTexts	docs.assembleRenderedBlocks returns field docs.treeTokens.blocksErr error	1
 returns docs.Service.KeptTexts	docs.loadAskBlocks returns row the census cannot follow	1
 returns docs.Service.KeptTexts	docs.readCopiedAskSources returns row the census cannot follow	1
+returns docs.Service.KeptTexts	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns docs.Service.KeptTexts	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.KeptTexts	pmdoc.markdownReader.parse returns local err error	1
+returns docs.Service.KeptTexts	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns docs.Service.KeptTexts	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.KeptTexts	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns docs.Service.KeptTexts	pmdoc.renderDocument returns field pmdoc.renderer.err error	1
 returns docs.Service.KeptTexts	pmdoc.tokenEncoder.value returns call encoding/json.Marshal error	1
 returns docs.Service.SettleCopiesOf	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
@@ -1773,6 +1747,12 @@ returns docs.Service.TextWithAsks	docs.askHistories returns call encoding/json.U
 returns docs.Service.TextWithAsks	docs.assembleRenderedBlocks returns field docs.treeTokens.blocksErr error	1
 returns docs.Service.TextWithAsks	docs.loadAskBlocks returns row the census cannot follow	1
 returns docs.Service.TextWithAsks	docs.readCopiedAskSources returns row the census cannot follow	1
+returns docs.Service.TextWithAsks	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns docs.Service.TextWithAsks	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.TextWithAsks	pmdoc.markdownReader.parse returns local err error	1
+returns docs.Service.TextWithAsks	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns docs.Service.TextWithAsks	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.TextWithAsks	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns docs.Service.TextWithAsks	pmdoc.renderDocument returns field pmdoc.renderer.err error	1
 returns docs.Service.TextWithAsks	pmdoc.tokenEncoder.value returns call encoding/json.Marshal error	1
 returns docs.Service.TextsWithAsks	docs.ScanAsk returns call encoding/json.Unmarshal error	1
@@ -1782,6 +1762,12 @@ returns docs.Service.TextsWithAsks	docs.askHistories returns call encoding/json.
 returns docs.Service.TextsWithAsks	docs.assembleRenderedBlocks returns field docs.treeTokens.blocksErr error	1
 returns docs.Service.TextsWithAsks	docs.loadAskBlocks returns row the census cannot follow	1
 returns docs.Service.TextsWithAsks	docs.readCopiedAskSources returns row the census cannot follow	1
+returns docs.Service.TextsWithAsks	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns docs.Service.TextsWithAsks	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.TextsWithAsks	pmdoc.markdownReader.parse returns local err error	1
+returns docs.Service.TextsWithAsks	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns docs.Service.TextsWithAsks	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns docs.Service.TextsWithAsks	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 returns docs.Service.TextsWithAsks	pmdoc.renderDocument returns field pmdoc.renderer.err error	1
 returns docs.Service.TextsWithAsks	pmdoc.tokenEncoder.value returns call encoding/json.Marshal error	1
 returns docs.Service.VersionAskedText	docs.ScanAsk returns call encoding/json.Unmarshal error	1
@@ -1817,12 +1803,12 @@ returns graphstore.WriteState	graphstore.decodeNodeAttributes returns call inter
 returns graphstore.WriteState	graphstore.encodeAttributes returns call encoding/json/v2.Marshal error	1
 returns graphstore.WriteState	graphstore.queueRefusal returns parameter a function literal captures	1
 returns graphstore.WriteState	the function literal #1 in graphstore.nodesBeneath returns row the census cannot follow	1
-returns specform.ExtractDocument	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
-returns specform.ExtractDocument	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
-returns specform.ExtractDocument	pmdoc.markdownReader.parse returns local err error	1
-returns specform.ExtractDocument	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
-returns specform.ExtractDocument	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
-returns specform.ExtractDocument	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
+returns specform.ExtractStoredDocument	pmdoc.browserListSpacing returns call github.com/yuin/goldmark/ast.Walk error	1
+returns specform.ExtractStoredDocument	pmdoc.inlineNesting returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns specform.ExtractStoredDocument	pmdoc.markdownReader.parse returns local err error	1
+returns specform.ExtractStoredDocument	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
+returns specform.ExtractStoredDocument	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
+returns specform.ExtractStoredDocument	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	caller the function literal #1 in api.server.appendCausingEvent	1
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2040,9 +2026,9 @@ route PATCH /api/v2/issues/{key} graphstore.QueueNodes	caller the function liter
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
-route PATCH /api/v2/issues/{key} specform.ExtractDocument	caller api.specFormJudge.read	1
-route PATCH /api/v2/issues/{key} specform.ExtractDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} specform.ExtractDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PATCH /api/v2/issues/{key} specform.ExtractStoredDocument	caller api.specFormJudge.read	1
+route PATCH /api/v2/issues/{key} specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PATCH /api/v2/messages/{id} api.loadMessageReplyParent	api.loadMessageReplyParent 400 MESSAGE_INPUT	2
 route PATCH /api/v2/messages/{id} api.loadMessageReplyParent	caller api.loadMessageReplyThread	1
 route PATCH /api/v2/messages/{id} graphstore.PlanChangedForRun	caller api.planMessageChangedForRun	1
@@ -2194,11 +2180,11 @@ route POST /api/v2/artifacts/{id}/approval-requests graphstore.QueueNodes	caller
 route POST /api/v2/artifacts/{id}/approval-requests graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/approval-requests graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/approval-requests graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
-route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractDocument	caller api.SpecForm.approvedSpecTexts	1
-route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractDocument	caller api.definitionJoins	1
-route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractDocument	caller api.specFormJudge.read	1
-route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.SpecForm.approvedSpecTexts	1
+route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.definitionJoins	1
+route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.specFormJudge.read	1
+route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
@@ -2271,6 +2257,7 @@ route POST /api/v2/issues api.requireIssueForAdvances	api.requireIssueForAdvance
 route POST /api/v2/issues api.requireIssueForAdvances	caller api.writeIssueAdvances	1
 route POST /api/v2/issues api.server.loadIssue	caller api.server.createIssueFrom	1
 route POST /api/v2/issues api.server.loadIssue	caller api.server.respondWithExistingExternalIssue	1
+route POST /api/v2/issues api.server.outageJoin	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 route POST /api/v2/issues api.server.outageJoin	api.allowedLogin 400 ASSIGNEE_NOT_ALLOWED	1
 route POST /api/v2/issues api.server.outageJoin	api.assertNoWaitPath 409 ISSUE_CYCLE	2
 route POST /api/v2/issues api.server.outageJoin	api.bindRequestKeyRecovery 409 KEY_IN_FLIGHT	1
@@ -2304,27 +2291,115 @@ route POST /api/v2/issues api.server.outageJoin	api.server.readIssueCreate 400 E
 route POST /api/v2/issues api.server.outageJoin	api.server.readIssueCreate 400 INVALID_ISSUE	4
 route POST /api/v2/issues api.server.outageJoin	api.sessionActorOf 400 ACTOR_KIND	1
 route POST /api/v2/issues api.server.outageJoin	api.sessionActorOf 403 ACTOR_SESSION_MISMATCH	1
+route POST /api/v2/issues api.server.outageJoin	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	api.specFormResult.refusal 409 SPEC_FORM	1
 route POST /api/v2/issues api.server.outageJoin	caller the function literal #2 in api.server.outageJoin	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+route POST /api/v2/issues api.server.outageJoin	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.flushThrough 409 ISSUE_CLOSED	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.refuseBatchDroppedAskBlocks 400 INVALID_ASK_BLOCK	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.refuseDroppedAskBlocks 400 INVALID_ASK_BLOCK	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.rejectLiveTableAnchors 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.rejectUnindexedTableMarks 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.retiredWriteRefusal 409 DECISIONS_ARE_NODES	1
+route POST /api/v2/issues api.server.outageJoin	docs.Service.retiredWriteRefusal 409 DOCUMENT_RETIRED	1
+route POST /api/v2/issues api.server.outageJoin	docs.anchorOf 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.anchorWatch.refusal 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	docs.anchoredPreconditionBlocks 400 INVALID_PRECONDITION	1
+route POST /api/v2/issues api.server.outageJoin	docs.applyOperation 400 INSERT_DOES_NOT_FIT	1
+route POST /api/v2/issues api.server.outageJoin	docs.applyOperation 400 INVALID_OP	4
+route POST /api/v2/issues api.server.outageJoin	docs.applyReplace 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.askRefusalInstead 400 INVALID_ASK_BLOCK	1
+route POST /api/v2/issues api.server.outageJoin	docs.blockNotFound 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	docs.blockReplacement 400 INVALID_OP	3
+route POST /api/v2/issues api.server.outageJoin	docs.blockSpliceRefusal 400 INVALID_OP	3
+route POST /api/v2/issues api.server.outageJoin	docs.capRebuildRefused 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	docs.checkEditPrecondition 409 PRECONDITION_FAILED	2
+route POST /api/v2/issues api.server.outageJoin	docs.deleteHeldBlock 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.deleteOperation 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.describeQuoteError 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.describeQuoteError 400 TARGET_SPANS_BLOCKS	1
+route POST /api/v2/issues api.server.outageJoin	docs.describeQuoteError 404 TARGET_NOT_FOUND	2
+route POST /api/v2/issues api.server.outageJoin	docs.describeQuoteError 409 TARGET_AMBIGUOUS	1
+route POST /api/v2/issues api.server.outageJoin	docs.documentSchemaError 409 DOC_SCHEMA	1
 route POST /api/v2/issues api.server.outageJoin	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/issues api.server.outageJoin	docs.editBatch.storedRefusal 400 INVALID_OP	2
 route POST /api/v2/issues api.server.outageJoin	docs.gateAppend 409 ISSUE_CLOSED	1
+route POST /api/v2/issues api.server.outageJoin	docs.inlineReplacement 400 INVALID_OP	2
+route POST /api/v2/issues api.server.outageJoin	docs.insertDoesNotFit 400 INSERT_DOES_NOT_FIT	1
+route POST /api/v2/issues api.server.outageJoin	docs.insertInto 400 INVALID_OP	2
+route POST /api/v2/issues api.server.outageJoin	docs.insertTarget 409 TARGET_AMBIGUOUS	1
+route POST /api/v2/issues api.server.outageJoin	docs.intoBlock 400 INVALID_OP	3
+route POST /api/v2/issues api.server.outageJoin	docs.invalidMarkdownOp 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.invalidOp 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.invalidSchemaOp 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.invalidTableIndexOp 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	docs.liveOperation.rebuildRefused 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	docs.marginWatch.refusal 413 REQUEST_TOO_LARGE	2
+route POST /api/v2/issues api.server.outageJoin	docs.markBlockReplacement 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/issues api.server.outageJoin	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues api.server.outageJoin	docs.producedSchemaError 409 DOC_SCHEMA	1
+route POST /api/v2/issues api.server.outageJoin	docs.quoteSpansBlocks 400 TARGET_SPANS_BLOCKS	1
+route POST /api/v2/issues api.server.outageJoin	docs.rangePreconditionBlock 400 INVALID_PRECONDITION	1
+route POST /api/v2/issues api.server.outageJoin	docs.readReplacementWith 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.reanchorError 400 INVALID_MARKDOWN	1
+route POST /api/v2/issues api.server.outageJoin	docs.reanchorError 409 DOC_SCHEMA	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseCICheckBlocks 400 INVALID_CI_CHECK	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseCICheckText 400 INVALID_CI_CHECK	2
 route POST /api/v2/issues api.server.outageJoin	docs.refuseCheckBranches 400 INVALID_CHECK_BRANCHES	2
+route POST /api/v2/issues api.server.outageJoin	docs.refuseCodePipeInTableCell 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseReshapedReplacement 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseUnreadableReplacement 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseWrittenBlocks 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.removedBlockError 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.renderTreeError 409 DOC_SCHEMA	1
+route POST /api/v2/issues api.server.outageJoin	docs.replacementMarkdown 400 INVALID_OP	2
+route POST /api/v2/issues api.server.outageJoin	docs.requirePreconditionCoverage 400 INVALID_PRECONDITION	1
+route POST /api/v2/issues api.server.outageJoin	docs.requirePreconditionCoverage 409 PRECONDITION_FAILED	1
 route POST /api/v2/issues api.server.outageJoin	docs.seedRendering 400 INVALID_ASK_BLOCK	1
 route POST /api/v2/issues api.server.outageJoin	docs.uploadedInput 400 INVALID_MARKDOWN	1
+route POST /api/v2/issues api.server.outageJoin	docs.validateEditPrecondition 400 INVALID_PRECONDITION	3
 route POST /api/v2/issues api.server.outageJoin	docs.weigh 413 REQUEST_TOO_LARGE	2
+route POST /api/v2/issues api.server.outageJoin	docs.writeInsert 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
 route POST /api/v2/issues api.server.outageJoin	pmdoc.CheckBlockPointers 400 INVALID_MARKDOWN	5
 route POST /api/v2/issues api.server.outageJoin	pmdoc.CheckIssueTies 400 INVALID_MARKDOWN	2
+route POST /api/v2/issues api.server.outageJoin	pmdoc.MarkWriter.Mark 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.QuoteFinder.NearestFirst 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.QuoteFinder.choose 409 TARGET_AMBIGUOUS	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.RetypeBlock 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.SetHeadingLevel 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.SetTaskChecked 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.BlockDescendantIDs 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.BlockIndexes 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.BlockRange 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.BlockRemoval 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.InsertInto 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.MoveBlock 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.ValidDocument.deleteBlock 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.childBlock 404 TARGET_NOT_FOUND	1
 route POST /api/v2/issues api.server.outageJoin	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.findHeading 409 TARGET_AMBIGUOUS	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.headingNotFound 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.parseTableRows 400 TABLE_WIDTH	1
 route POST /api/v2/issues api.server.outageJoin	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/issues api.server.outageJoin	pmdoc.quoteNotFound 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.selectRange 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.spliceInline 404 TARGET_NOT_FOUND	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.storedRefusalClass 400 INVALID_MARKDOWN	1
+route POST /api/v2/issues api.server.outageJoin	pmdoc.tableAt 404 TARGET_NOT_FOUND	1
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssueAssignee 400 INVALID_ISSUE	1
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssueDueDate 400 DUE_DATE_INPUT	2
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssuePriority 400 INVALID_PRIORITY	1
+route POST /api/v2/issues api.server.outageJoin	the function literal #1 in docs.Service.ReplaceText 400 INVALID_ASK_BLOCK	2
 route POST /api/v2/issues docs.Ledger.Commit	caller api.server.createIssueFrom	1
 route POST /api/v2/issues docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route POST /api/v2/issues docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -2333,7 +2408,10 @@ route POST /api/v2/issues docs.Ledger.Commit	docs.mergedThrough 409 DOCUMENT_UNL
 route POST /api/v2/issues docs.Ledger.Commit	docs.newerContent 409 DOC_NEWER_CONTENT	1
 route POST /api/v2/issues docs.Ledger.Commit	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues docs.Ledger.Commit	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/issues docs.documentOwner	caller docs.readBlockAsks	1
 route POST /api/v2/issues docs.documentOwner	caller docs.shownAskAnswers	1
+route POST /api/v2/issues graphstore.QueueCaused	caller asks.Settled.Queue	1
+route POST /api/v2/issues graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
 route POST /api/v2/issues graphstore.QueueCaused	caller the function literal #2 in api.server.createIssueFrom	2
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2342,6 +2420,7 @@ route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.acrossPr
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/issues graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route POST /api/v2/issues graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/issues graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/issues graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #1 in api.server.createIssueFrom	1
@@ -2690,17 +2769,17 @@ route PUT /api/v2/asks/{id}/state graphstore.QueueCaused	graphstore.pointerEnds.
 route PUT /api/v2/asks/{id}/state graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route PUT /api/v2/asks/{id}/state graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route PUT /api/v2/asks/{id}/state graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route PUT /api/v2/asks/{id}/state specform.ExtractDocument	caller api.SpecForm.approvedSpecTexts	1
-route PUT /api/v2/asks/{id}/state specform.ExtractDocument	caller api.definitionJoins	1
-route PUT /api/v2/asks/{id}/state specform.ExtractDocument	caller api.specFormJudge.read	1
-route PUT /api/v2/asks/{id}/state specform.ExtractDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route PUT /api/v2/asks/{id}/state specform.ExtractDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.SpecForm.approvedSpecTexts	1
+route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.definitionJoins	1
+route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.specFormJudge.read	1
+route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 unread built encoding/json.UnmarshalTypeError	githubapp.shownErr built encoding/json.UnmarshalTypeError	1
 unread built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	api.scanAskRead built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	11
 unread built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	envoy.Client.transportCause built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	1
 unread built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	envoy.Client.windowEnded built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	1
-unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError	pmdoc.ValidDocument.deleteBlock built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError	14
-unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError	pmdoc.ValidDocument.MoveBlock built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError	14
+unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError	pmdoc.ValidDocument.deleteBlock built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError	15
+unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError	pmdoc.ValidDocument.MoveBlock built github.com/sjawhar/envoy/internal/dispatch/pmdoc.MoveDoesNotFitError	15
 unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	pmdoc.inlineNesting built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	21
 unread built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	pmdoc.parseMarkdownSource built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	21
 unread built net/url.Error	githubapp.restCall.result built net/url.Error	1
@@ -2714,16 +2793,16 @@ unread call context.Context.Err	docs.PgVersioned.loadStored call context.Context
 unread call context.Context.Err	docs.Service.AcquireConditionalEdit call context.Context.Err error	1
 unread call context.Context.Err	docs.Service.VerifyMark call context.Context.Err error	2
 unread call context.Context.Err	docs.Service.admitConditionalEdit call context.Context.Err error	1
-unread call context.Context.Err	docs.Service.awaitLiveWriter call context.Context.Err error	16
-unread call context.Context.Err	docs.Service.awaitRetirement call context.Context.Err error	14
-unread call context.Context.Err	docs.Service.awaitRoomRecovery call context.Context.Err error	16
+unread call context.Context.Err	docs.Service.awaitLiveWriter call context.Context.Err error	17
+unread call context.Context.Err	docs.Service.awaitRetirement call context.Context.Err error	15
+unread call context.Context.Err	docs.Service.awaitRoomRecovery call context.Context.Err error	17
 unread call context.Context.Err	docs.Service.coldReadAt call context.Context.Err error	3
-unread call context.Context.Err	docs.Service.openLiveWrite call context.Context.Err error	14
+unread call context.Context.Err	docs.Service.openLiveWrite call context.Context.Err error	15
 unread call context.Context.Err	docs.Service.readStoredHeadAndDeletes call context.Context.Err error	10
-unread call context.Context.Err	docs.roomQueries.askRead call context.Context.Err error	14
+unread call context.Context.Err	docs.roomQueries.askRead call context.Context.Err error	15
 unread call context.Context.Err	docs.roomRendering.residentRead call context.Context.Err error	3
 unread call context.Context.Err	githubapp.ttlCache.get call context.Context.Err error	1
-unread call context.Context.Err	specform.Check call context.Context.Err error	15
+unread call context.Context.Err	specform.Check call context.Context.Err error	16
 unread call context.Context.Err	the function literal #1 in docs.memoryUpdates call context.Context.Err error	10
 unread call crypto/rsa.SignPKCS1v15	githubappjwt.keySigner.SignRS256 call crypto/rsa.SignPKCS1v15 error	1
 unread call docs.ApprovalAskSummary	api.readApprovalRenewal call docs.ApprovalAskSummary	1
@@ -2735,13 +2814,13 @@ unread call encoding/json.Marshal	api.encodeJSON call encoding/json.Marshal erro
 unread call encoding/json.Marshal	api.finishPendingMessageDelivery call encoding/json.Marshal error	2
 unread call encoding/json.Marshal	api.requestKeyRecoveryArgs call encoding/json.Marshal error	20
 unread call encoding/json.Marshal	api.writeRecipientWriter.writeJSON call encoding/json.Marshal error	1
-unread call encoding/json.Marshal	asks.encodeAnswer call encoding/json.Marshal error	14
-unread call encoding/json.Marshal	docs.EncodeApproval call encoding/json.Marshal error	15
-unread call encoding/json.Marshal	events.Broker.QueueAppendWithLogins call encoding/json.Marshal error	31
+unread call encoding/json.Marshal	asks.encodeAnswer call encoding/json.Marshal error	15
+unread call encoding/json.Marshal	docs.EncodeApproval call encoding/json.Marshal error	16
+unread call encoding/json.Marshal	events.Broker.QueueAppendWithLogins call encoding/json.Marshal error	32
 unread call encoding/json.Marshal	githubappjwt.SignWith call encoding/json.Marshal error	1
-unread call encoding/json.Marshal	pmdoc.tokenEncoder.value call encoding/json.Marshal error	14
+unread call encoding/json.Marshal	pmdoc.tokenEncoder.value call encoding/json.Marshal error	15
 unread call encoding/json.Unmarshal	api.server.resumedStatusChange call encoding/json.Unmarshal error	1
-unread call encoding/json.Unmarshal	asks.scanHeldAnswer call encoding/json.Unmarshal error	14
+unread call encoding/json.Unmarshal	asks.scanHeldAnswer call encoding/json.Unmarshal error	15
 unread call encoding/json.Unmarshal	docs.ScanAsk call encoding/json.Unmarshal error	20
 unread call encoding/json.Unmarshal	docs.askHistories call encoding/json.Unmarshal error	15
 unread call encoding/json.Unmarshal	docs.stateBeforeRetraction call encoding/json.Unmarshal error	15
@@ -2752,7 +2831,7 @@ unread call encoding/json.Unmarshal	the function literal #1 in githubapp.Client.
 unread call encoding/json/jsontext.Decoder.ReadToken	graphstore.refuseNullAttributes call encoding/json/jsontext.Decoder.ReadToken (jsontext.Token, error)	3
 unread call encoding/json/jsontext.Decoder.ReadToken	graphstore.walkAttributeNulls call encoding/json/jsontext.Decoder.ReadToken (jsontext.Token, error)	3
 unread call encoding/json/jsontext.Decoder.SkipValue	graphstore.walkAttributeNulls call encoding/json/jsontext.Decoder.SkipValue error	3
-unread call encoding/json/v2.Marshal	graphstore.encodeAttributes call encoding/json/v2.Marshal error	32
+unread call encoding/json/v2.Marshal	graphstore.encodeAttributes call encoding/json/v2.Marshal error	33
 unread call encoding/json/v2.Unmarshal	graphstore.decodeAttributes call encoding/json/v2.Unmarshal error	3
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.readRESTResponse call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.token call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
@@ -2760,7 +2839,7 @@ unread call github.com/google/go-github/v93/github.Client.NewRequest	githubapp.C
 unread call github.com/jackc/pgx/v5.Rows.Scan	refs.loadReasoningNodes call github.com/jackc/pgx/v5.Rows.Scan error	1
 unread call github.com/jackc/pgx/v5/pgxpool.NewWithConfig	store.Pool.openSeparateLocked call github.com/jackc/pgx/v5/pgxpool.NewWithConfig error	10
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.mergedSinceRead call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
-unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.rebuildFork call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	16
+unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.rebuildFork call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	17
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.storedWithUpdates call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	10
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.decodeStoredState call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	17
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.lostWithSharedUpdates call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
@@ -2772,19 +2851,19 @@ unread call github.com/reearth/ygo/crdt.Doc.ApplyGuardedUpdateV1	docs.restoreGua
 unread call github.com/reearth/ygo/crdt.MergeUpdatesV1	docs.fold call github.com/reearth/ygo/crdt.MergeUpdatesV1 error	17
 unread call github.com/reearth/ygo/crdt.MergeUpdatesV1	docs.mergeUpdates call github.com/reearth/ygo/crdt.MergeUpdatesV1 error	17
 unread call github.com/reearth/ygo/crdt.MergeUpdatesV1	docs.mergedThrough call github.com/reearth/ygo/crdt.MergeUpdatesV1 error	17
-unread call github.com/reearth/ygo/persistence.VersionedPersistence.Load	docs.Service.coldFork call github.com/reearth/ygo/persistence.VersionedPersistence.Load (persistence.LoadResult, error)	16
-unread call github.com/reearth/ygo/persistence.VersionedPersistence.Load	docs.Service.rebuildFork call github.com/reearth/ygo/persistence.VersionedPersistence.Load (persistence.LoadResult, error)	16
+unread call github.com/reearth/ygo/persistence.VersionedPersistence.Load	docs.Service.coldFork call github.com/reearth/ygo/persistence.VersionedPersistence.Load (persistence.LoadResult, error)	17
+unread call github.com/reearth/ygo/persistence.VersionedPersistence.Load	docs.Service.rebuildFork call github.com/reearth/ygo/persistence.VersionedPersistence.Load (persistence.LoadResult, error)	17
 unread call github.com/reearth/ygo/persistence.VersionedPersistence.Load	docs.loadRoomHistory call github.com/reearth/ygo/persistence.VersionedPersistence.Load (persistence.LoadResult, error)	7
 unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.VerifyMark call github.com/reearth/ygo/provider/websocket.Server.Apply error	2
 unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.captureLiveTextAndAuthors call github.com/reearth/ygo/provider/websocket.Server.Apply error	5
 unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.docTree call github.com/reearth/ygo/provider/websocket.Server.Apply error	7
 unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.warmLiveDocument call github.com/reearth/ygo/provider/websocket.Server.Apply error	5
-unread call github.com/yuin/goldmark/ast.Walk	pmdoc.CountTasksMarkdown call github.com/yuin/goldmark/ast.Walk error	2
 unread call github.com/yuin/goldmark/ast.Walk	pmdoc.browserListSpacing call github.com/yuin/goldmark/ast.Walk error	21
 unread call github.com/yuin/goldmark/ast.Walk	pmdoc.refuseBlocks call github.com/yuin/goldmark/ast.Walk error	21
 unread call internal/dispatch/graphstore.attributeShape.decode	graphstore.decodeNodeAttributes call internal/dispatch/graphstore.attributeShape.decode (graphstore.Attributes, error)	2
 unread call internal/dispatch/refs.Execer.Exec	refs.ForgetDocument call internal/dispatch/refs.Execer.Exec (pgconn.CommandTag, error)	1
-unread call internal/dispatch/store.OwnerLocker.Query	store.lockOwnersAt call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	33
+unread call internal/dispatch/store.OwnerLocker.Query	store.lockOwnersAt call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	34
+unread call internal/dispatch/versions.Querier.Query	versions.Form.Texts call internal/dispatch/versions.Querier.Query (pgx.Rows, error)	15
 unread call io.ReadAll	api.v2Decoder.readUpload call io.ReadAll error	2
 unread call itemblocks.UTF16Offset	the function literal #1 in api.indexedBlocks call itemblocks.UTF16Offset	1
 unread call mime/multipart.FileHeader.Open	api.v2Decoder.readUpload call mime/multipart.FileHeader.Open (multipart.File, error)	2
@@ -2794,8 +2873,8 @@ unread call model.DeletedPostMark	api.ownerStatus call model.DeletedPostMark	17
 unread call model.DeletedPostMark	api.refuseDeletedStandingDocument call model.DeletedPostMark	1
 unread call model.DeletedPostMark	api.scanComment call model.DeletedPostMark	8
 unread call model.DeletedPostMark	api.scanMessage call model.DeletedPostMark	3
-unread call model.DeletedPostMark	docs.ScanArtifact call model.DeletedPostMark	23
-unread call model.DeletedPostMark	docs.loadAnchorRefreshedComments call model.DeletedPostMark	14
+unread call model.DeletedPostMark	docs.ScanArtifact call model.DeletedPostMark	24
+unread call model.DeletedPostMark	docs.loadAnchorRefreshedComments call model.DeletedPostMark	15
 unread call model.DeletedPostMark	refs.loadArtifactNodes call model.DeletedPostMark	1
 unread call model.DeletedPostMark	refs.loadCommentNodes call model.DeletedPostMark	1
 unread call model.DeletedPostMark	refs.loadMessageNodes call model.DeletedPostMark	1
@@ -2803,32 +2882,34 @@ unread call model.DeletedPostMark	refs.postMarks.deleted call model.DeletedPostM
 unread call net/http.Client.Do	envoy.Client.roundTrip call net/http.Client.Do (*http.Response, error)	1
 unread call net/http.Request.MultipartReader	api.v2Decoder.readUpload call net/http.Request.MultipartReader (*multipart.Reader, error)	2
 unread field docs.askedRead.err	docs.Service.askedFrom field docs.askedRead.err error	1
-unread field docs.batchTree.err	docs.batchTree.validated field docs.batchTree.err error	14
+unread field docs.batchTree.err	docs.batchTree.validated field docs.batchTree.err error	15
 unread field docs.coldFold.treeErr	docs.Service.coldReadAt field docs.coldFold.treeErr error	3
 unread field docs.renderedDocument.tokenErr	docs.Service.askedFrom field docs.renderedDocument.tokenErr error	1
 unread field docs.residentReadFlight.err	docs.roomRendering.residentRead field docs.residentReadFlight.err error	3
-unread field docs.roomState.failed	docs.Service.awaitRoomRecovery field docs.roomState.failed error	16
-unread field docs.roomState.failed	docs.roomState.failureLocked field docs.roomState.failed error	14
-unread field docs.textRefusalError.error	docs.Service.ReplaceText field docs.textRefusalError.error error	1
+unread field docs.roomState.failed	docs.Service.awaitRoomRecovery field docs.roomState.failed error	17
+unread field docs.roomState.failed	docs.roomState.failureLocked field docs.roomState.failed error	15
+unread field docs.textRefusalError.error	docs.Service.ReplaceText field docs.textRefusalError.error error	2
 unread field docs.treeTokens.blocksErr	docs.assembleRenderedBlocks field docs.treeTokens.blocksErr error	1
-unread field docs.treeTokens.blocksErr	docs.requirePreconditionCoverage field docs.treeTokens.blocksErr error	12
+unread field docs.treeTokens.blocksErr	docs.requirePreconditionCoverage field docs.treeTokens.blocksErr error	13
 unread field envoy.googleMint.err	envoy.googleIdentity.token field envoy.googleMint.err error	1
 unread field githubapp.restAnswer.limited *githubapp.RateLimitError	githubapp.restCall.result field githubapp.restAnswer.limited *githubapp.RateLimitError	1
 unread field githubapp.restCall.readErr	githubapp.restCall.result field githubapp.restCall.readErr error	1
 unread field githubapp.restReadError.error	githubapp.restCall.result field githubapp.restReadError.error error	1
-unread field pmdoc.BlockReadBack.Read	docs.blockReadBacks.read field pmdoc.BlockReadBack.Read error	14
-unread field pmdoc.BlockReadBack.Read	pmdoc.refusedAlone field pmdoc.BlockReadBack.Read error	12
-unread field pmdoc.BlockReadBack.Shape	docs.blockReadBacks.shape field pmdoc.BlockReadBack.Shape error	14
-unread field pmdoc.MarkWriter.err	pmdoc.MarkWriter.Mark field pmdoc.MarkWriter.err error	14
-unread field pmdoc.QuoteFinder.err	pmdoc.QuoteFinder.prepare field pmdoc.QuoteFinder.err error	17
+unread field pmdoc.BlockReadBack.Read	docs.blockReadBacks.read field pmdoc.BlockReadBack.Read error	15
+unread field pmdoc.BlockReadBack.Read	pmdoc.refusedAlone field pmdoc.BlockReadBack.Read error	13
+unread field pmdoc.BlockReadBack.Shape	docs.blockReadBacks.shape field pmdoc.BlockReadBack.Shape error	15
+unread field pmdoc.MarkWriter.err	pmdoc.MarkWriter.Mark field pmdoc.MarkWriter.err error	15
+unread field pmdoc.QuoteFinder.err	pmdoc.QuoteFinder.prepare field pmdoc.QuoteFinder.err error	18
 unread field pmdoc.renderer.err	pmdoc.renderDocument field pmdoc.renderer.err error	17
 unread field singleflight.Result.Err	docs.Service.coldReadAt field singleflight.Result.Err error	3
 unread field singleflight.Result.Err	githubapp.ttlCache.get field singleflight.Result.Err error	1
 unread field url.Error.Err	redact.printedCause field url.Error.Err error	1
 unread local err	pmdoc.markdownReader.parse local err error	21
-unread local reason	docs.refuseBrokenAsks local reason error	14
+unread local reason	docs.refuseBrokenAsks local reason error	15
 unread local refused pmdoc.nestingError	pmdoc.nestingRefusal local refused pmdoc.nestingError	21
-unread parameter a function literal captures	graphstore.queueRefusal parameter a function literal captures	32
+unread parameter a function literal captures	graphstore.queueRefusal parameter a function literal captures	33
+unread row q.QueryRow(ctx, childStartHistoryStatement, key, project, inFlight, FieldPhase, []string{…})	legion.ChildStartHistory row q.QueryRow(ctx, childStartHistoryStatement, key, project, inFlight, FieldPhase, []string{…})	2
+unread row scanned into destinations its call does not give inert	versions.scanVersion row scanned into destinations its call does not give inert	6
 unread row the census cannot follow	api.readIssueRows row the census cannot follow	2
 unread row the census cannot follow	api.scanAskReads row the census cannot follow	1
 unread row the census cannot follow	api.scanAskV2Rows row the census cannot follow	8
@@ -2837,8 +2918,8 @@ unread row the census cannot follow	api.server.loadMessageDeliveries row the cen
 unread row the census cannot follow	api.server.loadVersions row the census cannot follow	1
 unread row the census cannot follow	api.server.readReplyChain row the census cannot follow	5
 unread row the census cannot follow	docs.asksOfBlocks row the census cannot follow	15
-unread row the census cannot follow	docs.loadAnchorRefreshedAsks row the census cannot follow	14
-unread row the census cannot follow	docs.loadAskBlocks row the census cannot follow	14
+unread row the census cannot follow	docs.loadAnchorRefreshedAsks row the census cannot follow	15
+unread row the census cannot follow	docs.loadAskBlocks row the census cannot follow	15
 unread row the census cannot follow	docs.readCopiedAskSources row the census cannot follow	15
 unread row the census cannot follow	the function literal #1 in api.querySources row the census cannot follow	1
 unread row the census cannot follow	the function literal #1 in api.server.loadDocumentReferences row the census cannot follow	3
@@ -2846,9 +2927,11 @@ unread row the census cannot follow	the function literal #1 in api.server.readIs
 unread row the census cannot follow	the function literal #1 in boardrank.readRun row the census cannot follow	2
 unread row the census cannot follow	the function literal #1 in graphstore.nodesBeneath row the census cannot follow	1
 unread row the census cannot follow	the function literal #1 in refs.StaleLensesOn row the census cannot follow	1
+unread row the census cannot follow	versions.Form.Texts row the census cannot follow	15
+unread row the census cannot follow	versions.Text row the census cannot follow	16
 unread var context.Canceled	api.server.writeUnrecordedImport var context.Canceled	1
-unread var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	docs.Service.readFork var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	16
-unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.Service.applyLiveOperation var github.com/reearth/ygo/provider/websocket.ErrNoChanges	12
+unread var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	docs.Service.readFork var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	17
+unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.Service.applyLiveOperation var github.com/reearth/ygo/provider/websocket.ErrNoChanges	13
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.mergeUpdates var github.com/reearth/ygo/provider/websocket.ErrNoChanges	17
 value bus.severableConn.Write	bus.severableConn.Write calls net.Conn.Write	1
 value bus.severableConn.Write	bus.severableConn.Write runs bus.severableConn.Write	1
@@ -2968,6 +3051,8 @@ walk api.searchHitSnippet	caller api.scanSearchRows	1
 walk api.searchHitSnippet	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.searchHitSnippet	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.seenBy	api.seenBy 404 (access.CredentialCovers)	1
+walk api.seenBy	caller api.previewReopenAbove	1
+walk api.seenBy	caller api.reopenedIssues.appendEntries	1
 walk api.seenBy	caller api.seenConflictIssues	1
 walk api.seenBy	caller api.seenForeignChildren	1
 walk api.seenBy	caller api.server.resolveCheckRows	1
@@ -3040,7 +3125,6 @@ walk api.server.optionalActor	caller api.server.actorFrom	1
 walk api.server.optionalActor	caller api.server.answerLenses	1
 walk api.server.optionalActor	caller api.server.brokerCredentialActor	1
 walk api.server.optionalActor	caller api.server.callerHoldsScope	1
-walk api.server.optionalActor	caller api.server.callerIsProjectDaemon	1
 walk api.server.optionalActor	caller api.server.callerOf	1
 walk api.server.optionalActor	caller api.server.callerStillResolves	1
 walk api.server.optionalActor	caller api.server.callerViewer	1
@@ -3090,6 +3174,7 @@ walk api.server.optionalActor	caller api.server.pathDocument	1
 walk api.server.optionalActor	caller api.server.postDeliveryRank	1
 walk api.server.optionalActor	caller api.server.postDeliveryRankOrder	1
 walk api.server.optionalActor	caller api.server.readMyReplies	1
+walk api.server.optionalActor	caller api.server.readPriorityReferences	1
 walk api.server.optionalActor	caller api.server.readableMessageThread	1
 walk api.server.optionalActor	caller api.server.readsDocumentProjectOf	1
 walk api.server.optionalActor	caller api.server.recordSpecCheckResult	1
@@ -3135,6 +3220,7 @@ walk api.server.queueIssueComment	api.blockBoundError 400 DECISION_BLOCK_IN_BODY
 walk api.server.queueIssueComment	caller api.MergeBotTeller.Tell	1
 walk api.server.queueIssueComment	caller api.server.createIssueFrom	1
 walk api.server.queueIssueComment	caller api.server.joinExistingOutage	1
+walk api.server.queueIssueComment	caller api.server.queueReopenAboveEvents	1
 walk api.server.queueIssueComment	caller api.server.writeIssueAttempt	1
 walk api.server.queueIssueComment	caller api.statusChangeRun.finish	1
 walk api.server.queueIssueComment	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -3225,6 +3311,7 @@ walk docs.LoggedError	caller docs.Service.refuseNewerContent	1
 walk docs.LoggedError	caller docs.Service.refuseOutsideSchema	1
 walk docs.LoggedError	caller docs.Service.refusePageUpdate	1
 walk docs.LoggedError	caller docs.Service.retrySettleLocked	1
+walk docs.LoggedError	caller docs.Service.windowDrift	1
 walk docs.LoggedError	caller docs.Service.writeDocumentAskStates	2
 walk docs.LoggedError	caller docs.heldVersionBlocks	1
 walk docs.LoggedError	caller docs.roomRendering.renderWhole	3

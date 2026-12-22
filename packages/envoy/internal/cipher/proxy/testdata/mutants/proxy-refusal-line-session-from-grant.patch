@@ -1,0 +1,24 @@
+# proxy-refusal-line-session-from-grant: a refusal line names the grant's enrollment's session and
+# no machine or invocation, whatever the proxy user names, so a refused call cannot be told to
+# the session that made it.
+# must fail: TestARefusalLineNamesTheCallersSession
+# must fail: TestARefusalOfTheProxyPortNamesTheProxyUsersCaller
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index 26d0a168268..bc2cb06786f 100644
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1482,10 +1482,8 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
+ 	// A session the caller's proxy user names is the session the call was made for, which the
+ 	// grant's own cannot say: every session of a box spends its enrollment's grant. Where the user
+ 	// names none, the line names the grant's.
+-	caller := c.caller
+-	if caller.session == "" {
+-		caller.session = session
+-	}
++	// MUTANT: the refusal line names the grant's session, and no machine or invocation.
++	caller := proxyCaller{session: session}
+ 	trailing = append(trailing, caller.fields()...)
+ 	if runtime != "" {
+ 		trailing = append(trailing, "runtime", runtime)

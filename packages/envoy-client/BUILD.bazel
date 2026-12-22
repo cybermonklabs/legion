@@ -26,7 +26,6 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
-    "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
     "//packages/contracts:srcs",
