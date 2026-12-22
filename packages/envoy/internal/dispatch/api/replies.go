@@ -33,11 +33,9 @@ import (
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
 // own partial index: user_threads_unread (0095) under state=unread, user_threads_inbox
 // (20261105093502) under state=inbox and user_threads_dismissed (20261105093503) under
-// state=dismissed. An Agent row is one of the person's one-off messages to an agent session - a
-// BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
-// conversation - holding a reply from that session; its dismissal is a row of
-// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
-// carry one.
+// state=dismissed. An Agent row is a person's direct message to an agent session holding a reply
+// from that session, excluding commands taken as turns. Its dismissal is a row of
+// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
@@ -1003,8 +1001,8 @@ func (s *server) readMyReplyRows(
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
 // (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
-// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
+// author, and the answer's one line (model.AskAnswer.Line) as its first line, cut as the page
+// cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
 // whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
 // a reply with no author and no line. It is a statement of its own, over the asks of those rows
 // alone, rather than a lateral of the page's: the node's facts are read through one text
@@ -1042,14 +1040,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		reply := &read[rowOf[id]].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		var line []string
-		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-			line = append(line, selected)
-		}
-		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-			line = append(line, *ask.Answer.Text)
-		}
-		reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine, _ = refs.FirstLine(ask.Answer.Line(), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
@@ -1135,7 +1126,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // caller's own RFC3339 text, already checked, and answers, where it moved, the event that
 // announces it, for its caller to append: the work of PUT /api/v1/me/threads/{id}/read and of a
 // thread mark's write under /api/v2. A thread the caller has no row for writes nothing, and
-// neither does a mark already at or past readThrough.
+// neither does a mark already at or past readThrough, nor an ask's thread whose project the
+// request's caller does not read (hidesID), which is answered as a thread the caller has no row
+// for, reading nothing.
 //
 // The two lock orders differ. PUT /api/v1/me/threads/{id}/read takes the thread's owner here and
 // then, only once the mark moves, its project. Under /api/v2 the write of every mark has taken the
@@ -1143,6 +1136,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // (writeMarksIn's steps 2 and 4), and calls this only for a thread it took (markHeld), so both
 // locks below are taken again and wait on nothing.
 func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+	if hidesID(ctx, threadID) {
+		return nil, nil
+	}
 	login := model.CanonicalLogin(actor.ID)
 	// On PUT /api/v1/me/threads/{id}/read the read phase holds no transaction id; under /api/v2
 	// the row locks of writeMarksIn's step 2 already gave it one. The caller's row is read first

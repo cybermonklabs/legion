@@ -21471,7 +21471,7 @@ describe("executeDispatchTool", () => {
           status: "open",
           route: null,
           open_asks: [],
-          children: [{ key: "DSP-43", title: "Child", status: "todo" }],
+          children: [{ key: "DSP-43", title: "Child", status: "todo", blockers: [] }],
           last_seq: 0,
         });
       }
@@ -21707,7 +21707,7 @@ describe("executeDispatchTool", () => {
           status: "open",
           route: null,
           open_asks: [],
-          children: [{ key: "DSP-43", title: "A child issue", status: "todo" }],
+          children: [{ key: "DSP-43", title: "A child issue", status: "todo", blockers: [] }],
           last_seq: 0,
         });
       }
