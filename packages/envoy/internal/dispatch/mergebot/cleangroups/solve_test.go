@@ -8,24 +8,28 @@ import (
 	"testing"
 )
 
-var testLimits = limits{exactSize: 64, exactNodes: 1 << 20, swapSteps: 1 << 20}
+var testLimits = limits{exactNodes: 1 << 20, swapSteps: 1 << 20}
 
-// randomProblem is n candidates in classes 0..classes-1, with each pair in conflict at the odds
-// edges, and a random order of landing in which each later candidate must land after each earlier
-// one at the odds after. That order is drawn apart from the indexes, so a candidate can rank
-// better than one it must land after.
-func randomProblem(rng *rand.Rand, n, classes int, edges, after float64) problem {
-	p := problem{adj: make([]bitset, n), anc: make([]bitset, n), class: make([]int, n)}
+func testProblem(n int) problem {
+	p := problem{adj: make([]bitset, n), anc: make([]bitset, n), required: newBitset(n)}
 	for i := range n {
-		p.adj[i] = newBitset(n)
-		p.anc[i] = newBitset(n)
-		p.class[i] = rng.IntN(classes)
+		p.adj[i], p.anc[i] = newBitset(n), newBitset(n)
 	}
+	return p
+}
+
+func (p problem) conflict(i, j int) {
+	p.adj[i].set(j)
+	p.adj[j].set(i)
+}
+
+// Draw the dependency order separately from rank: a candidate can outrank its prerequisite.
+func randomProblem(rng *rand.Rand, n int, edges, after float64) problem {
+	p := testProblem(n)
 	for i := range n {
 		for j := i + 1; j < n; j++ {
 			if rng.Float64() < edges {
-				p.adj[i].set(j)
-				p.adj[j].set(i)
+				p.conflict(i, j)
 			}
 		}
 	}
@@ -37,7 +41,6 @@ func randomProblem(rng *rand.Rand, n, classes int, edges, after float64) problem
 			}
 		}
 	}
-	// Close anc over itself: order lists each candidate after everything it lands after.
 	for _, i := range order {
 		for _, j := range p.anc[i].members() {
 			p.anc[i].or(p.anc[j])
@@ -46,34 +49,17 @@ func randomProblem(rng *rand.Rand, n, classes int, edges, after float64) problem
 	return p
 }
 
-// bruteForce tries every subset: of those that have no conflict and hold everything each member
-// must land after, the one with the most members of class 0, then of class 1 and so on, and of
-// those the one holding the lowest index where two differ.
+// Try every subset, checking required members, dependency closure and conflicts independently.
 func bruteForce(p problem) uint64 {
 	n := len(p.adj)
-	adj := make([]uint64, n)
-	anc := make([]uint64, n)
-	var byClass []uint64
-	for i := range n {
-		adj[i], anc[i] = p.adj[i][0], p.anc[i][0]
-		for len(byClass) <= p.class[i] {
-			byClass = append(byClass, 0)
-		}
-		byClass[p.class[i]] |= 1 << i
-	}
-	counts := func(set uint64) []int {
-		out := make([]int, len(byClass))
-		for c, members := range byClass {
-			out[c] = bits.OnesCount64(set & members)
-		}
-		return out
-	}
 	var best uint64
-	var bestCounts []int
 	for set := uint64(0); set < 1<<n; set++ {
+		if set&p.required[0] != p.required[0] {
+			continue
+		}
 		ok := true
 		for i := range n {
-			if set&(1<<i) != 0 && (adj[i]&set != 0 || anc[i]&^set != 0) {
+			if set&(1<<i) != 0 && (p.adj[i][0]&set != 0 || p.anc[i][0]&^set != 0) {
 				ok = false
 				break
 			}
@@ -81,10 +67,10 @@ func bruteForce(p problem) uint64 {
 		if !ok {
 			continue
 		}
-		c := counts(set)
+		size, bestSize := bits.OnesCount64(set), bits.OnesCount64(best)
 		differ := set ^ best
-		if order := slices.Compare(c, bestCounts); bestCounts == nil || order > 0 || order == 0 && set&(differ&-differ) != 0 {
-			best, bestCounts = set, c
+		if size > bestSize || size == bestSize && set&(differ&-differ) != 0 {
+			best = set
 		}
 	}
 	return best
@@ -102,12 +88,13 @@ func describe(p problem) string {
 			after = append(after, fmt.Sprintf("%d>%d", i, j))
 		}
 	}
-	return fmt.Sprintf("n=%d classes=%v edges=%v after=%v", len(p.adj), p.class, edges, after)
+	return fmt.Sprintf("n=%d required=%v edges=%v after=%v", len(p.adj), p.required.members(), edges, after)
 }
 
-// valid reports why set is no answer to p: a conflict inside it, or a member without something it
-// must land after; "" where it is one.
 func valid(p problem, set bitset) string {
+	if !p.required.subsetOf(set) {
+		return "missing a required member"
+	}
 	for _, i := range set.members() {
 		if p.adj[i].intersects(set) {
 			return fmt.Sprintf("%d conflicts inside the set", i)
@@ -119,18 +106,27 @@ func valid(p problem, set bitset) string {
 	return ""
 }
 
-// The exact search finds the set brute force finds: the most candidates of the highest class,
-// then of each lower class, the better ranks on a tie, and every candidate's After in the set, on
-// graphs from empty to dense.
 func TestTheExactSearchMatchesBruteForce(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(9486, 1))
 	for trial := range 6000 {
 		n := 1 + rng.IntN(13)
-		classes := 1 + trial%3
 		edges := []float64{0, 0.1, 0.3, 0.6, 0.9}[trial%5]
 		after := []float64{0, 0, 0.1, 0.3}[trial%4]
-		p := randomProblem(rng, n, classes, edges, after)
+		p := randomProblem(rng, n, edges, after)
+		if trial%2 == 0 {
+			reserve := newBitset(n)
+			for range 1 + rng.IntN(3) {
+				i := rng.IntN(n)
+				try := reserve.clone()
+				try.set(i)
+				try.or(p.anc[i])
+				if valid(p, try) == "" {
+					reserve = try
+					p.required.set(i)
+				}
+			}
+		}
 		got, parts := solve(p, testLimits)
 		if want := bruteForce(p); got[0] != want {
 			t.Fatalf("trial %d, %s: solve chose %v, brute force %v", trial, describe(p), got.members(), bitset{want}.members())
@@ -143,19 +139,11 @@ func TestTheExactSearchMatchesBruteForce(t *testing.T) {
 	}
 }
 
-// A candidate that conflicts with one it must land after is never chosen, nor is one that must
-// land after it, however many others that would let in.
 func TestACandidateInConflictWithWhatItMustLandAfterIsNeverChosen(t *testing.T) {
 	t.Parallel()
-	p := problem{adj: make([]bitset, 4), anc: make([]bitset, 4), class: make([]int, 4)}
-	for i := range 4 {
-		p.adj[i], p.anc[i] = newBitset(4), newBitset(4)
-	}
-	// 1 must land after 0 and conflicts with it; 2 must land after 1; 3 conflicts with 0.
-	p.adj[0].set(1)
-	p.adj[1].set(0)
-	p.adj[0].set(3)
-	p.adj[3].set(0)
+	p := testProblem(4)
+	p.conflict(0, 1)
+	p.conflict(0, 3)
 	p.anc[1].set(0)
 	p.anc[2].set(1)
 	p.anc[2].set(0)
@@ -165,96 +153,83 @@ func TestACandidateInConflictWithWhatItMustLandAfterIsNeverChosen(t *testing.T) 
 	}
 }
 
-// One candidate of a higher class outweighs any number of a lower class that conflict with it.
-func TestOneCandidateOfAHigherClassOutweighsManyOfALowerClass(t *testing.T) {
+func TestTheLargestSetBeatsAHigherRankedSingleton(t *testing.T) {
 	t.Parallel()
-	const n = 5
-	p := problem{adj: make([]bitset, n), anc: make([]bitset, n), class: []int{1, 1, 1, 1, 0}}
-	for i := range n {
-		p.adj[i], p.anc[i] = newBitset(n), newBitset(n)
-	}
+	p := testProblem(5)
 	for i := range 4 {
-		p.adj[i].set(4)
-		p.adj[4].set(i)
+		p.conflict(0, i+1)
 	}
 	got, _ := solve(p, testLimits)
-	if !slices.Equal(got.members(), []int{4}) {
-		t.Fatalf("solve chose %v, want [4]: the one P0 candidate, though four P1 candidates conflict with it", got.members())
+	if !slices.Equal(got.members(), []int{1, 2, 3, 4}) {
+		t.Fatalf("solve chose %v, want the four compatible candidates [1 2 3 4]", got.members())
+	}
+	p.required.set(0)
+	got, _ = solve(p, testLimits)
+	if !slices.Equal(got.members(), []int{0}) {
+		t.Fatalf("solve chose %v, want only required [0]", got.members())
 	}
 }
 
-// A part larger than the exact limit takes the greedy set improved by swaps, and an exact search
-// cut short takes the better of its best set and that one: either way the set has no conflict,
-// holds what each member must land after, leaves no candidate out that would still fit, and is
-// the same on every run.
-func TestTheGreedyAndCutShortSetsAreValidMaximalAndRepeatable(t *testing.T) {
+func TestALargePartUsesItsExactBudgetAndIsNeverWorseThanTheSeed(t *testing.T) {
+	t.Parallel()
+	const n = 120
+	p := testProblem(n)
+	for i := range n - 1 {
+		p.conflict(0, i+1)
+	}
+	seed, _ := solve(p, limits{swapSteps: 32})
+	got, parts := solve(p, limits{exactNodes: 1, swapSteps: 32})
+	if !slices.Equal(parts, []Part{{Candidates: n, Chosen: n - 1, Method: MethodApproximate}}) || got.count() < seed.count() {
+		t.Fatalf("limited result %v with %+v, want approximate and at least %d", got.members(), parts, seed.count())
+	}
+	got, parts = solve(p, testLimits)
+	if !slices.Equal(parts, []Part{{Candidates: n, Chosen: n - 1, Method: MethodExact}}) || got.count() != n-1 {
+		t.Fatalf("normal budget result %v with %+v, want proven %d", got.members(), parts, n-1)
+	}
+}
+
+func TestBudgetedSetsAreValidMaximalAndRepeatable(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(9486, 2))
 	for trial := range 600 {
 		n := 1 + rng.IntN(90)
-		p := randomProblem(rng, n, 1+trial%3, []float64{0.02, 0.1, 0.4}[trial%3], []float64{0, 0.05}[trial%2])
-		for _, lim := range []struct {
-			limits
-			method Method
-		}{
-			{limits{exactSize: 0, exactNodes: 1 << 20, swapSteps: 1 << 20}, MethodGreedy},
-			{limits{exactSize: 128, exactNodes: 3, swapSteps: 1 << 20}, MethodExactCutShort},
-			{limits{exactSize: 0, exactNodes: 1 << 20, swapSteps: 0}, MethodGreedy},
-		} {
-			got, parts := solve(p, lim.limits)
-			if why := valid(p, got); why != "" {
-				t.Fatalf("trial %d, %s, %+v: %s", trial, describe(p), lim, why)
+		p := randomProblem(rng, n, []float64{0.02, 0.1, 0.4}[trial%3], []float64{0, 0.05}[trial%2])
+		lim := limits{exactNodes: 3, swapSteps: trial % 2 * (1 << 20)}
+		got, parts := solve(p, lim)
+		if why := valid(p, got); why != "" {
+			t.Fatalf("trial %d, %s, %+v: %s", trial, describe(p), lim, why)
+		}
+		for i := range n {
+			if !got.has(i) && !p.adj[i].intersects(got) && p.anc[i].subsetOf(got) {
+				t.Fatalf("trial %d, %s: %d still fits beside %v", trial, describe(p), i, got.members())
 			}
-			for i := range n {
-				if got.has(i) || p.adj[i].intersects(got) || !p.anc[i].subsetOf(got) {
-					continue
-				}
-				closure := p.anc[i].clone()
-				closure.set(i)
-				if independent(p.adj, closure) {
-					t.Fatalf("trial %d, %s, %+v: %d still fits beside %v", trial, describe(p), lim, i, got.members())
-				}
-			}
-			again, _ := solve(p, lim.limits)
-			if !slices.Equal(got, again) {
-				t.Fatalf("trial %d, %s, %+v: two runs chose %v and %v", trial, describe(p), lim, got.members(), again.members())
-			}
-			for _, part := range parts {
-				if part.Candidates > 1 && part.Method != lim.method && !(lim.method == MethodExactCutShort && part.Method == MethodExact) {
-					t.Fatalf("trial %d, %+v: a part of %d was solved by %s", trial, lim, part.Candidates, part.Method)
-				}
-			}
+		}
+		again, againParts := solve(p, lim)
+		if !slices.Equal(got, again) || !slices.Equal(parts, againParts) {
+			t.Fatalf("trial %d, %s: two runs chose %v and %v", trial, describe(p), got.members(), again.members())
 		}
 	}
 }
 
-// On small parts the greedy set with swaps reaches the best class counts in most draws, and more
-// often than without swaps; a change that breaks the swaps or the greedy order shows here as a
-// fall in that share.
-func TestTheSwapsReachTheBestCountsOnMostSmallParts(t *testing.T) {
+func TestGreedySwapsReachTheLargestSizeOnMostSmallParts(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(9486, 3))
 	const trials = 2000
 	best, withoutSwaps := 0, 0
-	for trial := range trials {
-		p := randomProblem(rng, 4+rng.IntN(9), 1+trial%2, 0.3, 0)
-		want := bitset{bruteForce(p)}
-		counts := func(set bitset) []int {
-			out := []int{0, 0}
-			for _, i := range set.members() {
-				out[p.class[i]]++
-			}
-			return out
-		}
-		if got, _ := solve(p, limits{exactSize: 0, swapSteps: 1 << 20}); slices.Equal(counts(got), counts(want)) {
+	for range trials {
+		p := randomProblem(rng, 4+rng.IntN(9), 0.3, 0)
+		want := bits.OnesCount64(bruteForce(p))
+		with, _ := solve(p, limits{swapSteps: 1 << 20})
+		without, _ := solve(p, limits{})
+		if with.count() == want {
 			best++
 		}
-		if got, _ := solve(p, limits{exactSize: 0, swapSteps: 0}); slices.Equal(counts(got), counts(want)) {
+		if without.count() == want {
 			withoutSwaps++
 		}
 	}
 	if best < trials*95/100 || best <= withoutSwaps {
-		t.Fatalf("the greedy set with swaps reached the best counts in %d of %d draws, and without swaps in %d", best, trials, withoutSwaps)
+		t.Fatalf("greedy with swaps reached the largest size in %d of %d draws, and without swaps in %d", best, trials, withoutSwaps)
 	}
 }
 

@@ -758,25 +758,32 @@ go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
 ```
 
 `candidates.json` lists the ready pull requests as
-`{"number", "head", "rank", "priority", "after", "hold", "base_branch", "head_branch"}`; all but
-`number` and `head` may be left out. `--base` is the commit the rounds land on. `--main`
-defaults to `--base`; give the default branch's tip explicitly when `--base` is a synthetic
-chain. The chain must contain `--main`; if the default branch has moved beyond it, build a
-new chain from that tip. Each candidate's head must be in the clone. The plan goes to standard
-output as JSON, and a summary to standard error.
+`{"number", "head", "rank", "required", "after", "hold", "base_branch", "head_branch"}`. Only
+`number` and `head` must be present. Set `"required": true` or pass `--first 42,57` to reserve
+places in round 1. Each `--first` number must be in `candidates.json`.
+`--base` is the commit the rounds land on. `--main` defaults to `--base`; give the default
+branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`;
+if the default branch has moved beyond it, build a new chain from that tip.
+Each candidate's head must be in the clone. The plan goes to standard output as JSON,
+and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
 check approvals again at the new head before you retry.
 
-- The pairwise conflict graph guides the search: prefer more candidates of the highest priority
-  class, then of lower classes, breaking ties by rank. Large searches can use a greedy result.
+- The planner chooses the largest conflict-free set that includes every member's prerequisites
+  and all available required candidates. Lower rank wins ties, then lower pull request number.
+  It searches each connected part with a budget of 1,048,576 nodes. If a part exhausts that budget,
+  the planner keeps the largest set it found, at least as large as the greedy starting set.
+  It marks that part and round as approximate rather than claiming it proved the largest set.
   The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
   still conflict if Git infers a directory rename.
 - Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
-  priority, rank and pull-request number. A prerequisite takes the priority of the highest-priority
-  member that needs it. The planner removes members that conflict in the chain and retries eligible
-  leftovers in rank order. Two members with a pair edge can still ride together if they merge cleanly
-  in the chain. Only the first round is verified. The estimate for round 2 gives candidates moved from
-  round 1 first choice; later estimates use their original priorities.
+  then required candidates and their prerequisites, then rank and pull request number. The plan
+  fails if the required members conflict with one another. A required candidate that cannot
+  ride keeps its own status and appears in round 1's `unmet_required` list.
+  The planner moves optional conflicts out and retries eligible leftovers in rank order.
+  Two members with a pair edge can ride together if they merge cleanly in the chain.
+  Only round 1 is verified. For round 2, moved candidates and their remaining prerequisites
+  are reserved in rank order wherever they fit.
 - `--migrations` sets the file pattern used for migration ordering. When dependencies force an
   older stamp to land after a newer one in the same directory, or the base already has a newer
   stamp, the plan lists the stamp to renumber.

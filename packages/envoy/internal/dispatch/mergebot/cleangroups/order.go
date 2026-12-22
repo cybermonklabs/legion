@@ -1,31 +1,26 @@
 package cleangroups
 
 import (
-	"cmp"
 	"maps"
 	"slices"
 )
 
-// landingOrder is set in landing order: each member after every member of set it must land
-// after; then prefer members whose migrations can land before the others. A dependency can
-// force a newer stamp to land first, in which case renumbers reports the older one.
-func (p *planner) landingOrder(set bitset) []int {
+// Order prerequisites and migrations before considering reservations. If prerequisites force
+// newer migrations first, renumbers reports the older stamps.
+func (p *planner) landingOrder(set, required bitset) []int {
 	left := set.members()
-	priority := make([]int, p.n)
-	for _, i := range left {
-		priority[i] = p.cands[i].Priority
+	if !required.empty() {
+		slices.SortFunc(left, func(i, j int) int {
+			switch {
+			case required.has(i) == required.has(j):
+				return i - j
+			case required.has(i):
+				return -1
+			default:
+				return 1
+			}
+		})
 	}
-	// Carry the earliest dependent's priority so an optional change does not get between it
-	// and its prerequisites just because they would otherwise have a lower priority.
-	for _, i := range left {
-		for _, a := range p.anc[i].members() {
-			priority[a] = min(priority[a], p.cands[i].Priority)
-		}
-	}
-	slices.SortFunc(left, func(i, j int) int {
-		return cmp.Or(cmp.Compare(priority[i], priority[j]), cmp.Compare(p.cands[i].Rank, p.cands[j].Rank),
-			cmp.Compare(p.cands[i].Number, p.cands[j].Number))
-	})
 	placed := newBitset(p.n)
 	order := make([]int, 0, len(left))
 	for len(left) > 0 {

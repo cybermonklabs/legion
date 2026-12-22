@@ -16,7 +16,7 @@ type planner struct {
 	git          Git
 	in           Input
 	opts         Options
-	cands        []Candidate // in tie order: priority, then rank, then number
+	cands        []Candidate // in tie order: rank, then number
 	n            int
 	index        map[int]int // by number
 	after        [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
@@ -59,7 +59,7 @@ type chainCommit struct {
 func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 	cands := slices.Clone(in.Candidates)
 	slices.SortFunc(cands, func(a, b Candidate) int {
-		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Number, b.Number))
+		return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Number, b.Number))
 	})
 	n := len(cands)
 	p := &planner{
@@ -80,8 +80,6 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 			return nil, refuse("cleangroups: candidate number %d is not positive", c.Number)
 		case c.Head == "":
 			return nil, refuse("cleangroups: #%d has no head", c.Number)
-		case c.Priority < 0:
-			return nil, refuse("cleangroups: #%d has the negative priority %d", c.Number, c.Priority)
 		}
 		if _, ok := p.index[c.Number]; ok {
 			return nil, refuse("cleangroups: #%d is listed twice", c.Number)
@@ -250,7 +248,8 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	}
 	slices.SortFunc(grouping.Edges, func(x, y Edge) int { return cmp.Or(cmp.Compare(x.A, y.A), cmp.Compare(x.B, y.B)) })
 
-	first, err := p.firstRound(ctx, pool)
+	required, unmet := p.roundOneRequirements(pool)
+	first, err := p.firstRound(ctx, pool, required)
 	if err != nil {
 		return Grouping{}, err
 	}
@@ -258,9 +257,10 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	newest := maps.Clone(p.newest)
 	from := map[string]int{}
 	round := make([]int, p.n)
-	if len(first.members) > 0 {
+	if len(first.members) > 0 || len(unmet) > 0 {
+		// An empty first round still has to report its unavailable reservations.
 		grouping.Rounds = append(grouping.Rounds, Round{Round: 1, Members: p.numbers(first.members), Parts: first.parts,
-			Renumbers: p.renumbers(first.members, newest, from)})
+			Renumbers: p.renumbers(first.members, newest, from), Approximate: first.approximate, UnmetRequired: unmet})
 	}
 	for _, i := range first.members {
 		round[i] = 1
@@ -269,19 +269,17 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	rest := pool.clone()
 	rest.andNot(first.set)
 	later := rest.members()
-	promoted := newBitset(p.n)
-	for _, m := range first.moved {
-		promoted.set(p.index[m.Number])
-	}
+	promoted := p.roundTwoRequirements(rest, first.moved)
 	for !rest.empty() {
 		chosen, parts := p.solveRound(rest, promoted)
+		order := p.landingOrder(chosen, promoted)
 		promoted = nil
-		order := p.landingOrder(chosen)
 		number := len(grouping.Rounds) + 1
 		for _, i := range order {
 			round[i] = number
 		}
-		grouping.Rounds = append(grouping.Rounds, Round{Round: number, Members: p.numbers(order), Parts: parts, Renumbers: p.renumbers(order, newest, from)})
+		grouping.Rounds = append(grouping.Rounds, Round{Round: number, Members: p.numbers(order), Parts: parts,
+			Renumbers: p.renumbers(order, newest, from), Approximate: p.approximation(parts)})
 		rest.andNot(chosen)
 	}
 
@@ -448,7 +446,7 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 		return Merge{Tree: chain.Head}, nil
 	}
 	in := newBitset(p.n)
-	for _, j := range p.landingOrder(p.stackAnc[i]) {
+	for _, j := range p.landingOrder(p.stackAnc[i], nil) {
 		m, err := p.link(ctx, &chain, in, j)
 		if err != nil || !m.Clean() {
 			return m, err

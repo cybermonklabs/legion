@@ -16,18 +16,15 @@ import (
 	"strings"
 )
 
-// Candidate is one ready pull request: its number, the approved head, its rank and priority, the
-// candidates it must land after (such as an order its owner asked for), Hold, a reason it must not
-// ride now (empty for none), and its base and head branches. A lower priority is a higher class: 0
-// is P0. A lower rank lands first and wins a tie; of two candidates of one rank, the lower number
-// does. A candidate whose base branch is another candidate's head branch is a layer of a GitHub
-// stack on it: it lands after that candidate, and its change is measured from that candidate's
-// head.
+// Candidate is an approved pull request. Required reserves a place in round 1 for this
+// candidate and its prerequisites. Lower ranks win ties, then lower numbers. A candidate
+// based on another candidate's head branch lands after it; After adds other prerequisites.
+// Hold explains why a candidate cannot ride now.
 type Candidate struct {
 	Number     int    `json:"number"`
 	Head       string `json:"head"`
 	Rank       int    `json:"rank"`
-	Priority   int    `json:"priority"`
+	Required   bool   `json:"required,omitempty"`
 	After      []int  `json:"after,omitempty"`
 	Hold       string `json:"hold,omitempty"`
 	BaseBranch string `json:"base_branch,omitempty"`
@@ -111,11 +108,8 @@ var DefaultMigrations = regexp.MustCompile(`^((?:.*/)?migrations)/([0-9]{14})[^/
 type Options struct {
 	// Workers is how many probes run at once; 8 by default.
 	Workers int
-	// ExactSize is the largest connected part of a round's conflict graph that is searched
-	// exactly; 64 by default.
-	ExactSize int
-	// ExactNodes is how many nodes an exact search visits before it is cut short and the better
-	// of its best set and the greedy set is taken; 1<<20 by default.
+	// ExactNodes is the node budget for exact search in each connected part, 1048576 by
+	// default. A part that exhausts it uses the largest set found, at least the greedy seed.
 	ExactNodes int
 	// SwapSteps bounds the candidate checks of the swaps that improve a greedy set; 1<<24 by
 	// default. The bounds count steps, not time, so the same input gives the same answer on any
@@ -132,9 +126,6 @@ type Options struct {
 func (o Options) withDefaults() (Options, error) {
 	if o.Workers <= 0 {
 		o.Workers = 8
-	}
-	if o.ExactSize <= 0 {
-		o.ExactSize = 64
 	}
 	if o.ExactNodes <= 0 {
 		o.ExactNodes = 1 << 20
@@ -192,10 +183,12 @@ type Edge struct {
 // Round is one round: its number, its members in landing order, how the solver chose them, and
 // the members whose migrations need a new stamp to land in that order.
 type Round struct {
-	Round     int        `json:"round"`
-	Members   []int      `json:"members"`
-	Parts     []Part     `json:"parts"`
-	Renumbers []Renumber `json:"renumbers"`
+	Round         int        `json:"round"`
+	Members       []int      `json:"members"`
+	Parts         []Part     `json:"parts"`
+	Renumbers     []Renumber `json:"renumbers"`
+	Approximate   string     `json:"approximate,omitempty"`
+	UnmetRequired []int      `json:"unmet_required,omitempty"`
 }
 
 // Renumber is a member of a round that adds migrations to Directory whose stamps (Stamps) are not
@@ -294,23 +287,25 @@ type Status struct {
 //     the same stack. Other pairs are merged as trees over Base. An edge records a confirmed
 //     pair conflict, but Git can infer directory renames that the path filter misses.
 //     Round 1's chain check catches those; later rounds are estimates.
-//  3. Choose the best set with no edges or unmet dependencies: maximize the highest priority
-//     class, then each lower class, with rank breaking ties. Apply the same search to later
-//     rounds, promoting chain-check moves for round 2 only. Large searches may use a greedy set.
-//  4. Verify round 1 by merging its members onto the base in landing order: dependencies
-//     first, then migration stamps, priority, rank and number. A prerequisite takes the highest
-//     priority of any member that needs it. Move conflicts out and choose again without them.
-//     Retry eligible leftovers in rank and number order, rebuilding the chain in landing order
-//     when needed and retrying on the changed chain.
-//     Round 1 can include candidates with a pair edge if they merge cleanly in that chain.
+//  3. In round 1 reserve each eligible required candidate and its prerequisites. Fail if
+//     those members conflict; report unavailable requirements on round 1. Choose the largest
+//     set with no edges or unmet dependencies, breaking ties by rank then number. Search every
+//     connected part exactly within ExactNodes; mark a round approximate if the budget runs
+//     out. In round 2 force moved candidates and their remaining prerequisites where they fit,
+//     in rank and number order.
+//  4. Verify round 1 by merging its members onto the base in landing order: dependencies,
+//     migration stamps, required members and their prerequisites, then rank and number. Fail
+//     if the required chain conflicts. Move optional conflicts out and choose again without
+//     them. Retry eligible leftovers in rank and number order, rebuilding in landing order
+//     when needed. Round 1 can include a pair edge if the pair merges cleanly in the chain.
 //  5. Check later candidates against the final chain head when their lower layers are available
 //     and report what their owners need to merge.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the
 // candidates. Base must contain Main. Plan refuses a repeated or non-positive number, an empty
-// head, a negative priority, an After that names itself, no candidate or a cycle, a head branch
-// that two candidates name or that is the candidate's own base branch, a cycle of base branches,
-// and an open pull request whose head is empty or differs from the candidate's of its number.
+// head, an After that names itself, no candidate or a cycle, a head branch that two candidates
+// name or that is the candidate's own base branch, a cycle of base branches, and an open pull
+// request whose head is empty or differs from the candidate's of its number.
 func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error) {
 	if in.Main == "" || in.Base == "" {
 		return Grouping{}, refuse("cleangroups: the main commit and the base are both needed")

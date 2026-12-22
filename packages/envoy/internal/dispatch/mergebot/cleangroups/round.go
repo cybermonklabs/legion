@@ -7,21 +7,21 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 )
 
 // solveRound chooses a round among set (Plan, step 3).
-func (p *planner) solveRound(set, promoted bitset) (bitset, []Part) {
+func (p *planner) solveRound(set, required bitset) (bitset, []Part) {
 	members := set.members()
-	prob := problem{adj: make([]bitset, len(members)), anc: make([]bitset, len(members)), class: make([]int, len(members))}
+	prob := problem{adj: make([]bitset, len(members)), anc: make([]bitset, len(members))}
+	if !required.empty() {
+		prob.required = required.restrict(members)
+	}
 	for li, i := range members {
 		prob.adj[li] = p.adj[i].restrict(members)
 		prob.anc[li] = p.anc[i].restrict(members)
-		prob.class[li] = p.cands[i].Priority
-		if promoted != nil && promoted.has(i) {
-			prob.class[li] = -1
-		}
 	}
-	got, parts := solve(prob, limits{exactSize: p.opts.ExactSize, exactNodes: p.opts.ExactNodes, swapSteps: p.opts.SwapSteps})
+	got, parts := solve(prob, limits{exactNodes: p.opts.ExactNodes, swapSteps: p.opts.SwapSteps})
 	chosen := newBitset(p.n)
 	for _, li := range got.members() {
 		chosen.set(members[li])
@@ -29,31 +29,105 @@ func (p *planner) solveRound(set, promoted bitset) (bitset, []Part) {
 	return chosen, parts
 }
 
+func (p *planner) roundOneRequirements(pool bitset) (bitset, []int) {
+	required := newBitset(p.n)
+	var unmet []int
+	for i, c := range p.cands {
+		if c.Required {
+			if pool.has(i) {
+				required.set(i)
+				required.or(p.anc[i])
+			} else {
+				unmet = append(unmet, c.Number)
+			}
+		}
+	}
+	return required, unmet
+}
+
+func (p *planner) roundTwoRequirements(rest bitset, moved []Move) bitset {
+	if len(moved) == 0 || rest.empty() {
+		return nil
+	}
+	promoted := newBitset(p.n)
+	for _, m := range moved {
+		promoted.set(p.index[m.Number])
+	}
+	promoted.and(rest)
+	required, try := newBitset(p.n), newBitset(p.n)
+	for _, i := range promoted.members() {
+		copy(try, p.anc[i])
+		try.and(rest)
+		try.set(i)
+		try.or(required)
+		if independent(p.adj, try) {
+			required, try = try, required
+		}
+	}
+	return required
+}
+
+func (p *planner) approximation(parts []Part) string {
+	var reasons []string
+	for _, part := range parts {
+		if part.Method == MethodApproximate {
+			reasons = append(reasons, fmt.Sprintf("a part of %d candidates exhausted the exact search's budget of %d nodes", part.Candidates, p.opts.ExactNodes))
+		}
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	return strings.Join(reasons, "; ") + "; this round is the largest set found, not proven largest"
+}
+
 // roundOne is round 1 as firstRound leaves it.
 type roundOne struct {
-	set      bitset
-	members  []int // in the chain's order
-	parts    []Part
-	chain    Chain
-	moved    []Move
-	repaired []int
+	set         bitset
+	members     []int // in the chain's order
+	parts       []Part
+	chain       Chain
+	moved       []Move
+	repaired    []int
+	approximate string
 }
 
 // firstRound chooses round 1 and merges it onto the base as a chain (Plan, steps 3 and 4).
-func (p *planner) firstRound(ctx context.Context, pool bitset) (roundOne, error) {
+func (p *planner) firstRound(ctx context.Context, pool, required bitset) (roundOne, error) {
+	for _, i := range required.members() {
+		for _, j := range p.adj[i].members() {
+			if j <= i || !required.has(j) {
+				continue
+			}
+			key := [2]int{i, j}
+			if p.cands[i].Number > p.cands[j].Number {
+				key = [2]int{j, i}
+			}
+			return roundOne{}, refuse("required pull requests %s conflict in %s",
+				numberList(p.sortedNumbers([]int{i, j})), fileList(p.edges[key]))
+		}
+	}
+	if !required.empty() {
+		if _, _, _, err := p.check(ctx, p.landingOrder(required, required), required, nil); err != nil {
+			return roundOne{}, err
+		}
+	}
 	out := newBitset(p.n)
 	moves := map[int]Move{}
 	var r roundOne
+	var approximate string
 	for {
 		candidates := pool.clone()
 		candidates.andNot(out)
-		chosen, parts := p.solveRound(candidates, nil)
-		chain, members, moved, err := p.check(ctx, p.landingOrder(chosen), moves)
+		chosen, parts := p.solveRound(candidates, required)
+		if approximate == "" {
+			approximate = p.approximation(parts)
+		}
+		chain, members, moved, err := p.check(ctx, p.landingOrder(chosen, required), required, moves)
 		if err != nil {
 			return roundOne{}, err
 		}
 		if len(moved) == 0 {
-			r = roundOne{set: chosen, members: members, parts: parts, chain: chain}
+			r = roundOne{set: chosen, members: members, parts: parts, chain: chain, approximate: approximate}
 			break
 		}
 		// What must land after a moved candidate cannot ride round 1 either.
@@ -62,7 +136,7 @@ func (p *planner) firstRound(ctx context.Context, pool bitset) (roundOne, error)
 			out.or(p.desc[i])
 		}
 	}
-	if err := p.repair(ctx, pool, &r); err != nil {
+	if err := p.repair(ctx, pool, required, &r); err != nil {
 		return roundOne{}, err
 	}
 	for _, i := range r.repaired {
@@ -78,7 +152,7 @@ func (p *planner) firstRound(ctx context.Context, pool bitset) (roundOne, error)
 // check merges order onto the base one member at a time. A member that conflicts with the chain
 // so far, or that must land after one that did, is moved: it is left out of the chain and moves
 // says why. It answers the chain, its members and the members it moved.
-func (p *planner) check(ctx context.Context, order []int, moves map[int]Move) (Chain, []int, []int, error) {
+func (p *planner) check(ctx context.Context, order []int, required bitset, moves map[int]Move) (Chain, []int, []int, error) {
 	chain := Chain{Head: p.in.Base, Links: []Link{}}
 	in := newBitset(p.n)
 	movedNow := newBitset(p.n)
@@ -102,6 +176,29 @@ func (p *planner) check(ctx context.Context, order []int, moves map[int]Move) (C
 			met := p.touching(m.Conflicts, members)
 			if len(met) == 0 {
 				met = members
+			}
+			if required.has(i) {
+				// Migration order can put optional members ahead of a reservation.
+				// Change the optional set rather than dropping a required member.
+				for _, candidates := range [][]int{met, members, order} {
+					for k := len(candidates) - 1; k >= 0; k-- {
+						j := candidates[k]
+						if required.has(j) || movedNow.has(j) {
+							continue
+						}
+						n := p.cands[j].Number
+						moves[n] = Move{Number: n, Members: []int{c.Number}, Files: m.Conflicts,
+							Reason: fmt.Sprintf("moved to keep required #%d in round 1 after a conflict in %s", c.Number, fileList(m.Conflicts))}
+						return Chain{}, nil, append(moved, j), nil
+					}
+				}
+				if len(moved) > 0 {
+					return Chain{}, nil, moved, nil
+				}
+				numbers := append(p.numbers(met), c.Number)
+				slices.Sort(numbers)
+				return Chain{}, nil, nil, refuse("required pull requests %s conflict in %s when merged together",
+					numberList(numbers), fileList(m.Conflicts))
 			}
 			numbers := p.sortedNumbers(met)
 			moved = append(moved, i)
@@ -151,12 +248,8 @@ func (p *planner) link(ctx context.Context, chain *Chain, in bitset, i int) (Mer
 
 // Keep the chain in landing order while repairing it: an insertion can change how the next
 // leftover merges, and a merge that only works in append order cannot land.
-func (p *planner) repair(ctx context.Context, pool bitset, r *roundOne) error {
+func (p *planner) repair(ctx context.Context, pool, required bitset, r *roundOne) error {
 	left := pool.members()
-	slices.SortFunc(left, func(i, j int) int {
-		a, b := p.cands[i], p.cands[j]
-		return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Number, b.Number))
-	})
 	for {
 		var tries []int
 		for _, i := range left {
@@ -171,7 +264,7 @@ func (p *planner) repair(ctx context.Context, pool bitset, r *roundOne) error {
 		added := false
 		for k, i := range tries {
 			r.set.set(i)
-			order := p.landingOrder(r.set)
+			order := p.landingOrder(r.set, required)
 			if order[len(order)-1] == i && slices.Equal(order[:len(order)-1], r.members) {
 				if !merges[k].Clean() {
 					r.set.clear(i)

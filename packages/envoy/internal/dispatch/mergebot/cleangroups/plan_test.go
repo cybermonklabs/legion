@@ -195,7 +195,7 @@ func queue() (Input, *fakeGit) {
 	}
 	var cands []Candidate
 	for n := 1; n <= 26; n++ {
-		c := Candidate{Number: n, Head: fmt.Sprintf("h%d", n), Rank: n, Priority: 1, HeadBranch: fmt.Sprintf("b%d", n)}
+		c := Candidate{Number: n, Head: fmt.Sprintf("h%d", n), Rank: n, HeadBranch: fmt.Sprintf("b%d", n)}
 		switch n {
 		case 2:
 			c.After = []int{1}
@@ -206,7 +206,7 @@ func queue() (Input, *fakeGit) {
 		case 11:
 			c.Hold = "owner hold"
 		case 16:
-			c.Priority = 0
+			c.Required = true
 		case 23:
 			c.BaseBranch = "b7"
 		case 24:
@@ -225,8 +225,8 @@ func queue() (Input, *fakeGit) {
 //   - #1 conflicts with the base, and #2, which must land after it, waits, as does #26, based on
 //     #1's branch; #11 is held; #12 holds the head of #500, open and no candidate; #13 has two
 //     fork points; #25 is based on a branch that is neither main nor a candidate's;
-//   - #3 and #4 conflict, and #3 ranks better; #16, a P0, conflicts with #5 and takes the round
-//     though #5 ranks better;
+//   - #3 and #4 conflict, and #3 ranks better; required #16 takes the round over #5 though
+//     #5 ranks better;
 //   - #5 and #6 change paths that cannot meet, and are not merged with each other;
 //   - #7, #8 and #9 merge cleanly in pairs and conflict together, so the chain check moves #9,
 //     #10, which must land after it, and #24, based on #9's branch; then #19, which conflicted
@@ -247,8 +247,8 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	round1 := []int{16, 3, 6, 7, 8, 15, 14, 17, 18, 19, 22, 21, 20, 23}
-	if len(got.Rounds) != 2 || !slices.Equal(got.Rounds[0].Members, round1) || !slices.Equal(got.Rounds[1].Members, []int{4, 5, 9, 10, 24}) {
-		t.Fatalf("rounds %+v, want round 1 %v and round 2 [4 5 9 10 24]", got.Rounds, round1)
+	if len(got.Rounds) != 2 || !slices.Equal(got.Rounds[0].Members, round1) || !slices.Equal(got.Rounds[1].Members, []int{9, 10, 24, 4, 5}) {
+		t.Fatalf("rounds %+v, want round 1 %v and the moved members first in round 2 [9 10 24 4 5]", got.Rounds, round1)
 	}
 	wantRenumbers := []Renumber{{Number: 22, Directory: "db/migrations", Stamps: []string{"20251201000000"}, Newest: "20251231000000", NewestFrom: 0}}
 	if !reflect.DeepEqual(got.Rounds[0].Renumbers, wantRenumbers) || len(got.Rounds[1].Renumbers) != 0 {
@@ -388,7 +388,6 @@ func TestPlanRefusesAnInputItCannotPlan(t *testing.T) {
 		{"no main", Input{Base: "base"}, "the main commit and the base are both needed"},
 		{"a number that is not positive", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 0, Head: head(0)}}}, "candidate number 0 is not positive"},
 		{"no head", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1}}}, "#1 has no head"},
-		{"a negative priority", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), Priority: -1}}}, "#1 has the negative priority -1"},
 		{"a number twice", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1)}, {Number: 1, Head: head(1)}}}, "#1 is listed twice"},
 		{"after itself", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), After: []int{1}}}}, "#1 must land after itself"},
 		{"after no candidate", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), After: []int{2}}}}, "#1 must land after #2, which is no candidate"},
@@ -441,12 +440,12 @@ func TestUnrelatedAfterPredecessorOfABranchLayerGetsAnEdge(t *testing.T) {
 	}
 }
 
-func TestRepairRetriesInRankOrderNotPriorityOrder(t *testing.T) {
+func TestRepairRetriesInRankOrder(t *testing.T) {
 	t.Parallel()
 	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
-		{Number: 1, Head: "h1", Rank: 0, Priority: 0},
-		{Number: 2, Head: "h2", Rank: 1, Priority: 1},
-		{Number: 3, Head: "h3", Rank: 2, Priority: 0},
+		{Number: 1, Head: "h1", Rank: 0},
+		{Number: 2, Head: "h2", Rank: 1},
+		{Number: 3, Head: "h3", Rank: 2},
 	}}
 	git := &fakeGit{
 		paths: map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
@@ -463,6 +462,115 @@ func TestRepairRetriesInRankOrderNotPriorityOrder(t *testing.T) {
 	}
 	if !slices.Equal(got.Repaired, []int{2}) {
 		t.Fatalf("repaired %v, want only the lower-rank #2", got.Repaired)
+	}
+}
+
+func TestThePlanRejectsConflictsWithinTheRequiredSet(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		rule   []int
+		first  []Candidate
+		number string
+	}{
+		{"pair with a prerequisite", []int{1, 2}, []Candidate{
+			{Number: 1, Head: "h1", Required: true},
+			{Number: 2, Head: "h2"},
+			{Number: 3, Head: "h3", Required: true, After: []int{2}},
+		}, "#1, #2"},
+		{"chain only", []int{1, 2, 3}, []Candidate{
+			{Number: 1, Head: "h1", Required: true},
+			{Number: 2, Head: "h2", Required: true},
+			{Number: 3, Head: "h3", Required: true},
+		}, "#1, #2, #3"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			git := &fakeGit{paths: map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
+				rules: []fakeRule{{members: test.rule, files: []string{"shared"}}}, mergeBases: map[string]string{}}
+			got, err := Plan(t.Context(), git, Input{Base: "main", Main: "main", Candidates: test.first}, Options{})
+			var refusal *InputError
+			if !errors.As(err, &refusal) || !strings.Contains(err.Error(), test.number) || !strings.Contains(err.Error(), "shared") || len(got.Chain.Links) != 0 {
+				t.Fatalf("plan %+v, error %v; want impossible requirements naming %s and shared", got, err, test.number)
+			}
+		})
+	}
+}
+
+func TestAnOptionalMigrationMovesRatherThanARequiredMember(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 1, Head: "h1", Rank: 1}, {Number: 2, Head: "h2", Rank: 2},
+		{Number: 3, Head: "h3", Rank: 3, Required: true},
+	}}
+	git := &fakeGit{
+		adds:  map[int][]string{1: {"migrations/20260101000001_a.sql"}, 2: {"migrations/20260101000002_b.sql"}, 3: {"migrations/20260101000003_c.sql"}},
+		rules: []fakeRule{{members: []int{1, 2, 3}, files: []string{"shared"}}}, mergeBases: map[string]string{},
+	}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) != 2 || !slices.Equal(got.Rounds[0].Members, []int{1, 3}) || !slices.Equal(got.Rounds[1].Members, []int{2}) ||
+		len(got.Moved) != 1 || got.Moved[0].Number != 2 {
+		t.Errorf("rounds %+v, moved %+v; want #2 moved to keep required #3", got.Rounds, got.Moved)
+	}
+}
+
+func TestAnEmptyFirstRoundStillReportsUnavailableRequirements(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 7, Head: "h7", Hold: "owner hold", Required: true},
+		{Number: 8, Head: "h8", After: []int{7}, Required: true},
+	}}
+	got, err := Plan(t.Context(), &fakeGit{mergeBases: map[string]string{}}, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) != 1 || len(got.Rounds[0].Members) != 0 || !slices.Equal(got.Rounds[0].UnmetRequired, []int{7, 8}) ||
+		statusOf(t, got, 7).Class != ClassHeld || statusOf(t, got, 8).Class != ClassWaits {
+		t.Errorf("rounds %+v, candidates %+v; want both requirements noted and existing statuses preserved", got.Rounds, got.Candidates)
+	}
+}
+
+func TestARoundReportsItsExhaustedSearchBudget(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 1, Head: "h1", Rank: 1}, {Number: 2, Head: "h2", Rank: 2}, {Number: 3, Head: "h3", Rank: 3},
+	}}
+	git := &fakeGit{paths: map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
+		rules:      []fakeRule{{members: []int{1, 2}, files: []string{"shared"}}, {members: []int{1, 3}, files: []string{"shared"}}},
+		mergeBases: map[string]string{}}
+	got, err := Plan(t.Context(), git, in, Options{ExactNodes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	round := got.Rounds[0]
+	if !slices.Equal(round.Members, []int{2, 3}) || !slices.Equal(round.Parts, []Part{{Candidates: 3, Chosen: 2, Method: MethodApproximate}}) ||
+		!strings.Contains(round.Approximate, "a part of 3 candidates") || !strings.Contains(round.Approximate, "budget of 1 nodes") ||
+		!strings.Contains(round.Approximate, "not proven largest") {
+		t.Errorf("round %+v, want the seed and an explicit budget reason", round)
+	}
+}
+
+func TestRoundTwoReservesCompatibleMovesInRankOrder(t *testing.T) {
+	t.Parallel()
+	p, err := newPlanner(nil, Input{Candidates: []Candidate{
+		{Number: 2, Head: "h2", Rank: 1}, {Number: 1, Head: "h1", Rank: 2},
+		{Number: 3, Head: "h3", Rank: 3, After: []int{1}}, {Number: 4, Head: "h4", Rank: 4},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.closeAfter(); err != nil {
+		t.Fatal(err)
+	}
+	p.adj[p.index[2]].set(p.index[3])
+	p.adj[p.index[3]].set(p.index[2])
+	rest := bitset{0b1111}
+	want := []int{2, 4}
+	got := p.numbers(p.roundTwoRequirements(rest, []Move{{Number: 3}, {Number: 4}, {Number: 2}}).members())
+	if !slices.Equal(got, want) {
+		t.Errorf("round 2 reserves %v, want %v: #2 outranks #3, and #4 fits", got, want)
 	}
 }
 

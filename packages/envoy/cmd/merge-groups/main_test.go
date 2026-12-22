@@ -92,6 +92,28 @@ func TestTheCommandPrintsAPlan(t *testing.T) {
 	}
 }
 
+func TestTheCommandReservesFirstCandidates(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	base := commit(t, dir, "", "a.txt", "base\n")
+	optional := commit(t, dir, base, "a.txt", "optional\n")
+	first := commit(t, dir, base, "a.txt", "required\n")
+	other := commit(t, dir, base, "b.txt", "also required\n")
+	open := writeFile(t, "[]")
+	rows := fmt.Sprintf(`[{"number": 1, "head": %q}, {"number": 2, "head": %q}, {"number": 3, "head": %q}]`, optional, first, other)
+	got := runPlan(t, dir, base, open, rows, "--first", "2,3")
+	if len(got.Rounds) != 2 || fmt.Sprint(got.Rounds[0].Members) != "[2 3]" {
+		t.Fatalf("rounds %+v, want [2 3] first", got.Rounds)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--repo", dir, "--base", base, "--open", open, "--candidates", "-", "--first", "2,99"},
+		strings.NewReader(rows), &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "#99 is not a candidate") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 and the unknown #99 named", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestTheCommandRefusesWrongInput(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -147,14 +169,14 @@ func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
 	got, err := parseCandidates([]byte(fmt.Sprintf(`[{"number": 5, "head": %q, "rank": 9}, {"number": 3, "head": %q},
-		{"number": 4, "head": %q, "priority": 2, "after": [3], "hold": "owner", "base_branch": "feat/a", "head_branch": "feat/b"}]`, head, head, head)))
+		{"number": 4, "head": %q, "required": true, "after": [3], "hold": "owner", "base_branch": "feat/a", "head_branch": "feat/b"}]`, head, head, head)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []cleangroups.Candidate{
 		{Number: 5, Head: head, Rank: 9},
 		{Number: 3, Head: head, Rank: 2},
-		{Number: 4, Head: head, Rank: 3, Priority: 2, After: []int{3}, Hold: "owner", BaseBranch: "feat/a", HeadBranch: "feat/b"},
+		{Number: 4, Head: head, Rank: 3, Required: true, After: []int{3}, Hold: "owner", BaseBranch: "feat/a", HeadBranch: "feat/b"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("parsed %+v, want %+v", got, want)

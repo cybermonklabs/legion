@@ -5,19 +5,20 @@
 // Usage:
 //
 //	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
-//	             --candidates <file> --open <file> [--landed <file>] [--migrations <pattern>] [--workers <n>]
+//	             --candidates <file> --open <file> [--first <n>[,<n>...]] [--landed <file>]
+//	             [--migrations <pattern>] [--workers <n>]
 //
 // --base is the commit the rounds land on. --main defaults to --base; give the default branch's
 // tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
 // --candidates is a JSON array of the ready pull requests, - for standard input:
 //
-//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "priority": 0, "after": [11349],
+//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "required": true, "after": [11349],
 //	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
 //
-// where all but number and head may be left out: rank is then the candidate's place in the file,
-// priority 0 (P0, the highest), and the base branch the default branch. A candidate whose base
-// branch is another candidate's head branch is a layer of a stack on it. --open takes the JSON
-// array from `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
+// A missing rank is the candidate's place in the file. Mark required candidates in JSON or
+// list their numbers with --first. A candidate whose base branch is another candidate's head
+// branch is a layer of a stack on it. --open takes the JSON array from
+// `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
 // (number, head, head_branch, commit) for the pull requests already squashed into the base.
 // Each approved head and each landed squash commit must be in the clone.
 // --migrations sets the pattern for a migration path; capture the directory and then the stamp.
@@ -40,6 +41,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -81,6 +83,17 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	landedPath := flags.String("landed", "", "the JSON file of chain links already squashed into the base (number, head, head_branch, commit)")
 	migrations := flags.String("migrations", cleangroups.DefaultMigrations.String(), "the pattern of a migration file's path: directory, then stamp")
 	workers := flags.Int("workers", runtime.NumCPU(), "how many probes run at once")
+	var first []int
+	flags.Func("first", "comma-separated pull request numbers required in round 1", func(value string) error {
+		for field := range strings.SplitSeq(value, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(field))
+			if err != nil || n <= 0 {
+				return fmt.Errorf("%q is not a positive pull request number", field)
+			}
+			first = append(first, n)
+		}
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -115,6 +128,19 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	candidates, err := parseCandidates(candidatesData)
 	if err != nil {
 		return usageError{fmt.Errorf("--candidates: %w", err)}
+	}
+	if len(first) > 0 {
+		index := make(map[int]int, len(candidates))
+		for i, c := range candidates {
+			index[c.Number] = i
+		}
+		for _, n := range first {
+			i, ok := index[n]
+			if !ok {
+				return usageError{fmt.Errorf("--first: #%d is not a candidate", n)}
+			}
+			candidates[i].Required = true
+		}
 	}
 	openData, err := readInput(*openPath, stdin)
 	if err != nil {
@@ -210,7 +236,7 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 		Number     int    `json:"number"`
 		Head       string `json:"head"`
 		Rank       *int   `json:"rank"`
-		Priority   int    `json:"priority"`
+		Required   bool   `json:"required"`
 		After      []int  `json:"after"`
 		Hold       string `json:"hold"`
 		BaseBranch string `json:"base_branch"`
@@ -228,7 +254,7 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 		if row.Rank != nil {
 			rank = *row.Rank
 		}
-		candidates[k] = cleangroups.Candidate{Number: row.Number, Head: row.Head, Rank: rank, Priority: row.Priority, After: row.After,
+		candidates[k] = cleangroups.Candidate{Number: row.Number, Head: row.Head, Rank: rank, Required: row.Required, After: row.After,
 			Hold: row.Hold, BaseBranch: row.BaseBranch, HeadBranch: row.HeadBranch}
 	}
 	return candidates, nil
@@ -304,6 +330,12 @@ func summarize(w io.Writer, g cleangroups.Grouping) {
 			line += fmt.Sprintf(" (chain head %s, tree %s)", g.Chain.Head, g.Chain.Tree)
 		}
 		fmt.Fprintln(w, line)
+		if round.Approximate != "" {
+			fmt.Fprintf(w, "  approximate: %s\n", round.Approximate)
+		}
+		if len(round.UnmetRequired) > 0 {
+			fmt.Fprintf(w, "  required but unavailable: %s\n", numbers(round.UnmetRequired))
+		}
 		for _, r := range round.Renumbers {
 			from := "the base"
 			if r.NewestFrom != 0 {

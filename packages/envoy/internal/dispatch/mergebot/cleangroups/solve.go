@@ -1,32 +1,25 @@
 package cleangroups
 
 import (
-	"cmp"
+	"math/bits"
 	"slices"
 )
 
-// A problem is one round's choice among its candidates, indexed in tie order (priority, then
-// rank, then number). A set is better than another when it holds more candidates of the highest
-// priority class where the two differ in count, and between two sets of equal counts in every
-// class, when it holds the lowest index the other lacks: so no number of candidates of a lower
-// class outweighs one of a higher class, and where a tie lets either of two candidates go, the
-// better ranked stays.
+// A problem is one round's choice among its candidates, indexed by rank, then number.
+// The caller supplies compatible, feasible requirements.
 type problem struct {
-	adj   []bitset // adj[i]: the candidates i conflicts with
-	anc   []bitset // anc[i]: every candidate i must land after, transitively, within the problem
-	class []int    // class[i]: i's priority, 0 the highest
+	adj      []bitset // adj[i]: the candidates i conflicts with
+	anc      []bitset // anc[i]: every candidate i must land after, transitively, within the problem
+	required bitset
 }
 
-// limits bound the solver's work in steps rather than in time, so the same input gives the same
-// answer on any machine.
+// limits bound the solver's work in steps rather than in time.
 type limits struct {
-	exactSize  int // the largest connected part searched exactly
-	exactNodes int // the search nodes an exact search may visit before it is cut short
-	swapSteps  int // the candidate checks the swap search may make
+	exactNodes int
+	swapSteps  int
 }
 
-// Part is one connected part of a round's conflict graph, as the solver met it: how many
-// candidates it held, how many the round took, and how they were chosen.
+// Part is one connected part of a round's graph, as the solver met it.
 type Part struct {
 	Candidates int    `json:"candidates"`
 	Chosen     int    `json:"chosen"`
@@ -37,37 +30,29 @@ type Part struct {
 type Method string
 
 const (
-	// MethodExact is a proven best set.
-	MethodExact Method = "exact"
-	// MethodGreedy is a part too large to search exactly: a greedy set, improved by swaps.
-	MethodGreedy Method = "greedy"
-	// MethodExactCutShort is an exact search that ran out of nodes: the better of the best set it
-	// had found and the greedy set.
-	MethodExactCutShort Method = "exact-cut-short"
+	MethodExact       Method = "exact"
+	MethodApproximate Method = "approximate"
 )
 
-// solve answers the best set of the problem's candidates with no conflict between them and with
-// every candidate a chosen one must land after chosen too, with one Part for each connected part,
-// in the order of their lowest indexes. A candidate that conflicts with something it must land
-// after is never chosen. The parts are independent, so the union of each part's best set is the
-// best set of the whole: class counts add, and the lowest index two sets of equal counts differ
-// at lies in one part, where that part's best set holds it.
+// Each connected part is independent: cardinalities add, and the first rank on which
+// two sets differ is in one part. Include dependency edges when finding the parts.
 func solve(p problem, lim limits) (bitset, []Part) {
 	n := len(p.adj)
-	classes := slices.Sorted(slices.Values(p.class))
-	classes = slices.Compact(classes)
 	desc := make([]bitset, n)
 	for i := range desc {
 		desc[i] = newBitset(n)
 	}
 	for i, ancestors := range p.anc {
-		for _, a := range ancestors.members() {
-			desc[a].set(i)
+		for k, w := range ancestors {
+			for ; w != 0; w &= w - 1 {
+				desc[k<<6+bits.TrailingZeros64(w)].set(i)
+			}
 		}
 	}
 	feasible := newBitset(n)
+	closure := newBitset(n)
 	for i := range n {
-		closure := p.anc[i].clone()
+		copy(closure, p.anc[i])
 		closure.set(i)
 		if independent(p.adj, closure) {
 			feasible.set(i)
@@ -75,7 +60,8 @@ func solve(p problem, lim limits) (bitset, []Part) {
 	}
 	chosen := newBitset(n)
 	seen := newBitset(n)
-	var parts []Part
+	near := newBitset(n)
+	parts := []Part{}
 	for _, start := range feasible.members() {
 		if seen.has(start) {
 			continue
@@ -84,74 +70,71 @@ func solve(p problem, lim limits) (bitset, []Part) {
 		seen.set(start)
 		for next := 0; next < len(vertices); next++ {
 			v := vertices[next]
-			near := p.adj[v].clone()
+			copy(near, p.adj[v])
 			near.or(p.anc[v])
 			near.or(desc[v])
 			near.and(feasible)
 			near.andNot(seen)
-			for _, u := range near.members() {
-				seen.set(u)
-				vertices = append(vertices, u)
+			for k, w := range near {
+				for ; w != 0; w &= w - 1 {
+					u := k<<6 + bits.TrailingZeros64(w)
+					seen.set(u)
+					vertices = append(vertices, u)
+				}
 			}
 		}
 		slices.Sort(vertices)
-		l := newLocal(p, desc, vertices, classes)
-		var got bitset
+		l := newLocal(p, desc, vertices)
+		seed := l.greedySwaps(lim.swapSteps)
+		s := l.exact(seed, lim.exactNodes)
 		method := MethodExact
-		if len(vertices) <= lim.exactSize {
-			s := l.exact(lim.exactNodes)
-			got = s.best
-			if s.cutShort {
-				got = l.better(got, l.greedySwaps(lim.swapSteps))
-				method = MethodExactCutShort
+		if s.cutShort {
+			method = MethodApproximate
+		}
+		for k, w := range s.best {
+			for ; w != 0; w &= w - 1 {
+				chosen.set(vertices[k<<6+bits.TrailingZeros64(w)])
 			}
-		} else {
-			got = l.greedySwaps(lim.swapSteps)
-			method = MethodGreedy
 		}
-		for _, i := range got.members() {
-			chosen.set(vertices[i])
-		}
-		parts = append(parts, Part{Candidates: len(vertices), Chosen: got.count(), Method: method})
+		parts = append(parts, Part{Candidates: len(vertices), Chosen: s.size, Method: method})
 	}
 	return chosen, parts
 }
 
 func independent(adj []bitset, set bitset) bool {
-	for _, i := range set.members() {
-		if adj[i].intersects(set) {
-			return false
+	for k, w := range set {
+		for ; w != 0; w &= w - 1 {
+			if adj[k<<6+bits.TrailingZeros64(w)].intersects(set) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// A local is one connected part of a problem, its candidates renumbered from 0 in their order.
+// A local is one connected part, with its candidates renumbered in tie order.
 type local struct {
-	m       int
-	adj     []bitset
-	anc     []bitset
-	desc    []bitset
-	closure []bitset // closure[i]: i and every candidate it must land after
-	class   []int    // class[i]: i's priority class, renumbered from 0 over the problem's classes
-	classes []bitset // classes[c]: the candidates of class c
+	m        int
+	adj      []bitset
+	anc      []bitset
+	desc     []bitset
+	closure  []bitset
+	required bitset
 }
 
-func newLocal(p problem, desc []bitset, vertices, classes []int) *local {
+func newLocal(p problem, desc []bitset, vertices []int) *local {
 	m := len(vertices)
 	l := &local{m: m, adj: make([]bitset, m), anc: make([]bitset, m), desc: make([]bitset, m),
-		closure: make([]bitset, m), class: make([]int, m), classes: make([]bitset, len(classes))}
-	for c := range l.classes {
-		l.classes[c] = newBitset(m)
-	}
+		closure: make([]bitset, m), required: newBitset(m)}
 	for li, v := range vertices {
 		l.adj[li] = p.adj[v].restrict(vertices)
 		l.anc[li] = p.anc[v].restrict(vertices)
 		l.desc[li] = desc[v].restrict(vertices)
 		l.closure[li] = l.anc[li].clone()
 		l.closure[li].set(li)
-		l.class[li], _ = slices.BinarySearch(classes, p.class[v])
-		l.classes[l.class[li]].set(li)
+		if p.required != nil && p.required.has(v) {
+			l.required.or(l.closure[li])
+		}
 	}
 	return l
 }
@@ -164,135 +147,118 @@ func (l *local) all() bitset {
 	return s
 }
 
-// counts is how many members of set each class holds.
-func (l *local) counts(set bitset) []int {
-	out := make([]int, len(l.classes))
-	for c, members := range l.classes {
-		in := members.clone()
-		in.and(set)
-		out[c] = in.count()
-	}
-	return out
-}
-
-// better is the better of two sets (problem). A nil set is no set.
-func (l *local) better(a, b bitset) bitset {
-	switch {
-	case a == nil:
-		return b
-	case b == nil:
-		return a
-	}
-	if c := slices.Compare(l.counts(a), l.counts(b)); c != 0 {
-		if c > 0 {
-			return a
-		}
-		return b
-	}
+// preferred is the rank tie break: the lowest differing candidate stays.
+func preferred(a, b bitset) bool {
 	for i := range a {
 		if x := a[i] ^ b[i]; x != 0 {
-			if a[i]&(x&-x) != 0 {
-				return a
-			}
-			return b
+			return a[i]&(x&-x) != 0
 		}
 	}
-	return a
+	return false
 }
 
-// dropped is what taking need removes from possible besides need itself: the candidates that
-// conflict with need, and every candidate that must land after one of them.
-func (l *local) dropped(need, possible bitset) bitset {
-	drop := newBitset(l.m)
-	for _, u := range need.members() {
-		drop.or(l.adj[u])
+// dropped finds the candidates that conflict with need, and those that must land after them.
+func (l *local) dropped(drop, need, possible bitset) {
+	clear(drop)
+	for k, w := range need {
+		for ; w != 0; w &= w - 1 {
+			drop.or(l.adj[k<<6+bits.TrailingZeros64(w)])
+		}
 	}
 	drop.and(possible)
-	for _, d := range drop.members() {
-		drop.or(l.desc[d])
+	for k, w := range drop {
+		for ; w != 0; w &= w - 1 {
+			drop.or(l.desc[k<<6+bits.TrailingZeros64(w)])
+		}
 	}
 	drop.and(possible)
 	drop.andNot(need)
-	return drop
+}
+
+func (l *local) optional() bitset {
+	possible := l.all()
+	possible.andNot(l.required)
+	if !l.required.empty() {
+		drop := newBitset(l.m)
+		l.dropped(drop, l.required, possible)
+		possible.andNot(drop)
+	}
+	return possible
 }
 
 type exactSearch struct {
 	l        *local
 	best     bitset
-	bestKeep []int // the class counts of best
+	size     int
 	nodes    int
 	budget   int
 	cutShort bool
+	drop     bitset
+	coverSet bitset
+	joinable bitset
 }
 
-// exact is a branch and bound over the part's candidates in index order: at each node it takes
-// the lowest candidate still possible, first with it (and everything it must land after) and then
-// without it. Every set reached with a candidate comes before every set reached without it, so
-// the first set of the best class counts found is the one a tie keeps, and a branch that cannot
-// beat the best counts found so far is cut. Each class's bound is a greedy cover of its possible
-// candidates by cliques of the conflict graph: a set without conflicts holds at most one candidate
-// of a clique, so no set below the node beats those bounds in any class.
-func (l *local) exact(budget int) *exactSearch {
-	s := &exactSearch{l: l, budget: budget}
-	s.run(newBitset(l.m), l.all(), make([]int, len(l.classes)))
+// Search takes the lowest possible index with its prerequisites before trying without it.
+// Only bounds strictly below the best size prune: a tie can still improve on the seed's rank.
+func (l *local) exact(seed bitset, budget int) *exactSearch {
+	s := &exactSearch{l: l, best: seed, size: seed.count(), budget: budget}
+	possible := l.optional()
+	if s.size == l.required.count()+possible.count() {
+		return s // The seed already takes every candidate that can coexist with the requirements.
+	}
+	s.drop, s.coverSet, s.joinable = newBitset(l.m), newBitset(l.m), newBitset(l.m)
+	s.run(l.required, possible, l.required.count())
 	return s
 }
 
-func (s *exactSearch) run(chosen, possible bitset, keep []int) {
+// run consumes possible but does not modify chosen.
+func (s *exactSearch) run(chosen, possible bitset, size int) {
 	if s.cutShort {
 		return
 	}
-	s.nodes++
-	if s.nodes > s.budget {
+	if s.nodes == s.budget {
 		s.cutShort = true
 		return
 	}
-	if possible.empty() {
-		if s.best == nil || slices.Compare(keep, s.bestKeep) > 0 {
-			s.best, s.bestKeep = chosen.clone(), slices.Clone(keep)
+	s.nodes++
+	if size+possible.count() < s.size {
+		return
+	}
+	v := possible.lowest()
+	if v < 0 {
+		if size > s.size || size == s.size && preferred(chosen, s.best) {
+			copy(s.best, chosen)
+			s.size = size
 		}
 		return
 	}
-	if s.best != nil {
-		bound := slices.Clone(keep)
-		for c, members := range s.l.classes {
-			in := possible.clone()
-			in.and(members)
-			bound[c] += s.cover(in)
-		}
-		if slices.Compare(bound, s.bestKeep) <= 0 {
-			return
-		}
+	if size+s.cover(possible) < s.size {
+		return
 	}
-	v := possible.lowest()
 	need := s.l.closure[v].clone()
 	need.andNot(chosen)
-	// Whatever v must land after is chosen or still possible: a candidate leaves possible only
-	// with every candidate that must land after it.
 	if need.subsetOf(possible) {
-		with := chosen.clone()
-		with.or(need)
+		s.l.dropped(s.drop, need, possible)
 		rest := possible.clone()
-		rest.andNot(s.l.dropped(need, possible))
+		rest.andNot(s.drop)
 		rest.andNot(need)
-		withKeep := slices.Clone(keep)
-		for _, u := range need.members() {
-			withKeep[s.l.class[u]]++
-		}
-		s.run(with, rest, withKeep)
+		n := need.count()
+		need.or(chosen)
+		s.run(need, rest, size+n)
 	}
-	without := possible.clone()
-	without.clear(v)
-	without.andNot(s.l.desc[v])
-	s.run(chosen, without, keep)
+	possible.clear(v)
+	possible.andNot(s.l.desc[v])
+	s.run(chosen, possible, size)
 }
 
+// A clique cover bounds how many possible candidates can coexist: at most one per clique.
 func (s *exactSearch) cover(possible bitset) int {
-	q := possible.clone()
+	q, joinable := s.coverSet, s.joinable
+	copy(q, possible)
 	cliques := 0
 	for v := q.lowest(); v >= 0; v = q.lowest() {
 		q.clear(v)
-		joinable := q.clone()
+		copy(joinable, q)
 		joinable.and(s.l.adj[v])
 		for u := joinable.lowest(); u >= 0; u = joinable.lowest() {
 			q.clear(u)
@@ -304,33 +270,25 @@ func (s *exactSearch) cover(possible bitset) int {
 	return cliques
 }
 
-// greedySwaps takes, until nothing more fits, the candidate of the highest class whose taking
-// removes the fewest others of that class or higher for each candidate it takes (itself and what
-// it must land after), then the fewest others of any class, the lowest index on a tie; then
-// improves the set by swaps (improve).
+// Seed with the cheapest additions by how many choices they rule out per member added.
 func (l *local) greedySwaps(steps int) bitset {
-	chosen := newBitset(l.m)
-	possible := l.all()
-	type score struct{ class, need, dropHigh, dropAll int }
+	chosen, possible := l.required.clone(), l.optional()
+	need, drop := newBitset(l.m), newBitset(l.m)
+	takeNeed, takeDrop := newBitset(l.m), newBitset(l.m)
 	for !possible.empty() {
-		var take score
-		var takeNeed, takeDrop bitset
-		for _, v := range possible.members() {
-			need := l.closure[v].clone()
-			need.andNot(chosen)
-			drop := l.dropped(need, possible)
-			high := newBitset(l.m)
-			for _, members := range l.classes[:l.class[v]+1] {
-				high.or(members)
-			}
-			high.and(drop)
-			s := score{class: l.class[v], need: need.count(), dropHigh: high.count(), dropAll: drop.count()}
-			if takeNeed == nil || cmp.Or(
-				cmp.Compare(s.class, take.class),
-				cmp.Compare(s.dropHigh*take.need, take.dropHigh*s.need),
-				cmp.Compare(s.dropAll*take.need, take.dropAll*s.need),
-			) < 0 {
-				take, takeNeed, takeDrop = s, need, drop
+		takeN, takeD := 0, 0
+		for k, w := range possible {
+			for ; w != 0; w &= w - 1 {
+				v := k<<6 + bits.TrailingZeros64(w)
+				copy(need, l.closure[v])
+				need.andNot(chosen)
+				l.dropped(drop, need, possible)
+				n, d := need.count(), drop.count()
+				if takeN == 0 || d*takeN < takeD*n {
+					takeN, takeD = n, d
+					copy(takeNeed, need)
+					copy(takeDrop, drop)
+				}
 			}
 		}
 		chosen.or(takeNeed)
@@ -340,27 +298,29 @@ func (l *local) greedySwaps(steps int) bitset {
 	return l.improve(chosen, steps)
 }
 
-// improve swaps one chosen candidate, from the highest index down, for every candidate that then
-// fits, the lowest first, where that makes the set better (problem). Each swap makes the set
-// strictly better, so the search ends; steps bounds the candidate checks it makes before it stops
-// with the set it has.
+// Only swap optional members that no remaining member needs. A partially filled trial
+// cannot replace the seed when it runs out of steps.
 func (l *local) improve(chosen bitset, steps int) bitset {
 	l.fill(chosen, -1, nil)
+	if steps <= 0 {
+		return chosen
+	}
+	trial := newBitset(l.m)
 	for steps > 0 {
 		swapped := false
-		members := chosen.members()
-		for k := len(members) - 1; k >= 0 && steps > 0; k-- {
-			v := members[k]
-			if l.desc[v].intersects(chosen) {
+		size := chosen.count()
+		for v := l.m - 1; v >= 0 && steps > 0; v-- {
+			if !chosen.has(v) || l.required.has(v) || l.desc[v].intersects(chosen) {
 				continue
 			}
-			trial := chosen.clone()
+			copy(trial, chosen)
 			trial.clear(v)
 			if !l.fill(trial, v, &steps) {
 				return chosen
 			}
-			if !slices.Equal(l.better(trial, chosen), chosen) {
-				chosen, swapped = trial, true
+			if n := trial.count(); n > size || n == size && preferred(trial, chosen) {
+				chosen, trial = trial, chosen
+				swapped = true
 				break
 			}
 		}
@@ -371,8 +331,6 @@ func (l *local) improve(chosen bitset, steps int) bitset {
 	return chosen
 }
 
-// A swap can replace the current set only after the trial fill finishes, so stopping at the
-// budget never returns a set that still has room.
 func (l *local) fill(chosen bitset, skip int, steps *int) bool {
 	for grew := true; grew; {
 		grew = false

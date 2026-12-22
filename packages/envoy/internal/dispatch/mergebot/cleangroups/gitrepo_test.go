@@ -420,7 +420,7 @@ func TestChainLinksForTwoCandidatesAtOneHeadKeepTheirOwnNumbers(t *testing.T) {
 	}
 }
 
-func TestTheHighestPriorityCandidateSurvivesAConflictOfThree(t *testing.T) {
+func TestARequiredCandidateSurvivesAConflictOfThree(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]*string{"dir/a": new("a\n"), "dir/b": new("b\n")})
@@ -428,15 +428,15 @@ func TestTheHighestPriorityCandidateSurvivesAConflictOfThree(t *testing.T) {
 	moveB := r.commit(map[string]*string{"dir/b": nil, "new/b": new("b\n")}, base)
 	addC := r.commit(map[string]*string{"dir/c": new("c\n")}, base)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, Candidates: []Candidate{
-		{Number: 1, Head: moveA, Rank: 1, Priority: 1},
-		{Number: 2, Head: moveB, Rank: 2, Priority: 1},
-		{Number: 3, Head: addC, Rank: 3, Priority: 0},
+		{Number: 1, Head: moveA, Rank: 1},
+		{Number: 2, Head: moveB, Rank: 2},
+		{Number: 3, Head: addC, Rank: 3, Required: true},
 	}}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Rounds) == 0 || got.Rounds[0].Members[0] != 3 {
-		t.Fatalf("rounds %v, moved %+v; want P0 #3 to land first", roundMembers(got), got.Moved)
+		t.Fatalf("rounds %v, moved %+v; want required #3 to land first", roundMembers(got), got.Moved)
 	}
 }
 
@@ -891,7 +891,7 @@ func TestRepairInsertsACandidateBeforeANewerMigrationEvenWhenAppendConflicts(t *
 	independent := r.commit(map[string]*string{"f": new("common\n"), older: new("older\n")}, main)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: main, Candidates: []Candidate{
 		{Number: 1, Head: lower, Rank: 1}, {Number: 2, Head: upper, Rank: 2},
-		{Number: 3, Head: independent, Rank: 3, Priority: 1},
+		{Number: 3, Head: independent, Rank: 3},
 	}}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -906,7 +906,7 @@ func TestRepairInsertsACandidateBeforeANewerMigrationEvenWhenAppendConflicts(t *
 	}
 }
 
-func TestARequiredPredecessorInheritsTheUpperPriority(t *testing.T) {
+func TestARequiredCandidatesPredecessorLandsFirst(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	main := r.commit(map[string]*string{"dir/a": new("a\n"), "dir/b": new("b\n")})
@@ -914,15 +914,15 @@ func TestARequiredPredecessorInheritsTheUpperPriority(t *testing.T) {
 	b := r.commit(map[string]*string{"dir/b": nil, "new/b": new("b\n")}, main)
 	c := r.commit(map[string]*string{"dir/c": new("c\n")}, main)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: main, Candidates: []Candidate{
-		{Number: 1, Head: a, Rank: 1, Priority: 1},
-		{Number: 2, Head: b, Rank: 2, Priority: 1},
-		{Number: 3, Head: c, Rank: 3, After: []int{2}},
+		{Number: 1, Head: a, Rank: 1},
+		{Number: 2, Head: b, Rank: 2},
+		{Number: 3, Head: c, Rank: 3, After: []int{2}, Required: true},
 	}}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if round := got.Rounds[0].Members; len(round) < 2 || !slices.Equal(round[:2], []int{2, 3}) {
-		t.Fatalf("rounds %v; want P0 #3 and its dependency #2 first", roundMembers(got))
+		t.Fatalf("rounds %v; want required #3 and its dependency #2 first", roundMembers(got))
 	}
 }
 
