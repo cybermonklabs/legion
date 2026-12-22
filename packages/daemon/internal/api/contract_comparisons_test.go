@@ -215,7 +215,7 @@ var contractComparisonRows = []contractComparisonRow{
 	// and the delivery each keep it, refuse a negative one and store 0 as none, and the outbox and
 	// the boot ask whether a kept task still carries the floor it was queued with.
 	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
-		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "pending.MinPluginContract == task.MinPluginContract"),
+		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "blocked.Required == task.MinPluginContract"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
 		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
 		comparedIn("internal/store/claims.go", "upsertClaim", "c.Start.MinPluginContract < 0", "c.Start.MinPluginContract != 0"),
