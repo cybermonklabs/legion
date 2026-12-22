@@ -39,6 +39,19 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return true, err
 		}
 	}
+	if !wanted && issue.BacklogAt != nil && !record.InWorkflow(issue) {
+		// A person's done, icebox or triage took the issue out of the workflow while its stop was
+		// still owed (the branch above keeps that stop running). The later person's action wins, so
+		// a move back into the workflow after it is no return from backlog: it re-admits the issue,
+		// as any such move of an issue out of the workflow does, and the episode ends here. The
+		// stop's row then finds no episode and acts on nothing; the leave's own rows end the run's
+		// writers. Kept, the episode would hold the re-admission back and return the closed run
+		// through admission once the stop ended.
+		if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
+			return true, err
+		}
+		return false, nil
+	}
 	if issue.Phase == phase.Done && issue.BacklogAt == nil && !ancestor {
 		return false, nil
 	}
@@ -52,6 +65,15 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !wanted || issue.BacklogAt != nil {
 		return true, nil
 	}
+	if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+		// The operator runs a tree of its own under the key of this root, which waits for its slot
+		// (promotion waits on the operator's lifetime), and that tree's claims and pod carry the
+		// root's tokens and names. Nothing of the workflow's runs there to stop, and a stop would
+		// end the operator's sessions and suspend its pod, as a leave of such a root does not
+		// (leaveUnderOperator). The backlog keeps the root from its promotion (record.WantsAgents),
+		// and its todo lets it wait again.
+		return true, err
+	}
 	return true, e.stopForBacklog(ctx, tx, issue)
 }
 
@@ -64,6 +86,15 @@ func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.BacklogStop{Tree: issue.Tree, Generation: issue.Generation, At: at})
+}
+
+// EndBacklogEpisode ends the backlog episode of an issue that had no run when Dispatch stopped it
+// (record.Issue.OutOfLineForBacklog): its stop has ended, and ordinary admission takes it, whose
+// promotion or first phase is its return (admit's promoteHolds). Nothing of a run is restarted:
+// the issue had none.
+func (e *Engine) EndBacklogEpisode(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, key)
+	return err
 }
 
 // ReturnFromBacklog is reached only from admission, after the previous processes have ended. It

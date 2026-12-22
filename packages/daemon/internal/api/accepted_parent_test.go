@@ -33,28 +33,30 @@ func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
 }
 
-// ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
-// consumer delivers it. Dispatch shows the write at the issue's next sequence, and the write's
-// event, whose actor is owner's session, is applied through handlers, the daemon's own chain. The
-// daemon takes that write as it takes a person's move (dispatch://INFRA-3178/spec R1), so key
-// leaves the workflow at the write's sequence and nothing sets it back.
-func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, owner liveClaim, key string) {
+// ownersIcebox is the owning architect's own write of icebox on key in Dispatch, as the event
+// consumer delivers it: the move an architect makes to take a child out of the workflow, the first
+// step of a restart, since Dispatch refuses an architect's backlog (only a person or the project's
+// controller stops work through backlog). Dispatch shows the write at the issue's next sequence,
+// and the write's event, whose actor is owner's session, is applied through handlers, the daemon's
+// own chain. The daemon takes that write as it takes a person's move (dispatch://INFRA-3178/spec
+// R1), so key leaves the workflow at the write's sequence and nothing sets it back.
+func ownersIcebox(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, owner liveClaim, key string) {
 	t.Helper()
 	shown := statuses.issues[key]
-	shown.Status, shown.LastSeq = "backlog", shown.LastSeq+1
+	shown.Status, shown.LastSeq = "icebox", shown.LastSeq+1
 	statuses.issues[key] = shown
 	parent := ""
 	if shown.Parent != nil {
 		parent = *shown.Parent
 	}
-	backlog := intake.DispatchIssue{Key: key, Seq: shown.LastSeq, Type: "issue.updated", Status: "backlog", Title: shown.Title, Parent: parent,
+	icebox := intake.DispatchIssue{Key: key, Seq: shown.LastSeq, Type: "issue.updated", Status: "icebox", Title: shown.Title, Parent: parent,
 		Rank: shown.Rank, HandedOver: shown.HandedOver, ResolvedRepo: shown.ResolvedRepo, ActorSession: owner.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", fmt.Sprintf("owner-backlog-%s-%d", key, shown.LastSeq), backlog, handlers...); err != nil {
-		t.Fatalf("apply the owning architect's backlog of %s: %v", key, err)
+	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", fmt.Sprintf("owner-icebox-%s-%d", key, shown.LastSeq), icebox, handlers...); err != nil {
+		t.Fatalf("apply the owning architect's icebox of %s: %v", key, err)
 	}
 	settleOwedPasses(t, h.store.Pool(), handlers...)
-	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != shown.LastSeq {
-		t.Fatalf("%s after its owning architect's backlog = %#v, want it out of the workflow at phase done, status backlog, at the write's sequence %d",
+	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "icebox" || got.LastDispatchSeq != shown.LastSeq {
+		t.Fatalf("%s after its owning architect's icebox = %#v, want it out of the workflow at phase done, status icebox, at the write's sequence %d",
 			key, got, shown.LastSeq)
 	}
 }
@@ -73,7 +75,7 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
 			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+			ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 			if tc.held {
 				holdFrom(t, h, statusRoot, tc.at)
 			} else {
@@ -111,7 +113,7 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 		t.Helper()
 		h, handlers, statuses := statusHarness(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().DeletePlan(ctx, tx, statusRoot, 1)
 		}); err != nil {

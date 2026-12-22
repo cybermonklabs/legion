@@ -1910,9 +1910,10 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 		t.Fatalf("%s after the old linger's close = %s, want %s", mnwMember, after, member)
 	}
 
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"))
+	// A person's icebox lingers the tree again (a Dispatch backlog would keep the root running).
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "icebox", mnwSeq+2, "person"))
 	if again := issue(t, pool, mnwRoot); !again.Lingers() || again.TreeRun() != root.TreeRun() {
-		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.Lingers(), again.TreeRun(), root.TreeRun())
+		t.Fatalf("%s after its icebox = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.Lingers(), again.TreeRun(), root.TreeRun())
 	}
 	applyFact(t, pool, admission, "mnw-old-linger-again", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
@@ -1926,13 +1927,14 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 
 // A request on a merged issue at done whose record still names its own generation as an open
 // change starts one next change. A person's done on an issue whose next change was open left that
-// record where the done ended no change, and a person's backlog during a change leaves it still:
+// record where the done ended no change, and a person's icebox during a change leaves it still:
 // no leave ends a change. StartNextChange's one guard would read the record as a change still open
 // and start nothing, while the door had already taken the request, so the issue would stand at done
 // with the status todo and its linger ended, and no change would start. Each door starts the
 // change on such a record: a person's todo and the boot listing's todo on a closed root, and a
 // person's todo on a closed child of a live tree, which is the engine's door. Through the doors, a
-// person's done or backlog on a root's open change and a later todo start the root's second change.
+// person's done or icebox on a root's open change and a later todo start the root's second change.
+// (A Dispatch backlog is no leave: it keeps the change running, and its todo restores the same run.)
 func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	t.Parallel()
 	// openChange writes key's record as a person's done on its open change left it where the done
@@ -1968,7 +1970,7 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
 	})
-	for _, end := range []string{"done", "backlog"} {
+	for _, end := range []string{"done", "icebox"} {
 		t.Run(fmt.Sprintf("a person's %s on a root's open change, then todo", end), func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
@@ -1995,19 +1997,21 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 
 // A request after a park of the run an earlier request started leaves no request behind. In the
 // first two rows a person's todo on a closed root whose work merged starts its change 2, carrying
-// that person's request. The root is parked during that change, by the person's backlog or by the
-// controller's restart (backlog, then todo), and the later todo starts change 3. A park ends no
+// that person's request. The root is parked during that change, by the person's or the
+// controller's icebox and todo, and the later todo starts change 3. A park ends no
 // request: only the person's done ends a person's request with no pull request (R1). So change 3
 // must answer the parked change's request too, and its merge with its check passing ends both
 // requests and starts no third change. Carried by the parked change 2 alone, which never merges,
 // the first request would be a reason again once change 3 merged (record.CarriedNow), and the
 // judge of the close would start change 4 on it with nobody asking: the owner cannot withdraw a
-// person's request, so only another pull request or the person's done would end it.
+// person's request, so only another pull request or the person's done would end it. (A Dispatch
+// backlog and todo is no park: it keeps change 2 running and restores the same run.)
 //
 // The third row holds the same rule in a rerun on today's path. A person's todo on a closed root
-// with no proof of its merge waits for the merge read; the person's backlog keeps the request and
-// confirms that the work never merged, and the todo after it reruns the work at generation 2, which
-// carries the request. That rerun is parked and asked again, so the second rerun at generation 3
+// with no proof of its merge waits for the merge read; the person's backlog of that closed root
+// keeps the request and confirms that the work never merged, and the todo after it reruns the work
+// at generation 2, which carries the request. That rerun is parked by the person's icebox and asked
+// again, so the second rerun at generation 3
 // must carry the request too, whatever earlier run carried it: its merge then ends the request and
 // starts no change. Carried by the parked rerun alone, the request would be a reason again once
 // the second rerun merged, and the judge would start a change on it with nobody asking.
@@ -2020,7 +2024,7 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 			mnwClosedRoot(t, pool, true, false)
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, who), mnwMove(mnwRoot, "", "todo", mnwSeq+3, who))
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "icebox", mnwSeq+2, who), mnwMove(mnwRoot, "", "todo", mnwSeq+3, who))
 			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
 				t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
 					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
@@ -2049,20 +2053,22 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 		seedLifecycle(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
-		rerun := func(generation uint64, seq int64) {
+		// rerun has the person move the root out with out, then back to todo: a backlog of the closed
+		// root, which confirms its work never merged, and an icebox of the running rerun.
+		rerun := func(generation uint64, seq int64, out string) {
 			t.Helper()
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", seq, "person"), mnwMove(mnwRoot, "", "todo", seq+1, "person"))
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", out, seq, "person"), mnwMove(mnwRoot, "", "todo", seq+1, "person"))
 			if got := issue(t, pool, mnwRoot); got.Generation != generation || got.NextChange != 0 || got.NextChanges != 0 ||
 				got.Phase == phase.Done || got.Phase == phase.Verifying {
-				t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation %d, no change",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges, generation)
+				t.Fatalf("%s after a-person's %s and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation %d, no change",
+					mnwRoot, out, got.Generation, got.Phase, got.NextChange, got.NextChanges, generation)
 			}
 			if got := mnwOneRequest(t, pool, mnwRoot); got.person != "a-person" || got.carriedBy != generation || got.merged || got.withdrawn != "" {
 				t.Errorf("a-person's request after the rerun at generation %d started = %+v; want it open and carried by that rerun", generation, got)
 			}
 		}
-		rerun(2, mnwSeq+2)
-		rerun(3, mnwSeq+4)
+		rerun(2, mnwSeq+2, "backlog")
+		rerun(3, mnwSeq+4, "icebox")
 
 		rcMerging(t, pool, mnwRoot, 30)
 		rcMerge(t, pool, admission, mnwRoot, 30)

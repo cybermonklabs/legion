@@ -31,8 +31,10 @@ import (
 // claim, its planner's, the role that worked the child's first phase. With parked false the child
 // stands at implementing and its planner is idle in the child's pod, holding a process, as a
 // planner stays once it has handed its phase on. With parked true the child stands where a park
-// leaves it, at phase done with the status backlog, and its planner is suspended by the daemon
-// with no process, as the park's own stop left it.
+// leaves it, at phase done with the status icebox, and its planner is suspended by the daemon
+// with no process, as the park's own stop left it. The park is icebox: a Dispatch backlog keeps the
+// issue in the workflow, and the launch gate then refuses every start of its claims, the
+// operator's among them.
 //
 // Either way the pod has been quiet for half an hour, its session reported no background work
 // after that and the runtime holds the issue's Sandbox, so nothing outside the issue's own
@@ -51,7 +53,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	if parked {
-		child.Phase, child.Status, child.DispatchStatus = phase.Done, "backlog", "backlog"
+		child.Phase, child.Status, child.DispatchStatus = phase.Done, "icebox", "icebox"
 	}
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
@@ -122,8 +124,8 @@ func quietPod(t *testing.T, rig *idleRig) {
 	}
 }
 
-// parkChild parks the rig's child as the workflow parks a child moved to backlog (the workflow's
-// leave): the record stands at phase done with the status backlog, and the outbox holds the park's
+// parkChild parks the rig's child as the workflow parks a child moved to icebox (the workflow's
+// leave): the record stands at phase done with the status icebox, and the outbox holds the park's
 // stop — a `suspend` of every role a child can hold, at the child's generation, and the
 // issue_suspend that deletes the child's Sandbox once every role has stopped. The departure's two
 // other rows, the release of the issue's Dispatch claim and the notice to the architect above,
@@ -132,11 +134,11 @@ func parkChild(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
 	parked := rig.issue
-	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "backlog", "backlog"
+	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "icebox", "icebox"
 	payloads := make([]record.OutboxPayload, 0, len(claim.Roles)+1)
 	for _, role := range claim.Roles {
 		payloads = append(payloads, record.SuperviseRequest{Op: "end_session", Tree: parked.Tree, Role: role,
-			Generation: parked.Generation, Reason: parked.Key + " is backlog"})
+			Generation: parked.Generation, Reason: parked.Key + " is icebox"})
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -283,8 +285,8 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows of the parked child = %v, want none: the park's stop has finished and nothing else is queued", left)
 	}
-	if record.InWorkflow(rig.issue) || rig.issue.Phase != phase.Done || rig.issue.Status != "backlog" {
-		t.Fatalf("the child = %s at %s, want it parked: phase done, status backlog", rig.issue.Phase, rig.issue.Status)
+	if record.InWorkflow(rig.issue) || rig.issue.Phase != phase.Done || rig.issue.Status != "icebox" {
+		t.Fatalf("the child = %s at %s, want it parked: phase done, status icebox", rig.issue.Phase, rig.issue.Status)
 	}
 
 	idlePasses(rig)

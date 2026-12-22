@@ -379,10 +379,11 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 	}
 }
 
-// An edit Dispatch sent while it still showed an outside backlog is the same edit whenever it is
+// An edit Dispatch sent while it still showed an outside icebox is the same edit whenever it is
 // applied: before the daemon's set-back has finished, or after — the consumer lagging, or the event
 // redelivered after a nak. Either way it changes no status, so the tree runs on and the architect is
-// told of the one outside write once, whoever made the edit.
+// told of the one outside write once, whoever made the edit. The outside write is an icebox: Dispatch
+// refuses an outside session's backlog (LEGION_STOP_WRITER), so no such backlog reaches the daemon.
 func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
 	t.Parallel()
 	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
@@ -401,13 +402,13 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 						Title: title, Rank: "A", HandedOver: true, ActorSession: actor}, admission.engine)
 				}
 				event(2, "", "in_progress", "LEGION-1")
-				event(3, "ses-outsider", "backlog", "LEGION-1")
+				event(3, "ses-outsider", "icebox", "LEGION-1")
 				if finished {
 					if _, err := pool.Exec(context.Background(), "delete from outbox where kind = 'dispatch_status'"); err != nil {
 						t.Fatalf("finish the set-back: %v", err)
 					}
 				}
-				event(4, editor.actor, "backlog", "renamed")
+				event(4, editor.actor, "icebox", "renamed")
 				got := outcome{root: withoutMovement(issue(t, pool, "LEGION-1")), slots: slots(t, pool)}
 				for _, effect := range effects(t, pool) {
 					if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "status-reasserted" {
@@ -427,10 +428,14 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 	}
 }
 
-// A person parks a tree the daemon has just admitted, while the promotion's in_progress is still on
-// its way to Dispatch, and sets it back to todo: that todo changes Dispatch's status from the backlog
-// before it, so it re-admits the tree, and the promotion's write, queued over the todo Dispatch showed
-// then, does not land over the park.
+// A person moves a tree the daemon has just admitted to backlog, while the promotion's in_progress
+// is still on its way to Dispatch, and sets it back to todo. The backlog stops the tree and keeps
+// it in the workflow (R36 of dispatch://INFRA-3570/spec): it drops the promotion's queued write, so
+// that write never lands over the backlog. The root had no run yet (it stands at admitted, its
+// architect at its spec), so once the stop has ended its writers the todo puts it back through
+// ordinary admission (record.Issue.OutOfLineForBacklog): its promotion takes a slot at its
+// generation, at admitted and not lingering, ends its backlog episode and writes its in_progress
+// over the todo Dispatch shows, which is then the one status write queued.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -440,23 +445,31 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	write := func(seq int64, status string) {
 		apply(t, pool, admission, "person-"+strconv.FormatInt(seq, 10), intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 	}
+	statusWrites := func() []record.StatusWrite {
+		var writes []record.StatusWrite
+		for _, effect := range effects(t, pool) {
+			if payload, ok := effect.payload.(record.StatusWrite); ok {
+				writes = append(writes, payload)
+			}
+		}
+		return writes
+	}
 	write(2, "todo")
 	if got := issue(t, pool, "LEGION-1"); got.Status != "in_progress" || got.Generation != 1 {
 		t.Fatalf("root after promotion = %#v, want generation 1 promoted to in_progress", got)
 	}
 	write(3, "backlog")
+	if writes := statusWrites(); len(writes) != 0 {
+		t.Fatalf("queued status writes after the backlog = %+v, want none: the backlog stop drops the promotion's write", writes)
+	}
 	write(4, "todo")
+	finishBacklogStop(t, pool, admission, engine, "LEGION-1")
 	got := issue(t, pool, "LEGION-1")
-	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Admitted {
-		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted and not lingering", got)
+	if got.Generation != 1 || got.LingerUntil != nil || got.Phase != phase.Admitted || got.BacklogAt != nil || !holdsSlot(t, pool, "LEGION-1") {
+		t.Fatalf("root after the backlog, the todo and the stop's end = %#v, slots %+v; want it promoted again into a slot at generation 1, at admitted, not lingering",
+			got, slots(t, pool))
 	}
-	var writes []record.StatusWrite
-	for _, effect := range effects(t, pool) {
-		if payload, ok := effect.payload.(record.StatusWrite); ok {
-			writes = append(writes, payload)
-		}
-	}
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(writes, want) {
-		t.Fatalf("queued status writes %+v, want only the new generation's promotion %+v", writes, want)
+	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(statusWrites(), want) {
+		t.Fatalf("queued status writes %+v, want only the promotion's write of in_progress over the todo, %+v", statusWrites(), want)
 	}
 }

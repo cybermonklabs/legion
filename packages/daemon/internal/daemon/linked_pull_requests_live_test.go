@@ -69,6 +69,12 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration:
 			continue
 		}
+		if strings.HasSuffix(migration.Name, legacyOwnerStopBacklogMigrationSuffix) {
+			// This release's conversion of the old stopped tasks reads step_starts.generation, a
+			// column the step runs add, so main's store holds none of it: the boot applies it after
+			// the step runs, in version order.
+			continue
+		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err

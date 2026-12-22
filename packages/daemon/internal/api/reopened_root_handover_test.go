@@ -69,7 +69,7 @@ func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRec
 // behind it, nothing ever deleted it. The next daemon-authored todo on the child — the one
 // rerun_child writes in the new run — found the cancelled row and was read as a hand-over event
 // of the closed tree arriving late (the workflow's rejectStaleHandover): the route answered 200,
-// the child stayed parked, and a write putting Dispatch back to backlog was queued. Nothing is
+// the child stayed parked, and a write putting Dispatch back to the parked status was queued. Nothing is
 // written at the linger's start now, and the hand-over is decided at its end from the member's
 // own state (the workflow's unfinishedHandOvers).
 func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
@@ -111,9 +111,10 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
 	}
 
-	// In the new run its architect starts the child over: backlog, then rerun_child.
+	// In the new run its architect starts the child over: icebox, then rerun_child (an architect
+	// cannot write backlog).
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+	ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 	if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -122,8 +123,8 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	if child == nil || child.Status != "todo" || child.Phase != phase.Admitted || child.Tree != statusRoot {
 		t.Errorf("the reran child = %#v, want it todo at admitted in %s's tree", child, statusRoot)
 	}
-	if got := backlogWrites(t, h, statusChild); got != 0 {
-		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)
+	if got := writesBackTo(t, h, statusChild, "icebox"); got != 0 {
+		t.Errorf("icebox writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)
 	}
 	if strings.Contains(logs.String(), "rejected stale hand-over event") {
 		t.Errorf("the rerun of %s was read as a stale hand-over event of its closed tree", statusChild)
@@ -140,13 +141,13 @@ func handoverRows(t *testing.T, h *harness, issue string) int {
 	return rows
 }
 
-// backlogWrites is how many Dispatch writes putting issue back to backlog are queued.
-func backlogWrites(t *testing.T, h *harness, issue string) int {
+// writesBackTo is how many Dispatch writes putting issue back to status are queued.
+func writesBackTo(t *testing.T, h *harness, issue, status string) int {
 	t.Helper()
 	var rows int
 	if err := h.store.Pool().QueryRow(context.Background(),
-		`select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'backlog'`, issue).Scan(&rows); err != nil {
-		t.Fatalf("count the backlog writes of %s: %v", issue, err)
+		`select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'status' = $2`, issue, status).Scan(&rows); err != nil {
+		t.Fatalf("count the writes of %s back to %s: %v", issue, status, err)
 	}
 	return rows
 }

@@ -234,7 +234,10 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 
 // A re-admitted root that waits for its slot has no architect yet, so a person's answer or reply on
 // its asks is kept for its start, not sent to the controller: the tree already runs again. A
-// session's reply there keeps nothing. When the slot frees, the architect's start task names it.
+// session's reply there keeps nothing. When the slot frees, the architect's start task names it:
+// a person moves the issue that holds the one slot to icebox, out of the workflow, which gives its
+// slot back at once (a Dispatch backlog would keep the slot until its stop had ended the issue's
+// writers).
 func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -262,8 +265,8 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
-	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
+	apply(t, pool, admission, "busy-iceboxed", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
+		Status: "icebox", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
 	tasks := architectStartTasks(t, pool)
 	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
 		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
@@ -778,54 +781,70 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 }
 
 // A person who approves the latest version of a parked labelled root's spec hands the root over
-// (sjawhar/legion#2619): the daemon queues its todo and writes no notice. The approval is still the
-// newest the gate knows of, so the re-admission that todo brings keeps no stale pair: the gate was
-// approved at version 2 and revised to 3 before the park, and the person has now approved 3. A
-// start that named the pair would tell the new architect to request approval of the version the
-// person just approved, and send the person an ask they have already answered.
+// (sjawhar/legion#2619) where it is parked in icebox: the daemon queues its todo and writes no
+// notice. Where Dispatch stops the root in backlog the approval is recorded and queues nothing,
+// since only an authorized todo ends a backlog stop (R36 of dispatch://INFRA-3570/spec), and that
+// todo admits the root with the approval in place. Either way the approval is still the newest the
+// gate knows of, so the re-admission the todo brings keeps no stale pair: the gate was approved at
+// version 2 and revised to 3 before the park, and the person has now approved 3. A start that
+// named the pair would tell the new architect to request approval of the version the person just
+// approved, and send the person an ask they have already answered.
 func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	parkedRoot(t, pool)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 3,
-			ApprovedVersion: new(2)}); err != nil {
-			t.Fatalf("put the gate: %v", err)
-		}
-	})
-	view := &dispatch.Issue{Key: "LEGION-ROOT", Project: testProject, Title: "root", Status: "backlog", Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-root"}
-	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
-	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
-		t.Fatalf("apply the person's approval: %v", err)
+	for _, tc := range []struct {
+		status string
+		// writes is the status writes the approval queues for the root.
+		writes []record.StatusWrite
+	}{
+		{status: "icebox", writes: []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "icebox")}},
+		{status: "backlog"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			ctx := context.Background()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			parkedRoot(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 3,
+					ApprovedVersion: new(2)}); err != nil {
+					t.Fatalf("put the gate: %v", err)
+				}
+			})
+			view := &dispatch.Issue{Key: "LEGION-ROOT", Project: testProject, Title: "root", Status: tc.status, Labels: []string{dispatch.LegionLabel},
+				HandedOver: true, PrimaryArtifactID: "artifact-root"}
+			approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
+				Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
+			if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
+				t.Fatalf("apply the person's approval: %v", err)
+			}
+			if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {
+				t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none: nobody in the parked tree hears it", told)
+			}
+			var handovers []record.StatusWrite
+			for _, effect := range effects(t, pool) {
+				if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-ROOT" {
+					handovers = append(handovers, write)
+				}
+			}
+			if !reflect.DeepEqual(handovers, tc.writes) {
+				t.Fatalf("status writes for LEGION-ROOT in %s = %#v, want %#v", tc.status, handovers, tc.writes)
+			}
+			// The person's todo: the daemon's own handover in icebox, the authorized todo that ends
+			// the backlog stop.
+			readmitRoot(t, pool, admission)
+			starts := architectStartRows(t, pool)
+			if len(starts) != 1 {
+				t.Fatalf("architect starts %#v, want one", starts)
+			}
+			if starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", "") || (starts[0].Kept != nil && starts[0].Kept.Approved != 0) {
+				t.Fatalf("the start's task %q (kept %#v) names an approval pair, want the root's own first task alone: the person approved the latest version",
+					starts[0].Task, starts[0].Kept)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != 0 || latest != 0 {
+					t.Fatalf("kept approval after the re-admission = %d, %d, %v; want none", approved, latest, err)
+				}
+			})
+		})
 	}
-	if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {
-		t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none: the approval is the person's handover", told)
-	}
-	var handovers []record.StatusWrite
-	for _, effect := range effects(t, pool) {
-		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-ROOT" {
-			handovers = append(handovers, write)
-		}
-	}
-	if want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}; !reflect.DeepEqual(handovers, want) {
-		t.Fatalf("status writes for LEGION-ROOT = %#v, want the person's handover %#v", handovers, want)
-	}
-	readmitRoot(t, pool, admission)
-	starts := architectStartRows(t, pool)
-	if len(starts) != 1 {
-		t.Fatalf("architect starts %#v, want one", starts)
-	}
-	if starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", "") || (starts[0].Kept != nil && starts[0].Kept.Approved != 0) {
-		t.Fatalf("the start's task %q (kept %#v) names an approval pair, want the root's own first task alone: the person approved the latest version",
-			starts[0].Task, starts[0].Kept)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		if approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != 0 || latest != 0 {
-			t.Fatalf("kept approval after the re-admission = %d, %d, %v; want none", approved, latest, err)
-		}
-	})
 }

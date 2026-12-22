@@ -103,8 +103,9 @@ func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...step
 	}
 }
 
-// closeFinishingTree parks and closes the finishing tree's root (seedFinishingTree), a person's
-// close, which lingers its tree.
+// closeFinishingTree has a person move the finishing tree's root (seedFinishingTree) to backlog,
+// whose stop stays owed (no outbox runs here), and then close it: the done, the later of the two
+// moves, takes the root out of the workflow and lingers its tree.
 func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
@@ -113,7 +114,9 @@ func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 
 // reopenFinishingTree sets the closed root todo again, a person's re-admission of its tree. The
 // root closed with no merge in its record, so the person first confirms that its work never
-// merged (D17), and the todo re-admits the tree as today.
+// merged (D17), and the todo re-admits the tree as today: the root's backlog stop is still owed,
+// but the close came after the backlog, so the todo is no return from backlog (workflow's
+// ObserveBacklog).
 func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	confirmNeverMerged(t, pool, finishedRoot)
@@ -259,7 +262,9 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
-		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
+		// A person's icebox takes LEGION-50 out of the workflow and gives its slot back at once; a
+		// Dispatch backlog would keep the slot until its stop had ended the issue's writers.
+		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "icebox", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}

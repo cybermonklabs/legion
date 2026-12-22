@@ -3629,6 +3629,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			// An issue Dispatch stopped before it had a run comes back through ordinary admission
+			// once its stop has ended (record.Issue.OutOfLineForBacklog): its promotion or its first
+			// phase is its return, so its backlog episode ends here. Only a candidate that had a run
+			// returns as LineReturning, through workflow's ReturnFromBacklog below.
+			if candidate.Kind != record.LineReturning && issue.BacklogAt != nil {
+				if err := a.engine.EndBacklogEpisode(ctx, tx, issue.Key); err != nil {
+					return admitted, released, err
+				}
+				issue.BacklogAt, issue.BacklogStopped = nil, false
+			}
 			if candidate.Kind == record.LineQueuedRoot {
 				// Claims, tree lifecycles and the runtime key a tree by the normalized project
 				// token, not the Dispatch project key the issue record carries.

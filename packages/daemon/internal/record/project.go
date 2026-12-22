@@ -68,8 +68,10 @@ func OutOfWorkflow(status string) bool {
 
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
+// icebox or triage on a child as it takes a person's move (workflow's sessionStatusWrite); its
+// backlog never reaches the daemon, since Dispatch refuses an architect's backlog (only a person or
+// the project's controller stops work through backlog).
+// So the move is the architect's own status write in Dispatch, and no
 // operation of the legion tool makes it. Each thing the rule says stops a loss
 // that the move alone does not stop. A fold names its carrier, and the issues that wait on the
 // folded child wait on the carrier first, because done starts them. A running child's worker
@@ -79,7 +81,7 @@ func OutOfWorkflow(status string) bool {
 // turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
 // leaves the merge queue and closes unless its work should land, because the daemon changes no
 // pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
+// Icebox is for a person's request or a restart, and finished work is done. A child
 // already done takes no status, because a move out of done ends its production check. And a read
 // back after each move finds a move that the daemon set back.
 //
@@ -108,8 +110,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"Write icebox only when a person asked for that move, or as the first step of a restart. " +
+	"A restart is icebox, then rerun_child. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>). " +
@@ -178,6 +180,21 @@ func (issue Issue) WantsBacklogStop() bool {
 func (issue Issue) ReturnsFromBacklog() bool {
 	return issue.BacklogAt != nil && issue.BacklogStopped && !issue.WantsBacklogStop() &&
 		!OutOfWorkflow(issue.DispatchStatus)
+}
+
+// OutOfLineForBacklog says whether the admission line passes over the issue for Dispatch backlog
+// (Waiting): Dispatch stops it, itself or through an ancestor, or a stop episode of it is under
+// way, or its stop has ended and the issue had a run (CarriesRun), which only the line's return
+// (LineReturning, workflow's ReturnFromBacklog) brings back. An issue whose stop has ended and that
+// had no run — a root waiting for its promotion, a member waiting for its first phase — has
+// nothing to return to: ordinary admission takes it as before the stop, its blockers and its
+// promotion among it, and that promotion or first phase ends the episode (admit's promoteHolds).
+// The phase is the mark, since the stop keeps it while it gives the issue's slot back.
+func (issue Issue) OutOfLineForBacklog() bool {
+	if !issue.WantsBacklogStop() && issue.BacklogAt == nil {
+		return false
+	}
+	return !issue.ReturnsFromBacklog() || issue.CarriesRun()
 }
 
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
@@ -1773,7 +1790,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			// A member returns only into a tree that runs (live, and not waiting for its root's
 			// promotion: inUnopenedTree), as every other member of the line stands in it only then
 			// (NeedsSlot and inUnopenedTree below). A person can take a stopped root out of the
@@ -1866,7 +1883,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	var starting []LineEntry
 	for _, issue := range queued {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			continue
 		}
 		if issue.Answered() {
@@ -1907,7 +1924,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			continue
 		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands

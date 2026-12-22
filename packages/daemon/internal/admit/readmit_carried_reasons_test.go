@@ -175,8 +175,10 @@ func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // A defect a re-admission left carried starts the next change after the re-run's merge. The
 // implementer reports a defect in the root's retro, and the retro's return carries it by the
 // generation (workflow's carryReturn). A person then moves the root, whose work never merged, to
-// backlog and back to todo, and the re-admission runs it again at the next generation with the
-// defect still carried by the generation it ended: readmit writes no defect. The re-run merges, and
+// icebox, out of the workflow, and back to todo, and the re-admission runs it again at the next
+// generation with the defect still carried by the generation it ended: readmit writes no defect. (A
+// Dispatch backlog would keep the root in the workflow and its todo would restore the same run, so
+// no re-admission would follow.) The re-run merges, and
 // the first read after the merge starts the next change carrying the defect, since a carry of a
 // generation that never merged it ends nothing. Read as carried while `carried_by` was set at all,
 // the defect was no reason and still held the close as an open defect, so the issue waited in
@@ -205,9 +207,9 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
 	}
 
-	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
+	apply(t, pool, admission, "rc-icebox", mnwMove(rcRoot, "", "icebox", 2, "person"), admission.engine)
+	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "icebox" {
+		t.Fatalf("%s after a person's icebox stands in %s with status %s, lingering %t; want it lingering in icebox", rcRoot, got.Phase, got.Status,
 			got.Lingers())
 	}
 	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)

@@ -111,6 +111,10 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	held := planOf(t, 1, task(attributes(), "Text one."))
 	const r1, r2 = "dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r2"
 	underR1 := planOf(t, 1, task(attributes("parent", r1), "Text one."))
+	// byDefault is a task whose block names no steps, so it runs the project's default steps, which
+	// its block does not list: its text alone may change, and steps named for it are a change of
+	// its steps.
+	byDefault := planOf(t, 1, task(map[string]string{"serves": r1}, "Text one."))
 
 	for _, tc := range []struct {
 		name string
@@ -138,6 +142,10 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		{name: "a parent removed", held: underR1, next: planOf(t, 2, task(attributes(), "Text one.")), refused: true},
 		{name: "the same parent, a new text", held: underR1, next: planOf(t, 2, task(attributes("parent", r1), "Text two."))},
 		{name: "the same parent, pinned", held: underR1, next: planOf(t, 2, task(attributes("parent", r1+"@v3"), "Text two."))},
+		{name: "the text alone of a task that runs the default steps", held: byDefault,
+			next: planOf(t, 2, task(map[string]string{"serves": r1}, "Text two."))},
+		{name: "steps named for a task that runs the default steps", held: byDefault,
+			next: planOf(t, 2, task(attributes(), "Text one.")), refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			from := tc.held

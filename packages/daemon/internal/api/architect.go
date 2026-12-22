@@ -2816,36 +2816,60 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 
 // childRunning is why rerun_child refuses child, which the record holds in the workflow
 // (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
-// owning architect's backlog, then rerun_child, and the daemon takes that backlog from its
+// owning architect's icebox, then rerun_child (an architect cannot write backlog: Dispatch takes a
+// move to backlog only from a person or the project's controller), and the daemon takes that icebox from its
 // Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
 // (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
 // Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
 // the architect wrote its move and the daemon has not taken it yet, so the architect calls again
 // once read_record shows the child at phase done. That move can also be one the daemon sets back,
 // and then Dispatch stops showing it, so the reason also says which writes the daemon sets back
-// and that the architect then writes backlog first. Anywhere else the architect writes backlog
+// and that the architect then writes icebox first. Anywhere else the architect writes icebox
 // first. A read that fails gives that second reason: the refusal stands without the read, so it
-// never fails 502. A rerun the record takes reads the child too, once its judgements pass, for the
+// never fails 502. A child that Dispatch stops in backlog, as the record or that one read shows it,
+// is refused with childStoppedInBacklog's words instead: no move of the architect's brings it to
+// phase done. A rerun the record takes reads the child too, once its judgements pass, for the
 // reading it writes at (rerunChild).
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
+	stopped := child.WantsBacklogStop()
 	if s.dispatch != nil {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)
+		if err == nil && (shown.Status == "backlog" || shown.AncestorInBacklog != nil && *shown.AncestorInBacklog) {
+			stopped = true
+		}
+		if stopped {
+			return childStoppedInBacklog(child.Key)
+		}
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
 				"Call rerun_child again when read_record shows %s at phase done. "+
 				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write backlog on %s first (dispatch issue-update --issue %s --status backlog). "+
+				"In that case, write icebox on %s first (dispatch issue-update --issue %s --status icebox). "+
 				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
 				"It also sets back a write of the status that Dispatch already showed.",
 				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
 		}
 		if err != nil {
-			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write backlog first", "issue", child.Key, "error", err)
+			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write icebox first", "issue", child.Key, "error", err)
 		}
 	}
-	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. "+
-		"Write backlog on %s first (dispatch issue-update --issue %s --status backlog). Then call rerun_child again when read_record shows %s at phase done.",
+	if stopped {
+		return childStoppedInBacklog(child.Key)
+	}
+	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. "+
+		"Write icebox on %s first (dispatch issue-update --issue %s --status icebox). Then call rerun_child again when read_record shows %s at phase done.",
 		child.Key, child.Phase, child.Key, child.Key, child.Key)
+}
+
+// childStoppedInBacklog is why rerun_child refuses a child that Dispatch stops in backlog, itself or
+// under an issue above it (record.Issue.WantsBacklogStop, or the child's reading in Dispatch): the
+// stop keeps the child in the workflow at its phase, so it never reaches phase done, and only a
+// person or the project's controller ends it (R36 of dispatch://INFRA-3570/spec). So the refusal
+// says the child is stopped and who can move it out, and asks for no later call.
+func childStoppedInBacklog(key string) string {
+	return fmt.Sprintf("%s is stopped in Dispatch backlog, itself or under an issue above it. "+
+		"Only a person or the project's controller can move it out of backlog, and rerun_child runs no child that Dispatch stops. "+
+		"Nothing was written.", key)
 }
 
 // treeChild is rerun_child's child as childOfTree authorized it: its record, every record of its

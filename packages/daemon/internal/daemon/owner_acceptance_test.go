@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -474,6 +475,13 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// legacyOwnerStopBacklogMigrationSuffix ends the name of the migration that converts the tasks the
+// removed per-task stop left stopped (legacy_owner_stop_backlog). It reads step_starts.generation, a
+// column the step runs add, so it applies only after the step runs and the release before holds none
+// of it either. It is matched by its name, since its version is stamped again each time the branch
+// that adds it moves above a newer migration.
+const legacyOwnerStopBacklogMigrationSuffix = "_legacy_owner_stop_backlog.up.sql"
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -496,6 +504,10 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	// The release before holds no conversion of the old stopped tasks either; Migrate applies it.
+	all = slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return strings.HasSuffix(migration.Name, legacyOwnerStopBacklogMigrationSuffix)
+	})
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||

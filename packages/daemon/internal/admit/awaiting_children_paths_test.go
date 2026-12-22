@@ -175,12 +175,13 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	})
 }
 
-// A root that waited in awaiting_children and that a person moved to the backlog lingers at done
-// with nothing held (workflow's leave), and a person's todo then re-admits it as a new generation
-// at admitted with no held start: the start it held went with the generation that held it. Its
-// first phase waits on its still open child under the children-first rule, as any re-admitted
-// root's does.
-func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
+// A root that waited in awaiting_children and that a person moved to icebox lingers at done with
+// nothing held (workflow's leave), and a person's todo then re-admits it as a new generation at
+// admitted with no held start: the start it held went with the generation that held it. Its first
+// phase waits on its still open child under the children-first rule, as any re-admitted root's
+// does. (A Dispatch backlog would keep the root in awaiting_children with its held start, and its
+// todo would restore that same run.)
+func TestARootReadmittedFromIceboxHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
@@ -189,10 +190,10 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.ChildrenWait != nil || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, held start %+v, linger %v; want done, nothing held, lingering", onBacklog.Phase, onBacklog.ChildrenWait, onBacklog.LingerUntil)
+	apply(t, pool, admission, "moved-to-icebox", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: spParent, Rank: spParent, HandedOver: true}, engine)
+	if iceboxed := issue(t, pool, spParent); iceboxed.Phase != phase.Done || iceboxed.ChildrenWait != nil || iceboxed.LingerUntil == nil {
+		t.Fatalf("the root in icebox = phase %s, held start %+v, linger %v; want done, nothing held, lingering", iceboxed.Phase, iceboxed.ChildrenWait, iceboxed.LingerUntil)
 	}
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
@@ -205,17 +206,18 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	}
 }
 
-// R11's root that the controller moved to the backlog while it waited on its children: the
-// controller sets it back to todo once an open child stands under it, an action outside this
-// package. From that todo the daemon's half follows: the root waits in the admission line at todo
-// for a slot, as any re-admitted root does,
+// R11's root that the controller took out of the workflow, to icebox, while it waited on its
+// children: the controller sets it back to todo once an open child stands under it, an action
+// outside this package. From that todo the daemon's half follows: the root waits in the admission
+// line at todo for a slot, as any re-admitted root does,
 // and holds that slot only until its design gate opens and its first phase waits on its open
 // child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
 // root stands in the line holding none; once that issue leaves the workflow the next pass admits
 // the root to the slot it frees; its architect registers the design gate and the person approves
 // it, and with the child still open the root starts no phase, gives the slot back and stands in
-// admission.blocked with its child.
-func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
+// admission.blocked with its child. (A Dispatch backlog and todo would restore the root's same run
+// in awaiting_children rather than re-admit it.)
+func TestARootSetBackToTodoFromIceboxWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -225,10 +227,10 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, linger %v; want done and lingering", onBacklog.Phase, onBacklog.LingerUntil)
+	apply(t, pool, admission, "moved-to-icebox", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: spParent, Rank: spParent, HandedOver: true}, engine)
+	if iceboxed := issue(t, pool, spParent); iceboxed.Phase != phase.Done || iceboxed.LingerUntil == nil {
+		t.Fatalf("the root in icebox = phase %s, linger %v; want done and lingering", iceboxed.Phase, iceboxed.LingerUntil)
 	}
 
 	apply(t, pool, admission, "set-back-to-todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
