@@ -963,9 +963,12 @@ The daemon adds no read, wake or timer for it.
 
 The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,
 records the merge, whether the merger's completion arrived before that or after it.
-A merge no longer closes the issue by itself: once the last pull request of the issue that holds
-its close merges, the issue moves to `verifying`, and [the close](#the-close) says what it waits
-for.
+A task with a pull request of its own must wait for that pull request to merge.
+If the task has no implementation step and no pull request of its own, a linked merge can satisfy that wait.
+The daemon can take that linked merge when the task enters `merging` or when the merge arrives.
+The issue moves to `verifying` once no linked pull request holds it.
+During startup, the daemon waits until it has read the issue's links.
+[The close](#the-close) says what it waits for.
 
 ## The close
 
