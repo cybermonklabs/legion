@@ -2,6 +2,7 @@ package policygate
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -27,7 +28,7 @@ var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\
 
 const automaticCondition = `context.decision == "automatic"`
 
-func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, report *Report) error {
+func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
 	type fault struct {
 		name    string
 		matches func(string) bool
@@ -56,19 +57,7 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 		known[p.Operator] = true
 	}
 	outsider := unusedPrincipal("policy-gate-control-outsider@example.invalid", known)
-	fixture, err := fixtureControlInputs(ctx, in)
-	if err != nil {
-		return fmt.Errorf("build fallback control input: %w", err)
-	}
-	fixtureRows, err := cedarconvert.Convert(fixture.Inputs)
-	if err != nil {
-		return fmt.Errorf("convert fallback control input: %w", err)
-	}
-	fixturePrincipals := []policy.Requester{
-		{Person: true, Operator: controlPerson, Holder: "person:" + controlPerson},
-		{Person: true, Operator: outsider, Holder: "person:" + outsider},
-	}
-	productionOutsider := fixturePrincipals[1]
+	productionOutsider := policy.Requester{Person: true, Operator: outsider, Holder: "person:" + outsider}
 	for _, principal := range principals {
 		if principal.Operator == "" && principal.ProjectStates != nil {
 			productionOutsider.ProjectStates = principal.ProjectStates
@@ -76,25 +65,59 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 		}
 	}
 	productionPrincipals := append(slices.Clone(principals), productionOutsider)
+	var augmented Inputs
+	var augmentedRows policyrev.Rows
+	var augmentedSnapshot *cedarpolicy.Snapshot
+	var witnessApp, witnessAccount string
+	prepare := func() error {
+		if witnessApp != "" {
+			return nil
+		}
+		var err error
+		augmented, witnessApp, witnessAccount, err = addControlWitness(ctx, in, rows.Credentials)
+		if err != nil {
+			return err
+		}
+		change, err := in.Convert(augmented.Inputs)
+		if err != nil {
+			return fmt.Errorf("convert deployment with control witness: %w", err)
+		}
+		augmentedRows = change.Put
+		augmentedSnapshot, err = cedarpolicy.NewSnapshot(in.Revision, augmentedRows)
+		return err
+	}
 	for _, f := range faults {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		control := ControlResult{Name: f.name}
-		for _, input := range []struct {
-			in         Inputs
-			rows       policyrev.Rows
-			principals []policy.Requester
-			fixture    bool
-		}{{in, rows, productionPrincipals, false}, {fixture, fixtureRows.Put, fixturePrincipals, true}} {
-			mutated := input.rows
-			mutated.Policies = slices.Clone(input.rows.Policies)
+		for _, witness := range []bool{false, true} {
+			input, original, baseline, tested := in, rows, snapshot, productionPrincipals
+			if witness {
+				if err := prepare(); err != nil {
+					return err
+				}
+				input, original, baseline = augmented, augmentedRows, augmentedSnapshot
+				controlRequester := productionOutsider
+				controlRequester.Operator, controlRequester.Holder = controlPerson, "person:"+controlPerson
+				tested = append(slices.Clone(productionPrincipals), controlRequester)
+			}
+			mutated := original
+			mutated.Policies = slices.Clone(original.Policies)
 			var changed bool
 			if f.change == nil {
-				changed = narrowSharedApproval(input.in, &mutated)
+				app := ""
+				if witness {
+					app = witnessApp
+				}
+				changed = narrowSharedApproval(input, &mutated, app)
 			} else {
 				for i, p := range mutated.Policies {
 					if p.Effect != "permit" || !strings.Contains(p.Text, automaticCondition) || !f.matches(p.Text) {
+						continue
+					}
+					if witness && !slices.Contains(p.Credentials, witnessApp) &&
+						!(f.name == "widen-repository" && strings.Contains(p.Text, "Workload::"+strconv.Quote(witnessAccount))) {
 						continue
 					}
 					if text := f.change(p.Text, outsider); text != p.Text {
@@ -107,35 +130,59 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 			if !changed {
 				continue
 			}
-			before, err := controlDifferences(ctx, f.compare, input.in, input.rows, input.principals)
+			before, err := controlDifferences(ctx, f.compare, input, baseline, tested)
 			if err != nil {
 				return fmt.Errorf("control %s baseline: %w", f.name, err)
 			}
-			after, err := controlDifferences(ctx, f.compare, input.in, mutated, input.principals)
+			faultSnapshot, err := cedarpolicy.NewSnapshot(in.Revision, mutated)
+			if err != nil {
+				return fmt.Errorf("compile control %s: %w", f.name, err)
+			}
+			after, err := controlDifferences(ctx, f.compare, input, faultSnapshot, tested)
 			if err != nil {
 				return fmt.Errorf("control %s: %w", f.name, err)
 			}
-			for _, d := range after {
-				if !slices.ContainsFunc(before, func(previous Difference) bool { return sameControlDifference(previous, d) }) {
-					control.Differences = append(control.Differences, d)
+			differences := newControlDifferences(before, after)
+			if len(differences) == 0 {
+				continue
+			}
+			if f.change == nil {
+				index := slices.IndexFunc(differences, func(d Difference) bool {
+					return strings.HasPrefix(d.Before, "automatic ") && strings.HasPrefix(d.After, "person by group:")
+				})
+				if index < 0 {
+					continue
 				}
+				wrong, err := wrongOwnerDifferences(ctx, input, original, tested, before, differences[index].Case.Credential, outsider)
+				if err != nil {
+					return fmt.Errorf("control wrong owner: %w", err)
+				}
+				if len(wrong) == 0 {
+					continue
+				}
+				differences = append(differences, wrong...)
 			}
-			if len(control.Differences) != 0 {
-				control.Caught, control.Fixture = true, input.fixture
-				break
-			}
+			control.Differences = differences
+			control.Caught, control.Fixture = true, witness
+			break
 		}
 		report.Controls = append(report.Controls, control)
 	}
-	report.OwnerControls = ownerTableControls(in, rows, fixture, fixtureRows.Put)
+	ownerInput, ownerRows := in, rows
+	ownerWitness := len(rows.Credentials) == 0
+	if ownerWitness {
+		if err := prepare(); err != nil {
+			return err
+		}
+		ownerInput, ownerRows = augmented, augmentedRows
+	}
+	report.OwnerControls = ownerTableControls(ownerInput, ownerRows, ownerWitness)
 	return nil
 }
 
-func ownerTableControls(in Inputs, rows policyrev.Rows, fixture Inputs, fixtureRows policyrev.Rows) []OwnerControlResult {
-	usingFixture := len(rows.Credentials) == 0
-	if usingFixture {
-		fixture.Convert = in.Convert
-		in, rows = fixture, fixtureRows
+func ownerTableControls(in Inputs, rows policyrev.Rows, usingFixture bool) []OwnerControlResult {
+	if len(rows.Credentials) == 0 {
+		return []OwnerControlResult{{Name: "missing-owner-table-entry"}, {Name: "shared-owner-table-entry"}}
 	}
 	results := make([]OwnerControlResult, 0, 2)
 	for i, fault := range []struct{ name, reason string }{
@@ -157,7 +204,8 @@ func ownerTableControls(in Inputs, rows policyrev.Rows, fixture Inputs, fixtureR
 			var refused Report
 			refused.RejectOwners(owners.Problems)
 			control.Unknown = refused.Unknown
-			control.Caught = slices.Equal(owners.Problems, []policy.OwnerProblem{{Name: name, Reason: fault.reason}}) &&
+			control.Caught = len(owners.Problems) == 1 && owners.Problems[0].Name == name &&
+				owners.Problems[0].Reason == fault.reason && (owners.Problems[0].Value != "") == (i == 1) &&
 				reflect.DeepEqual(change, policyrev.PolicyChange{})
 		}
 		results = append(results, control)
@@ -165,8 +213,11 @@ func ownerTableControls(in Inputs, rows policyrev.Rows, fixture Inputs, fixtureR
 	return results
 }
 
-func narrowSharedApproval(in Inputs, rows *policyrev.Rows) bool {
+func narrowSharedApproval(in Inputs, rows *policyrev.Rows, witnessApp string) bool {
 	for _, credential := range rows.Credentials {
+		if witnessApp != "" && credential.Name != witnessApp {
+			continue
+		}
 		legacy := in.Sources[credential.Name]
 		group, ok := record.GroupOf(credential.Attributes.Owner)
 		if !ok || legacy.Owner != policy.OwnerShared || legacy.Tier != policy.TierAgent {
@@ -179,13 +230,41 @@ func narrowSharedApproval(in Inputs, rows *policyrev.Rows) bool {
 				continue
 			}
 			rows.Policies[i].Text = strings.Replace(p.Text, automaticCondition, automaticCondition+" && "+ownerTest, 1)
-			p.ID += "/control-owner-approval"
+			p.ID = fmt.Sprintf("control-owner-approval/%x", sha256.Sum256([]byte(p.ID)))
 			p.Text = strings.Replace(p.Text, automaticCondition, `context.decision == "person" && !(`+ownerTest+")", 1)
 			rows.Policies = append(rows.Policies, p)
 			return true
 		}
 	}
 	return false
+}
+
+func newControlDifferences(before, after []Difference) []Difference {
+	return slices.DeleteFunc(after, func(d Difference) bool {
+		return slices.ContainsFunc(before, func(previous Difference) bool { return sameControlDifference(previous, d) })
+	})
+}
+
+func wrongOwnerDifferences(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, baseline []Difference, app, outsider string) ([]Difference, error) {
+	rows.Credentials = slices.Clone(rows.Credentials)
+	for i, row := range rows.Credentials {
+		if row.Name == app {
+			rows.Credentials[i].Attributes.Owner = outsider
+			break
+		}
+	}
+	mutated, err := cedarpolicy.NewSnapshot(in.Revision, rows)
+	if err != nil {
+		return nil, err
+	}
+	after, err := controlDifferences(ctx, compareDecisions, in, mutated, principals)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(newControlDifferences(baseline, after), func(d Difference) bool {
+		return d.Case.Credential != app || !strings.HasPrefix(d.Before, "person by "+record.AnyoneApprover+" ") ||
+			!strings.HasPrefix(d.After, "person by "+outsider+" ") || !strings.HasPrefix(d.Expected, "person by group:")
+	}), nil
 }
 
 func sameControlDifference(a, b Difference) bool {
@@ -197,11 +276,7 @@ func sameControlDifference(a, b Difference) bool {
 		slices.Equal(x.Request.Repositories, y.Request.Repositories)
 }
 
-func controlDifferences(ctx context.Context, compare comparison, in Inputs, rows policyrev.Rows, principals []policy.Requester) ([]Difference, error) {
-	snapshot, err := cedarpolicy.NewSnapshot(in.Revision, rows)
-	if err != nil {
-		return nil, err
-	}
+func controlDifferences(ctx context.Context, compare comparison, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester) ([]Difference, error) {
 	r := Report{Sources: map[string]Count{}}
 	if err := compare(ctx, in, snapshot, principals, &r); err != nil {
 		return nil, err
@@ -252,42 +327,119 @@ func changeRequester(text, outsider string) string {
 	return text[:match[0]] + "principal in [Person::" + strconv.Quote(outsider) + text[match[1]:]
 }
 
-// An existing App cannot witness a widening if another profile already covers it or its install
-// is not served. The fallback gives each fault a distinguishing case without granting live access.
 func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
-	const prefix, name = "policy-gate/agent-secrets/", "POLICY_GATE_CONTROL_APP"
-	const account = "google:control@fixture-project.iam.gserviceaccount.com"
+	in, _, _, err := addControlWitness(ctx, base, nil)
+	return in, err
+}
+
+func withControlEntry[K comparable, V any](original map[K]V, key K, value V) map[K]V {
+	copy := make(map[K]V, len(original)+1)
+	maps.Copy(copy, original)
+	copy[key] = value
+	return copy
+}
+
+// Add the witness only to the gate's copy; the converter and comparisons still see the
+// deployment's other credentials, profiles, principals and existing bindings.
+func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow) (Inputs, string, string, error) {
+	const prefix = "policy-gate/agent-secrets/"
+	name := strings.ReplaceAll(freshSelectionName("POLICY_GATE_CONTROL_APP", func(name string) bool {
+		name = strings.ReplaceAll(name, "-", "_")
+		_, stored := base.Sources[name]
+		if stored || base.Set == nil {
+			return stored
+		}
+		_, served := base.Set.Secrets[name]
+		return served || base.Profiles.Lookup(name) != nil
+	}), "-", "_")
+	owner := freshSelectionName("policy-gate-example", func(owner string) bool {
+		for _, source := range base.Sources {
+			if slices.Contains(source.GitHubOwnerLogins(), owner) {
+				return true
+			}
+		}
+		return false
+	})
 	const value = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
-	profiles, err := policy.ParseProfiles([]byte(`{"profiles":[{
-		"name":"POLICY_GATE_CONTROL_READ","source":"POLICY_GATE_CONTROL_APP",
-		"github":{"accounts":["policy-gate-example"],"repositories":["policy-gate-example/widgets"],
+	profiles, err := policy.ParseProfiles([]byte(fmt.Sprintf(`{"profiles":[{
+		"name":%[1]q,"source":%[1]q,
+		"github":{"accounts":[%[2]q],"repositories":["%[2]s/widgets"],
 		          "permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}
-	}]}`))
+	}]}`, name, owner)))
 	if err != nil {
-		return Inputs{}, err
+		return Inputs{}, "", "", err
 	}
 	store := memory.New(memory.Secret{
-		Name: prefix + "policy-gate-control-app", Value: value,
+		Name: prefix + strings.ToLower(strings.ReplaceAll(name, "_", "-")), Value: value,
 		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
-			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: "policy-gate-example", policy.TagRequesters: controlPerson},
+			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: owner, policy.TagRequesters: controlPerson},
 	})
 	loader := policy.Loader{Configuration: policy.Configuration{Prefix: prefix}, Profiles: profiles, Store: store}
 	sources, err := loader.Load(ctx)
 	if err != nil {
-		return Inputs{}, err
+		return Inputs{}, "", "", err
 	}
-	return Inputs{
-		Inputs: cedarconvert.Inputs{
-			Set: loader.ApplyProfiles(sources), Profiles: profiles,
-			Sources: sources.Secrets, Values: map[string]string{name: value},
-			Owners:      map[string]string{name: "group:policy-gate@example.invalid"},
-			APIAccounts: map[string][]string{"dispatch": {account}},
-			Legacy: config.LegacyGitHubInputs{
-				AppOperations: map[string]config.AppOperationBinding{"dispatch": {Source: name, AppID: "321"}},
-				Repositories:  map[string][]string{account: {"policy-gate-example/widgets"}},
-			},
-		},
-		Revision: base.Revision,
-		Served:   func(credential string) bool { return credential == name },
-	}, nil
+	applied := loader.ApplyProfiles(sources)
+	out := base
+	out.Sources = withControlEntry(base.Sources, name, sources.Secrets[name])
+	out.Owners = withControlEntry(base.Owners, name, "group:policy-gate@example.invalid")
+	if base.Groups != nil {
+		out.Groups = controlGroups{base.Groups}
+	}
+	out.Values = withControlEntry(base.Values, name, value)
+	out.Served = func(credential string) bool {
+		return credential == name || base.Served != nil && base.Served(credential)
+	}
+	if base.Set == nil {
+		out.Set, out.Profiles = applied, profiles
+	} else {
+		copy := *base.Set
+		copy.Secrets = withControlEntry(copy.Secrets, name, applied.Secrets[name])
+		out.Set = &copy
+	}
+	address := freshSelectionName("policy-gate-control", func(local string) bool {
+		account := "google:" + local + "@fixture-project.iam.gserviceaccount.com"
+		for _, accounts := range base.APIAccounts {
+			if slices.Contains(accounts, account) {
+				return true
+			}
+		}
+		return false
+	})
+	account := "google:" + address + "@fixture-project.iam.gserviceaccount.com"
+	caller, boundOwner := controlOperationBinding(&out, name, owner, base.Legacy.AppOperations, credentials)
+	if caller == "" {
+		return out, name, "", nil
+	}
+	out.APIAccounts = withControlEntry(base.APIAccounts, caller, append(slices.Clone(base.APIAccounts[caller]), account))
+	out.Legacy.Repositories = withControlEntry(base.Legacy.Repositories, account, []string{boundOwner + "/widgets"})
+	return out, name, account, nil
+}
+
+type controlGroups struct{ record.Groups }
+
+func (g controlGroups) Membership(group, login string) (bool, bool) {
+	if group == "policy-gate@example.invalid" {
+		return false, true
+	}
+	return g.Groups.Membership(group, login)
+}
+
+func controlOperationBinding(out *Inputs, name, owner string, bindings map[string]config.AppOperationBinding, credentials []policyrev.CredentialRow) (caller, boundOwner string) {
+	for _, caller := range []string{"dispatch", "legion-daemond"} {
+		if _, exists := bindings[caller]; !exists {
+			out.Legacy.AppOperations = withControlEntry(bindings, caller, config.AppOperationBinding{Source: name, AppID: "321"})
+			return caller, owner
+		}
+	}
+	for _, caller := range []string{"dispatch", "legion-daemond"} {
+		binding := bindings[caller]
+		bound := slices.ContainsFunc(credentials, func(row policyrev.CredentialRow) bool {
+			return row.Name == binding.Source && row.Attributes.AppID == binding.AppID
+		})
+		if accounts := out.Sources[binding.Source].GitHubOwnerLogins(); bound && out.Served(binding.Source) && len(accounts) != 0 {
+			return caller, accounts[0]
+		}
+	}
+	return "", ""
 }

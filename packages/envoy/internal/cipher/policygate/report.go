@@ -221,7 +221,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		}
 	}
 	if controls {
-		if err := runControls(ctx, in, change.Put, principals, &report); err != nil {
+		if err := runControls(ctx, in, change.Put, snapshot, principals, &report); err != nil {
 			return report, err
 		}
 	}

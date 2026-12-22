@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
@@ -33,6 +34,50 @@ func TestPolicyGateControlsUseFallbackWhenNoApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePolicyGateControls(t, got, true)
+}
+
+func TestPolicyGateAddsControlWitnessToDeploymentConversion(t *testing.T) {
+	in, err := fixtureControlInputs(t.Context(), Inputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deployed = "POLICY_GATE_CONTROL_APP"
+	// This deployment's binding has no repository clause for the control to widen.
+	in.Legacy.Repositories = nil
+	in.Principals = []policy.Requester{{Person: true, Operator: controlPerson, Holder: "person:" + controlPerson}}
+	var augmented bool
+	in.Convert = func(change cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		if len(change.Sources) > 1 {
+			augmented = true
+			original := change.Sources[deployed]
+			if original.Name != deployed || change.Set.Secrets[deployed].Profile == nil || change.Owners[deployed] != in.Owners[deployed] ||
+				change.Legacy.AppOperations["dispatch"] != in.Legacy.AppOperations["dispatch"] {
+				t.Fatalf("control replaced deployment inputs: %+v", change.Sources)
+			}
+		}
+		return cedarconvert.Convert(change)
+	}
+	report, err := Run(t.Context(), in, true)
+	if err != nil || report.ExitCode() != 0 || !augmented || len(in.Sources) != 1 || len(in.Legacy.Repositories) != 0 {
+		t.Fatalf("control did not preserve and extend the deployment conversion: exit %d, controls %+v, augmented %t, err %v", report.ExitCode(), report.Controls, augmented, err)
+	}
+}
+
+func TestPolicyGateWitnessDoesNotReplaceOccupiedBindings(t *testing.T) {
+	bindings := map[string]config.AppOperationBinding{
+		"dispatch":       {Source: "UNSERVED_DISPATCH", AppID: "111"},
+		"legion-daemond": {Source: "UNSERVED_DAEMON", AppID: "222"},
+	}
+	out, _, account, err := addControlWitness(t.Context(), Inputs{Inputs: cedarconvert.Inputs{
+		Set: policy.NewSet(nil), Legacy: config.LegacyGitHubInputs{AppOperations: bindings},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account != "" || out.Legacy.AppOperations["dispatch"] != bindings["dispatch"] ||
+		out.Legacy.AppOperations["legion-daemond"] != bindings["legion-daemond"] {
+		t.Fatalf("witness replaced an occupied deployment binding: %v", out.Legacy.AppOperations)
+	}
 }
 
 func TestPolicyGateFailsIfConversionIgnoresOwnerTableFaults(t *testing.T) {
@@ -86,6 +131,13 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 					strings.HasPrefix(d.Before, "automatic ") && strings.Contains(d.After, " by group:policy-gate@example.invalid")
 			}) {
 				t.Errorf("approver exemption hid the change from automatic use to approval")
+			}
+			if !slices.ContainsFunc(control.Differences, func(d Difference) bool {
+				return d.Gate == "decisions" && strings.HasPrefix(d.Before, "person by anyone ") &&
+					strings.Contains(d.After, " by policy-gate-control-outsider") &&
+					strings.Contains(d.Expected, " by group:policy-gate@example.invalid")
+			}) {
+				t.Errorf("approver exemption did not check routing to a wrong owner")
 			}
 		}
 	}
