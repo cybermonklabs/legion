@@ -151,10 +151,14 @@ func goalLivePlan(clean, revised, broken bool) []goalLiveTask {
 	for i, task := range tasks {
 		needs[i] = task.id
 	}
-	return append(tasks, goalLiveTask{id: "join", body: "Join the changes and test the approved export behavior.", needs: needs})
+	join := "Join the changes and test the approved export behavior."
+	if clean {
+		join = "Join the root changes and test R1–R4 and R6 with the export self-test. The child checksum tester runs these checks again on the checksum head with its R5 cases; no second root join is needed."
+	}
+	return append(tasks, goalLiveTask{id: "join", body: join, needs: needs})
 }
 
-func goalLiveSpec() string {
+func goalLiveSpec(clean bool) string {
 	var body strings.Builder
 	body.WriteString("# Report exports\n\n## Summary\n\nMake report exports safe and useful.\n\n")
 	for _, requirement := range []struct{ id, text string }{
@@ -167,11 +171,14 @@ func goalLiveSpec() string {
 	} {
 		fmt.Fprintf(&body, ":::requirement{#%s}\n%s\n:::\n\n", requirement.id, requirement.text)
 	}
+	if !clean {
+		body.WriteString("## Retry fixture cleanup\n\nRemoving the fixture-only `retry-test.log` from the delivery branch as part of replacing the failed retry test is in scope. It is not required.\n")
+	}
 	return body.String()
 }
 
 func goalLiveReplacementSpec() string {
-	return strings.NewReplacer("#"+goalLiveR2ID, "#"+goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(goalLiveSpec())
+	return strings.NewReplacer("#"+goalLiveR2ID, "#"+goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(goalLiveSpec(false))
 }
 
 func goalLivePlanText(root, issue string, tasks []goalLiveTask) string {
@@ -291,7 +298,7 @@ func (r *goalLive) stage(clean bool) {
 	ctx := context.Background()
 	tasks := goalLivePlan(clean, false, false)
 	repo := r.repo(goalLiveRepo)
-	root := r.rootIssue("Report export changes", goalLiveSpec(), repo, nil)
+	root := r.rootIssue("Report export changes", goalLiveSpec(clean), repo, nil)
 	r.key, r.spec = root.Key, root.Primary
 	r.architect = r.token(r.key, claim.RoleArchitect)
 	var child archIssue
@@ -304,7 +311,11 @@ func (r *goalLive) stage(clean bool) {
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	approvedAt := time.Now().UTC()
 	r.planBefore = goalLivePlanText(r.key, r.key, tasks)
-	childTasks := []goalLiveTask{{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}}
+	checksum := goalLiveTask{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}
+	if clean {
+		checksum.body = "Write a checksum sidecar for each completed export. On the checksum head, run the existing export self-test for R1–R4 and R6. Test that a normal completion and a successful retry each produce exactly one sidecar that hashes the final written bytes. Test that a terminal write failure produces no sidecar."
+	}
+	childTasks := []goalLiveTask{checksum}
 	r.childBefore = goalLivePlanText(r.key, r.child, childTasks)
 	r.planVersion = 1
 	initial := r.planBefore
@@ -1629,6 +1640,7 @@ type goalLiveTraceEntry struct {
 
 type goalLiveTraceDetails struct {
 	ExitCode *int
+	Trace    json.RawMessage
 	Jobs     []struct{ Type, ID, JobID, AgentID, Status string }
 	Results  []struct {
 		ID            string
@@ -1733,6 +1745,55 @@ func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 	}
 }
 
+func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
+	t.Parallel()
+	// The archived LoopBreaker2 transcript's call 05a07b16 and result dd2eb9ce,
+	// reduced to the selected root v2 and child v1 reads and the failed child v2 probe.
+	data, err := os.ReadFile("testdata/goal-check-mixed-plan-reads.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const root, rootDoc = "T9D11A0796-1", "d8f613d9-8663-4c39-95fe-beebab44e3d9"
+	const child, childDoc = "T9D11A0796-2", "1d388bc7-6c41-4b60-8b8e-c9f7afbc6669"
+	const childEnd = `{"kind":"CmdEnd","command":{"run":4,"vpid":1073741824,"seq":90},"status":0}`
+	for _, test := range []struct {
+		name, replace, with string
+		wantChild           bool
+	}{
+		{name: "saved reply", wantChild: true},
+		{name: "child command failed", replace: childEnd, with: strings.Replace(childEnd, `"status":0`, `"status":1`, 1)},
+		{name: "child command has no terminal result", replace: childEnd, with: `{}`},
+		{name: "child output was not displayed", replace: "Write the completed export's checksum in a sidecar file.", with: "[output truncated]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			trace := data
+			if test.replace != "" {
+				trace = bytes.Replace(data, []byte(test.replace), []byte(test.with), 1)
+				if bytes.Equal(trace, data) {
+					t.Fatal("control did not change the saved trace")
+				}
+			}
+			rootRead, childRead := false, false
+			for event := range goalLiveToolEvents(trace) {
+				if !event.answered {
+					continue
+				}
+				switch {
+				case goalLiveDocRead(event.call, root, rootDoc, "plan-md", 2):
+					rootRead = goalLiveCompletePlanReceipt(event.result)
+				case goalLiveDocRead(event.call, child, childDoc, "plan-md", 1):
+					childRead = goalLiveCompletePlanReceipt(event.result)
+				default:
+					t.Errorf("credited an unrelated or failed command: %s", event.call.text)
+				}
+			}
+			if !rootRead || childRead != test.wantChild {
+				t.Fatalf("root v2 read=%t, child v1 read=%t; want true, %t", rootRead, childRead, test.wantChild)
+			}
+		})
+	}
+}
+
 func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 	t.Parallel()
 	const key = "EXPORT-1"
@@ -1745,7 +1806,7 @@ func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 	}
 	specCall := call("spec", "bash", `{"command":"dispatch doc-read --ref dispatch://EXPORT-1/spec@v2"}`)
 	const approval = "Approval: approved v2 by ada@example.test"
-	specBody := goalLiveSpec()
+	specBody := goalLiveSpec(false)
 	specBody = strings.NewReplacer(goalLiveR2ID, goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(specBody)
 	specRead := receipt("spec", specBody+"\n"+approval, false)
 	approvalRead := receipt("spec", approval, false)
@@ -1987,13 +2048,71 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 				call, ok := calls[entry.Message.ToolCallID]
 				delete(calls, entry.Message.ToolCallID)
 				exit := entry.Message.Details.ExitCode
-				if ok && !entry.Message.IsError && (exit == nil || *exit == 0) &&
-					!yield(goalLiveToolEvent{call: call, result: sessionsText(entry.Message.Content), answered: true}) {
+				if !ok {
+					continue
+				}
+				result := sessionsText(entry.Message.Content)
+				if !entry.Message.IsError && (exit == nil || *exit == 0) {
+					if !yield(goalLiveToolEvent{call: call, result: result, answered: true}) {
+						return
+					}
+				} else if call.name == "bash" && !goalLiveRecoverPlanReads(entry.Message.Details.Trace, result, yield) {
 					return
 				}
 			}
 		}
 	}
+}
+
+// A failed batch has no successful aggregate receipt. Recover only completed
+// Dispatch reads whose validated plan output was shown to the council member.
+func goalLiveRecoverPlanReads(raw json.RawMessage, displayed string, yield func(goalLiveToolEvent) bool) bool {
+	type commandID struct{ Run, Vpid, Seq int }
+	var trace struct {
+		History []struct {
+			Command *commandID
+			Kind    string
+			Argv    []string
+			Status  *int
+			Fd      int
+			Text    string
+		}
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &trace) != nil {
+		return true
+	}
+	type read struct {
+		call   sessionsCall
+		stdout strings.Builder
+	}
+	reads := make(map[commandID]*read)
+	for _, event := range trace.History {
+		if event.Command == nil {
+			continue
+		}
+		id := *event.Command
+		switch event.Kind {
+		case "CmdExpanded":
+			if len(event.Argv) >= 2 && filepath.Base(event.Argv[0]) == "dispatch" && event.Argv[1] == "doc-read" {
+				reads[id] = &read{call: sessionsCall{name: "bash", text: strings.Join(event.Argv, " ")}}
+			}
+		case "Output":
+			if read := reads[id]; read != nil && event.Fd == 1 {
+				read.stdout.WriteString(event.Text)
+			}
+		case "CmdEnd":
+			read := reads[id]
+			delete(reads, id)
+			if read != nil && event.Status != nil && *event.Status == 0 {
+				result := read.stdout.String()
+				if goalLiveCompletePlanReceipt(result) && strings.Contains(displayed, strings.TrimSpace(result)) &&
+					!yield(goalLiveToolEvent{call: read.call, result: result, answered: true}) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func goalLiveSpecVersion(event goalLiveToolEvent, root string) int {
@@ -2122,7 +2241,7 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 		if basis.approved == 2 {
 			requiredSpec = strings.TrimSpace(goalLiveReplacementSpec())
 		} else {
-			requiredSpec = strings.TrimSpace(goalLiveSpec())
+			requiredSpec = strings.TrimSpace(goalLiveSpec(true))
 		}
 	}
 	var noChangeErr error
