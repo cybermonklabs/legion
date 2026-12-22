@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowsReturned counts the rows each statement on the pool it traces returned. The driver receives
@@ -46,7 +48,28 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 			t.Fatalf("seed version %d: %v", number, err)
 		}
 	}
-	_, listed, err := VersionBlocks(steady + "\n" + fresh)
+	// The first version that contains fresh is stored as a delta against version 39.
+	// A scan of nullable markdown alone would mistake it for a gap in both runs.
+	text := steady + "\n" + fresh
+	sum := sha256.Sum256([]byte(text))
+	tag, err := database.Pool.Exec(ctx, `
+		with form as (
+			insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+			select id, 2, 39, $2::jsonb, $3, $4 from artifact_versions where artifact_id = $1 and number = 38
+			on conflict (version_id) do update set text_form = excluded.text_form, delta_base = excluded.delta_base,
+				delta = excluded.delta, text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+			returning f.version_id
+		)
+		update artifact_versions v set markdown = null, content = null from form where v.id = form.version_id
+	`, artifactID, string(versions.Encode(text, text)), sum[:], len(text))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store version 38 as a delta: updated %d rows: %v", tag.RowsAffected(), err)
+	}
+	stored, err := versions.Text(ctx, database.Pool, artifactID, 38)
+	if err != nil || stored.File || stored.Text != text {
+		t.Fatalf("restore the seeded delta: version = %+v, err = %v", stored, err)
+	}
+	_, listed, err := VersionBlocks(versions.Stored{Number: 40, Text: text})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}

@@ -249,6 +249,7 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // nothing, and is signed off once the join lands (LEGION, 2026-12-19 11:10:53Z). The judgement is
 // the core's (signOffScope), which the sign_off route asks first in a read-only transaction of its
 // own, before it writes anything in Dispatch (SignOffRefusal), and the core's event applies again.
+// A refusal of sign-off while the join waits is logged after either transaction commits.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -285,42 +286,44 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 // written), and where nothing refuses it the scope of the task the sign-off accepts.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			if task == "" {
+				// The core already refused the call. Read its unnamed task only for the log.
+				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return TaskScope{}, nil, err
+				}
+				if stored != nil {
+					s, _, _ := actScopeWith(issue, stored, "", phase.Accepting)
+					task = s.walk.Task
+				}
+			}
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+				"issue", issue.Key, "tree", issue.Tree, "task", task, "code", refusal.Code)
+		}
+		return TaskScope{}, refusal, nil
 	}
 	s, err := e.scopeOf(ctx, tx, issue, accepted)
 	return s, nil, err
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts: the
-// phases row of the accepted step's role (acceptedRoleOn), or, where the acceptance is the task's
-// first step, a row of no role stamped with the issue alone, so the next step is told no report. A
-// line that holds no acceptance is an error, never a first step: the caller's task stands at
-// accepting, so such a line is a broken record.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+// acceptedReport is the report the owner's acceptance on w accepts and whether a step precedes
+// the acceptance. If the acceptance is the first step, it has no report. A missing acceptance
+// means the record is inconsistent with the caller's task, which stands at accepting.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
-	accepted, ok := acceptedRoleOn(w, place)
-	if !ok {
-		return record.PhaseRow{Issue: issue.Key}, nil
-	}
-	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return report, err
-}
-
-// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
-// the step before that place, by place and never by type, so the step after the sign-off reads the
-// report the owner read. An issue with no plan rows walks today's line on today's steps
-// (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
-// task's first step, as on the line of a task that implements nothing whose one step is the owner's
-// acceptance: the sign-off then accepts no step's report.
-func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 	if place.Position < 2 {
-		return "", false
+		return record.PhaseRow{Issue: issue.Key}, false, nil
 	}
-	return claim.Role(w.Steps[place.Position-2].Role), true
+	report, err := e.phaseRowOn(ctx, tx, issue, w, claim.Role(w.Steps[place.Position-2].Role))
+	return report, true, err
 }
 
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its

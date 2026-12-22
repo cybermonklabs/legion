@@ -15,33 +15,33 @@ validation takes (ClassifyB's `TestTheOwnersSignOffOfATaskThatImplementsNothingM
   acceptance is its first place (`workflow/engine_acceptance.go`'s `acceptedRoleOn`). ClassifyB's line
   `acceptance:owner`.
 
-Each plant is the copy with no fallback (`passAttestedBefore`, `moveOnBefore`: the record with `namedHead`, then the
-copy's own gate and move) with one refusal: where it refuses, nothing changes. `SignOffMoves` refuses each plant on its
-line (`refutes`, `refutes_alone`): the copy's sign-off writes `b`'s joined head `jb` as its passed head and holds `b`
-at its merge's gate, waiting for its attestation (`copy_planner_line`, `copy_acceptance_alone`); the plant leaves `b`
-running at its acceptance with no passed head (`plant_planner_line`, `plant_acceptance_alone`). `control`: at a task
-that implements and stands past its first place, both plants are the copy, and on `implAccept` its sign-off keeps its
-implementation's head.
+Each plant is the copy with no fallback (`passAttestedBefore`, `moveOnBefore`: `passAttestedWith` and `moveOnWith` of
+the record with `namedHead`, then the copy's own gate and move) with one refusal: where it refuses, nothing changes.
+`SignOffMoves` refuses each plant on its line (`refutes`, `refutes_alone`): the copy's sign-off writes `b`'s joined
+head `jb` as its passed head and holds `b` at its merge's gate, waiting for its attestation (`copy_planner_line`,
+`copy_acceptance_alone`); the plant leaves `b` running at its acceptance with no passed head (`plant_planner_line`,
+`plant_acceptance_alone`). `control`: at a task that implements and stands past its first place, both plants are the
+copy (`with_eq`), and on `implAccept` its sign-off keeps its implementation's head.
 -/
 
 namespace Workflow.Faults.SignOffRefused
 
 open Workflow Workflow.SignOffJoined
 
-/-! ## The copy before the rule -/
+/-! ## The copy with one part changed -/
 
-/-- `passAttested` with no fallback, as `SettleFrame.passAttested_eq` splits it: the record with `namedHead`, then the
-copy's gate. -/
-def passAttestedBefore (st : Stepping) (ti : Nat) : Bool × Stepping :=
-  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (passRecordedBefore st ti).1
-    (passRecordedBefore st ti).2
+/-- `passAttested` with `record` in place of its record, as `SettleFrame.passAttested_eq` splits it: the record, then
+the copy's gate. -/
+def passAttestedWith (record : Stepping → Nat → Task × Bool) (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (record st ti).1 (record st ti).2
 
-/-- `moveOn` before the rule: the copy's move with `passAttestedBefore`. -/
-def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
-    Id.run do
+/-- `moveOn` with `pass` in place of `passAttested`: `moveOnWith passAttested` is `moveOn`, and a plant changes only
+the pass. -/
+def moveOnWith (pass : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (held, st) := passAttestedBefore st ti
+  let (held, st) := pass st ti
   if held then
     if !waited then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
@@ -60,6 +60,26 @@ def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
     st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+/-- Where `record` is the copy's record at `x` and `j`, the copy with it is the copy there: its pass and its move. -/
+theorem with_eq {record : Stepping → Nat → Task × Bool} (x : Stepping) (j : Nat)
+    (h : record x j = SettleFrame.passRecorded x j) :
+    passAttestedWith record x j = passAttested x j ∧
+      ∀ c n w, moveOnWith (passAttestedWith record) x j c n w = moveOn x j c n w := by
+  have hp : passAttestedWith record x j = passAttested x j := by
+    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, ← h]
+    rfl
+  refine ⟨hp, fun c n w => ?_⟩
+  unfold moveOnWith moveOn
+  rw [hp]
+
+/-! ## The copy before the rule -/
+
+/-- `passAttested` with no fallback: the record with `namedHead`, then the copy's gate. -/
+def passAttestedBefore : Stepping → Nat → Bool × Stepping := passAttestedWith (passRecordedWith namedHead)
+
+/-- `moveOn` before the rule: the copy's move with `passAttestedBefore`. -/
+def moveOnBefore : Stepping → Nat → Handoff → Notice → StepRecord → Stepping := moveOnWith passAttestedBefore
 
 /-! ## The plants -/
 
@@ -184,16 +204,6 @@ theorem refutes_alone : ¬ SignOffMoves passNoStepBefore moveNoStepBefore := by
 
 /-! ## The control: a task that implements -/
 
-/-- Where the record is the one before the rule, the copy's pass is `passAttestedBefore`, and its move `moveOnBefore`. -/
-theorem before_eq (x : Stepping) (j : Nat) (h : SettleFrame.passRecorded x j = passRecordedBefore x j) :
-    passAttestedBefore x j = passAttested x j ∧ ∀ c n w, moveOnBefore x j c n w = moveOn x j c n w := by
-  have hp : passAttestedBefore x j = passAttested x j := by
-    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, h]
-    rfl
-  refine ⟨hp, fun c n w => ?_⟩
-  unfold moveOnBefore moveOn
-  rw [hp]
-
 /-- `c` implements and needs `a`: its implementer completed at `hc`, and the owner signs it off at place 2. -/
 def taskC : Task :=
   { (default : Task) with id := "c", line := [implStep, acceptStep, mergeStep], «at» := 2, state := TaskRunning,
@@ -216,7 +226,7 @@ theorem control :
         passNoStepBefore x j = passAttested x j ∧ moveNoStepBefore x j c n w = moveOn x j c n w) ∧
       ((passAttested implAccept 1).2.s.tasks.getD 1 default).passedHead = "hc" := by
   refine ⟨fun x j c n w hi hat => ?_, by decide +kernel⟩
-  obtain ⟨hp, hm⟩ := before_eq x j (record_before_implements x j (Or.inl hi))
+  obtain ⟨hp, hm⟩ := with_eq x j (record_before_implements x j (Or.inl hi)).symm
   have h1 : refusesNoCommit x.s (x.s.tasks.getD j default) = false := by
     unfold refusesNoCommit
     dsimp only

@@ -1378,6 +1378,14 @@ const legionIssue = z.object({
    * is the issue's own or none. */
   priorityFrom: issueKey.optional(),
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+  /** Every claim of the issue, keyed by claim token, including claims sharing a role.
+   * An older daemon or a caller below the claim-identities entry does not receive this key. */
+  claims: z
+    .partialRecord(
+      z.string(),
+      z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
+    )
+    .optional(),
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
    * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
@@ -1556,9 +1564,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
-   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
-   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * deployment defined the role of its step or without the slot of its claim, which runs no process
+   * of the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
    * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
@@ -2993,6 +3000,7 @@ const legionSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
+  claim: nonEmptyString.optional(),
   suspendedBy: legionSuspendedBy.optional(),
   suspensionHeld: z.literal(true).optional(),
   suspensionHeldBy: legionSuspendedBy.optional(),
@@ -4165,6 +4173,12 @@ const ISSUE_RECORD_READS = [
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
+  "claims",
+  "claims{}.role",
+  "claims{}.claim",
+  "claims{}.claim.state",
+  "claims{}.claim.lastTurnStart",
+  "claims{}.claim.lastTurnEnd",
   "designGate",
   "designGate.currentVersion",
   "designGate.approvedVersion",

@@ -174,8 +174,7 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 				signOff(http.StatusConflict)
 				r.waitProcessed(r.personReviews(number, "approved", head))
 				mergeHeadStanding(t, r, number, head, "", []int64{test, reviewAt, accept}, "hold")
-				// The merger yields its turn while it waits. A tester cannot adopt the
-				// shared working copy while another claim holds an active turn there.
+				// The merger yields its turn while waiting for the stale steps.
 				merger.endTurn()
 				for _, stale := range []struct {
 					phase   phase.Phase

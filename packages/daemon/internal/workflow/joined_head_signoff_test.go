@@ -13,7 +13,7 @@ import (
 
 // The owner's sign-off of a task that implements nothing passes, in order, the head the step it
 // accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
+// request, else, last, the head the task's join recorded (the workflow core's passHead; LEGION,
 // 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
 // last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
 // implementation, B's start and join, whose end writes B's joined head and its input A
@@ -28,9 +28,9 @@ import (
 //     after the join, so the pull request stands at another head than the joined one: the sign-off
 //     passes the pull request's head.
 //   - The reviewer approves B's pull request at that merged-forward head, the ancestry read of it
-//     finding A there (seeded as the read's evidence): the sign-off passes the approved head, not
-//     the joined one (S4OnMain's case). It does so also where the pull request moved on past the
-//     approved head after the approval: the approval comes before the pull request's head.
+//     finding A there: the sign-off passes the approved head, not the joined one. The case with a
+//     later pull request head also seeds an older handoff commit, as stored when the reviewer
+//     reported on one commit and approved another.
 //   - The planner names no commit and B has no pull request: a person merged A's pull request into
 //     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
 //     (daemon/outbox_task_branch.go's openTaskPullRequest), which the deleted row stands for. No
@@ -109,6 +109,12 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.later {
+				row := reviewerRowOf(t, f.pool, f.issue.Key, "b")
+				if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != forward {
+					t.Fatalf("B's recorded review decision = %+v, want approval of %q", row.Decision, forward)
+				}
+				row.HandoffCommit = joined.JoinedHead
+				seedPhase(t, f.pool, row)
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = "head-b-later"
 				seedPR(t, f.pool, pull)
@@ -119,7 +125,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 					before.State, before.Place, before.StepWait, stepPlace(2))
 			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f.pool, f.engine, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("the sign-off: error %v, refusal %+v; B before = passed head %q, joined head %q, inputs %v; after = state %s, place %+v, wait %q, passed head %q, joined head %q, inputs %v",
 				err, result.Refusal, before.PassedHead, before.JoinedHead, before.JoinedInputs,

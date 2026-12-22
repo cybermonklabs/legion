@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const planTaskBlockType = "plan_task"
@@ -57,26 +58,24 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 // extendTaskRunsFromPage walks versions highest down to lowest and answers the last version that
 // extended a task's run, lowest when every version of the page did.
 func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
-	rows, err := q.Query(ctx, `
-		select number, markdown from artifact_versions
-		where artifact_id = $1 and number between $2 and $3
-		order by number desc
-	`, artifactID, lowest, highest)
+	numbers := make([]int, highest-lowest+1)
+	for i := range numbers {
+		numbers[i] = highest - i
+	}
+	page, err := versions.Texts(ctx, q, artifactID, numbers)
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
 	reached := highest + 1
-	for rows.Next() {
-		var number int
-		var markdown *string
-		if err := rows.Scan(&number, &markdown); err != nil {
-			return 0, err
-		}
-		if number != reached-1 || markdown == nil {
+	for _, number := range numbers {
+		version, ok := page[number]
+		if !ok || version.File {
 			return reached, nil
 		}
-		stored, err := pmdoc.VersionSource(*markdown)
+		if err := version.Admit(); err != nil {
+			return 0, fmt.Errorf("admit version %d: %w", number, documentSchemaError(err))
+		}
+		stored, err := pmdoc.VersionSource(version.Text)
 		if err != nil {
 			return 0, fmt.Errorf("parse version %d: %w", number, documentSchemaError(err))
 		}
@@ -92,5 +91,5 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 		}
 		reached = number
 	}
-	return reached, rows.Err()
+	return reached, nil
 }

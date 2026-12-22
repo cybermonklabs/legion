@@ -34,7 +34,7 @@ import { DESKTOP, PHONE } from "./issue-page-g";
 import { waitingCount } from "./issue-page-p";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 /** The reader the seed's items wait on, and the person who approved the Verification document. */
 const COUNT_READER = "alice";
@@ -224,7 +224,7 @@ test("the count of what waits on the reader opens the first thing that waits @ph
         await page.keyboard.press("Enter");
       }
     };
-    const settling = watchApiRequests(page);
+    const settling = await watchLoad(page);
     for (const [width, key] of (desktopProject
       ? [
           [1440, "click"],
@@ -233,8 +233,9 @@ test("the count of what waits on the reader opens the first thing that waits @ph
       : [[390, "click"]]) as readonly (readonly [number, "click" | "Enter"])[]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectLoadSettled(settling);
-      await expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`);
+      await expectNothingLater(page, settling, () =>
+        expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`)
+      );
       await pressCount(key);
       await expect
         .poll(focused, { message: `the focus is not on the first item that waits at ${width} px` })
