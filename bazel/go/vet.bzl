@@ -193,7 +193,9 @@ def vet_subpackages(directory):
 
 def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = []):
     """Vets the given package aggregates and checks any derived tag matrix."""
-    go_vet_test(name = name, variants = variants, data = data + ["//:bazel_pins"], tags = tags)
+    # CI names these tests explicitly. A wildcard build vets its ordinary packages without
+    # multiplying the build graph by the supplemental platforms and tags.
+    go_vet_test(name = name, variants = variants, data = data + ["//:bazel_pins"], tags = tags + ["manual"])
     derived = []
     if variants.get("darwin_arm64"):
         derived.append(("darwin", "arm64", variants["darwin_arm64"]))
