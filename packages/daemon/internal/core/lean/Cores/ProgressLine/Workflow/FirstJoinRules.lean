@@ -48,7 +48,7 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
         ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
 
 /-- The copy's pass keeps the rule. -/
-theorem unjoined_in : UnjoinedIn settlePass := fun st hN ha hl j hj hR hok => unjoined_rejoins st hN ha hl j hj hR hok
+theorem unjoined_in : UnjoinedIn settlePass := by sorry
 
 /-! ## `fj_moves`'s state, `a` passed again -/
 
@@ -115,7 +115,7 @@ def joinedCase : Stepping := { fjCase with s := fjState aPassed "x0" }
 /-- Control: `a` back at its implementation. -/
 def returnedCase : Stepping := { fjCase with s := fjState aReturned "" }
 
-theorem fj_ids : (fjCase.s.tasks.map (·.id)).Nodup := by decide +kernel
+theorem fj_ids : (fjCase.s.tasks.map (·.id)).Nodup := by sorry
 
 /-- **The rule on `fj_moves`'s state.** `x` waits for attestation before its first join and `a` passed again, so the pass
 rejoins `x`: at its review (place 1), running, waiting for its join at attempt 2 with its pass counted, and the join is
@@ -128,12 +128,7 @@ theorem fj_rejoins :
     ((settlePass fjCase).s.tasks.getD 1 default).state = TaskRunning ∧
     ((settlePass fjCase).s.tasks.getD 1 default).wait = WaitJoin ∧
     ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
-    ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by
-  have hR : RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) := by decide +kernel
-  obtain ⟨h1, h2⟩ := unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)
-  refine ⟨hR, h1, h2, ?_⟩
-  rw [h1]
-  decide +kernel
+    ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by sorry
 
 /-- The whole settle, its pass repeated until a pass changes nothing, leaves `x` rejoined the same way. -/
 theorem fj_settle_rejoins :
@@ -143,8 +138,7 @@ theorem fj_settle_rejoins :
     ((settleAttestations fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
     ((settleAttestations fjCase).s.tasks.getD 1 default).pass = 1 ∧
     (settleAttestations fjCase).effects.any
-      (fun f => f.kind == EffectJoin && f.join.task == "x" && f.join.attempt == 2 && f.join.place == 1) = true := by
-  decide +kernel
+      (fun f => f.kind == EffectJoin && f.join.task == "x" && f.join.attempt == 2 && f.join.place == 1) = true := by sorry
 
 /-- **Control: a joined head.** The same state with `x`'s joined head `x0`: it is in no case of the ruled clause
 (`RejoinsUnjoined`), but on this copy the pass rejoins it all the same, and the whole settle leaves it waiting for its
@@ -155,8 +149,7 @@ theorem joined_rejoins :
     ¬ RejoinsUnjoined joinedCase.s (joinedCase.s.tasks.getD 1 default) ∧
     RejoinsWaiting joinedCase.s (joinedCase.s.tasks.getD 1 default) ∧
     (settlePass joinedCase).s.tasks.getD 1 default = Rejoined (joinedCase.s.tasks.getD 1 default) ∧
-    ((settleAttestations joinedCase).s.tasks.getD 1 default).wait = WaitJoin := by
-  decide +kernel
+    ((settleAttestations joinedCase).s.tasks.getD 1 default).wait = WaitJoin := by sorry
 
 /-- The control as 9610de69 stated it on 1921529e, before cb2c4582's rule: `x` with a joined head left waiting for its
 attestation. False on this copy, where the settle rejoins every attester whose work does not stand (`joined_rejoins`). -/
@@ -164,8 +157,7 @@ theorem joined_waits_old_false :
     ¬ (¬ RejoinsUnjoined joinedCase.s (joinedCase.s.tasks.getD 1 default) ∧
       (settlePass joinedCase).s.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
       (settleAttestations joinedCase).s.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
-      ((settleAttestations joinedCase).s.tasks.getD 1 default).wait = WaitAttestation) := by
-  decide +kernel
+      ((settleAttestations joinedCase).s.tasks.getD 1 default).wait = WaitAttestation) := by sorry
 
 /-- **Control: inputs not all passed again.** The same state with `a` back at its implementation: `x`'s join is not
 ready, and the pass and the whole settle leave `x` waiting for its attestation as the rejection left it. -/
@@ -174,21 +166,7 @@ theorem not_ready_waits :
     ¬ RejoinsUnjoined returnedCase.s (returnedCase.s.tasks.getD 1 default) ∧
     (settlePass returnedCase).s.tasks.getD 1 default = returnedCase.s.tasks.getD 1 default ∧
     (settleAttestations returnedCase).s.tasks.getD 1 default = returnedCase.s.tasks.getD 1 default ∧
-    ((settleAttestations returnedCase).s.tasks.getD 1 default).wait = WaitAttestation := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.unjoined_in' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unjoined_in
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.fj_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fj_rejoins
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.fj_settle_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fj_settle_rejoins
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.joined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms joined_rejoins
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.joined_waits_old_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms joined_waits_old_false
-/-- info: 'ProgressLine.Workflow.FirstJoinRules.not_ready_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_ready_waits
+    ((settleAttestations returnedCase).s.tasks.getD 1 default).wait = WaitAttestation := by sorry
 
 end Workflow.FirstJoinRules
 

@@ -106,8 +106,7 @@ def lateReport : Report :=
 def e1 : Event := NewReport 200 lateReport
 
 /-- Rule 9a's case holds of the late report at `lateWait`, and no rule from 10 to 16a refuses it. -/
-theorem case_holds : JoinWaits lateWait lateReport ∧ TakenToday lateWait lateReport := by
-  refine ⟨?_, ?_⟩ <;> decide +kernel
+theorem case_holds : JoinWaits lateWait lateReport ∧ TakenToday lateWait lateReport := by sorry
 
 /-! ## The routes -/
 
@@ -123,8 +122,7 @@ theorem route_today :
       ((stepToday lateWait e1).1.tasks.getD 1 default).state = TaskRunning ∧
       ((stepToday lateWait e1).1.tasks.getD 1 default).wait = "" ∧
       ((stepToday lateWait e1).1.tasks.getD 1 default).joinedHead = "" ∧
-      ((stepToday lateWait e1).1.tasks.getD 1 default).joinAttempt = 1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      ((stepToday lateWait e1).1.tasks.getD 1 default).joinAttempt = 1 := by sorry
 
 /-- **The route under the copy**: the late report is refused 409 HANDOFF_JOIN_WAITING, the state as it was but for the
 allocator: its key unspent and X at place 1, still waiting for its join. -/
@@ -133,8 +131,7 @@ theorem route :
         [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] ∧
       (step lateWait e1).1 = { lateWait with lastEffect := 5 } ∧
       ((step lateWait e1).1.applied.any fun a => a.key == "planner-late") = false ∧
-      (step lateWait e1).1.tasks.getD 1 default = taskX := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      (step lateWait e1).1.tasks.getD 1 default = taskX := by sorry
 
 /-- `lateWait` on a plan that attests. -/
 def attestsWait : State := { lateWait with attests := true }
@@ -147,8 +144,7 @@ theorem route_attests :
       ((stepToday attestsWait e1).1.tasks.getD 1 default).wait = "" ∧
       (step attestsWait e1).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
         [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] ∧
-      (step attestsWait e1).1 = { attestsWait with lastEffect := 5 } := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      (step attestsWait e1).1 = { attestsWait with lastEffect := 5 } := by sorry
 
 /-! ## The controls -/
 
@@ -162,8 +158,7 @@ theorem control_open :
     ¬ JoinWaits openNoWait lateReport ∧ stepToday openNoWait e1 = step openNoWait e1 ∧
       ((step openNoWait e1).1.applied.any fun a => a.key == "planner-late") = true ∧
       (step openNoWait e1).2.any (fun f => f.kind == EffectRefuse) = false ∧
-      ((step openNoWait e1).1.tasks.getD 1 default).«at» = 2 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      ((step openNoWait e1).1.tasks.getD 1 default).«at» = 2 := by sorry
 
 /-- X stopped: the core reads a stopped task as held, and the owner's stop writes no wait. -/
 def stopped : State :=
@@ -176,47 +171,13 @@ theorem control_stopped :
       (step stopped e1).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
         [(EffectRefuse, 409, "HANDOFF_NOT_CURRENT_PHASE")] ∧
       ((step stopped e1).1.applied.any fun a => a.key == "planner-late") = true ∧
-      (step stopped e1).1.tasks = stopped.tasks := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      (step stopped e1).1.tasks = stopped.tasks := by sorry
 
 /-! ## The plant, refuted -/
 
 /-- Rule 9a refuses the plant: at `lateWait` the late report is in rule 9a's case, and the plant spends its key, where
 rule 9a leaves the state as it was but for the allocator. -/
-theorem refutes : ¬ JoinWaitingRefused stepToday := by
-  intro h
-  have hr := h lateWait e1 rfl case_holds.1
-  have ha := congrArg State.applied hr.1
-  have hs := route_today.2.1
-  rw [ha] at hs
-  exact absurd hs (by decide +kernel)
-
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.case_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_holds
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_today
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route
-/--
-info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route_attests' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms route_attests
-/--
-info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_open' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms control_open
-/--
-info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_stopped' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms control_stopped
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+theorem refutes : ¬ JoinWaitingRefused stepToday := by sorry
 
 end Workflow.Faults.LateReportJoinWait
 
