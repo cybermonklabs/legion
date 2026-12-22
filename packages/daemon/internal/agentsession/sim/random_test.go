@@ -348,7 +348,7 @@ func (l *driverLog) Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapsho
 	}
 	snap, err := l.Log.Load(ctx, sid)
 	if err == nil && sid == l.s.w.sid && l.s.loaded.CompareAndSwap(false, true) {
-		l.s.w.loadedAt(l.s.epoch.Load(), unfinishedStarted(snap))
+		l.s.w.loadedAt(l.s.epoch.Load(), unfinishedExecutorStarts(snap))
 	}
 	return snap, err
 }

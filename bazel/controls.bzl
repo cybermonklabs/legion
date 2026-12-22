@@ -1,7 +1,7 @@
 """The build checks of the live proofs' control patches (scripts/e2e/docs/control-patches.md).
 
-go_control_test: one control patch of a driver, applied to a copy of the Go package it mutates and
-compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
+go_control_test: one control patch of a driver, applied to a copy of the Go packages it mutates
+and compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
 compile in the build graph, so a pull request that changes the patch, its driver, the package or
@@ -74,13 +74,13 @@ cp -R "$work/tree/." "$out/"
 """
 
 def _go_control_test_impl(ctx):
-    info = ctx.attr.library[GoInfo]
+    libraries = [ctx.attr.library] + ctx.attr.additional_libraries
     control = ctx.file.patch.basename.removesuffix(".patch")
     patched = {}
     args = ctx.actions.args()
     args.add(control)
     args.add(ctx.file.patch)
-    files = info.srcs + info.embedsrcs
+    files = depset([f for lib in libraries for f in lib[GoInfo].srcs + lib[GoInfo].embedsrcs]).to_list()
     for f in files:
         if f.short_path.startswith("../"):
             fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
@@ -92,35 +92,39 @@ def _go_control_test_impl(ctx):
     ctx.actions.run_shell(
         command = _APPLY,
         arguments = [args],
-        inputs = info.srcs + info.embedsrcs + [ctx.file.patch],
+        inputs = files + [ctx.file.patch],
         outputs = patched.values(),
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "ControlPatch",
-        progress_message = "Applying control %s to a copy of %s" % (control, ctx.attr.library.label),
+        progress_message = "Applying control %s to a copy of %s" % (control, ", ".join([str(lib.label) for lib in libraries])),
     )
-    fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-    fields.update(
-        label = ctx.label,
-        name = ctx.label.name,
-        srcs = [patched[f] for f in info.srcs],
-        embedsrcs = [patched[f] for f in info.embedsrcs],
-        cover = depset(),
-    )
-    go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
-    archive = go.archive(go, GoInfo(**fields))
+    archives = []
+    for i, lib in enumerate(libraries):
+        info = lib[GoInfo]
+        fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
+        fields.update(
+            label = ctx.label,
+            name = "%s_%d" % (ctx.label.name, i) if i else ctx.label.name,
+            srcs = [patched[f] for f in info.srcs],
+            embedsrcs = [patched[f] for f in info.embedsrcs],
+            cover = depset(),
+        )
+        go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
+        archives.append(go.archive(go, GoInfo(**fields)).data.file)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
-        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ctx.attr.library.label)),
+        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ", ".join([str(lib.label) for lib in libraries]))),
         is_executable = True,
     )
-    runfiles = ctx.runfiles(files = [archive.data.file, ctx.file.patch] + ctx.files.driver + ctx.files.data)
+    runfiles = ctx.runfiles(files = archives + [ctx.file.patch] + ctx.files.driver + ctx.files.data)
     return [DefaultInfo(executable = script, runfiles = runfiles), ControlPatchInfo(patch = ctx.file.patch)]
 
 _go_control_test = go_rule(
     _go_control_test_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
+        "additional_libraries": attr.label_list(providers = [GoInfo], doc = "Other Go packages the same patch also mutates."),
         "patch": attr.label(
             mandatory = True,
             allow_single_file = [".patch"],

@@ -1,0 +1,24 @@
+# hook-rerun-on-recovery: a replacement driver reruns a committed hook and can append its second fact unfenced, breaking OneHookFact.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -112,7 +112,7 @@
+     hooked.contains(c),
+     openCall(c),
+     not(startedIn(c)),
+-    hookFacts.get(c)._1 == 0,
++    hookFacts.get(c)._1 == 0 or hookFacts.get(c)._3 < drvEpoch.get(d),
+     hookPending.get(c)._1 != drvEpoch.get(d),
+     HOOK_OUTCOMES.contains(outcome),
+     hookPending' = hookPending.set(c, (drvEpoch.get(d), outcome)),
+@@ -124,9 +124,9 @@
+   action writeHookFact(d: str, c: str): bool = all {
+-    activeLease(d),
++    active(d) and (fenceOk(drvEpoch.get(d)) or hookFacts.get(c)._1 > 0),
+     openCall(c),
+     not(startedIn(c)),
+     hookPending.get(c)._1 == drvEpoch.get(d),
+-    hookFacts.get(c)._1 == 0,
++    hookFacts.get(c)._3 < drvEpoch.get(d),
+     val answer = hookAnswer(c)
+     all {
+       hookFacts' = hookFacts.set(c, (hookFacts.get(c)._1 + 1, answer, drvEpoch.get(d))),

@@ -2,13 +2,14 @@
 # the executor, also one whose process runs: refutes MayHaveRunOnlyWithoutRecord.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -204,8 +204,8 @@
-     val u = unfinishedStarted
+@@ -398,9 +398,9 @@
+     val u = unfinishedExecutor
+     val local = unfinishedMCP
      all {
        leaseEpoch' = e, leaseLive' = true,
--      setDriver(d, e, if (u == Set()) "active" else "reconciling", Set(), Set(), Set()),
+-      setDriver(d, e, recoveryPhase(u, local), Set(), Set(), local),
 -      inbox' = if (u == Set()) inbox else inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })),
-+      setDriver(d, e, if (u == Set()) "active" else "reconciled", Set(), Set(), u),
++      setDriver(d, e, if (u.union(local) == Set()) "active" else "reconciled", Set(), Set(), u.union(local)),
 +      inbox' = inbox,
      },
      busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,

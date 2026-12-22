@@ -205,7 +205,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err != nil {
 			return err
 		}
-		got := unfinishedStarted(snap)
+		got := unfinishedExecutorStarts(snap)
 		var want []string
 		for _, c := range next.Inbox {
 			if c.Kind == "reconcile" && c.Epoch == epoch && c.Driver == d {
@@ -571,13 +571,15 @@ func toolArgsJSON(token string) json.RawMessage {
 	return raw
 }
 
-// unfinishedStarted is each call a Load shows started with no result.
-func unfinishedStarted(snap sessionlog.Snapshot) []string {
+// unfinishedExecutorStarts excludes starts written by the driver, which need no executor command.
+func unfinishedExecutorStarts(snap sessionlog.Snapshot) []string {
 	started := map[string]bool{}
 	for _, ev := range slices.Concat(snap.Calls, snap.Tail) {
 		switch ev.Kind {
 		case event.KindToolStarted:
-			started[callOf(ev)] = true
+			if ev.Author == event.AuthorExecutor {
+				started[callOf(ev)] = true
+			}
 		case event.KindToolResult:
 			delete(started, callOf(ev))
 		}
@@ -893,8 +895,8 @@ func (r *replayRun) probe(s modelState) error {
 	return nil
 }
 
-// replayQuint generates runs of the model and replays each. It fails unless the runs together
-// replay every action of the model, so a replay that stops early everywhere cannot pass.
+// replayQuint generates and replays core process traces. The runs must cover every action of
+// agentsessionCoreReplay, so replay cannot pass by stopping early on every trace.
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
 	traces := modelreplay.Quint(t).Run(t, opts)
@@ -925,7 +927,7 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	}
 }
 
-// modelActions is every action of the model's step.
+// modelActions lists the actions of agentsessionCoreReplay's step.
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
 	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",

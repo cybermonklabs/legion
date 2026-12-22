@@ -93,3 +93,20 @@ go_control_test(
     library = ":driver",
     patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_simulation_resend_mcp_call",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/resend-mcp-call.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_resend_mcp_call_executor",
+    additional_libraries = ["//packages/daemon/internal/agentsession/executor"],
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/resend-mcp-call-executor.patch",
+)

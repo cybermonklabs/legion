@@ -67,6 +67,16 @@ func (l *testLog) Write(p []byte) (int, error) {
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == simMCPServer {
+		if len(os.Args) != 2 {
+			os.Exit(2)
+		}
+		if err := runSimMCPServer(os.Args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if filepath.Base(os.Args[0]) == executor.ToolwrapName {
 		if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
 			os.Exit(code)

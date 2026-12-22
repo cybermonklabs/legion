@@ -424,6 +424,8 @@ control_inventory_test(
     size = "small",
     controls = [
         "//packages/daemon/internal/agentsession/driver:control_simulation_act_before_saving",
+        "//packages/daemon/internal/agentsession/driver:control_simulation_resend_mcp_call",
+        "//packages/daemon/internal/agentsession/driver:control_simulation_resend_mcp_call_executor",
         "//packages/daemon/internal/agentsession/driver:control_simulation_rerun_in_doubt",
         "//packages/daemon/internal/agentsession/executor:control_simulation_start_without_fenced_write",
         "//packages/daemon/internal/agentsession/gateway:control_simulation_ack_before_commit",
