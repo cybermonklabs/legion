@@ -163,8 +163,10 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 // its round still stands there (roundStands reads a passed task's place as a running one's), but it
 // runs no review: GitHub's answer about its own pull request ends nothing, and neither a push nor a
 // CI settlement of the recorded head asks a read of it (ReadPullRequestMergeState's TaskRunning
-// guard; 2da69f2c guarded the reviewer's report the same way, readAfterReviewReport). The control
-// is the same task running at its review, whose standing approval of a behind head owes the read.
+// guard; 2da69f2c guarded the reviewer's report the same way, readAfterReviewReport). Task a's line
+// ends at its review in both cases, as a task that does not merge: the loader refuses a passed task
+// whose line holds the merge (workflowcore's mergeContract). The control is the same task running at
+// its review, whose standing approval of a behind head owes the read.
 func TestAPassedTaskAtItsReviewPlaceAsksNoRoundRead(t *testing.T) {
 	t.Parallel()
 	behind := pull(func(pr *PullRequest) {
@@ -182,12 +184,14 @@ func TestAPassedTaskAtItsReviewPlaceAsksNoRoundRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := with(reviewing(approved("h2"), behind), func(s *State) {
+				s.Tasks[0].Line = s.Tasks[0].Line[:4]
 				if tc.passed {
 					s.Tasks[0].State = TaskPassed
 				}
 			})
-			if !roundStands(s.Tasks[0]) {
-				t.Fatalf("UNKNOWN: task a's round does not stand at its review place: the case's premise")
+			if a := s.Tasks[0]; !roundStands(a) || Merges(a) || a.Line[a.At-1].Phase != Reviewing {
+				t.Fatalf("UNKNOWN: task a stands at %d of %+v (merges %v, round stands %v), want its last step, a review, and its round standing: the case's premise",
+					a.At, a.Line, Merges(a), roundStands(a))
 			}
 			for _, cause := range []string{CausePush, CauseChecks} {
 				p := PullRequestEvent{Task: "a", Cause: cause, PullRequest: PullRequest{Repo: "o/r", Number: 7}}

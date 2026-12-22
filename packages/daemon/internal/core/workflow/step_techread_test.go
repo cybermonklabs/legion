@@ -84,6 +84,22 @@ func trDeferred() DeferredStuck {
 	return DeferredStuck{Repo: trRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
 }
 
+// trDeferredReview is trConflicting once the reviewer's completion at 200 deferred its stuck notice to
+// a merge-state read of h2, whose obligation is episode 3.
+func trDeferredReview() State {
+	return with(trReviewed(trConflicting(), 4), func(s *State) {
+		s.Rows[3].Decision.Deferred = trDeferred()
+		s.Rows[3].Decision.Deferred.Episode = 3
+	})
+}
+
+// trMergeable is GitHub's answer that trPullRequest's head h2 is mergeable.
+func trMergeable() PullRequest {
+	pr := trPullRequest()
+	pr.Mergeability = MergeabilityMergeable
+	return pr
+}
+
 func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
@@ -194,18 +210,32 @@ func techreadSequences() []sequence {
 
 	return []sequence{
 		{
-			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read",
+			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read, " +
+				"and GitHub's mergeable answer for that head closes the read and tells the notice",
 			control: "the deferred read is never owed (technicalReadOwed answers false); and the read effect is not emitted; " +
-				"and the deferral names no handoff version",
+				"and the deferral names no handoff version; and the answer closes no technical read, or closes it twice",
 			start: trConflicting(),
 			steps: []step{
 				// The round waits on GitHub, so it opens the read's obligation, not a round.
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 4), func(s *State) {
-					s.Rows[3].Decision.Deferred = trDeferred()
-					s.Rows[3].Decision.Deferred.Episode = 3
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced),
+				{NewReport(200, reviewerReport()), trDeferredReview(), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced),
 					{ID: 3, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
 						Episode: 3, Owner: owner, WorkLimit: "technical_read"}}, trRead(4)}},
+				// GitHub's answer ends the deferred read (answerTechnicalRead): its episode closes answered,
+				// and the round, which no review decides, is told stuck and asked.
+				{NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: trMergeable(), Cause: CauseMergeState}),
+					rounded(with(trDeferredReview(), func(s *State) {
+						s.PullRequest = trMergeable()
+						s.Rows[3].Decision.Deferred = DeferredStuck{}
+						s.Rows[3].Decision.Stuck = []string{"undecided@h2"}
+						s.LastEffect = 7
+					}), "a", 7),
+					[]Effect{
+						{ID: 5, Kind: EffectClose, Close: core.Close{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+							Episode: 3, Outcome: core.Answered}},
+						{ID: 6, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
+							Summary: summaryOf(CauseMergeState), Why: trUndecided, Topic: reviewerTopic}},
+						roundAsked(7, "a"),
+					}},
 			},
 		},
 		{
@@ -329,28 +359,6 @@ func techreadSequences() []sequence {
 			steps: []step{
 				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(true), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
 					trTesterOwed("c0ffee", 1)},
-			},
-		},
-	}
-}
-
-// techreadReplaySequences are replayed only by the tables' lifecycle checks (allSequences), which
-// read each event's own result and no written state or effects: none of techreadSequences, which
-// TestStepTechread checks whole, ends a technical read by GitHub's answer, so without this case no
-// replay reaches closeTechnicalRead. The reviewer's completion at the confirmed conflicting head
-// opens the deferred read (the first case of techreadSequences); GitHub's mergeable answer for that
-// head then ends it (answerTechnicalRead) and closes its episode answered.
-func techreadReplaySequences() []sequence {
-	mergeable := trPullRequest()
-	mergeable.Mergeability = MergeabilityMergeable
-	return []sequence{
-		{
-			name:    "a mergeable answer for the deferred head closes the technical read the reviewer's completion opened",
-			control: "closeTechnicalRead closes its episode twice, or the answer ends no technical read",
-			start:   trConflicting(),
-			steps: []step{
-				{event: NewReport(200, reviewerReport())},
-				{event: NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: mergeable, Cause: CauseMergeState})},
 			},
 		},
 	}

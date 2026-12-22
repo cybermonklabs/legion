@@ -110,9 +110,11 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 // review-stuck, outside settleReview's guard) and as the read's work point does
 // (technicalReadPoint); it settles no round: r and x stand as they were, and no step ends. The
 // controls: a merge-state read that ends no deferred read (no mergeability read) closes nothing and
-// tells nothing; and a decisive read that ends the deferred read of a row r keeps at a retired
-// reviewer place (place 2, which r's line no longer holds) closes that read and tells nothing, since
-// the round of r's current place did not end its wait.
+// tells nothing; and a decisive read that ends the deferred read of a reviewer row r keeps at a
+// retired reviewer place closes that read and tells nothing, since the round of r's current place
+// did not end its wait. The retired place is place 2 of r's line, which a later version of the plan
+// gave a tester: the loader keeps a row at a place the line still holds, under whatever role, and
+// drops one at a place it no longer holds.
 func TestAMergeStateReadEndingTheDeferredReadOfATaskWaitingForTheVerifyingTellsItStuck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -134,6 +136,8 @@ func TestAMergeStateReadEndingTheDeferredReadOfATaskWaitingForTheVerifyingTellsI
 			if tc.place == 1 {
 				start.Rows[0] = waiting
 			} else {
+				start.Tasks[1].Line = append(slices.Clone(start.Tasks[1].Line),
+					LineStep{Phase: Testing, Role: Tester, Claim: "LEG-7/tester", Type: TypeTesting})
 				start.Rows = append(start.Rows, waiting)
 			}
 			ref := WorkPoint{Kind: ObligationTechnicalRead, Subject: TechnicalReadSubject("LEG-7", "r", tc.place), Episode: 5}
