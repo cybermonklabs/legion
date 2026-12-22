@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -567,8 +568,13 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// renewal committed is logged once at Warn before its settle.
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
-	ended := r.nowFor(row.Kind)
-	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
+	leaseUntil := renewal.stop()
+	var unreadable *outboxkit.UnreadableRowError
+	if errors.As(err, &unreadable) {
+		// The lane will report it on a list after the lease expires.
+		return nil
+	}
+	if ended := r.nowFor(row.Kind); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "lease_until", leaseUntil, "ended", ended)
 	}

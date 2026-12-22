@@ -158,8 +158,8 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					t.Fatalf("new admission has owed=%d paid=%d, want 0, 0", owed, paid)
 				}
 				if recovery {
-					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-						if err := intake.SerializeFacts(ctx, tx); err != nil {
+					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+						if err := testpg.TakeExclusive(ctx, tx); err != nil {
 							return err
 						}
 						_, err := booted.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -211,7 +211,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-RUNNING", "A")
 			}
 			abort := errors.New("abort after admission")
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
 				engineStub{}, admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted event returned %v, want %v", err, abort)
 			}
@@ -221,7 +221,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 			}
 			applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
 			held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "owed-pass", "pay", intake.OwedPass{},
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "owed-pass", "pay", intake.OwedPass{},
 				admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted payment returned %v, want %v", err, abort)
 			}
@@ -375,7 +375,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	r.clock.Set(second(35))
 	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
-	laterPool := store.NewPool(openOutcomePool(t, proxied))
+	laterPool := testpg.ForProject(openOutcomePool(t, proxied))
 	r.clock.Set(second(36))
 	laterFired := laterFault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	secondPayment := applying(laterPool, "owed-pass", "second-payment", intake.OwedPass{Since: second(1)}, r.admission)

@@ -36,7 +36,7 @@ import (
 // credit, and the take-back of a confirmation ended the one that confirmation made (the claim
 // store counts only the copy a confirmed row holds, design_news_told_in). So the architect's row
 // still owes the news when the entry's task arrives, that task carries it, read from the record
-// when its start ran (the start executor's newsForStart), and the one prompt the architect is sent
+// when its start ran (the start's validator's newsForStart), and the one prompt the architect is sent
 // is that task. Its turn's confirmation is the credit that takes the row to version 5, once.
 func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testing.T) {
 	t.Parallel()
@@ -161,7 +161,7 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 // the news-only start of its summary, and that start reaches its claim, on the one rule every role's
 // news is held to (record.NewsClaimTakes): the claim was given the entry its row names. An architect level
 // with its row is told its summary by the news-only start now. An architect behind its row is owed
-// that entry's start, which carries the summary itself (the start executor's newsForStart), so no
+// that entry's start, which carries the summary itself (the start's validator's newsForStart), so no
 // news-only start is queued in front of it. Read as an architect that works no entry, as it was
 // before its row held one, every architect given an entry would read as behind and be told no
 // summary by any news-only start.

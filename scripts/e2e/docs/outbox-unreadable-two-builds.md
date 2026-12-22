@@ -4,11 +4,11 @@
 
   Proves across two builds that this checkout's daemon leaves an outbox row it cannot read in place, and that the earlier build reads the database this checkout migrated.
   The earlier build is the commit `--base-commit` names, which is required: the merge base of the change and `main` is the usual one.
-  Every case boots the whole daemon (`run`, which `legion start` calls) on a real PostgreSQL and a `nats-server` of the case's own, with the stand-ins of Dispatch and the Envoy listener that this package's live proofs share and the fake runtime, so no agent runs.
+  The first case migrates PostgreSQL without booting the daemon.
+  Each later case boots the daemon with its own `nats-server`, stand-ins for Dispatch and the Envoy listener, and a fake runtime that runs no agents.
 
 ```sh
-LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_NATS_BIN=<nats-server>] [OUTBOX_UNREADABLE_EVIDENCE_DIR=<dir>] \
+LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
   bash scripts/e2e/outbox-unreadable-two-builds.sh --base-commit "$(git merge-base HEAD origin/main)"
 # → "outbox unreadable two builds e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
@@ -58,7 +58,7 @@ Each step runs as a subtest of its own and prints `== <step>`, what it read, and
 | :--- | :--- | :--- |
 | `boots-and-serves` | `/readyz` and `GET /legion/v1/state` answer 200 | `readyz`, `state` |
 | `crit-row-unread` | at the end of the window, row 4 has no attempt, no lease, and its `next_at`, `last_error` and payload | `row-4-attempts`, then `row-4-kept` |
-| `runs-the-window` | at the end of the window, the daemon's run has not returned and `/readyz` answers 200, so the window's two sweeps ran | `daemon-runs` |
+| `runs-the-window` | at the end of the window, the daemon's run has not returned and `/readyz` answers 200 | `daemon-runs` |
 | `unknown-kind-holds-its-lane` | rows 2 and 3 stand as they did, with no attempt and no lease | `row-2-kept`, `row-3-waits` |
 | `unknown-why-unread` | row 5 stands as it did | `row-5-kept` |
 | `other-lanes-run` | each row of 6 left the outbox or recorded an attempt | `row-6-runs` |

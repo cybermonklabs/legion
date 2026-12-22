@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The links of each issue to pull requests (PullRequestLink) are the table pull_request_links
@@ -72,6 +73,9 @@ func (s *Postgres) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func (s *Postgres) PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	const describe = "read the links of every issue to pull requests, with the rows of their pull requests"
 	rows, err := tx.Query(ctx, `select l.issue, l.repo, l.number, l.refused, l.told_at, l.cleared_read, coalesce(p.repo, ''), coalesce(p.branch, '')
 		from pull_request_links l left join pull_requests p on lower(p.repo) = lower(l.repo) and p.number = l.number and p.issue = l.issue

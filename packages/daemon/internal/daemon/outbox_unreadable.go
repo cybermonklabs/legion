@@ -102,17 +102,15 @@ func (u *unreadableRows) forget(lanes []record.LaneKey) {
 	}
 }
 
-// count is the rows of every lane's latest list by kind.
-func (u *unreadableRows) count() map[string]int {
+// countInto adds the rows of every lane's latest list by kind.
+func (u *unreadableRows) countInto(counts map[string]int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	counts := map[string]int{}
 	for _, rows := range u.latest {
 		for _, kind := range rows {
 			counts[string(kind)]++
 		}
 	}
-	return counts
 }
 
 // readableHead records the rows of lane key's list this build cannot read (unreadableRows), logs
@@ -137,5 +135,10 @@ func (r *outbox) readableHead(key record.LaneKey, rows []record.OutboxRow) []rec
 // UnreadableRows is the count, by kind, of the rows this build cannot read over every lane's latest
 // list.
 func (r *outbox) UnreadableRows() map[string]int {
-	return r.unread.count()
+	counts := map[string]int{}
+	r.unread.countInto(counts)
+	if r.gatewayUnread != nil {
+		r.gatewayUnread.countInto(counts)
+	}
+	return counts
 }

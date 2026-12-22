@@ -19,6 +19,7 @@ import (
 
 var outboxMutation = regexp.MustCompile(`(?is)\b(?:delete\s+from|update)\s+(?:public\.)?outbox\b`)
 var outboxUpsert = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?outbox\b[^;]*\bon\s+conflict\b[^;]*\bdo\s+update\b`)
+var gatewayClassUpsert = regexp.MustCompile(`(?is)^\s*on\s+conflict\s*\(\s*issue\s*,\s*payload\s*\)\s+where\s+kind\s*=\s*'gateway_class'\s+do\s+update\b`)
 
 // outboxChange is one function of the daemon's production source that runs SQL which deletes,
 // updates or upserts stored outbox rows: how many such statements it runs, how many of those
@@ -41,8 +42,9 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(testcheckout.Runfile(source))))
 	aliases := map[string]string{
-		"internal/record/store.go:claimRowSQL":          "internal/record/store_outbox_leases.go:ClaimRow",
-		"internal/record/store.go:markPauseHeldRowsSQL": "internal/record/store_outbox_readers.go:MarkPauseHeldRows",
+		"internal/record/store.go:claimRowSQL":                         "internal/record/store_outbox_leases.go:ClaimRow",
+		"internal/record/store.go:markPauseHeldRowsSQL":                "internal/record/store_outbox_readers.go:MarkPauseHeldRows",
+		"internal/record/store_outbox_queue.go:enqueueGatewayClassSQL": "internal/record/store_outbox_queue.go:enqueueGatewayClass",
 	}
 	changes := map[string]outboxChange{}
 	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, walkErr error) error {
@@ -109,7 +111,7 @@ func outboxChanges(t *testing.T) map[string]outboxChange {
 					t.Errorf("%s: %v", fset.Position(lit.Pos()), err)
 					return true
 				}
-				if !outboxMutation.MatchString(text) && !outboxUpsert.MatchString(text) {
+				if !outboxMutation.MatchString(text) && !outboxUpsert.MatchString(text) && !gatewayClassUpsert.MatchString(text) {
 					return true
 				}
 				key := owner(lit)

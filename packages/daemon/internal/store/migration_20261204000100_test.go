@@ -37,6 +37,14 @@ var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 
 	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, quietReplacementsVersion,
 	endKeptTaskVersion, backgroundSinceVersion}
 
+// addClaimRecoveryTimes gives a historical fixture the two nullable columns the live claim
+// reader and writer name. It leaves the later recovery migration's table, fence and index
+// changes out of the older schema under test.
+func addClaimRecoveryTimes(t *testing.T, st *Store) {
+	t.Helper()
+	execAll(t, st, `alter table claims add column provider_error_at timestamptz, add column clean_turn_at timestamptz`)
+}
+
 // decodeWithout decodes payload strictly (DisallowUnknownFields, as every release before the
 // outbox decoder tolerated unknown keys did) into shape's type without the fields added: the type
 // as a release before the one that added them decodes it.
@@ -251,6 +259,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 			t.Fatalf("apply %s, whose column the store's read of a claim names: %v", migration.Name, err)
 		}
 	}
+	addClaimRecoveryTimes(t, st)
 	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
 	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
 		t.Errorf("the plan_task of the pending task the release before wrote, after the migration = %q, want '': a task that names no plan task", got)

@@ -13,18 +13,9 @@ import (
 // each write of a branch (the implement App), within branchRowTimeout: the row's comment is written
 // on each, once (closeComment), then it is closed (ghbranch.ClosePullRequest). A pull request GitHub
 // shows closed already is done, with no comment, so a row that runs again, or one that a failure or
-// a wait cut short and that runs again, closes only those still open. A row of a generation the
-// issue has left finishes without acting.
-func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestsClose) error {
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if payload.Generation != issue.Generation {
-		r.log.Info("outbox close of task pull requests serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-			"generation", payload.Generation, "current", issue.Generation)
-		return nil
-	}
+// a wait cut short and that runs again, closes only those still open. Its validator drops a row of
+// a generation the issue has left.
+func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestsClose, issue record.Issue) error {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)

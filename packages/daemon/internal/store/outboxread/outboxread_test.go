@@ -1,3 +1,5 @@
+//go:build !outbox_fence_integration
+
 package outboxread_test
 
 import (

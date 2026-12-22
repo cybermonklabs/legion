@@ -21,7 +21,7 @@ func gateChangesOf(t *testing.T, q stateQuerier, project, key string) []string {
 	for _, row := range stateRowsOf(t, q, project) {
 		payload, unreadable := DecodeOutboxPayload(row)
 		if unreadable != nil {
-			t.Fatal(unreadable)
+			t.Fatalf("decode state row %d: %v", row.ID, unreadable)
 		}
 		change, ok := payload.(StateChange)
 		if !ok || change.Issue != key {

@@ -232,12 +232,7 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 		t.Fatalf("clear the notices ahead of the catch-up: %v", err)
 	}
 	leased.LeaseToken = leaseOutboxRow(t, r.pool, leased.ID)
-	decoded, err := record.DecodeOutboxPayload(leased)
-	if err != nil {
-		t.Fatalf("decode the catch-up: %v", err)
-	}
-	queued := decoded.(record.Notice)
-	if err := runner.notice(r.ctx, leased, queued); err != nil {
+	if err := runner.execute(r.ctx, leased); err != nil {
 		t.Fatalf("deliver the catch-up: %v", err)
 	}
 	published := publisher.published()

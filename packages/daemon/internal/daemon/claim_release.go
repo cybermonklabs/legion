@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -27,13 +26,14 @@ import (
 // bound those 20 minutes give.
 const claimReleaseWait = time.Hour
 
-// claimVerdict is what releaseClaim's transaction makes of the holder Dispatch shows, against the
-// daemon's own record: whether the row sends the DELETE, or leaves the claim and writes why it
-// stays (record.Issue.ClaimLeft). The DELETE goes out after that transaction and never inside it,
-// so no transaction of the record waits on Dispatch. The line the executor logs once that
-// transaction has committed is read off the reason it wrote: one for a claim Dispatch names no
-// actor for (record.ClaimLeftUnread), which leaves nothing to judge a holder by, and one for a
-// holder whose name no claim of the daemon's project recorded (record.ClaimLeftUnattributed).
+// claimVerdict is what a claim release's transaction (validateClaimRelease) makes of the holder
+// Dispatch shows, against the daemon's own record: whether the row sends the DELETE, or leaves the
+// claim and writes why it stays (record.Issue.ClaimLeft). The DELETE goes out after that
+// transaction and never inside it, so no transaction of the record waits on Dispatch. The line the
+// validator logs once that transaction has committed is read off the reason it wrote: one for a
+// claim Dispatch names no actor for (record.ClaimLeftUnread), which leaves nothing to judge a holder
+// by, and one for a holder whose name no claim of the daemon's project recorded
+// (record.ClaimLeftUnattributed).
 type claimVerdict string
 
 const (
@@ -82,10 +82,11 @@ const (
 //
 // Each outcome that leaves a claim on purpose is written into the issue's record with its reason
 // and holder (record.Store.RecordClaimLeft), in the transaction that read what decided it, so a
-// role that reads its record learns why the claim stands without the daemon's log. A release
-// Dispatch took and a claim that is gone clear an earlier entry. What Dispatch answers the DELETE
-// is written in a transaction of its own (takeClaim), and a refusal no retry repairs by
-// finishRefused.
+// role that reads its record learns why the claim stands without the daemon's log. The row's
+// validator (validateClaimRelease) reads Dispatch, runs that transaction and drops every row that
+// leaves its claim, so the executor sends the DELETE alone. A release Dispatch took and a claim
+// that is gone clear an earlier entry. What Dispatch answers the DELETE is written in a
+// transaction of its own (takeClaim), and a refusal no retry repairs by finishRefused.
 //
 // A tree the operator holds is left alone whoever holds the claim, on the predicate the leave of
 // such a root reads (record.OperatorHoldsTree): the operator's tree shares the root's key, so its
@@ -93,57 +94,22 @@ const (
 // that acts on such a tree's claims (treelifecycle.Lifecycle.HeldByOperator). The test is here
 // rather than where the row is queued because the operator can open the tree in the hour a row
 // waits out a holder.
-func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, release record.ClaimRelease) error {
-	if r.dispatch == nil {
-		return errors.New("claim release executor has no Dispatch client")
-	}
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-	if err != nil {
-		return fmt.Errorf("read Dispatch issue %s before its claim release: %w", row.Issue, err)
-	}
-	if release.Session != "" && !issue.ClaimUnread && issue.Claim != nil &&
-		(issue.Claim.Kind != "session" || issue.Claim.ID != release.Session) {
-		// Another holder than the left session: this row judged nothing of it, so the issue's
-		// record keeps whatever a row that did judge it wrote.
-		return nil
-	}
-	holder := ""
-	if issue.Claim != nil && !issue.ClaimUnread {
-		holder = issue.Claim.Holder()
-	}
-	// The record, the tree's lifecycle and the claims the holder is judged against are read in
-	// one transaction, so they are one state of the record, and the entry that says why the claim
-	// stays is written from that state in the same transaction.
-	var verdict claimVerdict
-	var reason record.ClaimLeftReason
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if verdict, reason, err = r.judgeClaim(ctx, tx, row.Issue, release, issue); err != nil {
-			return err
-		}
-		switch verdict {
-		case claimTakeable, claimUnrecorded:
-			return nil
-		}
-		return r.recordClaimLeft(ctx, tx, row.Issue, holder, reason)
-	}); err != nil {
-		return fmt.Errorf("judge the Dispatch claim of %s against its record: %w", row.Issue, err)
-	}
-	switch {
-	case reason == record.ClaimLeftUnread:
-		r.log.Warn("outbox claim release left a claim Dispatch names no actor for", "issue", row.Issue, "row", row.ID)
-	case reason == record.ClaimLeftUnattributed:
-		r.log.Warn("outbox claim release left a claim the daemon cannot attribute to the issue's tree",
-			"issue", row.Issue, "holder", holder)
-	case verdict == claimTakeable:
-		return r.takeClaim(ctx, row, holder)
-	}
-	return nil
+func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, _ record.ClaimRelease, issue dispatch.Issue) error {
+	return r.takeClaim(ctx, row, claimHolder(issue))
 }
 
-// judgeClaim is releaseClaim's decision table over what Dispatch shows of key's claim (shown), in
-// the order the rows of the table hold: the verdict, and the reason the issue's record gives for a
-// claim the row leaves ("" for none).
+// claimHolder is the holder of the claim Dispatch shows on issue, "" where it shows none or names
+// no actor for it.
+func claimHolder(issue dispatch.Issue) string {
+	if issue.Claim != nil && !issue.ClaimUnread {
+		return issue.Claim.Holder()
+	}
+	return ""
+}
+
+// judgeClaim is a claim release's decision table (validateClaimRelease) over what Dispatch shows of
+// key's claim (shown), in the order the rows of the table hold: the verdict, and the reason the
+// issue's record gives for a claim the row leaves ("" for none).
 func (r *outbox) judgeClaim(ctx context.Context, tx pgx.Tx, key string, release record.ClaimRelease, shown dispatch.Issue) (claimVerdict, record.ClaimLeftReason, error) {
 	switch {
 	case shown.ClaimUnread:
@@ -240,8 +206,8 @@ func ownerLeft(owner record.SessionClaim) record.ClaimLeftReason {
 	return record.ClaimLeftOtherTree
 }
 
-// takeClaim sends the DELETE of a claim releaseClaim judged takeable, held by holder, and writes
-// what Dispatch's answer leaves in the issue's record, in a transaction of its own: a release
+// takeClaim sends the DELETE of a claim a release's validator judged takeable, held by holder, and
+// writes what Dispatch's answer leaves in the issue's record, in a transaction of its own: a release
 // Dispatch took clears the entry, and a holder Dispatch kept for the whole hour claimReleaseWait
 // gives is written as such (held-an-hour) before its line is logged, so a failed write logs nothing
 // and the row asks again. A wait writes nothing, since the row has not ended. Any other failure
@@ -283,7 +249,7 @@ func (r *outbox) recordClaimLeft(ctx context.Context, tx pgx.Tx, issue, holder s
 }
 
 // claimReleaseFailure is a claim release's DELETE that failed, with the holder the row judged when
-// it sent it. It unwraps to the failure, so permanentRefusal and settle read Dispatch's own refusal
+// it sent it. It unwraps to the failure, so dispatchWriteRefused and settle read Dispatch's own refusal
 // through it exactly as they would without it, and finishRefused reads the holder off it when it
 // writes the refusal into the issue's record (ClaimLeftRefused). A read Dispatch refused is
 // returned as it is and carries no holder, since Dispatch named none.
@@ -299,8 +265,9 @@ func (f *claimReleaseFailure) Unwrap() error { return f.err }
 // claimHeldWait is the wait a claim release answers while Dispatch still holds the claim for its
 // holder (dispatch.Claimed): the holder has not stopped yet, and the row tries again on its
 // backoff until claimReleaseWait is up. It deliberately wraps nothing of Dispatch's refusal, only
-// its holder's name: settle computes permanentRefusal before it tests wait.ErrWaiting, so a wait
-// errors.As could reach the *dispatch.Error through would be finished rather than retried.
+// its holder's name: a refusal the kind names ends the row even where a wait wraps it
+// (outboxkit.Registry.Permanent), so a wait errors.As could reach the *dispatch.Error through would
+// be finished rather than retried.
 //
 // It is routine (routineWaiting), so the hour's attempts stay at debug: the backoff caps at 64
 // seconds, so an hour costs about 57 of them, and every attempt from the seventh would otherwise
@@ -339,7 +306,7 @@ func claimContendedWait(issue string) error {
 // A summary carrying no claim is passed over before anything is read, which is the whole of the
 // pass's cost: of the 1,585 issues of the live board, 1,426 carry none. What is left is read in
 // one batch of the records, because the pass runs inside the boot's serialized transaction,
-// holding the fact lock every boot fact waits on (intake.SerializeFacts), where a read per issue
+// holding the project barrier exclusive, which every boot fact waits on, where a read per issue
 // would be hundreds of round trips. Whether the issue stopped is the record's to say and never
 // the listing's, because an unslotted root and a lingering root both keep an active Dispatch
 // status (workflow.Engine.LeaveUnslotted leaves the root at the status it stood at). An issue the

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PendingMergeRead is a request for new work that waits for its merge read: the standing
@@ -123,6 +124,9 @@ func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string)
 // by issue. A row this build cannot read is left out: its controller is told of no read it cannot
 // state, and the row stays as it stands.
 func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select id, issue, payload from outbox where kind = $1 and project = $2
 		and payload->'progress'->>'state' = any($3) order by issue, id`,
 		string(OutboxKindMergeRead), project, []string{MergeReadStateUnread, MergeReadStateStopped})

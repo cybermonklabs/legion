@@ -180,10 +180,9 @@ func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRo
 // held, the outbox runner its stop rows run through, the runtime, and the log of its machines,
 // whose starts go through one pod start gate (podGated). tree is whether its tree's lifecycle is
 // opened, as admission opens it: a tree close of a tree with none reserves no cleanup and is
-// decided on the claim alone (reservedTreeClose), which is the close that reads the claim. A start
-// row of a claim queued over the session it kept provisions the issue's workspace before it
-// relaunches the claim (outbox's supervise), as every start of such a claim does, so the runner's
-// provision act answers a workspace of a temporary directory.
+// decided on the claim alone (validateTreeClose). A start row of a claim queued over the session
+// it kept provisions the issue's workspace before relaunching the claim, so the runner's provision
+// act answers a workspace of a temporary directory.
 type podStopRig struct {
 	pool   *store.Pool
 	st     *store.Store

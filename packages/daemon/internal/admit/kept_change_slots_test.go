@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // A request kept on a child in verifying (workflow's KeepRequest) starts the child's next change at
@@ -36,12 +39,11 @@ var ksBlockers = []string{"LEGION-750", "LEGION-751"}
 
 // ksParkedTree records mnwRoot parked at generation 1 with mnwMerged as its merge and its approved
 // gate, its linger's deadline past and its tree's cleanup confirmed, and mnwChild under it,
-// unlabelled, in verifying at generation 1 with mnwMerged as its merge. The tree's close retired
-// its claims and kept their rows (a cleanup confirms only once no claim of the tree is unretired),
-// so the root's architect and the child's architect and reviewer stand retired. The child's plan
-// is the owner's version 1 of one task a, done, and its checks are read once after its entry:
-// check c-after has no result, so the close waits, a read counts, and no read again is due. A
-// parked root's linger hands over only a member in merging (workflow's unfinishedHandOvers), so the
+// unlabelled, in verifying at generation 1 with mnwMerged as its merge. After cleanup the fixture
+// records the root's architect and the child's architect and reviewer queued, with no processes.
+// The child's plan is the owner's version 1 of one task a, done, and its checks are read once after
+// its entry: check c-after has no result, so the close waits, a read counts, and no read again is due.
+// A parked root's linger hands over only a member in merging (workflow's unfinishedHandOvers), so the
 // child stays in the tree, and the root lingers (record.Issue.Lingers) until a re-admission or a
 // request on it clears the linger: here a request whose merge the record knows, so at once.
 func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -52,15 +54,21 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
-	inTx(t, pool, func(tx pgx.Tx) {
-		reserved, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+	// The cleanup's reservation and confirmation take the project barrier (treelifecycle's
+	// RequireTrees), which a transaction the runner did not open is refused, so the fixture opens
+	// its transaction as store.ReserveWorkflowTreeCleanup and store.CleanupReservedTree do.
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the parked tree's cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 		if err != nil {
-			t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
+			return fmt.Errorf("reserve the cleanup of %s's tree: %w", mnwRoot, err)
 		}
-		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", mnwRoot, reserved.Epoch); err != nil {
-			t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
+		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, reserved.Epoch); err != nil {
+			return fmt.Errorf("confirm the cleanup of %s's tree: %w", mnwRoot, err)
 		}
-	})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "queued")
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 	child.HandedOver = false

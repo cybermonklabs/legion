@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -24,9 +24,9 @@ func critPayload(t *testing.T, payload record.OutboxPayload) string {
 	return payloadWith(t, payload, map[string]any{"probeKey": 1, "crit": []string{"probeKey"}})
 }
 
-// A daemon boots on an outbox that holds rows it cannot read: a start of a suspended tester whose
-// tree runs, which the state route's report of stranded claims reads (record.Postgres.RoleRuns); a
-// paced catch-up waiting for its moment, which the state route's list of waiting wakes reads
+// A daemon boots on an outbox that holds rows it cannot read: a start of a queued tester whose
+// tree runs, which admission's repair reads (record.Postgres.RoleRuns); a paced catch-up waiting
+// for its moment, which the state route's list of waiting wakes reads
 // (pacedCatchUps); a start of an open production check's look, which the boot's repair of the open
 // checks reads (record.Postgres.QueuedLookStarts); and a row of each verdict, a stored lane this
 // build does not run and no stored lane with a kind this build does not know among them. It answers
@@ -36,6 +36,7 @@ func critPayload(t *testing.T, payload record.OutboxPayload) string {
 func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	key := func(n int) string { return fmt.Sprintf("%s-%d", cfg.Project, n) }
 	tested, checked := key(1), key(2)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -44,9 +45,9 @@ func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(tested, phase.Testing), done},
 		slots:  []string{tested},
-		claims: []supervise.Claim{operatorHeld(previousClaim(t, cfg, tested, tested, claim.RoleTester, supervise.StateSuspended))},
+		claims: []supervise.Claim{previousClaim(t, cfg, tested, tested, claim.RoleTester, supervise.StateQueued)},
 	})
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -75,6 +76,9 @@ func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 	for i, c := range unreadableCases(t, key(3), now) {
 		plant(key(3+i), c.kind, c.lane, c.why, c.payload)
 	}
+	gateway := key(3 + len(due))
+	plant(gateway, record.OutboxKindGatewayClass, record.LaneGatewayClass, record.UnreadableCrit,
+		critPayload(t, record.GatewayClass{Issue: gateway}))
 	paced := now.Add(time.Hour)
 	plantOutboxRow(t, st.Pool(), tested, record.OutboxKindNotice, record.LaneBoard, critPayload(t, record.Notice{
 		Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: paced, PacedFrom: now, CatchUp: &record.CatchUp{Generation: 1, Launch: 1}}), paced)
@@ -85,7 +89,9 @@ func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 
 	lists := &laneLists{}
 	var logs syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.outboxSweep = 200 * time.Millisecond
 	o.storeTracer = lists

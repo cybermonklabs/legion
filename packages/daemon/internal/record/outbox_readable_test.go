@@ -227,12 +227,20 @@ func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
 		if !sqlReadable(t, tx, bound) {
 			t.Error("the predicate refused a readable check_bound top-level null")
 		}
-		release := OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"release"}`)}
-		if _, unreadable := DecodeOutboxPayload(release); unreadable != nil {
-			t.Fatalf("supervise release with no tree or role should decode: %v", unreadable)
+		end := OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"end_session"}`)}
+		if _, unreadable := DecodeOutboxPayload(end); unreadable != nil {
+			t.Fatalf("supervise end_session without tree or role should decode: %v", unreadable)
 		}
-		if !sqlReadable(t, tx, release) {
-			t.Error("the predicate refused a readable supervise release without tree or role")
+		if !sqlReadable(t, tx, end) {
+			t.Error("the predicate refused a readable supervise end_session without tree or role")
+		}
+		release := end
+		release.Payload = json.RawMessage(`{"op":"release"}`)
+		if _, unreadable := DecodeOutboxPayload(release); unreadable == nil || unreadable.Why != UnreadableValue {
+			t.Errorf("retired supervise release verdict = %v, want value", unreadable)
+		}
+		if sqlReadable(t, tx, release) {
+			t.Error("the predicate admitted the retired supervise release operation")
 		}
 		unknown := OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"probe-unknown-word"}`)}
 		if _, unreadable := DecodeOutboxPayload(unknown); unreadable == nil || unreadable.Why != UnreadableValue {

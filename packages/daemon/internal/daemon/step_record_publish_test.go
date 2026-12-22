@@ -697,7 +697,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			rec := fixture.rec
 			client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
 			runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
+			if err := runner.execute(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
 				t.Fatalf("publish the record: %v", err)
 			}
 			puts := client.received()

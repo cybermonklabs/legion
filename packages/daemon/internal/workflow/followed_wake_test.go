@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Every daemon reads the followed report, but a daemon that does not hold the session marks no
@@ -28,7 +29,7 @@ func TestAFollowedTopicReportForAnUnclaimedSessionLeavesNoProcessedEvent(t *test
 	t.Parallel()
 	rig := newWakeRig(t)
 	const id = "unclaimed-followed-topic"
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "api", id, intake.ListenerWake{Kind: intake.ListenerWakeFollowed,
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "api", id, intake.ListenerWake{Kind: intake.ListenerWakeFollowed,
 		Session: "unclaimed-session", Topic: "notifications.team.x", At: wakeAt, Report: id}, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the followed-topic report: %v", err)

@@ -457,10 +457,11 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 }
 
 // reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
-// executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no launch of
-// that architect is parked in the wake pacing, and no earlier notice of that architect fences it.
-// A fenced row answers the fencing row, which a seek runs first (clearFence).
+// validator and executor read it (validateNotice, deliverNotice): the row still stands under the
+// lease it holds, a newer catch-up does not supersede it, its architect did not stop with its
+// finished tree, no launch of that architect is parked in the wake pacing, and no earlier notice
+// of that architect fences it. A fenced row answers the fencing row, which a seek runs first
+// (clearFence).
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
 	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {

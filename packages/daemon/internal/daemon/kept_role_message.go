@@ -26,9 +26,10 @@ import (
 const keptRoleMessageHoldBound = time.Hour
 
 // keptRoleMessage is one row that publishes with keep to the role of its issue and names no source
-// session, as its executor words it. publishKeptToRole runs the one flow every such executor
-// takes; the executors differ only in the claim they publish to, in these words and in what they
-// do with the row's end (keptRoleMessageUndelivered).
+// session, as its kind words it. keptRoleMessageOwed, in the kind's validator, and
+// publishKeptToRole, its executor, run the one flow every such kind takes; the kinds differ only in
+// the claim they publish to, in these words and in what they do with the row's end
+// (keptRoleMessageUndelivered).
 type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
@@ -51,9 +52,9 @@ type keptRoleMessage struct {
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
 // (keptRoleMessageEnded): why is the clause that says why no session of its role will be handed
-// it, which each executor words its end with. An executor that tells the issue finishes its row as
-// a failure no retry repairs (permanentRefusal), with a message on the issue that carries why
-// (finishRefused); one that tells nobody logs it and ends its row.
+// it, which each validator words its end with. A validator that tells the issue refuses its row
+// with it, a failure no retry repairs (hookPromptUndelivered), and the finish writes a message on
+// the issue that carries why (finishRefused); one that tells nobody logs it and drops its row.
 type keptRoleMessageUndelivered struct {
 	what  string
 	why   string
@@ -85,9 +86,9 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 
 // keptRoleMessageEnded is the end of a kept role message's row that no attempt to publish it can
 // change, and nil while the message may still be delivered, read from launch, the claim's one
-// read of this attempt (claimLaunchOf). publishKeptToRole runs it at the top of every attempt,
+// read of this attempt (claimLaunchOf). The kind's validator runs it through keptRoleMessageOwed
 // before anything publishes. Two ends:
-//   - A role whose claim has failed, or is over (claimNotComing), gets no session that holds the
+//   - A role whose claim has failed or is over (claimNotComing) gets no session that holds the
 //     role again. Where the supervisor holds no machine of token, the stored claim is read
 //     (heldClaim), so the row ends as the held machine ends it.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
@@ -171,12 +172,23 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 	return over, nil
 }
 
-// publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
-// reads the role's claim once (claimLaunchOf), then:
+// keptRoleMessageRead carries the checked message and launch to the executor.
+type keptRoleMessageRead struct {
+	token   claim.Token
+	launch  claimLaunch
+	message keptRoleMessage
+}
+
+// keptRoleMessageOwed reads the role's claim and checks whether its message can still be delivered.
+// The validator ends an undeliverable row; the executor publishes using the same launch read.
+func (r *outbox) keptRoleMessageOwed(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (keptRoleMessageRead, *keptRoleMessageUndelivered, error) {
+	launch := r.claimLaunchOf(token)
+	ended, err := r.keptRoleMessageEnded(ctx, row, token, launch, m)
+	return keptRoleMessageRead{token: token, launch: launch, message: m}, ended, err
+}
+
+// publishKeptToRole publishes a kept role message after its validator checks that it is still owed.
 //
-//   - The row's end, read before anything publishes (keptRoleMessageEnded): a role whose claim
-//     failed to start or is over, or an hour that passed with no launch held by the wake pacing. It is
-//     answered as the *keptRoleMessageUndelivered, with no error, and the executor words the end.
 //   - A launch the wake pacing holds is waited for until it runs, the claim read again at its turn
 //     or parkedWakeBound on, whichever comes first (parkedWait).
 //   - The publish, with keep, to the Envoy topic of the role's claim (notify.RoleTopicPrefix and
@@ -204,7 +216,7 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 //     row's own key (record.OutboxPublishKey), which every attempt sends;
 //   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
-//     (messageRefused, permanentRefusal, finishRefused);
+//     (messageRefused, finishRefused);
 //   - every other failure: the error is returned, wrapped with the message's subject, and the row
 //     keeps its retry.
 //
@@ -221,7 +233,7 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 //
 // All nine executors that publish to a role's topic, these three among them, end a row whose
 // message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
-// line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
+// line and no follow-up of the kind (messageRefused, finishRefused): no notice,
 // no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
 // no path can read writes only how it ended on the store's record of that read
 // (refusedNoReaderEnd). The listener refuses the same message the same way however often it is
@@ -248,13 +260,10 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
 // the role answers. So whoever changes the rule for a topic with no holder must read all nine
 // executors, the three of this flow among them, not this function alone.
-func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
-	launch := r.claimLaunchOf(token)
-	if ended, err := r.keptRoleMessageEnded(ctx, row, token, launch, m); err != nil || ended != nil {
-		return ended, err
-	}
+func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, read keptRoleMessageRead) error {
+	m, token, launch := read.message, read.token, read.launch
 	if launch.parked {
-		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+		return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.subject, m.role, launch.turn.UTC().Format(time.RFC3339)))
 	}
 	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
@@ -263,9 +272,9 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		if keeps {
 			r.log.Info(m.kept, m.fields...)
 		}
-		return nil, nil
+		return nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
 	}
-	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+	return fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
 }

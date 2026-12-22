@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -311,7 +312,7 @@ func workingPane(token claim.Token) *runtime.Locator {
 func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim, owed record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -453,16 +454,13 @@ func TestAStopKeepsTheOwedStartOfAWaitingIssue(t *testing.T) {
 // each owe their tester the row that carries its task. Their order in the line is read before the
 // stop, since the whole test is which of the two the one free slot reaches.
 //
-// The stop and the slot coming free reach the daemon as one state, so the pass that hands out the
-// slot has the stopped claim in front of it. The test makes both while it holds the lock every
-// fact applies under (intake.SerializeFacts, which boot_replay_test.go's live fact holds in the
-// same way). The daemon's own ticks wait on that lock, and the first pass to take it once the
-// test lets it go is the pass this test is about: one pass, with the stopped claim and the free
-// slot both in front of it.
+// The stop and the slot coming free reach the daemon as one state. The test holds the exclusive
+// project barrier until both changes are durable, so the next admission pass sees them together.
 func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
 	cfg.AdmissionCap = 2
+	pool.UseProject(cfg.Project)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -495,22 +493,16 @@ func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
 	}
 	launches, nextLaunches := len(launchesOf(rt, stoppedTester)), len(launchesOf(rt, nextTester))
 
-	// The stop and the end of the other root's work, under the lock every fact takes, so that the
-	// first pass after them is one pass with both.
-	lock, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("open the transaction the fact lock is held in: %v", err)
-	}
-	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
-	// this connection.
-	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
-	}
-	theOperatorStops(t, d, stoppedTester)
-	finish(t, pool, record.NewStore(), other)
-	if err := lock.Rollback(context.Background()); err != nil {
-		t.Fatalf("let the daemon's passes have the fact lock back: %v", err)
+	ctx := pg.InClass(context.Background(), pg.ClassFacts)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		theOperatorStops(t, d, stoppedTester)
+		finish(t, pool, record.NewStore(), other)
+		return nil
+	}); err != nil {
+		t.Fatalf("hold the admission passes while stopping the tester and freeing a slot: %v", err)
 	}
 
 	launchedAgainOnItsSession(t, rt, stoppedTester, sessionFile, launches, "the pass that met the stop with a slot free")

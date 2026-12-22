@@ -258,8 +258,8 @@ func TestTheMergeQueueReadAppliesNoSynchronize(t *testing.T) {
 	t.Parallel()
 	answer := observedPull(t, cleanPull, "pushed", captureHeadUpdated.Add(time.Minute), false)
 	rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
-	if err := rig.runner.mergeQueueRead(context.Background(), record.OutboxRow{ID: 123, Issue: "CAPTURE-1"},
-		record.MergeQueueRead{Repo: "acme/widgets", Number: 86, Head: "code"}); err != nil {
+	if err := runValidatedByHand(context.Background(), record.OutboxRow{ID: 123, Issue: "CAPTURE-1"},
+		record.MergeQueueRead{Repo: "acme/widgets", Number: 86, Head: "code"}, rig.runner.validateMergeQueueRead, rig.runner.mergeQueueRead); err != nil {
 		t.Fatal(err)
 	}
 	_, pr := capturePhase(t, rig.pool)
@@ -399,7 +399,7 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 	rig.runner.handlers = append(rig.runner.handlers, facts)
 	row := record.OutboxRow{ID: 123, Issue: "CAPTURE-1", Attempts: 1}
 	payload := record.ConflictConfirm{Repo: "acme/widgets", Number: 86, Head: "code", FirstReadAt: first}
-	err := rig.runner.conflictConfirm(ctx, row, payload)
+	err := runValidatedByHand(ctx, row, payload, rig.runner.validateConflictConfirm, rig.runner.conflictConfirm)
 	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "CAPTURE-1") || !strings.Contains(err.Error(), "#86") {
 		t.Fatalf("the failed merge returned %v, want the original error with the issue and read context", err)
 	}
@@ -412,7 +412,7 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 		t.Fatalf("the failed merged confirm logged %v, want its one contextual attempt diagnostic", lines)
 	}
 	facts.err = nil
-	if err := rig.runner.conflictConfirm(ctx, row, payload); err != nil {
+	if err := runValidatedByHand(ctx, row, payload, rig.runner.validateConflictConfirm, rig.runner.conflictConfirm); err != nil {
 		t.Fatal(err)
 	}
 	assertObservedMerge(t, rig.pool, "unrecorded-merged-head", mergedAt)

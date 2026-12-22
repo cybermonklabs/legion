@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod no claim owns: the run it released and when.
@@ -186,6 +188,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // in the transaction that records a reason; rows older than that rule may leave more than one, and
 // the read answers the streak of the newest pass.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {

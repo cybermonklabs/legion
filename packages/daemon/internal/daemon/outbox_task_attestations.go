@@ -6,69 +6,25 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// without making network calls under the project barrier or resetting any agent's branch. An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
-// (record.ReadInputsKey) and finishes without acting.
-func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
-	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
-		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
-		return nil
-	}
-	if _, ready := stored.JoinInputs(task.Task); !ready {
-		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
-	}
-	var evidence []record.Attestation
-	var current bool
-	var starts int64
-	var mergedHead string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-		if err != nil {
-			return err
-		}
-		current = found && task.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry)
-		if !current {
-			r.log.Info("outbox task attestation read serves a stale run; finished without acting", "issue", issue.Key,
-				"task", task.Task, "found", found, "run_entry", run.Entry.Entry, "payload_entry", payload.AttestationEntry,
-				"position", task.Place.Position, "payload_position", payload.AttestationPosition)
-			return nil
-		}
-		starts = run.Ref.Starts()
-		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
-			mergedHead = pr.HeadSHA
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if !current {
-		return nil
-	}
-	if stored.ReadStands(task, evidence) {
-		return nil
-	}
-	inputs, _ := stored.ReadInputs(task.Task, evidence)
+// (record.ReadInputsKey), and its validator drops it. The validator (validateTaskAttestations)
+// holds the read to the task and the run it serves, waits while an input is at work, and hands
+// what its one transaction read of the run here.
+func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, validation taskBranchValidation) error {
+	issue, stored, task := validation.issue, validation.stored, validation.task
+	starts, mergedHead := validation.attestation.starts, validation.attestation.mergedHead
+	inputs, _ := stored.ReadInputs(task.Task, validation.attestation.evidence)
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)

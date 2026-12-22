@@ -10,10 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The records of a project's pause are the pause itself (project_pauses) and each claim it asks
@@ -138,7 +137,7 @@ type PauseRequest struct {
 }
 
 // Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
-// daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
+// project barrier exclusive first (TransactScoped), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
 // claims — every claim of the project that may hold a process (liveClaimsOf), the controller's
@@ -161,11 +160,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err
@@ -340,7 +336,7 @@ type Resumed struct {
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
-// treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
+// project barrier (decision 13). It locks the project's open pause row for update, which
 // waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
 // a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
 // (req.MarkHeld), ends the pause with who ended it, deletes the pause's `pause_stop` outbox rows
@@ -565,6 +561,9 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 // a pause that holds the controller (Pause.HoldsController). A claim of another project's issue,
 // which the operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string, controller bool) ([]PauseStopClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
 		where project = $1 and not over and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
 	if err != nil {

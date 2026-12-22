@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
+// ownerStepStaleLine is the line of an owner-step that finished undelivered (validateNotice).
 const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
 
 // ownerStepRuns says whether the notice's stored run of the current generation remains open
@@ -89,7 +89,7 @@ func ownerStepOfRow(row record.OutboxRow) (*record.NoticeStep, error) {
 //
 // Every end of an owner-step row reaches here, the telling and each end without one: an executor
 // that returns nil has its row finished by settle's finish; a notice the listener refuses for the
-// message itself (messageRefused, permanentRefusal) reaches finishRefused, which finishes it here
+// message itself (messageRefused) reaches finishRefused, which finishes it here
 // too, through endRefused, so its notice ends beside the delete either way. A copy a receipt_timeout
 // answer queued (reholdNotice) is a row of its own and ends its notice again when it finishes;
 // while it is queued, the periodic pass tells the owner nothing (workflow's owedOwnersStep).

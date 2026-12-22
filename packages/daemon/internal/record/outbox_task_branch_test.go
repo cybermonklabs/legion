@@ -41,8 +41,8 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	kept := TaskBranch{Generation: 2, Task: "d", Heads: map[string]string{"legion/LEGION-208.a": head}}
 	row, err = NewOutboxRow("LEGION-208", kept, now)
 	must(t, err)
-	if payload, err := DecodeOutboxPayload(row); err != nil || !reflect.DeepEqual(payload, kept) {
-		t.Fatalf("decoded %#v, %v; want %#v with the need's head it keeps", payload, err, kept)
+	if payload, unreadable := DecodeOutboxPayload(row); unreadable != nil || !reflect.DeepEqual(payload, kept) {
+		t.Fatalf("decoded %#v, %v; want %#v with the need's head it keeps", payload, unreadable, kept)
 	}
 	for _, heads := range []map[string]string{{"legion/LEGION-208.a": "main"}, {"legion/LEGION-208.a": strings.ToUpper(head)}, {"": head}} {
 		if _, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "d", Heads: heads}, now); err == nil {
@@ -51,11 +51,10 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	}
 }
 
-// A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
-// steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
-// issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as
-// it holds each lifecycle row of the issue behind the one that runs; once the row waits on its
-// backoff, the start is due. A start of another issue waits for nothing of this one.
+// A readable task_branch row does not fence either issue's start while queued, or its own
+// issue's start while backing off. An issue_branch row would fence its own start in both cases.
+// While the task_branch row has a live lease, its own issue's start waits for that lease like
+// any other row in the issue's lifecycle lane.
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

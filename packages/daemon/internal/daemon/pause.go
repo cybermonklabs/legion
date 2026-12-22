@@ -281,10 +281,9 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 	return store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 }
 
-// pauseStop is the `pause_stop` executor: one role's stop for one pause. A row whose
-// pause has ended finishes without acting, since the resume ended what it asked. Otherwise the
-// claim's session is ended for that pause, keeping it (supervise.RequestEnd with the pause's id),
-// and the row ends the pause's stop row with what the claim answers:
+// pauseStop ends one role's session for the open pause its validator read (validatePauseStop).
+// The machine keeps the session and leaves the claim queued (supervise.RequestEnd with the
+// pause's id). The executor ends the pause's stop row with what the claim answers:
 //
 //   - nil: the claim is ended, and the stop row ends by what the claim holds now
 //     (pauseStopAnswered); an end that landed after its pause's resume is followed by that
@@ -303,23 +302,12 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 // role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
 // project is the issue its payload names (pause.StopKey). Each line the executor writes names the
 // claim's issue.
-func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
-	if r.trees == nil {
-		return errors.New("pause stop executor has no store")
-	}
+func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, held store.Pause) error {
 	issue := payload.ClaimIssue(row.Issue)
-	held, err := r.trees.PauseByID(ctx, payload.Pause)
-	if err != nil {
-		return err
-	}
-	if held.Ended() {
-		r.pauseStopEnded(row, issue, payload.Role, held.ID)
-		return nil
-	}
-	// The controller's claim, which an operator's pause stops, has no issue and so no slot; its
-	// token is the project's controller token.
+	// An operator's pause also stops the project's controller, which has no issue or slot.
 	token := claim.ControllerToken(r.project)
 	if payload.Role != claim.RoleController {
+		var err error
 		if token, err = payload.ClaimOf(r.project, issue); err != nil {
 			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 		}

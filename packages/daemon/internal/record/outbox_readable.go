@@ -144,8 +144,8 @@ var sqlCannotCheck = []string{
 	"merge_forward:$.role", "merge_read:$.issue", "phase_ended:$.to", "plan_record:$.id",
 	"state_admission:$.project", "state_boot:$.project", "state_change:$.issue", "state_change:$.project",
 	"step_record:$.id", "step_record:$.kind", "supervise:$.role",
-	"attestation_record:$.step", "gateway_class:$.issue", "issue_bundle:$.role",
-	"step_record:$.step", "task_copy_remove:$.branch", "task_branch:$.heads.*",
+	"issue_bundle:$.role", "step_record:$.step", "task_copy_remove:$.branch", "task_branch:$.heads.*",
+	"attestation_record:$.step", "gateway_class:$.issue", "gateway_class:$.sandbox", "gateway_class:$.sandboxUid",
 }
 
 // requiredKeysClause is the predicate that a payload of kind holds each key the decoder requires of

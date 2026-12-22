@@ -21,7 +21,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/message-refused-rig.sh     # → "message refused rig e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent` at ERROR, and is never retried (`permanentRefusal`, `messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`).
+The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent` at ERROR, and is never retried (`messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`, which each such kind's descriptor reads through `validated` in `outbox_descriptors.go`).
 The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
@@ -78,7 +78,7 @@ The front every pane and the daemon reach the listener through records every pub
 | `the-daemon-logs-each-refusal-once-at-error-and-no-failure` | the daemon's log, read as JSON, holds the refusal's line at ERROR once for each row, naming the row, its kind, the issue, its attempts and an error that carries NATS's refusal, and no `outbox row failed` line naming any of them |
 | `a-small-role-message-reaches-the-mergers-session` | a role message to the merger put on the outbox after the nine: within 3 minutes exactly one Envoy card of the merger's session's transcript holds its marker, and the claim still names that session |
 
-The negative control is a run on a copy of the head in which `permanentRefusal` does not call `messageRefused`, started on the hosted runner at a branch that holds that copy.
+The negative control is a run on a copy of the head in which `validated` (`packages/daemon/internal/daemon/outbox_descriptors.go`) does not call `messageRefused`, started on the hosted runner at a branch that holds that copy.
 Each large row is then retried on its backoff, and the run fails at the third step, printing `FAIL the-listener-answers-each-large-publish-413-once at 413-once`, at the fourth, printing `FAIL each-large-row-leaves-the-outbox at row-left`, and at the fifth, printing `FAIL the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line`.
 Its last line is `message refused rig e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 

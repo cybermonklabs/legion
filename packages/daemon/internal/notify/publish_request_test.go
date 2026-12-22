@@ -111,7 +111,7 @@ func excerptOf(value json.RawMessage) string {
 }
 
 // capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
-// outbox row does with it (the daemon's noticeAnswered, permanentRefusal and finishRefused).
+// outbox row does with it (the daemon's noticeAnswered, messageRefused and finishRefused).
 type capturedReading int
 
 const (
@@ -161,7 +161,7 @@ func typedRefusal(err error) string {
 // answer's status. A plain error, the 503s that say the message may be stored among them, matches
 // none of those typed answers. ErrNotDelivered and ErrMessageRefused also match none of the four
 // answers typedRefusal names: their own assertions check their reason and holder, or status.
-// The daemon's noticeAnswered handles an ErrNotDelivered by its reason; permanentRefusal and
+// The daemon's noticeAnswered handles an ErrNotDelivered by its reason; messageRefused and
 // finishRefused end an ErrMessageRefused. Each fixture is replayed by a stand-in listener as it
 // was captured.
 //

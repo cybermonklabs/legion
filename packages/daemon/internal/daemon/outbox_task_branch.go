@@ -64,52 +64,18 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // step that waits for that join, and changes nothing where the task no longer waits for it, a task
 // a stop and a later version changed while the row joined, whose start again queued a join of its
 // own, or a run a re-admission carried to the next generation, whose join the settle of that
-// re-admission queued again there (the workflow core's joinCarried). The row acts for the task's current
-// attempt alone: it reads the task in one read-only transaction before it reads or writes anything
-// on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
-// not running, its step does not wait for a join, or its attempt is not the row's
-// (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
-// of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
-// finishes without acting too, as issueBranch's does.
-func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if payload.Generation != issue.Generation {
-		r.log.Info("outbox task branch serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "generation", payload.Generation, "current", issue.Generation)
-		return nil
-	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "tree", issue.Tree)
-		return nil
-	}
-	var stored *record.StoredPlan
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err = r.records.Plan(ctx, tx, issue.Key, payload.Generation)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
-	}
-	task, ok := stored.TaskOf(payload.Task)
-	if !ok {
-		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "generation", payload.Generation)
-		return nil
-	}
+// re-admission queued again there (the workflow core's joinCarried). The row acts for the task's
+// current attempt alone: its validator (validateTaskBranch) reads the task in one read-only
+// transaction before the row reads or writes anything on GitHub, and drops the row (no ref, no
+// merge, no fact, no retry) where the task is not running, its step does not wait for a join, or
+// its attempt is not the row's (record.PlanTask.JoinAttempt), a row that a stop and a later start
+// of the task left behind. It drops a row of a task its plan no longer holds, of a generation the
+// issue has left (validateGeneration), or of a tree that lingers too, as issueBranch's validator
+// does, and hands the issue, the plan and the task it read here.
+func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch, validation taskBranchValidation) error {
+	issue, stored, task := validation.issue, validation.stored, validation.task
 	if payload.ReadAttestations {
-		return r.readTaskAttestations(ctx, payload, issue, stored, task)
-	}
-	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
-		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
-		return nil
+		return r.readTaskAttestations(ctx, payload, validation)
 	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	var inputs map[string]string

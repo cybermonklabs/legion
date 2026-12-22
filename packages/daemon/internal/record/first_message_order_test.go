@@ -59,6 +59,14 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 	if due := read(); !due[first] || due[phaseStart] || !due[other] {
 		t.Fatalf("due rows = %v, want first-message row %d and other role %d, but not phase start %d", due, first, other, phaseStart)
 	}
+	// A later build or a corrupt write can leave a mark that is not a JSON boolean. It must
+	// not make the due query fail before the lane can apply the unreadable-row verdict.
+	_, err = st.Pool().Exec(ctx, `update outbox
+		set payload = jsonb_set(payload, '{firstMessage}', '"future-mark"') where id = $1`, first)
+	must(t, err)
+	if due := read(); !due[first] || !due[phaseStart] || !due[other] {
+		t.Fatalf("due rows with a malformed mark = %v, want all three rows for the lane to judge", due)
+	}
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, first); err != nil {
 		t.Fatalf("finish the first-message start: %v", err)
 	}

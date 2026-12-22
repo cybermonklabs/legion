@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -54,9 +55,9 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if wrote, err := st.PutClaimActivity(ctx, token, c.Generation, reported); err != nil || !wrote {
 		t.Fatalf("PutClaimActivity = %t, %v", wrote, err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
-		(31, 'supervise', $1, '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), ''),
-		(32, 'dispatch_status', $1, '{"status":"testing","observedStatus":"in_progress"}', 0, now(), '')`, rootIssue); err != nil {
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lane) values
+		(31, 'supervise', $1, '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '', 'lifecycle'),
+		(32, 'dispatch_status', $1, '{"kind":"ordinary","status":"testing","observedStatus":"in_progress"}', 0, now(), '', 'board')`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
 
@@ -530,8 +531,8 @@ func TestAStartQueuedForNewsAloneHoldsNoPod(t *testing.T) {
 	}
 	queue := func(payload string) {
 		t.Helper()
-		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', $1, $2, 3, now() + interval '1 minute', 'a delivery is already pending')`, rootIssue, payload); err != nil {
+		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+			values ('supervise', $1, $2, 3, now() + interval '1 minute', 'a delivery is already pending', 'lifecycle')`, rootIssue, payload); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -591,9 +592,9 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3, 3, now() + interval '1 minute', 'no live session holds the role')`,
-		string(row.Kind), rootIssue, row.Payload); err != nil {
+	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3, 3, now() + interval '1 minute', 'no live session holds the role', $4)`,
+		string(row.Kind), rootIssue, row.Payload, string(record.LaneOf(row.Kind))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1166,9 +1167,9 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-					values ($1, $2, $3, $4, `+tc.nextAt+`, 'Dispatch is unreachable')`,
-					string(row.Kind), rootIssue, row.Payload, tc.attempts); err != nil {
+				if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+					values ($1, $2, $3, $4, `+tc.nextAt+`, 'Dispatch is unreachable', $5)`,
+					string(row.Kind), rootIssue, row.Payload, tc.attempts, string(record.LaneOf(row.Kind))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1178,8 +1179,8 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 				t.Fatal("the idle view reads a step record as waiting for a role of the pod, which would keep the idle pod standing")
 			}
 
-			if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-				values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '')`,
+			if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+				values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '', 'lifecycle')`,
 				rootIssue); err != nil {
 				t.Fatal(err)
 			}
@@ -1191,7 +1192,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 }
 
 // waitingOnTheSerializer is whether a backend of this test's database other than the reader waits
-// on an advisory lock: the shared serializer (treelifecycle.Serialize) is the only one the store
+// on an advisory lock: the project barrier (treelock) is the only one the store
 // takes by that name outside a migration, so a waiter here is a transaction held at its head. The
 // wait is read from pg_locks (lockwaittest.WaitingOn, whose package comment says why not from the
 // wait event).

@@ -478,9 +478,9 @@ func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key stri
 		if err != nil || !found {
 			return err
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, unreadable := record.DecodeOutboxPayload(row)
 		seed, ok := payload.(record.PendingBasisSeed)
-		if err != nil || !ok {
+		if unreadable != nil || !ok {
 			return nil
 		}
 		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)

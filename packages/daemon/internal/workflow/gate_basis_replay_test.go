@@ -1,15 +1,20 @@
 package workflow
 
 import (
+	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The events of an ancestor's document, request and issue can reach a step that waits on the
@@ -346,4 +351,42 @@ func TestEachSeedsReadDecidesOnlyItsOwnStepsWait(t *testing.T) {
 			t.Fatalf("pending-basis seeds = %#v, want the two registrations' and the cue's on ask-200", seeds)
 		}
 	})
+}
+
+func TestAnUnreadableSeedStopsTheWorkflowCleanupBatch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	e := &Engine{store: record.NewStore(), log: slog.New(slog.DiscardHandler)}
+	const issue = "LEGION-208"
+	const payload = `{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2,"registeredAt":"2026-09-23T01:00:00Z"}`
+	var first int64
+	if err := pool.QueryRow(ctx, `insert into outbox (issue, kind, payload, next_at)
+		values ($1, 'pending_basis_seed', $2::jsonb || '{"crit":["future"]}', now() - interval '1 second') returning id`, issue, payload).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, next_at)
+		values ($1, 'pending_basis_seed', $2::jsonb, now())`, issue, payload); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			return e.dropUnwaitedBasisSeeds(ctx, tx, issue)
+		}); err != nil {
+			t.Fatalf("clean up seeds: %v", err)
+		}
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'pending_basis_seed'`, issue).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != want {
+			t.Fatalf("cleanup left %d seeds, want %d", count, want)
+		}
+	}
+	check(2)
+	if _, err := pool.Exec(ctx, `update outbox set payload = payload - 'crit' where id = $1`, first); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
 }

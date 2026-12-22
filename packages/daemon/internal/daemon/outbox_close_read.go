@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -74,39 +75,25 @@ import (
 // whose attempt was in flight.
 //
 // It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
-// Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
-// (unused; the row finishes), a fact that committed, or a fact whose apply failed. A committed
-// fact's line says whether the read answered or failed and what the apply answered (refusal,
+// Dispatch client, a record it could not read, no record, an unused read, a committed fact or a
+// failed apply. Its validator logs the start and drops a read of an unknown issue or one nothing
+// uses. A committed fact's line says whether the read answered or failed and what the apply answered (refusal,
 // duplicate, unspent); that the fact committed says neither that the workflow kept the read nor
 // what it judged, which the workflow logs itself.
-func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
-	const ended = "outbox close read ended"
+func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, _ record.CloseRead, read closeReadStart) error {
 	log := r.log.With("row", row.ID, "issue", row.Issue)
-	began := r.now()
-	log.Info("outbox close read starts", "attempt", row.Attempts+1)
-	if r.dispatch == nil {
-		err := errors.New("close read executor has no Dispatch client")
-		log.Info(ended, "outcome", "no_client", "error", err)
-		return err
-	}
-	issue, used, err := r.checksReadUsed(ctx, row.Issue)
-	if err == nil && issue != nil && !used {
-		r.closeReads.ended(row.ID)
-		log.Info(ended, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0)
-		return nil
-	}
-	if err == nil && issue != nil && issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {
-		issue, err = r.recordedIssue(ctx, row.Issue)
-	}
-	if err != nil {
-		err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
-		log.Info(ended, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
-		return err
-	}
-	if issue == nil {
-		r.closeReads.ended(row.ID)
-		log.Warn("outbox close read found no record of its issue; the row finishes", "outcome", "no_record")
-		return nil
+	issue := &read.issue
+	if issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {
+		reread, err := r.recordedIssue(ctx, row.Issue)
+		if err != nil {
+			return closeReadRecordFailed(log, row, err)
+		}
+		if reread == nil {
+			r.closeReads.ended(row.ID)
+			closeReadNoRecord(log)
+			return nil
+		}
+		issue = reread
 	}
 	generation := issue.Generation
 	readAt := r.now().UTC()
@@ -121,7 +108,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...)
 	if err != nil {
 		err = fmt.Errorf("apply the read of the checks of %s: %w", row.Issue, err)
-		log.Info(ended, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
+		log.Info(closeReadEnded, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
 			"answered", readErr == nil, "failure", fact.Failure, "error", storetext.FarSideError(err.Error()))
 		if readErr != nil {
 			r.closeReads.failed(row, r.now())
@@ -132,7 +119,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	if result.Refusal != nil {
 		refusal = result.Refusal.Code
 	}
-	log.Info(ended, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
+	log.Info(closeReadEnded, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
 		"answered", readErr == nil, "failure", fact.Failure, "refusal", refusal, "duplicate", result.Duplicate, "unspent", result.Unspent)
 	if readErr == nil {
 		r.makeFailedReadsDue(ctx, row)
@@ -143,11 +130,28 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		log.Info("outbox close read finishes after its failed read: nothing reads its issue's checks now", "phase", left.Phase, "status", left.Status)
 		return nil
 	}
-	if r.closeReads.failedSoon(row, began, r.now()) {
+	if r.closeReads.failedSoon(row, read.began, r.now()) {
 		log.Info("outbox close read failed after another read of the project answered; it retries on the short backoff", "attempt", row.Attempts+1)
 		return answeredMeanwhile{readErr}
 	}
 	return readErr
+}
+
+// closeReadEnded is the line a close read's end is logged on, with its outcome.
+const closeReadEnded = "outbox close read ended"
+
+// closeReadRecordFailed is a close read's end at a read of its issue's record that failed: the
+// line, and the error the row fails with.
+func closeReadRecordFailed(log *slog.Logger, row record.OutboxRow, err error) error {
+	err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
+	log.Info(closeReadEnded, "outcome", "record_failed", "error", storetext.FarSideError(err.Error()))
+	return err
+}
+
+// closeReadNoRecord is a close read's end at a read that found no record of its issue: the row
+// finishes.
+func closeReadNoRecord(log *slog.Logger) {
+	log.Warn("outbox close read found no record of its issue; the row finishes", "outcome", "no_record")
 }
 
 // answeredMeanwhile is the error of a close read that failed after another read of the project

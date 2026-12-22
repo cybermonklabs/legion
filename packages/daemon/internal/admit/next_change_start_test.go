@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -265,7 +266,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 			t.Fatalf("the starts %s owes after the pass = %+v, want %d: the row's own premise", row.key, owed, want)
 		}
 		retry := intake.RestartPhase{Issue: row.key, Role: role}
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}
@@ -383,7 +384,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 			continue
 		}
 		retry := intake.RestartPhase{Issue: row.key, Role: role}
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retry-"+row.key, retry, admission.engine, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", row.key, retry.Role, result.Refusal, err)
 		}

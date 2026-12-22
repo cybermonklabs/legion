@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -444,7 +445,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 			}
 			markGivenEntry(t, pool, named, 1)
 			a := newAdmission(t, 1, nil)
-			if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = a.OpenFact(ctx)
 				issues, _, facts, err := a.reread(ctx, tx)
 				if err != nil {
@@ -604,9 +605,8 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 
 // A promotion brings back the agent of each task's step of a member whose plan holds two tasks at
 // steps of one role (startMidPhaseMembers): a member of the running tree in implementing
-// with tasks a and b each at its implementer step, of impl-a and of impl-b, each claim suspended by
-// the daemon, has impl-a started for task a and impl-b for task b, and no start of one agent names
-// the other's task.
+// with tasks a and b each at its implementer step, of impl-a and of impl-b. Each claim is queued,
+// so promotion starts impl-a for task a and impl-b for task b.
 //
 // The fault it catches is a promotion that brings back each role once, by the role's own token, on
 // the scope of the first open step of the role (its control: startMidPhaseMembers reading the
@@ -626,14 +626,14 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B7", LastDispatchSeq: 1})
-	// A ready role-level claim must not prevent either suspended task agent from starting.
+	// A ready role-level claim must not prevent either queued task agent from starting.
 	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, claim.Agent(claim.RoleImplementer)), claim.RoleImplementer, "ready")
 	implA, implB := putTwoImplementerTasks(t, pool, member)
 	for _, token := range []claim.Token{implA, implB} {
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "queued")
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -661,7 +661,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 // its pre-run placeClaim selection): a member of the running tree in implementing with
 // tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
 // implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own
-// claim for task b, each claim suspended by the daemon, so a start of each task goes out, a's then
+// claim for task b, each claim queued, so a start of each task goes out, a's then
 // b's. Only the planTask of each start is held here; the claim a start names is the workflow's
 // (StartPromotedWorker and the start's record.StepRunClaim rule).
 //
@@ -727,7 +727,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "queued")
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -779,7 +779,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		t.Fatalf("seeded held starts = %+v, want two", got)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
@@ -841,7 +841,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 		t.Fatalf("tester starts before the repair = %+v, want only b's %+v", got, want)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
