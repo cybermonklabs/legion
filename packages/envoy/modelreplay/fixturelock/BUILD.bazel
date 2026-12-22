@@ -57,7 +57,7 @@ ci_tools_excerpt(
 # keep
 with_tools_test(
     name = "formal_model_fixture",
-    size = "large",
+    size = "medium",
     args = [
         "--",
         "bash",
@@ -70,7 +70,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 900,
+    deadline = 300,
     tags = [
         "block-network",
         "cpu:16",
@@ -89,8 +89,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "formal_model_fixture_deep",
-    size = "large",
-    timeout = "long",
+    size = "medium",
     args = [
         "--",
         "bash",
