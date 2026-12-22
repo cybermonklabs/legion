@@ -26,6 +26,14 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	// The burst catch-up is for a running architect, as in
+	// TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch: without that recipient the
+	// notice core writes it on its issue instead of publishing it at its pacing turn.
+	burstArchitect := r.idleRole(221, second.issue, second.issue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(t.Context(), burstArchitect); err != nil {
+		t.Fatalf("seed the burst catch-up's architect: %v", err)
+	}
+	writePrompt(t, r.cfg, burstArchitect.Token)
 	row := r.catchUp(second.issue)
 	burst := r.expect("burst catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
@@ -65,6 +73,13 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
+	// Each boot's burst catch-up is for a running architect (see
+	// TestAStoppedClaimKeepsItsWaitingLaunchPlace).
+	burstArchitect := r.idleRole(222, second.issue, second.issue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(t.Context(), burstArchitect); err != nil {
+		t.Fatalf("seed the first boot catch-up's architect: %v", err)
+	}
+	writePrompt(t, r.cfg, burstArchitect.Token)
 	row := r.catchUp(second.issue)
 	burst := r.expect("first boot catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
@@ -82,6 +97,11 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 	issue := r.root(203, priority)
+	restartArchitect := r.idleRole(223, issue, issue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(t.Context(), restartArchitect); err != nil {
+		t.Fatalf("seed the second boot catch-up's architect: %v", err)
+	}
+	writePrompt(t, r.cfg, restartArchitect.Token)
 	row = r.catchUp(issue)
 	restartBurst := r.expect("second boot catch-up", r.architectKey(issue), issue, pacingSecond, row)
 	r.mu.Lock()
