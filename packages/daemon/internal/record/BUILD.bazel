@@ -13,6 +13,7 @@ go_library(
         "agents.go",
         "attestations.go",
         "beneath.go",
+        "blocker_merges.go",
         "branch_refusals.go",
         "check_states.go",
         "check_worker.go",
@@ -133,6 +134,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -185,6 +187,7 @@ go_test(
         "assignments_test.go",
         "attestations_test.go",
         "awaiting_test.go",
+        "blocker_merges_test.go",
         "branch_from_test.go",
         "branch_refusals_test.go",
         "check_states_test.go",

@@ -1103,6 +1103,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
+	if r.captureSessionEvidence && !l.runsClaude() {
+		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
+	}
 	files := maps.Clone(l.secrets)
 	if files == nil {
 		files = map[string]string{}

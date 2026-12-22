@@ -3447,9 +3447,30 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (judged), over the read it was made from and that read's count of the rows written: where a
 	// release above wrote after the read, the count the pass's end takes differs, and the end
 	// judges again (finalJudgement).
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	now := a.now()
+	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, now)
 	if err != nil {
 		return 0, released, err
+	}
+	refreshLine := func() error {
+		var err error
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return err
+		}
+		issues, slots = read.issues, read.slots
+		rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now())
+		return err
+	}
+	// A reopened blocker can take back a provisional acceptance. Judge the release and the line
+	// together over the written acceptances before either acts on the old answer.
+	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
+	if err != nil {
+		return 0, released, err
+	}
+	if acceptancesChanged {
+		if err := refreshLine(); err != nil {
+			return 0, released, err
+		}
 	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
@@ -3469,11 +3490,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// One re-read and one second judgement answer for both releases: each took rows away, and
 	// what the promotion loop and record.OwnSlots must read is the state after the last of them.
 	if len(waiting) > 0 || unslotted {
-		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, released, err
-		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
@@ -3489,11 +3506,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if wrote {
-		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, released, err
-		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
@@ -3505,11 +3518,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if restored {
-		if read, err = a.readPass(ctx, tx); err != nil {
-			return 0, released, err
-		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+		if err := refreshLine(); err != nil {
 			return 0, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
@@ -3890,6 +3899,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 			}
+			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
+				return admitted, released, err
+			}
 			admitted++
 		}
 		// A resume, or a tree opened above whose design gate already stands open, releases
@@ -3904,11 +3916,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if stopped || (!opened && !resumed) {
 			break
 		}
-		if read, err = a.readPass(ctx, tx); err != nil {
-			return admitted, released, err
-		}
-		issues, slots = read.issues, read.slots
-		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+		if err := refreshLine(); err != nil {
 			return admitted, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)

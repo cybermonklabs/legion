@@ -858,37 +858,6 @@ func (w Walk) table() []Row {
 	return joinedTable(w.Line, w.Steps)
 }
 
-// backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
-// reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
-// below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
-// rows walks today's line, where each phase stands once, so that is the place of to where to
-// stands before from. A stored walk counts the places before the one its task stands at, or,
-// for a task at no act whose issue already stands in a step, before the first place of from.
-// Where the task stands at no place of from, as for an issue held or done, no place serves the
-// move, and none does where no earlier place runs as to, or more than one does (two steps that run
-// as step). Where to is step and more than one earlier place runs as step, its third answer is the
-// two of them nearest where the task stands, the lower first, which the move's refusal names; it
-// is nil in every other case.
-func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []record.TaskPlace) {
-	at, standing := w.placeIn(from)
-	if !standing {
-		return record.TaskPlace{}, false, nil
-	}
-	var found []record.TaskPlace
-	for i, p := range w.Line {
-		if place := placeAt(w.Line, i); p == to && place.Rank() < at.Rank() {
-			found = append(found, place)
-		}
-	}
-	switch {
-	case len(found) == 1:
-		return found[0], true, nil
-	case len(found) >= 2 && to == phase.Step:
-		return record.TaskPlace{}, false, found[len(found)-2:]
-	}
-	return record.TaskPlace{}, false, nil
-}
-
 // lostAt says whether place is a step of w's task that d lost (lostWork): a step no role may start,
 // answering place where it is.
 func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlace, bool) {

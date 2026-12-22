@@ -163,6 +163,21 @@ type WaitChange struct {
 	Since      time.Time    `json:"since"`
 }
 
+// DecodeWaitChange reads only nextChange from close_wait so unrelated terms need not decode.
+// It returns nil if the decoded wait has no next change for generation.
+func DecodeWaitChange(closeWait json.RawMessage, generation uint64) (*WaitChange, error) {
+	var wait struct {
+		NextChange *WaitChange `json:"nextChange"`
+	}
+	if err := json.Unmarshal(closeWait, &wait); err != nil {
+		return nil, err
+	}
+	if wait.NextChange == nil || wait.NextChange.Generation != generation {
+		return nil, nil
+	}
+	return wait.NextChange, nil
+}
+
 // WaitUnread says the newest read of Dispatch's states does not count, and why: no read yet, a
 // failed read, a read before the newest entry into verifying, or a read that names another merge.
 type WaitUnread struct {

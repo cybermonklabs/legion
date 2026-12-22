@@ -330,11 +330,12 @@ func ownRead(reason string, readMade bool) string {
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
 // own (judge) and is never applied (cursor.drops).
-// Where the rule makes a read now, the batch writes nothing and answers that read: the caller makes
-// it outside the transaction (makeRead) and tries again. Otherwise the transaction records what the
-// rule owes (answerRead, owe), and the message comes to judge's outcome: it is acknowledged once
-// its batch commits, or goes back to the stream where it holds the owed read, which is set once the
-// commit succeeds (messageAttempt.answered). A message judge leaves unapplied writes nothing else
+// A new boot can change which generations the daemon reports without changing its schema. Its
+// old generation observations cannot authorize a dependent while the whole read is outstanding.
+// Where the rule makes a read now, it runs outside the transaction (makeRead), then the batch is
+// tried again. Otherwise the transaction records any owed read (answerRead, owe). Once it
+// commits, the message is acknowledged or goes back to the stream if it holds that read
+// (messageAttempt.answered). A message judge leaves unapplied writes nothing else
 // (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one whose
 // project has no setting (outcomeDropped), one at or below the position, or one with more of its
 // transaction to come, which is held (holdPart).
@@ -375,11 +376,28 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		in.callRead(project, current)
 		return result, nil, nil
 	}
+	var refreshGenerations bool
+	if !attempt.readMade && (result == outcomeDone || result == outcomeUnfollowed) &&
+		(current.run == nil || *current.run != message.Run) && message.boots() {
+		refreshGenerations, err = clearBootGenerations(ctx, tx, project, message.At)
+		if err != nil {
+			return outcomeDone, nil, err
+		}
+		if refreshGenerations && reason == "" {
+			reason = ReadReasonBoot
+			attempt.reason = reason
+		}
+	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
 	if answer.read {
+		if refreshGenerations {
+			if err := tx.Commit(ctx); err != nil {
+				return outcomeDone, nil, fmt.Errorf("commit the generation reset of %s: %w", project, err)
+			}
+		}
 		read := answer.of(Settings{Project: project, StateURL: stateURL})
 		return outcomeDone, &read, nil
 	}

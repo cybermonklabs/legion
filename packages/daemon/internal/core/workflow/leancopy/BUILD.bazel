@@ -37,6 +37,8 @@ go_test(
         "read_answer_lean_test.go",
         "rows_lean_test.go",
         "rules_lean_test.go",
+        "s6_lean_test.go",
+        "s6bound_lean_test.go",
         "settle_lean_test.go",
         "step_lean_test.go",
     ],

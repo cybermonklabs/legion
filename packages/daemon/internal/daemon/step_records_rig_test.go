@@ -1043,9 +1043,13 @@ func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (
 	return written.ID, written.Version
 }
 
+// send sends request and answers the status and the body. How long a server the rig started takes
+// to answer is no subject of the tests that send to it, and Dispatch can hold a create's answer for
+// seconds by design, so the client's one bound is testwait's shared one (testwait.Remaining), with
+// no span of the rig's own.
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := (&http.Client{Timeout: testwait.Remaining(r.t)}).Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
 	}
@@ -1072,9 +1076,10 @@ func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 }
 
 // personRead is GET path on Dispatch as a person of the project reads it, decoded into into, or
-// the error that the read met.
+// the error that the read met. Its client is bounded as send's is, by testwait.Remaining, which
+// fails t, so personRead runs on the test's goroutine.
 func (r *stepRecordsRig) personRead(path string, into any) error {
-	answer, err := personGet(&http.Client{Timeout: 10 * time.Second}, r.dispatch.base, "step-records", path)
+	answer, err := personGet(&http.Client{Timeout: testwait.Remaining(r.t)}, r.dispatch.base, "step-records", path)
 	if err != nil {
 		return err
 	}
