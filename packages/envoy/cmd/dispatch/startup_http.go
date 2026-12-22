@@ -288,6 +288,13 @@ func (state *startupState) serve() {
 	if agent == nil && boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
 		agent = state.startPanelAgentFixture(background)
 	}
+	deferredIndexesDone := make(chan struct{})
+	go func() {
+		defer close(deferredIndexesDone)
+		if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: apply deferred index migrations", "error", err)
+		}
+	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
@@ -300,6 +307,7 @@ func (state *startupState) serve() {
 		waitFill()
 		waitCounts()
 		waitCancel()
+		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
