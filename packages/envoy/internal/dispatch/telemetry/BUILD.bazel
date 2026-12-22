@@ -147,6 +147,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_9_test": [
         "TestAMergeKeepsTheEarliestDeliveryOfAReview",
         "TestEachVisitNamesItsWorkflowVersion",
+        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
         "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
