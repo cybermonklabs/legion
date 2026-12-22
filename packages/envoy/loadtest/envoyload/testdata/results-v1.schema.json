@@ -51,6 +51,7 @@
     "replay": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/replay" }] },
     "evaluator": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/evaluator" }] },
     "audit": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/audit" }] },
+    "margin": { "$ref": "#/$defs/margin_record" },
     "event_parts": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } },
     "process_output": { "type": "array", "items": { "$ref": "#/$defs/process_output" } },
     "finalization": { "$ref": "#/$defs/finalization" },
@@ -2639,6 +2640,73 @@
         "guard": { "type": ["string", "null"] }
       }
     },
+    "raise_partition_event": {
+      "$comment": "The margin run's event (README \"The native run files\"), beside its params rung, window, ceiling and drain_bound. Its ladder outlasts the step that made it, so the ladder's record is the run's margin (margin_record), not the event's.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object"
+    },
+    "margin_record": {
+      "$comment": "R2's margin ladder of a run whose phase holds raise_partition (README \"The native run files\"); a record without it stays valid. phase is the margin phase, partition the one raised, partitions the count, step the ratio of one rung's intended rate to the one before, ceiling the last rung's index, rung_s each rung's length, window_s its measured last part and drain_bound_s the drain's bound after the last rung. o is the offered per-partition rate: rung 0's copies the publication log offered every partition in its window, by the count, a second, and that rate times mean_copy_bytes, rung 0's mean stored copy size; null before rung 0 ended. rungs are the rungs climbed, each rung's index its step's in the phase, whose per-step measures are the rung's. stop is behind, driver_limited or ceiling, null while the ladder climbs. last_source is ENVOY_NOTIFICATIONS' last source when the drain after the last rung began, drain the checkpoints as it ended, drain_finished whether partition 0's passed last_source within drain_bound_s, and sources_above_checkpoint how many sources it had not passed then.",
+      "type": "object",
+      "required": ["phase", "partition", "partitions", "step", "ceiling", "rung_s", "window_s", "drain_bound_s", "o_copies_per_s", "o_bytes_per_s", "mean_copy_bytes",
+        "rungs", "stop", "last_source", "drain", "drain_finished", "sources_above_checkpoint"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "partition": { "$ref": "#/$defs/count" },
+        "partitions": { "type": "integer", "minimum": 1 },
+        "step": { "type": "number", "exclusiveMinimum": 1 },
+        "ceiling": { "$ref": "#/$defs/count" },
+        "rung_s": { "type": "number", "exclusiveMinimum": 0 },
+        "window_s": { "type": "number", "exclusiveMinimum": 0 },
+        "drain_bound_s": { "type": "number", "exclusiveMinimum": 0 },
+        "o_copies_per_s": { "type": ["number", "null"], "minimum": 0 },
+        "o_bytes_per_s": { "type": ["number", "null"], "minimum": 0 },
+        "mean_copy_bytes": { "type": ["number", "null"], "minimum": 0 },
+        "rungs": { "type": "array", "items": { "$ref": "#/$defs/margin_rung" } },
+        "stop": { "oneOf": [{ "type": "null" }, { "enum": ["behind", "driver_limited", "ceiling"] }] },
+        "last_source": { "$ref": "#/$defs/count" },
+        "drain": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["ended_at", "finished", "checkpoints", "router"],
+              "properties": {
+                "ended_at": { "$ref": "#/$defs/time" },
+                "finished": { "type": "boolean" },
+                "checkpoints": { "$ref": "#/$defs/counts_by_name" },
+                "router": { "$ref": "#/$defs/nullable_count" }
+              }
+            }
+          ]
+        },
+        "drain_finished": { "type": "boolean" },
+        "sources_above_checkpoint": { "$ref": "#/$defs/count" }
+      }
+    },
+    "margin_rung": {
+      "$comment": "One rung of a margin ladder: its index, its measured window, its intended rate for partition 0, in copies and bytes a second; the copies and copy bytes a second the publication log offered partition 0 in the window, bytes being copies times rung 0's mean stored copy size, and the copies and stored copy bytes a second partition 0 stored there; the same over every partition, undivided; the sources it added beside the load; whether it was driver-limited, offering partition 0 under 95% of its intended rate; and whether partition 0 was behind, storing under 90% of the copies it was offered.",
+      "type": "object",
+      "required": ["rung", "window_from", "window_to", "intended_copies_per_s", "intended_bytes_per_s", "offered_copies_per_s", "offered_bytes_per_s", "stored_copies_per_s",
+        "stored_bytes_per_s", "all_offered_copies_per_s", "all_stored_copies_per_s", "all_stored_bytes_per_s", "added_sources", "driver_limited", "behind"],
+      "properties": {
+        "rung": { "$ref": "#/$defs/count" },
+        "window_from": { "$ref": "#/$defs/time" },
+        "window_to": { "$ref": "#/$defs/time" },
+        "intended_copies_per_s": { "type": "number", "minimum": 0 },
+        "intended_bytes_per_s": { "type": "number", "minimum": 0 },
+        "offered_copies_per_s": { "type": "number", "minimum": 0 },
+        "offered_bytes_per_s": { "type": "number", "minimum": 0 },
+        "stored_copies_per_s": { "type": "number", "minimum": 0 },
+        "stored_bytes_per_s": { "type": "number", "minimum": 0 },
+        "all_offered_copies_per_s": { "type": "number", "minimum": 0 },
+        "all_stored_copies_per_s": { "type": "number", "minimum": 0 },
+        "all_stored_bytes_per_s": { "type": "number", "minimum": 0 },
+        "added_sources": { "$ref": "#/$defs/count" },
+        "driver_limited": { "type": "boolean" },
+        "behind": { "type": "boolean" }
+      }
+    },
     "fill_stream_read": {
       "$comment": "One of fan-out's streams as the full-store guard read it, its STREAM.INFO with deleted_details: its first and last sequence and the sequences between them it no longer holds.",
       "type": "object",
@@ -2680,7 +2748,8 @@
         },
         "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
         "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } },
-        "fill_mailboxes": { "type": "array", "items": { "$ref": "#/$defs/fill_mailboxes_event" } }
+        "fill_mailboxes": { "type": "array", "items": { "$ref": "#/$defs/fill_mailboxes_event" } },
+        "raise_partition": { "type": "array", "items": { "$ref": "#/$defs/raise_partition_event" } }
       }
     },
     "comparison_side": {

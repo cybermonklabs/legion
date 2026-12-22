@@ -324,7 +324,7 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 	}
 	for _, stream := range storedKindStores {
 		store := StoredKindStore{Stream: stream, Filter: storedKindFilter(stream, rows), NoKindSubjects: []string{}, StartedAt: time.Now().UTC()}
-		err := readStoredStore(ctx, conn(stream), &store, func(subject string, header nats.Header, at time.Time) error {
+		err := readStoredStore(ctx, conn(stream), &store, time.Time{}, func(subject string, header nats.Header, at time.Time) error {
 			size, err := storedSize(subject, header)
 			if err != nil {
 				return err
@@ -384,11 +384,12 @@ func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, starte
 }
 
 // readStoredStore reads store.Stream through conn with a headers-only ordered consumer of
-// store.Filter, handing visit each message's subject, headers and stored time, until it reaches a
+// store.Filter, from the first message stored at or after start, or from the stream's first where
+// start is zero, handing visit each message's subject, headers and stored time, until it reaches a
 // message at or past the last sequence the stream held when the read started, which it counts only
 // at that sequence, or until its consumer has nothing pending, as a filtered read or a message an
 // age removed can make first. It deletes the consumer when its read ends.
-func readStoredStore(ctx context.Context, conn *nats.Conn, store *StoredKindStore, visit func(subject string, header nats.Header, at time.Time) error) error {
+func readStoredStore(ctx context.Context, conn *nats.Conn, store *StoredKindStore, start time.Time, visit func(subject string, header nats.Header, at time.Time) error) error {
 	if conn == nil {
 		return fmt.Errorf("no connection to %s's owning account", store.Stream)
 	}
@@ -408,8 +409,11 @@ func readStoredStore(ctx context.Context, conn *nats.Conn, store *StoredKindStor
 	if err != nil {
 		return err
 	}
-	consumer, err := js.OrderedConsumer(ctx, store.Stream, jetstream.OrderedConsumerConfig{
-		FilterSubjects: store.Filter, DeliverPolicy: jetstream.DeliverAllPolicy, HeadersOnly: true, InactiveThreshold: storedKindsReadBound})
+	config := jetstream.OrderedConsumerConfig{FilterSubjects: store.Filter, DeliverPolicy: jetstream.DeliverAllPolicy, HeadersOnly: true, InactiveThreshold: storedKindsReadBound}
+	if !start.IsZero() {
+		config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
+	}
+	consumer, err := js.OrderedConsumer(ctx, store.Stream, config)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", store.Stream, err)
 	}

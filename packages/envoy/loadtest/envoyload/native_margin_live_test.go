@@ -246,7 +246,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		t.Helper()
 		var copies []storedCopy
 		read := StoredKindStore{Stream: native.MailboxStream}
-		err := readStoredStore(ctx, operators.Conn(native.MailboxStream), &read, func(subject string, header nats.Header, at time.Time) error {
+		err := readStoredStore(ctx, operators.Conn(native.MailboxStream), &read, time.Time{}, func(subject string, header nats.Header, at time.Time) error {
 			if header.Get(native.HeaderMarker) != "" || at.Before(from) || !at.Before(to) || !strings.HasPrefix(subject, native.SessionMailboxPrefix) {
 				return nil
 			}

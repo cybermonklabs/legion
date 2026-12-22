@@ -124,6 +124,8 @@ type nativeWorkload struct {
 	plan *nativePlan
 	// fill is the current step's fill_mailboxes event while its drain runs (takeFill).
 	fill *nativeFill
+	// margin is the run's raise_partition ladder from the margin phase's first step on.
+	margin *nativeMargin
 	// gauges are the 10-second samples of the absent contexts registered and of the contexts of
 	// each live session.
 	gauges []nativeGauge

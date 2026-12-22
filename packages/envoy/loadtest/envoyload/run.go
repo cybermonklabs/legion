@@ -398,7 +398,9 @@ type EffectiveNative struct {
 // scale, or of each of its steps; QuestionMapPerS is the highest question-map rate among them.
 // Each event's At is its time from the phase's start, as the run file writes it. Length is the
 // phase's ramp and duration, or each step's ramp and step duration. DecisionTrace is whether a
-// native phase runs with fanoutproto's decision trace on.
+// native phase runs with fanoutproto's decision trace on. Margin is the ladder of a phase whose
+// event is raise_partition, nil for any other: such a phase runs a step for each rung up to its
+// ceiling, each at its scale, and its Length is its ramp, every rung and the drain bound.
 type EffectivePhase struct {
 	Name            string
 	Profiles        []ResolvedProfile
@@ -410,6 +412,7 @@ type EffectivePhase struct {
 	Events          []ScheduledEvent
 	Fault           *ScheduledEvent
 	DecisionTrace   bool
+	Margin          *marginSpec
 }
 
 // Meta is the record's run: the file's name and SHA-256, and the run as the driver applies it.
@@ -1227,7 +1230,19 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		}
 		ep.Ramp = ramp
 		scales := []string{p.Scale}
-		if len(p.Steps) > 0 {
+		ladder := slices.IndexFunc(p.Events, func(e PhaseEvent) bool { return e.Event == raisePartition })
+		switch {
+		case ladder >= 0:
+			if len(p.Steps) > 0 || p.StepDuration != "" || p.Duration != "" {
+				c.add("%s: steps, step_duration and duration are refused beside raise_partition: its rungs set the phase's steps and length", where)
+			}
+			// A refused ladder leaves the phase no length; the event's own check names why.
+			if spec, err := marginParams(p.Events[ladder].Params); err == nil {
+				ep.Margin = &spec
+				ep.Length = ramp + time.Duration(spec.Ceiling+1)*spec.Rung + spec.DrainBound
+				scales = slices.Repeat(scales, spec.Ceiling+1)
+			}
+		case len(p.Steps) > 0:
 			if p.Scale != "" {
 				c.add("%s: scale is refused beside steps", where)
 			}
@@ -1242,7 +1257,7 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 			for _, step := range p.Steps {
 				scales = append(scales, strconv.FormatFloat(step, 'g', -1, 64))
 			}
-		} else {
+		default:
 			if p.StepDuration != "" {
 				c.add("%s: step_duration needs steps", where)
 			}
@@ -1292,6 +1307,9 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		}
 		if slices.ContainsFunc(p.Events, func(e PhaseEvent) bool { return e.Event == fillMailboxes }) && (len(p.Events) > 1 || p.Fault != nil) {
 			c.add("%s: fill_mailboxes is the one event of its phase, with no planted fault beside it: the full-store phase measures no fault", where)
+		}
+		if ladder >= 0 && (len(p.Events) > 1 || p.Fault != nil) {
+			c.add("%s: raise_partition is the one event of its phase, with no planted fault beside it: each rung is read against the steady marks", where)
 		}
 		switch {
 		case rf.Driver != DriverNative && p.DecisionTrace != "":
@@ -1375,6 +1393,16 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 			c.join(errors.Join(holdErr, boundErr))
 		case err == nil && at+hold+bound > length:
 			c.add("%s: at %s, hold %s and drain_bound %s pass the phase's end at %s", where, at, hold, bound, length)
+		}
+	case e.Event == raisePartition:
+		if rf.Driver != DriverNative {
+			c.add("%s: raise_partition is a native run's event: it raises one partition of fan-out's", where)
+		}
+		if _, err := marginParams(params); err != nil {
+			c.add("%s: %w", where, err)
+		}
+		if at != 0 {
+			c.add("%s: raise_partition's ladder begins with its phase: at %s is not 0s", where, at)
 		}
 	}
 	c.counts(where, params, "sessions", "messages_after_move")
