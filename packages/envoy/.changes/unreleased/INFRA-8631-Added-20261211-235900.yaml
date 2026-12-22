@@ -31,7 +31,7 @@ body: |-
   each with its encoder and decoder. `BuildInheritedReadAnswer` pages by the stored-read byte
   budget. `AcceptFrameMailbox` accepts a foreign session mailbox only for the pending inherited
   read that covered it, and `DecodeFrame` exposes its `MailboxSession` and `MailboxContext`.
-  `RoleCatchupSubject` uses the verb `role`. Role answers retain gaps below the requested
+  `RoleCatchupSubject` is the role service's request subject. Role answers retain gaps below the requested
   position and distinguish scalar gaps from range descriptors through the existing digest codecs.
   `DecodeRestoredThrough` and `EncodeRestoredThrough` carry the tail answer's optional restore
   boundary and refuse one above its tail. Neither whole tail request nor whole tail answer is
@@ -50,7 +50,7 @@ body: |-
   predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,
   the successor's session and context and the predecessor's session id, each 94 bytes as a subject
   whatever the session ids' lengths. A native position carries `registration_stream`, the SHA-256
-  of the ENVOY_NOTIFICATIONS identity its registration landed under, which `RegistrationStream`
+  of the ENVOY_NOTIFICATIONS identity of its registration's resolved pair, which `RegistrationStream`
   computes from that identity's bytes with no domain tag and no length prefix, refusing one that
   `ValidStreamID` refuses. A native position names no source (an empty `source_stream_id` with
   `source_seq` 0) before its context handles a copy, and the position a context's registration

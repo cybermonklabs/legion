@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -90,7 +91,8 @@ func buildLegion(t *testing.T) string {
 // ran. It builds from the checkout's daemon module (testcheckout), not from the test's working
 // directory: under Bazel that directory is in the runfiles tree, where go finds no module that
 // holds ./cmd/legion. It builds with the caches of the process's own homes (goHomes), whatever
-// homes the test that called buildLegion has set since.
+// homes the test that called buildLegion has set since, and links leakguardtest.NoNetworkLinked,
+// so no guard of the legion it builds reads GitHub.
 func compileLegion(binary string) (time.Duration, error) {
 	pkg, err := testcheckout.Find()
 	if err != nil {
@@ -98,7 +100,7 @@ func compileLegion(binary string) (time.Duration, error) {
 	}
 	module := filepath.Join(pkg, "..", "..")
 	started := time.Now()
-	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
+	build := exec.Command("go", "build", "-ldflags", leakguardtest.NoNetworkLinked, "-o", binary, "./cmd/legion")
 	build.Dir = module
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")

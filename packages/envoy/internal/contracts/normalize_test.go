@@ -2088,9 +2088,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-// githubBodyEvent is a webhook of event (a review submitted, a comment on a pull request or on a
+// githubBodyFixture is a webhook of event (a review submitted, a comment on a pull request or on a
 // line of its diff, a pull request edited, an issue opened) whose body is text.
-func githubBodyEvent(event, text string) map[string]any {
+func githubBodyFixture(event, text string) map[string]any {
 	user := map[string]any{"login": "author"}
 	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
 		"html_url": "https://github.com/example-org/example-repo/pull/42"}
@@ -2152,7 +2152,7 @@ func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
 			t.Parallel()
 			text := runesOf(tt.runes)
 			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyEvent(tt.event, text),
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyFixture(tt.event, text),
 			}).Payload)
 			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
 				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)
@@ -3156,9 +3156,9 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 
 // TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
 // push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
+// the twelve fields the listener publishes, the repository's two ids among them, and none of
+// changed_paths, changed_paths_truncated or forced, which no daemon reads since
+// sjawhar/legion#2354 moved Legion's handoffs onto their Dispatch issues.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3187,6 +3187,9 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
+		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
+		"repository_id":      "1146927990",
+		"repository_node_id": "R_kgDORFy7dg",
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)
