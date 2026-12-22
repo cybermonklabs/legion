@@ -26,6 +26,8 @@ const tables = [
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
+  // Run steps, events and grants follow their run through foreign keys.
+  "going_runs",
   "architecture_sources",
   "legion_current",
   "legion_observations",
@@ -54,6 +56,15 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
+  // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
+  // read and the held claims pending their holder's acknowledgement (migration
+  // 20261222141718_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // as the next scenario's run of the same id or head, replay into it, read its statuses as
+  // incomplete, or take its delivery's copy as live work.
+  "ci_check_runs",
+  "ci_event_parked",
+  "ci_event_gaps",
+  "ci_event_held",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -261,11 +272,13 @@ const tables = [
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
+  "check_run_post_attempts",
   "merge_window_queues",
   "merge_window_reconcile_attempts",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "check_run_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
   // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
@@ -329,6 +342,13 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
+  // The merge-bot runner's event log and durable positions (migration 20261222054128): no
+  // foreign key reaches them, and an event or position a scenario left would be read by the next
+  // scenario's runner. Optional, since an older server schema has none of them.
+  "merge_bot_runner_event_failures",
+  "merge_bot_runner_events_parked",
+  "merge_bot_runner_events",
+  "merge_bot_runner_event_positions",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
@@ -471,6 +491,10 @@ const kept: Readonly<Record<string, string>> = {
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+  ci_event_positions:
+    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  ci_event_projections:
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
@@ -852,7 +876,10 @@ ${rewrites
  * at generation 0, so their cookies authenticate again and e2e/api.ts keeps those two
  * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
- * (e2e/users.ts).
+ * (e2e/users.ts). That puts a generation back, which no server does, and each server process keeps
+ * the generation it last read for a few seconds (its identity cache), which would refuse the next
+ * row's cookie as older than its own: so once the delete has committed, the quiesce hook runs again,
+ * and its action on each process drops that process's identity cache.
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
@@ -868,7 +895,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      quiesceDocuments()
+        .then(resetDatabaseOnce)
+        .then(() => quiesceDocuments())
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
