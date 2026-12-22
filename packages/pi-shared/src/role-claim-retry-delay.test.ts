@@ -22,7 +22,10 @@ test.each([" ", "soon", "1.5", "-1", "0", "+5", "1e3", "0x10", "1001", "60000"])
   (value) => {
     const warnings: string[] = [];
     expect(
-      roleClaimRetryFirstDelayMs({ [setting]: value }, { warn: (message) => warnings.push(message) })
+      roleClaimRetryFirstDelayMs(
+        { [setting]: value },
+        { warn: (message) => warnings.push(message) }
+      )
     ).toBe(1_000);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(setting);
