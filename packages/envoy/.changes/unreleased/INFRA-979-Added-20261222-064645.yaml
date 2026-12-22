@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The event store now gives each stage visit's workflow version. Migration
+  `20261222063453_stage_visit_versions`, which Dispatch applies at boot with the store's other
+  migrations, adds `events.stage_visit_versions`: each visit of `events.stage_visits`, read from its
+  stored row, with the commit of the role files that governed it, from the `Role files:` line of the
+  farm's `Stage started` comment, and the `Base:` commit beside it. A visit whose comment lacks the
+  line, or a Legion step, phase or hand-off, whose records name no role-file commit, reads
+  `missing` with its reason. `events.stage_visit_versions_public` keeps the rows of projects marked
+  public, for `legion_reader`.
+time: 2026-12-22T06:46:45Z
+custom:
+    Issue: INFRA-979
