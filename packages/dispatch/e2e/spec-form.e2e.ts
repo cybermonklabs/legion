@@ -682,6 +682,26 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     await card.getByRole("radio", { name: /^Approve / }).check();
     // Exact, since another control of an ask body can hold the word ("Answer with it anyway").
     const answer = card.getByRole("button", { exact: true, name: "Answer" });
+    await page.evaluate(() => {
+      const focusTrace: string[] = [];
+      Object.assign(window, { focusTrace });
+      for (const event of ["focusin", "focusout"]) {
+        document.addEventListener(event, (change) => {
+          const focus = change as FocusEvent;
+          const places = [focus.target, focus.relatedTarget].map((element) => {
+            if (!(element instanceof HTMLElement)) return "-";
+            const word =
+              element instanceof HTMLButtonElement
+                ? element.innerText
+                : (element.getAttribute("aria-label") ?? "");
+            return `${element.tagName}:${element.getAttribute("role") ?? ""}:${word}/form=${
+              element.closest("form")?.hasAttribute("data-ask-answer-form") ?? false
+            }`;
+          });
+          focusTrace.push(`${event} ${places.join(" -> ")}`);
+        });
+      }
+    });
     await answer.click();
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
@@ -692,7 +712,11 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     );
     await expect(card.getByRole("radio", { name: /^Request changes / })).toBeChecked();
     await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
-    await expect(answer).toBeFocused();
+    const focusTrace = await page.evaluate(() => ({
+      active: document.activeElement?.tagName,
+      sequence: (window as Window & { focusTrace?: string[] }).focusTrace,
+    }));
+    await expect(answer, JSON.stringify(focusTrace)).toBeFocused();
 
     await answer.click();
     await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
