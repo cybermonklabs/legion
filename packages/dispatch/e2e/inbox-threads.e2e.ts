@@ -3,6 +3,7 @@
 import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
+import { openDrawerRow } from "./inbox-drawer";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
@@ -129,8 +130,8 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     const page = await alice.newPage();
     await page.goto("/");
     await expect(inboxRow(page, replyRowId(thread))).toBeVisible();
-    // The pane shows the thread of the row the reader picks: beside the list from 1280 px, in
-    // place of it below. The drawer's row is its own card at every width.
+    // The pane shows the thread of the row the reader picks, beside the list or in its place.
+    // In the drawer the reader opens the row before its card draws the thread.
     await selectRow(page, replyRowId(thread));
     await expectWholeReply(inboxPane(page).locator("[data-inbox-thread-body]"));
 
@@ -138,9 +139,8 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     await pressOnceTheShellListens(page, "i");
     const drawer = page.getByRole("dialog", { name: "Inbox" });
     await expect(drawer).toBeVisible();
-    await expectWholeReply(
-      drawer.locator(`[data-inbox-row="${replyRowId(thread)}"] [data-inbox-thread-body]`)
-    );
+    const card = await openDrawerRow(page, replyRowId(thread));
+    await expectWholeReply(card.locator("[data-inbox-thread-body]"));
   } finally {
     await alice.close();
   }
