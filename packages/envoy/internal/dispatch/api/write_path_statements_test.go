@@ -51,13 +51,15 @@ type writePathCount struct {
 // requestViewer), and the check of the issue or the ask that the comment, the ask's reply, answer
 // and decline, the inbox dismissal and the thread's read mark name (withinSeenTarget,
 // markHiddenTargets, through requestViewer), which reads nothing more for this caller, who sees
-// every row (viewerSeesEveryRow). Each task of the write path that changes a write lowers
-// its row here in its own pull request, which states the counts before and after.
+// every row (viewerSeesEveryRow). The creates' near-copy gate reads the projects its creator may
+// read the same way (createIssueFrom, through callerViewer), so each create is one more below. Each
+// task of the write path that changes a write lowers its row here in its own pull request, which
+// states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {51, 74},
-		"create-spec":    {56, 91},
+		"create-title":   {50, 73},
+		"create-spec":    {55, 90},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},

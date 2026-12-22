@@ -989,12 +989,12 @@ func requireNoNearCopyNamed(t *testing.T, what string, response *httptest.Respon
 	}
 }
 
-// TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead: the gate scores only the
-// issues its creator may read (access.ProjectClause and access.DocumentClause over the creator's
-// projects). bob, a full member, copies an issue of VAULT while VAULT is public, and the copy is
-// refused naming it, which shows the fixture meets the gate. Once VAULT is alice's and private,
-// the same copy by bob goes in, the gate having answered, and names nothing.
-func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *testing.T) {
+// TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy: no answer to a create tells its creator
+// of an issue of a project it may not read. bob, a full member, copies an issue of VAULT while VAULT
+// is public, and the copy is refused naming it, which shows the fixture meets the near-copy gate.
+// Once VAULT is alice's and private, the create holds the project its body names to bob's viewer
+// and answers 404 NOT_FOUND before the gate runs, naming nothing.
+func TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "VAULT")
@@ -1014,7 +1014,12 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
 		return err
 	})
-	requireNoNearCopyNamed(t, "bob's copy once VAULT is private", copyAsBob(), original.Key)
+	refused := copyAsBob()
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), `"NOT_FOUND"`) ||
+		strings.Contains(refused.Body.String(), original.Key) {
+		t.Fatalf("bob's copy once VAULT is private: status=%d body=%s, want 404 NOT_FOUND naming nothing",
+			refused.Code, refused.Body.String())
+	}
 }
 
 // TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson: the gate scores only the issues
