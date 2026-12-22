@@ -1,18 +1,22 @@
 kind: Fixed
 body: |-
-  The merge window no longer frees a layer of a stack while a layer below it may be ready but
-  its readiness was not read. A stack is judged at the ranks of its ready layers, so such a layer
-  leaves those ranks unread: a layer above it that is not in the queue, that nothing holds and
-  whose change does not conflict with the base, is now Not judged on the lower layer's unread
-  fact, where it could be judged free at its own rank before, and a head it shares with a pull
-  request that passes no longer frees it. A layer that a read fact keeps from being ready (a
-  required check or an approval check that has not passed at its head, a request for changes
-  that stands, or no approval) changes no verdict, and nothing changes where every layer's
-  readiness was read.
+  The merge window's verdict of a pull request in a stack now holds whatever the readiness of
+  each lower layer of its run that may be ready but whose readiness was not read turns out to be.
+  The window judges the run with each set of those layers counted ready; where any of those
+  verdicts differs from the one with none of them ready, the pull request is Not judged on those
+  layers' unread facts (with more than four such layers, it is Not judged). Before, such a layer
+  counted as not ready, so a pull request above it could be judged free at its own rank where the
+  layer, ready, judges the run at its rank and a higher-ranked pull request holds it, and could be
+  held where the layer, ready, frees it. A verdict every readiness of the layer gives, a hold, a
+  pass or a conflict with the base, does not change, and a layer that a read fact keeps from being
+  ready (a required check or an approval check that has not passed at its head, a request for
+  changes that stands, too few approvals, a set of code owners no approval meets) changes nothing.
+  A draft flag beside a state not read does not settle a lower layer's readiness, since a read of
+  the state that fails leaves the flag of the last read.
 
-  Readiness now takes a pull request's draft flag only where its state was read at its head. A
-  read of the state that fails leaves the flag of the last read in place, so such a pull request
-  is now unread, and may hold others as one, where it was taken as a draft that holds nothing.
+  Under the merge bot's head checks, a pull request whose queue place was not read and whose
+  required check has no successful run is now unread on its queue place, since queued work is
+  ready whatever its checks say, where it was refused on that check.
 time: 2026-12-22T18:45:56Z
 custom:
     Issue: stack-unread-layer

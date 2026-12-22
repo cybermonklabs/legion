@@ -81,8 +81,6 @@ func TestReadyPullRequest(t *testing.T) {
 		{"facts at old head", func(p *PullRequest) { p.FactsHead = "old" }, false, "the state of #7 at abcdef0"},
 		{"state unread", func(p *PullRequest) { p.Unread = []string{"state"} }, false, "the state of #7 at abcdef0"},
 		{"draft", func(p *PullRequest) { p.Draft = true }, false, ""},
-		{"draft, facts at old head", func(p *PullRequest) { p.Draft = true; p.FactsHead = "old" }, false, "the state of #7 at abcdef0"},
-		{"draft, state unread", func(p *PullRequest) { p.Draft = true; p.Unread = []string{"state"} }, false, "the state of #7 at abcdef0"},
 		{"queued, its queue place unread, approved", func(p *PullRequest) { p.Queued = true; p.Unread = []string{"queue"} }, true, ""},
 		{"queued, its queue place unread, not approved", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"not queued, its queue place unread, not approved", func(p *PullRequest) { p.Approvals = nil; p.Unread = []string{"queue"} }, false, "the queue of #7"},

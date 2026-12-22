@@ -26,10 +26,9 @@ func queuedAndRead(pr PullRequest) bool {
 // repository's mode (ApprovalCheck.CheckMode). A queued pull request is ready on the "queued"
 // basis whatever else is known, its checks and its approval included, in both modes, since queued
 // work lands, but only while its queue place was read: a queue place that was not read is never
-// that basis. Otherwise a state fact that was not read at the head answers Unread rather than a
-// verdict, the draft flag included, which the read of the state sets, and a draft whose state was
-// read is not ready. A pull request GitHub answered CONFLICTING at its head and base
-// (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
+// that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
+// answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
+// base (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. Each standing approval
 // counts, at the commit it approved and at every later head, whatever commits follow it, as GitHub
@@ -69,7 +68,7 @@ func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]i
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
-	if !pr.Draft || pr.stateUnread() {
+	if !pr.Draft {
 		readiness = ApprovalReadinessWithChecks(pr, rules, checks, apps, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
@@ -167,29 +166,39 @@ func reviewApproval(pr PullRequest) Readiness {
 		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
 	}
 	for _, set := range pr.CodeOwners {
-		member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
-		if met, at := approvalsSince(pr.Approvals, 1, member); met == 1 {
-			if at.After(since) {
-				since = at
-			}
-			continue
+		met, at, refusal := ownersStand(pr, set, short)
+		if !met {
+			return refusal
 		}
-		if set.Team && pr.ReviewDecision == ReviewDecisionApproved {
-			continue
+		if at.After(since) {
+			since = at
 		}
-		if set.Team && pr.ReviewDecision == "" {
-			return Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
-		}
-		if slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }) {
-			return Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
-		}
-		reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
-		if set.Team {
-			reason += ", and GitHub's review decision is " + pr.ReviewDecision
-		}
-		return Readiness{Reason: reason}
 	}
 	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
+}
+
+// ownersStand is whether pr's approvals meet set, one set of owners of its change: an approval by
+// a member stands, dated at (zero where no record dates it), or set names a team and GitHub's
+// review decision at Head is APPROVED. Where none meets it, refusal is the fact not read that may
+// meet it, a team's review decision or an owner that is an email, or else the settled refusal.
+func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at time.Time, refusal Readiness) {
+	member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
+	if n, dated := approvalsSince(pr.Approvals, 1, member); n == 1 {
+		return true, dated, Readiness{}
+	}
+	switch {
+	case set.Team && pr.ReviewDecision == ReviewDecisionApproved:
+		return true, time.Time{}, Readiness{}
+	case set.Team && pr.ReviewDecision == "":
+		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
+	case slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }):
+		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
+	}
+	reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
+	if set.Team {
+		reason += ", and GitHub's review decision is " + pr.ReviewDecision
+	}
+	return false, time.Time{}, Readiness{Reason: reason}
 }
 
 // approvalsSince counts the distinct reviewers of approvals, each lower-cased, that counts takes,
@@ -363,23 +372,35 @@ func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[stri
 	return failed
 }
 
-// approvalRefused is whether pr stays not ready whatever its state, read or not, says, by its
-// approval: its queue place was read and holds no entry, so no queued basis can make it ready, its
-// base's review rules were read and turn on no rule Ready does not enforce (unenforcedRule), and the
-// approval of its repository's mode, checkMode, was read and refuses it, in review mode as
-// reviewApproval does (a request for changes that stands, too few standing approvals, or a set of
-// owners no approval meets) and in check mode as checkApproval does (no run of approval at Head, or
-// one that has not passed). Ready answers a state not read before the approval, so its readiness
-// names the state though the approval settles it.
+// approvalRefused is whether a fact read refuses pr's approval, so that it stays not ready whatever
+// its facts not read say: its queue place was read and holds no entry, so no queued basis can make
+// it ready, and in check mode the approval check's run at Head was read and has not passed
+// (checkApproval); in review mode its reviews were read and a request for changes stands, or fewer
+// approvals stand than one, or than its base's review rules require where those were read, or its
+// code owners were read and a set of them no approval can meet stands unmet (ownersStand), whatever
+// another set or a rule Ready does not enforce leaves unread. Ready answers its first fact not read,
+// so its readiness can name that fact though such a refusal settles it.
 func approvalRefused(pr PullRequest, approval ApprovalCheck, checkMode bool) bool {
-	if pr.Queued || QueuePlaceUnread(pr) || slices.Contains(pr.Unread, UnreadReviewRules) || unenforcedRule(pr, checkMode).Unread != "" {
+	if pr.Queued || QueuePlaceUnread(pr) {
 		return false
 	}
-	var approved Readiness
+	short := pr.Head[:min(7, len(pr.Head))]
 	if checkMode {
-		approved = checkApproval(pr, approval, pr.Head[:min(7, len(pr.Head))])
-	} else {
-		approved = reviewApproval(pr)
+		approved := checkApproval(pr, approval, short)
+		return !approved.Ready && approved.Unread == ""
 	}
-	return !approved.Ready && approved.Unread == ""
+	if slices.Contains(pr.Unread, UnreadReviews) {
+		return false
+	}
+	need := 1
+	if !slices.Contains(pr.Unread, UnreadReviewRules) {
+		need = max(1, pr.ReviewRules.Approvals)
+	}
+	if stand, _ := approvalsSince(pr.Approvals, need, func(string) bool { return true }); len(pr.ChangesRequested) > 0 || stand < need {
+		return true
+	}
+	return !slices.Contains(pr.Unread, UnreadCodeOwners) && slices.ContainsFunc(pr.CodeOwners, func(set CodeOwnerSet) bool {
+		met, _, refusal := ownersStand(pr, set, short)
+		return !met && refusal.Unread == ""
+	})
 }
