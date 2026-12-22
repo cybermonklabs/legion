@@ -122,7 +122,7 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 			if got := framesOf(rig.throughMarker(old, a), "the named role event"); len(got) != 0 {
 				t.Fatalf("withdrawn original was delivered: %v", frameEvents(got))
 			}
-			awaitAcked(t, rig.consumers, a, original.Sequence)
+			awaitRecoveredAck(t, rig, a, original.Sequence)
 			cursor, err := rig.cfg().client.ReadKeptRoleCursor(testwait.Context(t), role)
 			if err != nil || cursor.Cursor.Kept < kept.Sequence {
 				t.Fatalf("kept cursor did not finish the canonical duplicate: %+v %v", cursor, err)
@@ -1346,6 +1346,31 @@ func relayGaveBack(logs, sessionID string, seq uint64) []map[string]any {
 		}
 	}
 	return found
+}
+
+// awaitRecoveredAck is awaitAcked for an original whose reader recovers it before acknowledging it:
+// it fails t once sessionID's relay gave the message at seq back because recovery refused it as a
+// repeat. Recovery's own seen check is false (recoverRoleStoredFrame), so a clean run never logs
+// that refusal; once logged, the original stays unacknowledged while the listener's delivery record
+// of the event lasts.
+func awaitRecoveredAck(t *testing.T, rig *crashRig, sessionID string, seq uint64) {
+	t.Helper()
+	repeat := fmt.Sprintf("the replacement holder refuses recovery (judgment %d)", forwardRepeat)
+	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", sessionID, seq), func() (string, bool) {
+		for _, line := range relayGaveBack(rig.harness.logs.String(), sessionID, seq) {
+			if why, _ := line["error"].(string); strings.Contains(why, repeat) {
+				t.Fatalf("%s's relay gave the original at %d back: %s", sessionID, seq, why)
+			}
+		}
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return "no consumer yet", false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
+	})
 }
 
 // runChainReplay is chain_replay where the mark is the publish route's late withdrawal of its own

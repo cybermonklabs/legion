@@ -313,7 +313,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 			if got := framesOf(rig.throughMarker(previous, holder), message); len(got) != 0 {
 				t.Fatalf("settled original reached its previous holder: %v", frameEvents(got))
 			}
-			awaitAcked(t, rig.consumers, holder, original.Sequence)
+			awaitRecoveredAck(t, rig, holder, original.Sequence)
 			if lateAcceptanceCell(reader, state, phase) {
 				// The previous holder's relay recovered the original once back: its forward met the
 				// eligible retry's forward, stored late, as its duplicate, so the copy check stored
@@ -384,22 +384,24 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		}
 		// The phase ages the original, not the kept copy just stored: the walk judges that
 		// copy's hour on the wall clock, while recovery's bound reads the rig's moved clock.
-		if bad {
-			// An unsettled walk fails and its handover waits out a pause on its clock, which
-			// the rig never moves: the drain runs on a fake clock, and the row ends once the
-			// handover returned or armed that pause.
-			clk := clocktest.New(time.Now())
-			held := rig.cfg()
-			held.clock = clk
-			handover, stop := context.WithCancel(ctx)
-			ended := startDrain(handover, held, requestedRole, time.Now)
-			end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
-			stop()
-			if end.paused {
-				testwait.Receive(t, "the paused kept handover to end", ended)
+		// A walk that fails pauses on its handover's clock (keptLaneHandover.waitOut), and the rig's
+		// held clock never makes that pause due, so the drain runs on a fake clock the row never
+		// moves and the row ends once the handover returned or armed that pause. An unsettled walk
+		// does so by design; a settled one has failed once it pauses.
+		clk := clocktest.New(time.Now())
+		held := rig.cfg()
+		held.clock = clk
+		handover, stop := context.WithCancel(ctx)
+		ended := startDrain(handover, held, requestedRole, time.Now)
+		end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
+		stop()
+		if end.paused {
+			end.err = testwait.Receive(t, "the paused kept handover to end", ended)
+			if !bad {
+				t.Fatalf("kept handover armed its retry pause of %s: %v", roleKeepDrainRetryPause, end.err)
 			}
-		} else if err := drainKeptRole(ctx, rig.cfg(), requestedRole, time.Now); err != nil {
-			t.Fatalf("kept handover: %v", err)
+		} else if !bad && end.err != nil {
+			t.Fatalf("kept handover: %v", end.err)
 		}
 		cursor, err := rig.cfg().client.ReadKeptRoleCursor(ctx, requestedRole)
 		if err != nil {
