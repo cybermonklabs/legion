@@ -1,7 +1,7 @@
 import Cores.Workflow.Step
 
 /-!
-# Planted comparison faults: two copies of `Workflow.step`, each with one change
+# Planted comparison faults: three copies of `Workflow.step`, each with one change
 
 The Go comparison runs each copy against Go's `Step` and must name the first event that differs
 and the field. Each copy repeats only the definitions its change passes through and calls the
@@ -11,6 +11,8 @@ original's definitions for the rest.
   `report` without its write of `movedAt`.
 - `stepMovedBack`: an `owe_task` effect of a return carries `movedBack := false` (one effect field).
   `enterReadyMovedBack` changes that field while the run keeps `movedBack`, including after an agent wait.
+- `stepUnspentDropped`: every refusal spends its fact (`Refusal.unspent := false`, one effect field), so a move back's
+  fenced refusal is answered as an ordinary one.
 -/
 
 namespace Workflow.Faults.Compare
@@ -215,7 +217,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
 def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
+  let (holds, st) := holdsStart st t movedBack carried ended reason
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
@@ -587,7 +589,7 @@ def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default
+    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default w.start.reason
     st := st'
     if holds then
       st := rememberHeldRetroAgent st t.id
@@ -603,5 +605,9 @@ def stepMovedBack (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventWorkPoint && e.point.kind == "start" then
     agentAvailableMovedBack s e.«at» s.generation (some e.point)
   else step s e
+
+def stepUnspentDropped (s : State) (e : Event) : State × List Effect :=
+  let (s', effects) := step s e
+  (s', effects.map fun f => { f with refuse := { f.refuse with unspent := false } })
 
 end Workflow.Faults.Compare
