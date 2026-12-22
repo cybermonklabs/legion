@@ -15,6 +15,7 @@ Set `LEGION_E2E_MODEL_KEY_FILE` to its key file or use `LEGION_E2E_MODEL_KEY_COM
 If neither is set, the script uses the Legion pod's mounted key at `/var/run/model-gateway-key/key`.
 The script uses the [live rig](lib/live-rig.md) for the rest of its prerequisites.
 The pull-request reads use the pane's GitHub wrapper, `gh` for command help, and `curl` and `jq` against the scratch GitHub service.
+If a launcher hides the native GitHub CLI, set `LEGION_E2E_GH_HELP_PATH` to its executable.
 
 ```sh
 bash scripts/e2e/goal-check-live.sh --stage-only
