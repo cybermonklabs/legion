@@ -78,11 +78,7 @@ import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
-import {
-  NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  NOT_YET_DUE_LABEL,
-  NOT_YET_DUE_REASON,
-} from "./check-facts";
+import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -194,7 +190,6 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
-    "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
      *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
@@ -662,7 +657,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  not_yet_due: NOT_YET_DUE_REASON,
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -1289,6 +1283,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  /** The plan tasks in the same document that this task attests to. */
+  attests: "attests",
   branches: "branches",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
@@ -1326,6 +1322,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
+  /** The pull request recorded on the plan task, not the issue. */
+  pull_request: "pull request",
   /** Whether a newer decision stands in this one's place. */
   replaced: "replaced",
   run: "run",
@@ -1350,6 +1348,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
+  /** Where a plan task works: its issue's working copy, a working copy of its own, or a pod of
+   *  its own. */
+  workspace: "workspace",
 } as const);
 
 /**
@@ -1480,7 +1481,6 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
-      "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",
       retracted: "check-retracted",

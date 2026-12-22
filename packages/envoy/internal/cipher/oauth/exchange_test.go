@@ -715,8 +715,9 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // The named revert: drop writeError's call of noteGrantRefusal, and the invalid_grant's line names
 // no reason, session, subject or holder; take the answer's hint as reason, and the reason holds
 // the name.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	mux := http.NewServeMux()

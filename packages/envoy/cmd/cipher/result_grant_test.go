@@ -54,6 +54,9 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 			http.Error(w, "the stand-in broker answers its token endpoint alone", http.StatusNotFound)
 			return
 		}
+		if got := r.UserAgent(); got != brokerUserAgent {
+			t.Errorf("result-grant exchange User-Agent = %q, want %q", got, brokerUserAgent)
+		}
 		b.mu.Lock()
 		b.forms = append(b.forms, r.PostForm)
 		b.proofs = append(b.proofs, r.Header.Get("DPoP"))
