@@ -4,6 +4,7 @@ import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
+import { configCommand } from "./config";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -55,12 +56,7 @@ import { mergeBotStagingCommand } from "./merge-bot-staging";
 import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
-import {
-  architectureSyncCommand,
-  projectCommand,
-  projectsCommand,
-  projectUpdateCommand,
-} from "./projects";
+import { architectureSyncCommand, projectCommand, projectsCommand } from "./projects";
 import { readCommand } from "./read";
 import {
   constraintCommand,
@@ -194,10 +190,10 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_related: acting(relatedCommand),
   dispatch_next_issue: acting(nextIssueCommand),
   dispatch_delivery_rank: onSession(deliveryRankCommand),
+  dispatch_config: acting(configCommand),
   dispatch_search: { ...reading(searchCommand), hostless: "any session" },
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
-  dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),

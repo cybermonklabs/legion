@@ -24,7 +24,11 @@
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
 // environment alone (`unhostedDispatch`, host-session.ts).
 
-import type { DispatchApiMethod } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { ReadCut } from "./as-of";
 import {
@@ -47,7 +51,7 @@ export interface WriteRoute {
 }
 
 /**
- * Each write route a `dispatch` command sends, with the commands that send it, the first of which
+ * The write routes a named command sends, with the commands that send it, the first of which
  * `dispatch proxy`'s 405 for that write names (dispatch-proxy.ts, `methodRefusal`). A route that
  * writes nothing has a row too, naming the command that sends it: `markdown/round-trip`,
  * `markdown/file-round-trip`, `related`, `delivery-rank` and `results/dry-run`. A write method of
@@ -55,7 +59,7 @@ export interface WriteRoute {
  * route its caller names: `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds
  * the table to every write `DispatchClient` sends.
  */
-export const WRITE_ROUTES: readonly WriteRoute[] = [
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   {
     method: "PATCH",
@@ -142,16 +146,6 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
@@ -170,29 +164,24 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
 ];
+
+/** Each write `dispatch config` sends, one per method of each writable setting of
+ *  `DISPATCH_SETTINGS`, the declaration the command itself writes from. */
+const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
+  (entry) => {
+    if (entry.shape === "readonly") return [];
+    const pattern = `/api/v1${entry.write}`;
+    return dispatchSettingWriteMethods(entry).map((method) => ({
+      method,
+      pattern,
+      commands: ["config"],
+    }));
+  }
+);
+
+/** Each write route a `dispatch` command sends: `dispatch config`'s, then the named commands'. */
+export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
 
 /** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));

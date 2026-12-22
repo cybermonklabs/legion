@@ -93,7 +93,7 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
-	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.putProjectController = w.putProjectController
 	return runner
 }
 

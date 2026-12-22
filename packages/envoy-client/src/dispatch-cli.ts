@@ -161,6 +161,12 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
+/** Commands whose output is always a whole JSON value, whatever their `--json` says. */
+const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
+  "dispatch_config",
+  "dispatch_delivery_rank",
+]);
+
 /** A line that refuses a call before it reaches Dispatch, each at the start of the line:
  *  `dispatch <command> was not called: …` (an argument problem of a spec command or of
  *  `dispatch login`, exit 2, wherever it is found), or a usage refusal (exit 2), which is
@@ -740,10 +746,10 @@ export async function runDispatchCli(
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
-  // A call whose whole output is one JSON object (`printsJson`, or `dispatch delivery-rank`, which
-  // always prints its answer as JSON) prints the CLI's own lines on standard error, so its
-  // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
-  const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
+  // A call whose whole output is one JSON value (`printsJson`, or a command of `WHOLE_JSON_TOOLS`,
+  // which always prints its answer as JSON) prints the CLI's own lines on standard error, so its
+  // standard output is the value alone. `dispatch api`'s are held until its answer is known (`held`).
+  const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);

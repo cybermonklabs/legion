@@ -39,7 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
 			"itself through its parent is 409 ISSUE_CYCLE. A priority of 0 needs the p0 scope or the project's "+
-			"registered controller on its own broker credential. "+
+			"registered controller on its own broker credential; Dispatch registers a controller only when its "+
+			"project's daemon, running under dispatch_token_broker, publishes it. "+
 			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
 			"a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token "+
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+

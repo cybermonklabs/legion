@@ -350,6 +350,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
+  config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
   constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
@@ -402,7 +403,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
-  "project-update": SESSION_COMMAND,
   projects: SESSION_COMMAND,
   proposed: SESSION_COMMAND,
   proxy: {

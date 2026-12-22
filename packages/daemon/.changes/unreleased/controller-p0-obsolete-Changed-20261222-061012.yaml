@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The `legion.yaml` key `controller_p0` is obsolete and changes nothing. Under
+  `dispatch_token_broker: true` the daemon publishes the registered controller's session to
+  Dispatch at every start, and Dispatch lets that session's broker credential write its own
+  project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and
+  spec sources) and make its own project's work P0. On upgrade, every broker deployment's
+  controller gains these writes, even where `controller_p0` was false; no key turns them off in
+  this release. A file that still sets the key loads with a warning naming it obsolete; delete the
+  key. A rollback to a release before this one keeps the key's old meaning, so set
+  `controller_p0: true` before such a rollback where the controller must keep its P0 writes. A
+  controller on the shared `dispatch_token_file` token loses every settings write once Dispatch
+  runs this release, since that token cannot hold the `settings` scope; the deployment's remedy
+  is `dispatch_token_broker: true`, under which the controller writes its own project's four
+  project settings.
+time: 2026-12-22T06:10:12Z
+custom:
+  Issue: controller-p0-obsolete

@@ -1044,6 +1044,27 @@ describe("each write method", () => {
       ).toEqual(WRITES.map(([method, path]) => ({ method, path, body: COMMENT })));
     }
   );
+
+  test.each([
+    ["PUT", "/api/v1/projects/ACME/proven-sessions"],
+    ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
+    ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+  ])("sends the settings write %s %s as written", async (method, path) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const stateDir = tempDir();
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path],
+      sessionEnvironment(broker.url, server.url, stateDir)
+    );
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(server.sent.map((sent) => ({ method: sent.method, path: sent.url.pathname }))).toEqual([
+      { method, path },
+    ]);
+  });
 });
 
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
