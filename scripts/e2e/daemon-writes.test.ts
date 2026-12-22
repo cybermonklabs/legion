@@ -5,6 +5,7 @@ import {
   type GitHubWrite,
   type Input,
   judge,
+  nextPage,
   readGitHub,
 } from "./daemon-writes";
 
@@ -291,6 +292,27 @@ describe("judge", () => {
     expect(v.verdict).toBe("COUNT");
     expect(v.count).toBe(1);
     expect(v.unattributed).toHaveLength(0);
+  });
+});
+
+describe("nextPage", () => {
+  test("the next page keeps the path asked for and takes the next link's query, though the link names the repository by id", () => {
+    const link =
+      '<https://api.github.com/repositories/1344760051/pulls?state=all&per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1344760051/pulls?state=all&per_page=100&page=13>; rel="last"';
+    expect(nextPage("repos/acme/smoke/pulls?state=all&per_page=100", link)).toBe(
+      "repos/acme/smoke/pulls?state=all&per_page=100&page=2"
+    );
+  });
+
+  test("the activity's cursor is kept, and the last page has no next", () => {
+    const link =
+      '<https://api.github.com/repos/acme/smoke/activity?direction=desc&per_page=100&after=Y3Vyc29y>; rel="next"';
+    expect(nextPage("repos/acme/smoke/activity?direction=desc&per_page=100", link)).toBe(
+      "repos/acme/smoke/activity?direction=desc&per_page=100&after=Y3Vyc29y"
+    );
+    expect(
+      nextPage("repos/acme/smoke/activity", '<https://api.github.com/x?page=1>; rel="prev"')
+    ).toBe("");
   });
 });
 

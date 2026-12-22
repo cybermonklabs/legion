@@ -507,6 +507,14 @@ async function readBranches(dsnFile: string, issues: string[]): Promise<TaskBran
 export type GitHubPage<T> = { body: T; next: string };
 export type Pager = <T>(path: string) => Promise<GitHubPage<T>>;
 
+// nextPage is the path of the page after PATH, from its Link header LINK, or "" on the last: PATH's
+// own path with the query the next link carries. GitHub's next link can name a repository by its
+// id (repositories/<id>/pulls), a route that answers 404 to a token the owner/name route takes.
+export function nextPage(path: string, link: string): string {
+  const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1];
+  return next ? `${path.split("?")[0]}${new URL(next).search}` : "";
+}
+
 // ghPage answers PATH's body and, from the Link header gh's --include prints, the path of the next
 // page, or "" on the last.
 async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
@@ -523,8 +531,7 @@ async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
   if (status !== 0) throw new Error(`gh api ${path} exited ${status}: ${stderr.trim()}`);
   const split = stdout.search(/\r?\n\r?\n/);
   const link = /^link:\s*(.*)$/im.exec(stdout.slice(0, split))?.[1] ?? "";
-  const next = /<https:\/\/api\.github\.com\/([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? "";
-  return { body: JSON.parse(stdout.slice(split).trim()) as T, next };
+  return { body: JSON.parse(stdout.slice(split).trim()) as T, next: nextPage(path, link) };
 }
 
 // readPages reads PATH and each next page its Link header names, until the last page or until

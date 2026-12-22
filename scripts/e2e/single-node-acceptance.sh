@@ -266,7 +266,7 @@ teardown() {
   rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
   stop_agents
-  remove_run_github || failed=1
+  remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
@@ -283,9 +283,9 @@ teardown() {
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept, attempt $attempt of 3)" >&2
     [ "$attempt" = 3 ] || sleep 10
   done
-  [ "$swept" = 0 ] || failed=1
-  remove_envoy || failed=1
-  remove_postgres || failed=1
+  [ "$swept" = 0 ] || { failed=1; echo "teardown: the run's processes were not all stopped (above)" >&2; }
+  remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
+  remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
   rm -rf "$work/model-gateway-cache"
   release_nats_host
