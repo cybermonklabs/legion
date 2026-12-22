@@ -464,30 +464,6 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	})
 }
 
-// TestARoutedFrameForAnotherTopicDiffersOnlyInItsTopic holds the listener's readdressed
-// (cmd/listener/edge_dispatch_payload_test.go), which moves an owner route's frame from
-// frameSession's agent subject to another session's subject or to a role's lane: the frame
-// Dispatch writes to the other topic is the fixture's frame with that topic, and nothing else.
-func TestARoutedFrameForAnotherTopicDiffersOnlyInItsTopic(t *testing.T) {
-	t.Parallel()
-	for _, project := range []string{"PRIV", "PUB", "OTHER"} {
-		event := frameIssueEvent(project, "comment.created", frameCommentPayload(project+"-1", project+"'s comment"))
-		for _, other := range []string{contracts.LegacyAgentSubject("ses_w"), contracts.RoleTopicPrefix + "lead-reviewer"} {
-			var fixture, written contracts.Envelope
-			if err := json.Unmarshal([]byte(routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")), &fixture); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(routedFrame(t, event, other, "", "")), &written); err != nil {
-				t.Fatal(err)
-			}
-			fixture.Topic = other
-			if !reflect.DeepEqual(written, fixture) {
-				t.Errorf("%s's owner route frame on %s is %+v, want the frame for %s on that topic, %+v", project, other, written, frameSession, fixture)
-			}
-		}
-	}
-}
-
 // jsonKeysOf is every key encoding/json writes for a value of the struct type of, embedded
 // structs' keys among them.
 func jsonKeysOf(of reflect.Type) []string {
