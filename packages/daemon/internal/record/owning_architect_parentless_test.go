@@ -9,7 +9,7 @@ import (
 // A child-closed or a child-status notice is about the child, and the architect above it decides
 // what the rest of the tree does: a child-status tells of the child's first phase start, which
 // starts the child's own architect beside it, of its leave or its re-entry, of its joining the
-// tree, or of its hold under an accepted parent, and a child-closed tells of its close. So the
+// tree, while a child-closed notice tells of its close. So the
 // owner walk of either starts at the child's parent and never ends at the child's own architect
 // (NoticeStartsAtParent). A child of a tree whose recorded parent is nil — a person moved it out
 // from under its parent in Dispatch, and admission kept it in its tree (admit's recordObservation) —

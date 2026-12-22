@@ -11,6 +11,7 @@ import {
   openSurface,
   PICTURE_URL,
   pressMenuItem,
+  releaseHeldRewrite,
   rewriteRule,
   type Surface,
   seedProject,
@@ -39,7 +40,6 @@ import { asUser } from "./users";
  * clamp and nothing clipped, and every box is where it was before Rewrite.
  */
 
-const HOLD_MS = 3_000;
 const SLACK = 0.5;
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
@@ -179,7 +179,7 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
 
   const broken: { options: { label: string }[] } = JSON.parse(await keptRewrite(seeded.askId));
   broken.options[1].label = "Move it first";
-  await setModelRules([rewriteRule(JSON.stringify(broken), { delayMs: HOLD_MS })]);
+  await setModelRules([rewriteRule(JSON.stringify(broken), { held: true })]);
   if (phone) {
     await pressMenuItem(hand.card, "rewrite");
   } else {
@@ -191,6 +191,7 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
   expect.soft(rewriting.cut, "in Rewriting…: the name and the time are drawn whole").toEqual([]);
   expect.soft(moved(before, rewriting), "in Rewriting…: nothing moved").toEqual([]);
 
+  await releaseHeldRewrite();
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
   const failed = await settled(hand);
   expect.soft(failed.cut, "in Rewrite failed: the name and the time are drawn whole").toEqual([]);
@@ -214,7 +215,7 @@ async function headerKept(page: Page, surface: Surface, bodyWidthRem?: number): 
 }
 
 for (const surface of ISSUE_PAGE_SURFACES) {
-  // SLOW(>=2s): a token, a seed, the issue page, and a rewrite the stand-in holds for 3 s.
+  // SLOW(>=2s): seed the issue page and measure the badge before, during and after Rewrite.
   test(`inside NoTooltips the ${surface}'s long asker name and time are never cut, and the rewrite badge moves neither @phone`, async ({
     browser,
   }) => {
@@ -226,7 +227,7 @@ for (const surface of ISSUE_PAGE_SURFACES) {
     }
   });
 
-  // SLOW(>=2s): a token, a seed, the issue page, and a rewrite the stand-in holds for 3 s.
+  // SLOW(>=2s): seed the issue page and measure the badge before, during and after Rewrite.
   test(`inside NoTooltips, at exactly 32rem of ask body, the ${surface}'s long asker name and time are never cut, and the rewrite badge moves neither`, async ({
     browser,
   }) => {

@@ -20,7 +20,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	// Build before staging the ages: compilation must not spend the young table's headroom.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	const threshold = int64(10000)
 	const (
 		above            = "freeze_inventory.above_threshold"

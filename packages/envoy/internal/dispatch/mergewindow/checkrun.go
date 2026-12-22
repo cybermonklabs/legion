@@ -252,9 +252,9 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
 // ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
 // at the rank of #2 above it".
-func (w *window) effectiveRankText(i int) string {
+func (w *window) effectiveRankText(i int, ranks []int) string {
 	text := rankText(w.prs[i].Rank)
-	lenders := w.sources[i][1:]
+	lenders := ranks[1:]
 	if len(lenders) == 0 {
 		return text
 	}
@@ -269,8 +269,8 @@ func (w *window) admissionRank(i int) string {
 	place := func(b deliveryrank.Base) (string, bool) {
 		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true
 	}
-	ranks := make([]string, len(w.sources[i]))
-	for k, s := range w.sources[i] {
+	ranks := make([]string, len(w.sources[i].holds))
+	for k, s := range w.sources[i].holds {
 		ranks[k] = rankWords(w.prs[s].Rank, place)
 		if k > 0 {
 			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
@@ -321,7 +321,7 @@ func unreadText(v PullRequestVerdict) string {
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	p := w.prs[i]
-	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i), basisText(w.readiness[i]))
+	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
 	shared := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) && v.Kind != Queued {
 		others := pullNames(tops, nil)
@@ -371,7 +371,7 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.inFlight(q) {
 		basis = "in a group the merge bot tests or merges"
 	}
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q), basis)
+	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
 	change := fmt.Sprintf("#%d would add a conflict to %s in %s.", p.Number, holder, files)
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)

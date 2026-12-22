@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `events.github_refused_hourly` gives the rows of one instant. It reads the clock and the newest
+  hour of its tables once, and takes its hours, their state and its refused calls from that one
+  window, through the new parameterized view `events.github_use_hourly_at`, which
+  `events.github_use_hourly` reads the same way. Before, each of the two views read the clock on
+  its own, in an order ClickHouse does not fix: where `events.github_use_hourly` read first and an
+  hour began before the refused view read, the window's oldest hour gave 0 refused calls where it
+  had some. `legion_dispatch_reader` reads `events.github_use_hourly_at`; `legion_reader` reads it
+  only through the two views.
+time: 2026-12-21T06:40:29Z
+custom:
+    Issue: LINUX-2194

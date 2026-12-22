@@ -118,16 +118,27 @@ func registeredConnections(service *Service) int {
 
 // addConnection registers a browser connected to room as a document socket's admission does: it
 // takes a place under the connection cap (reserveConnection), as ServeHTTP does, and registers the
-// browser against it (registerConnectionLocked), as authorize does. An id registered already keeps
-// its one place, so the count counts each id once however often a test registers it. A test that
-// registers past the cap panics, since the browser it means to connect would have been refused.
+// browser against it (registerConnectionLocked), as authorize does, admitted writable. An id
+// registered already keeps its one place, so the count counts each id once however often a test
+// registers it. A test that registers past the cap panics, since the browser it means to connect
+// would have been refused.
 func (s *Service) addConnection(room string, id uint64, actor model.Actor) {
+	s.addAdmittedConnection(room, id, actor, true)
+}
+
+// addReadOnlyConnection is addConnection for a connection admitted read-only: a broker-issued
+// token's session, or a browser on a closed issue.
+func (s *Service) addReadOnlyConnection(room string, id uint64, actor model.Actor) {
+	s.addAdmittedConnection(room, id, actor, false)
+}
+
+func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Actor, writable bool) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
 	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
 		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
 	}
-	s.registerConnectionLocked(state, id, actor)
+	s.registerConnectionLocked(state, id, actor, writable)
 }
 
 // refuseSpelling dials spelling's document socket as a browser does and requires the service to

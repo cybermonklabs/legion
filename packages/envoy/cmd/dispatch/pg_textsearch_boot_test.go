@@ -74,7 +74,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		return installed
 	}
 
-	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch")}
+	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch", serverTag)}
 	first := startDispatchProcessWith(t, databaseURL, options)
 	first.waitHealthy(t)
 	installed := readAfterBoot("first boot")

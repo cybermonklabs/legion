@@ -154,6 +154,7 @@ go_test(
         "request_detail_test.go",
         "request_owner_test.go",
         "request_responsible_test.go",
+        "request_session_test.go",
         "request_wait_test.go",
         "reread_replicas_test.go",
         "reread_revision_test.go",

@@ -71,7 +71,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 		t.Fatalf("could not run: read the checkout's actual commit: %q, %v", commit, err)
 	}
 	checkout.requireTree(t, commit, "before building the standalone readers' server")
-	binary := cmdtest.BuildStamped(t, "standalone-envoy-dispatch", commit)
+	binary := cmdtest.BuildStamped(t, "standalone-envoy-dispatch", commit, serverTag)
 	loadgen := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "standalone-loadgen", Dir: filepath.Join(checkout.root, "packages/envoy"), Target: "./loadtest",
 	})

@@ -75,6 +75,24 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
+  // A broker of an earlier release words a held name in one sentence that names no holder, which
+  // its corpus no longer holds. A client talking to such a broker while brokers roll forward still
+  // prints it whole, and still withholds a token in its session slot.
+  test("an earlier broker's held-name refusal prints whole", () => {
+    const current = sentAs(
+      "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
+    );
+    const earlier = current.replace(
+      "the one the broker's configuration fixes it for.",
+      "one the broker's configuration fixes it for, or one that has written under it within the last 90 days."
+    );
+    expect(earlier).not.toBe(current);
+    expect(isKnownBrokerRefusal(earlier, sent)).toBe(true);
+    expect(new BrokerRefusedError(400, "invalid_grant", earlier, "probe", sent).said).toBe(earlier);
+    const token = randomBytes(20).toString("hex");
+    expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
+  });
+
   // The policy's refusals are pinned to their own sentences (P-j): a refusal of another wording,
   // which could carry a token cut into pieces too short for the scrub, hex-encoded or reversed,
   // is withheld.
