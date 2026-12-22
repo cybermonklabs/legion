@@ -252,6 +252,7 @@ const ReadStatement = `
 		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
 		where requested.sum = candidate.sum and requested.mode = candidate.mode
 	)`
+
 // ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
 // distinct (sum, mode) pair at the current display parser version. A key with no matching
 // row is absent from the result, so the caller reads that text for display itself.
