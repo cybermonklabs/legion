@@ -14,10 +14,12 @@
 --                      recorded: the document version whose words the result proves.
 --   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read of
 --                      the results compares it and check_version with the block's digest and
---                      changed version now: where both differ, the check's words moved since,
---                      and the read answers check_words_moved true on each result recorded
---                      against the older words (api/results_comparison.go checkWordsMoved). A
---                      read at a cut leaves check_words_moved out.
+--                      changed version now: where either matches, check_words_moved is false.
+--                      Where both differ, the read compares the block's text recorded at its
+--                      changed version with its text recorded at check_version, leaving out the
+--                      check's branches attribute, and answers check_words_moved true where they
+--                      differ or either is not recorded (api/results_check_words.go
+--                      checkWordsMoved). A read at a cut leaves check_words_moved out.
 --   role               who recorded it (implementer, tester, reviewer). This migration's check
 --                      takes at most 32 characters of [a-z-]; later migrations changed the check
 --                      (below). The pull-request body line prints a stored role as written.

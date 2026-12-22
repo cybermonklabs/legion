@@ -12,7 +12,9 @@
 --                 carry it on by themselves (a webhook-marked record that holds a check run or a
 --                 holding suite, or an overflowed record), stamped the head where they do, and read
 --                 the head from GitHub and recorded it where they do not, stamping it after that
---                 read only where the records then carry it, or where the pass gives the head up.
+--                 read only where the records then carry it or, beside a listener that marks
+--                 records, where the read's own answer shows later CI reaching the head or GitHub
+--                 answered nothing (stampAnswered). A pass also stamps a head it gives up.
 --                 Every write of a row's head moves head_sha and leaves this column as it was
 --                 (delivery.UpsertPullRequestHead), so a head an event moved is unread for CI
 --                 again with no writer having to say so. Null on every row
@@ -24,11 +26,12 @@
 -- query filters further (below). The index holds the open rows whose head no pass has stamped,
 -- ordered by the event that moved them. A row leaves it when a pass stamps it or its pull request
 -- closes or merges. A pass stamps a head once its records carry it (a webhook-marked record that
--- holds a check run or a holding suite, or an overflowed record), or when it gives the head up, so
--- the index holds the open heads an event moved since the last pass and, for as long as each stays
--- open at that commit, every open head whose record no webhook has marked and has not overflowed
--- (fork heads among them), and every open head whose read found no check run. It holds no closed
--- or merged pull request's row.
+-- holds a check run or a holding suite, or an overflowed record), where, beside a listener that
+-- marks records, its read's own answer shows later CI reaching the head or GitHub answered nothing
+-- (stampAnswered), or when it gives the head up. So besides the open heads an event moved since
+-- the last pass, the index holds each open head a read left unstamped, such as a fork's head whose
+-- answer holds a run or a suite that names no pull request, and each whose stamp a pass cleared
+-- (leaveUnread, leaveExpired). It holds no closed or merged pull request's row.
 --
 -- An added nullable column and an index: the release before this one neither reads nor writes the
 -- column and serves beside this one unchanged

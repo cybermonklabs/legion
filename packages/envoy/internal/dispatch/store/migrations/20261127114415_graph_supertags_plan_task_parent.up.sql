@@ -48,12 +48,14 @@
 -- stands at version 7. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
 -- every migration leaves to the file as it stands now: the attribute nodes field by field, and
 -- every block type's node to the file's version (requireEveryBlockTypeCarriesTheFilesVersion).
--- That check still covers the `plan_task/parent` node as this file writes it, since no later
--- migration changes that node and the file still declares `parent` so. It does not cover the type
--- nodes this file moves to version 7: each later type migration writes them again, and no test
--- holds them to the version-7 file. So the body's comment above the updates of graph_nodes, that
--- requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type that does not", no longer holds
--- for a type this file would leave out: 20261128205540 moves every block type again.
+-- That check still covers the `plan_task/parent` node as this file writes it in every field but
+-- its position, since the file still declares `parent` so. 20261222135642 places `attests` at 2
+-- and moves this node from position 3 to 4, and the check holds it to 4, its place in the file
+-- now. It does not cover the type nodes this file moves to version 7: each later type migration
+-- writes them again, and no test holds them to the version-7 file. So the body's comment above the
+-- updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type
+-- that does not", no longer holds for a type this file would leave out: 20261128205540 moves every
+-- block type again.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
@@ -77,8 +79,9 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "block[]", "since":
 -- 7, "creatable_since": 8}`, with its name, its store name and its position beside it. `parent`
 -- is the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes.StoreName). The position is its place among the type's
--- attributes, counted from 0: serves, needs and steps hold 0 to 2, so parent holds 3.
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's attributes when this
+-- file was written, counted from 0: serves, needs and steps held 0 to 2, so parent took 3.
+-- 20261222135642 later placed `attests` at 2 and moved parent to 4.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/parent', 'attribute', 'project', 'live',
         '{"kind": "block[]", "since": 7, "creatable_since": 8, "name": "parent", "store_name": "parent", "position": 3}'::jsonb,
