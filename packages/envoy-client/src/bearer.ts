@@ -51,6 +51,7 @@ export type AuthScheme = "Bearer" | "DPoP";
  */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
+  readonly allowAnonymousFallback?: false;
   /**
    * The headers that authenticate `method` on `url`: `Authorization`, and for a key-bound scheme
    * the proof that goes with it. A broker credential trades for a token here when the one in hand
