@@ -60,6 +60,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -126,11 +128,16 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 // seed records the root through seedGatedRoot on an open pull request at parentWaitsHead, with its
 // implementer serving run 1 and no phases row, so its implementing phase stands under way with no
 // start written and not delivered: the case where admission stops a worker in the middle of its
-// phase. Its design gate is approved and its architect's claim is mid-launch for boot to relaunch.
+// phase. Its design gate is approved, its previous work start is recorded, and its architect's
+// claim is mid-launch for boot to relaunch.
 // seed places no child: each run's constructor seeds the child its case needs.
 func (r *parentWaitsLive) seed() {
 	r.t.Helper()
+	ctx, at := r.t.Context(), time.Now().UTC()
 	r.seedGatedRoot(parentWaitsHead)
+	r.write("the parent's prior work start", func(tx pgx.Tx) error {
+		return r.records.RecordWorkStart(ctx, tx, r.key, 1, record.WorkStart{At: at, Generation: 1})
+	})
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
 }

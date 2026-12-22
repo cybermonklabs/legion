@@ -167,6 +167,10 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		child, _ := r.childAndMirror(r.child)
 		return child != nil && child.Generation == 2 && child.NextChange == 2 && child.NextChanges == 1
 	})
+	childAfterStart, _ := r.childAndMirror(r.child)
+	if start := childAfterStart.WorkStart; start == nil || start.Generation != 1 || start.ReportedByArchitect() {
+		t.Fatalf("the child's next change has work-start receipt %+v, want its seeded generation-1 receipt", start)
+	}
 	testwait.Eventually(t, "the next change's actual marked todo request to land", func() bool { return r.board.wrote(r.child, "todo") })
 	marked := r.retainedStatus("todo", true)
 	source, err := intake.StatusChangeOf(marked.raw)
