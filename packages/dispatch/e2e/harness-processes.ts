@@ -82,6 +82,12 @@ export function webDistOf(target: DispatchProcess): string {
   return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
 }
 
+/** Whether `target` runs this tree's server and serves this tree's page. Same-build specs
+ *  use this to keep their assertions off the other build. */
+export function servesThisTree(target: DispatchProcess): boolean {
+  return target === "a" || (binaryB === undefined && webDistOf("b") === webDistOf("a"));
+}
+
 /** The entry chunk a dist's `index.html` names, `/assets/index-*.js`: the file a page of that
  *  build loads itself from, and the one thing in the page that names the build it came from. */
 export function entryChunkOf(dist: string): string {

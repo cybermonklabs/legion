@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,10 +66,10 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 			t.Fatalf("seed the jobs of run %d: %v", run.id, err)
 		}
 	}
-	if recorded, err := delivery.RecordProductionDeploys(ctx, pool, settings); err != nil || recorded != 2 {
+	if recorded, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 2 {
 		t.Fatalf("record the production deploys: %d, %v, want 2", recorded, err)
 	}
-	legion, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
+	legion, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), displaymodel.Deploy{
 		Repo: "acme/legion", Program: "legion", Commit: fmt.Sprintf("%040x", 0x1e), DeployedAt: merged.Add(5 * time.Hour),
 		Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	})
@@ -117,7 +118,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 // repository a deploy before the merge.
 func recordDeployBefore(t *testing.T, pool *store.Pool, repo string, deployedAt time.Time) {
 	t.Helper()
-	if _, created, err := delivery.RecordDeploy(t.Context(), pool, displaymodel.Deploy{
+	if _, created, err := delivery.RecordDeploy(t.Context(), pool, events.NewBroker(), displaymodel.Deploy{
 		Repo: repo, Program: "earlier", Commit: fmt.Sprintf("%040x", 0xea), DeployedAt: deployedAt,
 		Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {

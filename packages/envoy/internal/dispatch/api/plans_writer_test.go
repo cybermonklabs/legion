@@ -111,7 +111,8 @@ func workflowRows(t *testing.T, database *store.Store) int {
 
 // Under a credential that proves no session, only the daemon of the issue's project writes its
 // plan, as it writes its steps (403 STEP_WRITER); an issue Dispatch does not hold is 404
-// ISSUE_NOT_FOUND; a closed issue takes it; the write appends no event and answers the plan as it
+// ISSUE_NOT_FOUND; a closed issue takes it; the write appends no event of the issue (its
+// plan.recorded is a row no issue owns, TestAPlanWriteAppendsItsEvent) and answers the plan as it
 // stands.
 func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
@@ -135,7 +136,7 @@ func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 		t.Fatalf("the plan write answers %s, want the default plan of %s", asJSON(t, written), issue)
 	}
 	if after := issueEventTypes(t, handler, issue); !slices.Equal(before, after) {
-		t.Fatalf("the issue's events went from %v to %v, want no event for a plan write", before, after)
+		t.Fatalf("the issue's events went from %v to %v, want no event of the issue for a plan write", before, after)
 	}
 
 	closeIssue(t, handler, closed)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -533,15 +534,9 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if !slices.Contains(held, "pull_request_deploys") {
 		return nil
 	}
-	// The deploys are the rows production records, so the first deploy a measurement records after
-	// the load records none of the history's again; linearhistory.ShipLinearly keeps them and
-	// attributes each merged pull request of the deploy repository to the deploy that ships it, as
-	// the reconcile's attribution step would over a linear main, where a deploy's commit holds every
-	// merge made before GitHub created its run. It logs one change for each pull request it
-	// attributes, as that step does, a few thousand at most, which no reader reads: Load starts each
-	// reader at the feed's head.
+	// Seed deploys before attribution so the measured pass does not record them again.
 	if observed {
-		if _, err := delivery.RecordProductionDeploys(ctx, pool, Settings()); err != nil {
+		if _, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), Settings()); err != nil {
 			return fmt.Errorf("record the history's deploys: %w", err)
 		}
 	} else if err := recordDeploysAsBefore(ctx, pool); err != nil {

@@ -11,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/me/documents/{id}/read",
 	Auth:        authAny,
+	Sight:       sightUntilPrivate,
 	Description: "The caller's last read version of a document {artifact_id, version, read_at}; version and read_at are null when they have read none.",
 	Handler:     (*server).getDocumentRead,
 	Successor:   successorIs(http.MethodGet, "/me/marks/{kind}/{id}", "kind=document"),

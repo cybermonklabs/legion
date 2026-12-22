@@ -338,6 +338,61 @@ func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *test
 	}
 }
 
+// TestEachFindingOfAnotherDocumentCarriesItsIssue: a finding that names another document carries
+// that document's issue (specform.Finding.Issue), which is all a reader's hold judges it by
+// (specFormAnswerFor), so each producer of such a finding is held to set it. Four judgments under
+// ACME-1, each refused with one such finding: a definition of a term of the list (the governing
+// definition's issue, firstGoverning), a term line under another heading that names a term of the
+// list (lineBreaks), a term line in a Verification document that names a term the spec of the same
+// request defines (the request's own terms, specFormJudge.read), and a definition while the root's
+// terms.md is a version Dispatch cannot read (UnreadListFinding).
+func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
+	t.Parallel()
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+	approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
+	again := createFormIssue(t, tree.handler, tree.root, "Defines lease again", specWithTerms(termLine("lease", otherLease)))
+	glossary := createFormIssue(t, tree.handler, tree.root, "Names lease under Glossary", "# Spec\n\n## Glossary\n\n- "+termLine("lease", otherLease)+"\n")
+	own := createFormIssue(t, tree.handler, tree.root, "Defines valve", specWithTerms(termLine("valve", "A part of a pump that opens and closes.")))
+	verification := uploadFormDocument(t, tree.handler, own.Key, "verification.md",
+		"# Verification\n\n## Glossary\n\n- "+termLine("valve", "A part that closes a pipe.")+"\n")
+	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
+		t.Helper()
+		form, err := tree.deps.SpecForm.specFormOf(context.Background(), tree.database.Pool, documents, specform.ActRequest)
+		if err != nil {
+			t.Fatalf("judge %s: %v", what, err)
+		}
+		refusal := form.refusal(specform.ActRequest)
+		if refusal == nil {
+			t.Fatalf("the judgment of %s refuses nothing, want a finding of rule %s", what, rule)
+		}
+		for _, finding := range refusal.findings {
+			if finding.Rule == rule && finding.Kind == kind {
+				if finding.Issue != issue {
+					t.Errorf("the finding of %s (%s %s) carries the issue %q, want %q, the issue of the document it names: %+v",
+						what, kind, rule, finding.Issue, issue, finding)
+				}
+				return
+			}
+		}
+		t.Errorf("the judgment of %s holds no finding of kind %s and rule %s: %+v", what, kind, rule, refusal.findings)
+	}
+	spec := func(issue formIssue) model.AskApprovalDocument {
+		return model.AskApprovalDocument{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1}
+	}
+	carried("a second definition of a listed term", []model.AskApprovalDocument{spec(again)},
+		"term-second-definition", specform.KindDefinition, listed.Key)
+	carried("a term line that names a listed term", []model.AskApprovalDocument{spec(glossary)},
+		"term-second-definition", specform.KindTermLine, listed.Key)
+	carried("a term line that names a term of the request's spec", []model.AskApprovalDocument{
+		spec(own), {ArtifactID: verification.ID, Name: "verification.md", Version: 1},
+	}, "term-second-definition", specform.KindTermLine, own.Key)
+	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
+	storeUnreadableVersion(t, tree.database, terms.ID, 1)
+	carried("a definition while the root's terms.md cannot be read", []model.AskApprovalDocument{spec(own)},
+		"unreadable", specform.KindDocument, tree.root)
+}
+
 // A line in the form of a term line outside Terms is refused when another document of the same
 // request defines its name under Terms, whichever of the two documents comes first: the spec and
 // its Verification document, requested together. Two such lines of one name outside Terms, with
