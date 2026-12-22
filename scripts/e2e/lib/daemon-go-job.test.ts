@@ -3464,7 +3464,7 @@ test("a package named with a trailing slash or as . routes its pg_stat tests, an
   }
 });
 
-test("a step the client splits in two reaches a verdict, with both steps' logs", () => {
+test.each(["matching", "wrong"] as const)("a step the client splits in two: %s verdict", (kind) => {
   const dir = scratch();
   const repo = checkout(dir, { "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild });
   const bin = join(dir, "bin");
@@ -3475,7 +3475,7 @@ test("a step the client splits in two reaches a verdict, with both steps' logs",
   writeFileSync(join(fixture, "artifacts/evidence.txt"), "step evidence\n");
   writeFileSync(
     join(fixture, "verdict.tsv"),
-    "1\tTestFirst\tPASS\t./internal/admit\n2\tTestSecond\tPASS\t./internal/admit\n"
+    `1\tTestFirst\tPASS\t./internal/admit\n2\t${kind === "matching" ? "TestSecond" : "TestOther"}\tPASS\t./internal/admit\n`
   );
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0,0]}\n');
   for (const step of [1, 2]) {
@@ -3498,16 +3498,32 @@ esac
 `,
     { mode: 0o755 }
   );
-  // The client's reads of the prepush strace recorder are answered first (straceAnswers). Other
-  // uploads succeed and read nothing; a download of an output object copies the fixture's file of
-  // that name.
+  // The fixture bucket accepts refreshes of the pinned cache inputs and serves the step outputs.
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
-${straceAnswers}if [[ "$last" == gs://* ]]; then exit 0; fi
+${straceAnswers}case "$1 $2 $3 $4" in
+  "storage objects update gs://example/out/builds/infra/legion-snapshot/"*|"storage objects update gs://example/out/builds/infra/gomodcache/"*)
+    [[ $# -eq 6 && $5 =~ ^${customTimeFlag.source}$ && $6 = --if-generation-match=7 ]]
+    exit $?;;
+esac
 case "$*" in
-  *"objects describe"*) echo 1;;
-  *"/out/builds/"*) source=\${*: -2:1}; cp "$FIXTURE/\${source##*/}" "$last";;
+  "storage objects describe gs://example/in/builds/infra/"*" --format=value(generation)") echo 1;;
+  "storage objects describe gs://example/out/builds/infra/"*"/artifacts.tar --format=value(size)") stat -c %s "$FIXTURE/artifacts.tar";;
+  "storage cp --if-generation-match=0 "*)
+    [ "$#" -eq 5 ] || exit 2
+    case "$last" in
+      gs://example/in/builds/infra/*/legion.pack|gs://example/in/builds/infra/*/tools.tar|gs://example/in/builds/infra/*/config.json) exit 0;;
+      *) exit 2;;
+    esac;;
+  "storage cp "*)
+    [ "$#" -eq 4 ] || exit 2
+    [[ $4 != gs://example/out/builds/infra/*/run.json ]] || exit 0
+    case "$3" in
+      gs://example/out/builds/infra/*) cp "$FIXTURE/\${3##*/}" "$4";;
+      *) exit 2;;
+    esac;;
+  *) exit 2;;
 esac
 `,
     { mode: 0o755 }
@@ -3532,9 +3548,16 @@ esac
       PATH: `${bin}:${process.env.PATH}`,
     }
   );
+  if (kind === "wrong") {
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr.toString()).toContain("verdict does not match the requested tests");
+    expect(result.stdout.toString()).not.toContain("VERDICT");
+    return;
+  }
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toContain("VERDICT pass");
+  expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("step 1\n");
   expect(readFileSync(join(out, "step-2.log"), "utf8")).toBe("step 2\n");
 });
 
