@@ -410,6 +410,9 @@ func needNineReading(dir string, world WorldSummary) Reading {
 	slices.Sort(parts)
 	read.Value = fmt.Sprintf("%s (quiet heads %v, %d reads each)", strings.Join(parts, ", "), world.QuietHeads, allowed)
 	read.Verdict = verdict(ok)
+	if len(world.QuietHeads) == 0 {
+		read.Verdict, read.Value = Unknown, "the world holds no quiet head, so need 9's bound was not exercised; "+read.Value
+	}
 	return read
 }
 
@@ -446,6 +449,9 @@ func needTenReading(dir string) Reading {
 	}
 	read.Value = fmt.Sprintf("%d need-10 calls, %d of them owed", calls, owed)
 	read.Verdict = verdict(calls == owed)
+	if calls == 0 {
+		read.Verdict = Unknown
+	}
 	return read
 }
 
@@ -524,6 +530,9 @@ func lagReading(dir string, r Report) Reading {
 	}
 	read.Value = strings.Join(parts, ", ")
 	read.Verdict = verdict(ok)
+	if len(parts) == 0 {
+		read.Verdict, read.Value = Unknown, fmt.Sprintf("no whole 10x hour between %s and %s to check", r.TenXStart.Format(time.RFC3339), r.TenXEnd.Format(time.RFC3339))
+	}
 	return read
 }
 
@@ -532,16 +541,13 @@ func lagReading(dir string, r Report) Reading {
 func rigReading(dir string) Reading {
 	read := Reading{Name: "the rig", Rule: "no delivery lost by the sender and no message parked by the intake"}
 	var sends struct {
-		Losses map[string]int `json:"losses"`
+		Losses []string `json:"losses"`
 	}
 	if err := readJSONFile(filepath.Join(dir, "sends.json"), &sends); err != nil {
 		read.Verdict, read.Value = Unknown, err.Error()
 		return read
 	}
-	lost := 0
-	for _, n := range sends.Losses {
-		lost += n
-	}
+	lost := len(sends.Losses)
 	var parked struct {
 		Parked *int `json:"parked"`
 	}
@@ -550,6 +556,9 @@ func rigReading(dir string) Reading {
 		return read
 	}
 	read.Value = fmt.Sprintf("%d deliveries lost, %d messages parked", lost, *parked.Parked)
+	if lost > 0 {
+		read.Value += "; the first lost: " + sends.Losses[0]
+	}
 	read.Verdict = verdict(lost == 0 && *parked.Parked == 0)
 	return read
 }
