@@ -842,10 +842,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.
   A completion held while GitHub was unread still needs an eligible recorded pull request.
-  The daemon tells its
-  architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
-  request, and each time the pull request opens or reopens, or its head moves, at a head other
-  than the completion's commit, so an issue never waits in `implementing` unnoticed.
+  The daemon sends `pull-request-missing` directly to the implementation step's worker:
+  once per handoff commit while GitHub lists no open pull request, and when a pull request
+  opens, reopens, or moves to a different head from the held completion.
   For a next change limited to an external record, use the
   [independent-result route](#a-next-change-without-a-pull-request).
   That route resolves the change's reasons through recorded results, not through this completion.

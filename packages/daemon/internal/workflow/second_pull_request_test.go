@@ -252,7 +252,7 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 		t.Fatalf("after implementer completion %s stands in %s, want %s: open #4582 on %s lets implementation move on",
 			key, got.Phase, phase.Testing, branch)
 	}
-	if missing := noticesOf(t, pool, key, "pull-request-missing"); len(missing) != 0 {
+	if missing := pullRequestRecoveryMessages(t, pool, key); len(missing) != 0 {
 		t.Fatalf("after implementer completion %s sent pull-request-missing %+v, want none", key, missing)
 	}
 	if pr := storedPullRequest(t, pool, repo, 4582); pr == nil || pr.State != record.PullRequestOpen {

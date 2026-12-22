@@ -13,15 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The pass lists GitHub before it applies what it found, and the record can change in between, so
-// the workflow tells the architect a pull request is missing only while the issue still waits for
-// one at the completion the pass named: in implementing, its implementer's handoff at that commit,
+// A read tells the worker only while the issue is still waiting on the completion it read:
+// in implementing, its implementer's handoff at that commit,
 // and no open or merged pull request recorded. A pull request recorded closed is not an open one;
 // one recorded merged told the architect (pr-merged), and a completion moves the issue on it. One
 // recorded merged into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
@@ -61,8 +59,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
-			if told := slices.Contains(noticeKinds(t, pool, "LEGION-208"), "pull-request-missing"); told != tc.told {
-				t.Fatalf("pull-request-missing told: %v, want %v (notices %v)", told, tc.told, noticeKinds(t, pool, "LEGION-208"))
+			if messages := pullRequestRecoveryMessages(t, pool, "LEGION-208"); (len(messages) == 1) != tc.told || len(messages) > 1 {
+				t.Fatalf("pull-request-missing messages = %q, want exactly one: %v", messages, tc.told)
 			}
 		})
 	}
@@ -91,27 +89,23 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the missing pull request: %v", err)
 	}
-	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
-		t.Fatalf("after GitHub showed no pull request of %s on %s the notices of %s are %v, want pull-request-missing: acme/gadgets#7 is no pull request of %s",
-			repo, branch, key, noticeKinds(t, pool, key), repo)
+	if messages := pullRequestRecoveryMessages(t, pool, key); len(messages) != 1 {
+		t.Fatalf("after GitHub showed no pull request of %s on %s, recovery messages = %q, want one", repo, branch, messages)
 	}
 }
 
-// An implementer's completion the workflow holds for a pull request at its own commit is told to
-// the architect as a missing pull request is (pull-request-missing) when the pull request it waits
-// on stands at another head. The words distinguish a record the live read has not caught up with
-// from a live head the worker can complete at. Only an unread completion offers a carry.
+// Only an unread completion offers a carry: the stored head alone does not say what GitHub holds.
 func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	const handoff, pushed, later = "handoff", "pushed", "later"
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	told := func(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Helper()
-		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+		return pullRequestRecoveryMessages(t, pool, "LEGION-208")
 	}
 	namesBoth := func(t *testing.T, reason, head string, unread bool) {
 		t.Helper()
-		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
+		for _, want := range []string{"You completed LEGION-208", " at " + handoff, " at " + head,
 			"If the live head is " + handoff + ", do not push again.",
 			"If the live head is newer and contains " + handoff,
 			"`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208\", exact:\"origin\"), 1)'`",
@@ -149,7 +143,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		assertPhase(t, pool, phase.Implementing)
 		reasons := told(t, pool)
 		if len(reasons) != 1 {
-			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %q", pushed, len(reasons), reasons)
+			t.Fatalf("after #42 opened at %s, recovery messages = %q, want one", pushed, reasons)
 		}
 		namesBoth(t, reasons[0], pushed, false)
 
@@ -158,14 +152,14 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
 		assertPhase(t, pool, phase.Implementing)
 		if reasons = told(t, pool); len(reasons) != 2 {
-			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %q", pushed, later, len(reasons), reasons)
+			t.Fatalf("after a synchronize at %s and one to %s, recovery messages = %q, want two", pushed, later, reasons)
 		}
 		namesBoth(t, reasons[1], later, false)
 
 		applyRefusingNothing(t, pool, engine, synchronized(later, handoff, 3*time.Minute))
 		assertPhase(t, pool, phase.Testing)
 		if reasons = told(t, pool); len(reasons) != 2 {
-			t.Fatalf("after #42 moved to %s the architect was told pull-request-missing %d times, want the two before it: %q", handoff, len(reasons), reasons)
+			t.Fatalf("after #42 moved to %s, recovery messages = %q, want only the two before it", handoff, reasons)
 		}
 	})
 	t.Run("a completion applied with GitHub unread on a pull request recorded at another head", func(t *testing.T) {
@@ -179,7 +173,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		assertPhase(t, pool, phase.Implementing)
 		reasons := told(t, pool)
 		if len(reasons) != 1 {
-			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %q", handoff, len(reasons), reasons)
+			t.Fatalf("after the unread completion at %s, recovery messages = %q, want one", handoff, reasons)
 		}
 		namesBoth(t, reasons[0], pushed, true)
 	})
@@ -190,7 +184,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 // request at that completion's commit, and only there is a pull request at another head told. The
 // workflow core's pull_request rule decides both from where the task stands, for every phase the
 // event comes in, so a synchronize to another head, one back to the completion's commit and a reopen
-// at that commit, each while the task stands in testing, leave it in testing and tell the architect
+// at that commit, each while the task stands in testing, leave it in testing and tell its worker
 // nothing.
 func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 	t.Parallel()
@@ -203,7 +197,7 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	told := func() []string {
-		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
+		return pullRequestRecoveryMessages(t, pool, "LEGION-208")
 	}
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1},
@@ -226,7 +220,7 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 		applyRefusingNothing(t, pool, engine, step.fact)
 		assertPhase(t, pool, phase.Testing)
 		if after := told(); !slices.Equal(after, before) {
-			t.Fatalf("after %s in testing the architect was told pull-request-missing %q, want only the %q told before", step.name, after, before)
+			t.Fatalf("after %s in testing, recovery messages = %q, want only the %q sent before", step.name, after, before)
 		}
 	}
 }
@@ -273,10 +267,8 @@ func waitTreeNotices(t *testing.T, rig *waitRig, kind string) []string {
 		"and payload->>'kind' = '"+kind+"' and issue like $1 order by id", "LEGION-20%")
 }
 
-// A task whose steps passed holds no completion, so its own pull request's event moves and tells
-// nothing, wherever its head goes: a synchronize to another head tells the architect no
-// pull-request-missing, and a reopen at the passed head, or a merge there into another issue's
-// branch, tells no phase-finished again and leaves the task passed.
+// A passed task has no held completion, so its own pull request's events send no new recovery
+// message or phase-finished notice and leave the task passed.
 func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -295,10 +287,14 @@ func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 			t.Parallel()
 			rig := passedB(t)
 			before := waitTreeNotices(t, rig, tc.kind)
+			recovery := pullRequestRecoveryMessages(t, rig.pool, waitChild)
 			if result := rig.fact(tc.fact); result.Refusal != nil {
 				t.Fatalf("%s was refused: %+v", tc.name, result.Refusal)
 			}
 			assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
+			if got := pullRequestRecoveryMessages(t, rig.pool, waitChild); !slices.Equal(got, recovery) {
+				t.Fatalf("%s sent recovery messages %q, want only those sent before: %q", tc.name, got, recovery)
+			}
 			if after := waitTreeNotices(t, rig, tc.kind); len(after) != len(before) {
 				t.Fatalf("%s of passed task b's own pull request told the architect %s:\n%s", tc.name, tc.kind,
 					strings.Join(after[len(before):], "\n"))
@@ -307,11 +303,7 @@ func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 	}
 }
 
-// The notice names the topic of the implementer to tell: the claim that works the implementer's
-// step, here `…-checker`, which the open run of the implementer's step names, and not a topic
-// spelled from the role, which reaches the implementer's own claim. An implementer whose step's
-// open run is its own claim's, as the seed at implementing opens it (seedAt), is told on its own
-// claim's topic, whatever claim its phases row names.
+// Deliver to the claim that owns the open run, not to the claim named by a phase row.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
 	const keyed = "legion-legion-legion-208-checker"
@@ -345,13 +337,13 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
-			var reason string
-			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
-				t.Fatalf("read the notice: %v", err)
+			var worker, body string
+			if err := pool.QueryRow(context.Background(), `select payload->>'claim', payload->>'body' from outbox
+				where kind = 'cap_prompt' and payload->>'body' like 'pull-request-missing: %'`).Scan(&worker, &body); err != nil {
+				t.Fatalf("read the recovery message: %v", err)
 			}
-			// The topic is the one the notice names in backticks, whatever words it says around it.
-			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
-				t.Fatalf("the notice names no topic %q: %q", want, reason)
+			if worker != tc.topic || !strings.Contains(body, "Open the task's pull request from legion/LEGION-208") {
+				t.Fatalf("recovery for %s = %q, want opening instructions for %s", worker, body, tc.topic)
 			}
 		})
 	}

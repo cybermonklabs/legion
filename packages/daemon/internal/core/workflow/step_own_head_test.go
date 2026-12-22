@@ -7,10 +7,11 @@ import (
 )
 
 // A pass at a different stored head must hold even when the route read GitHub. That read can
-// race the webhook in either direction. The owner checks the live head first: a matching
-// head needs no new push, a newer head can take another completion, and an unread PR
-// might need the carry instructions. A matching pull request event or a new completion
-// at the current head releases the hold.
+// race the webhook in either direction. The step's worker, told directly under the claim its step
+// works under, checks the live head first: a matching head needs no new push, a newer head can take
+// another completion, and an unread PR might need the carry instructions. The owner is told nothing
+// and relays nothing. A matching pull request event or a new completion at the current head
+// releases the hold.
 func TestAnImplementationPassWaitsForItsOwnPullRequestAtItsCommit(t *testing.T) {
 	t.Parallel()
 	coding := func(s *State) {
@@ -23,9 +24,10 @@ func TestAnImplementationPassWaitsForItsOwnPullRequestAtItsCommit(t *testing.T) 
 		name   string
 		start  State
 		report Report
+		worker string
 	}{
-		{"the built-in implementer", heldAt("h1"), implementerReport()},
-		{"a plan role of the type implementation", with(heldAt("h1"), coding), coded},
+		{"the built-in implementer", heldAt("h1"), implementerReport(), cImplementer},
+		{"a plan role of the type implementation", with(heldAt("h1"), coding), coded, cCoder},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -34,29 +36,29 @@ func TestAnImplementationPassWaitsForItsOwnPullRequestAtItsCommit(t *testing.T) 
 				t.Fatalf("the pass at h2 on the pull request the state holds open at h1 moved task a to place %d, want it held at 2; effects %s",
 					at, encoded(effects))
 			}
-			told := slices.IndexFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectNotice && e.Notice.Kind == NoticePullRequestMissing && e.Notice.To == owner &&
-					e.Notice.Task == "a" && e.Notice.Place == 2 && strings.Contains(e.Notice.Why, "h1") && strings.Contains(e.Notice.Why, "h2")
-			})
-			if kinds := effectKinds(effects); told < 0 || len(kinds) != 1 {
-				t.Fatalf("the held pass emitted %s, want one pull-request-missing notice to the owner naming h1 and h2, and no start or refusal",
-					encoded(effects))
+			why, told := toldOnly(effects, tc.worker, tc.report.Role)
+			if !told || !strings.Contains(why, "h1") || !strings.Contains(why, "h2") {
+				t.Fatalf("the held pass emitted %s, want one pull-request-missing tell to the step's worker %s on %s naming h1 and h2, and no notice, start or refusal",
+					encoded(effects), tc.worker, tc.report.Role)
 			}
-			why := effects[told].Notice.Why
 			if strings.Contains(why, "carry the pull request to the pushed commit") {
-				t.Errorf("the held notice asks for a carry after a matching read: %s", why)
+				t.Errorf("the held tell asks for a carry after a matching read: %s", why)
 			}
 			for _, want := range []string{
 				"If the live head is h2, do not push again.",
 				"ask the operator to restart the daemon so it reads the open pull request again",
 				"If the live head is newer and contains h2",
+				"complete again at the live head",
 			} {
 				if !strings.Contains(why, want) {
-					t.Errorf("the held notice omits %q: %s", want, why)
+					t.Errorf("the held tell omits %q: %s", want, why)
 				}
 			}
 			if strings.Contains(why, "GitHub did not move") {
-				t.Errorf("the held notice asserts an unobserved live head: %s", why)
+				t.Errorf("the held tell asserts an unobserved live head: %s", why)
+			}
+			if strings.Contains(why, "envoy_publish") || strings.Contains(why, roleTopicPrefix) {
+				t.Errorf("the held tell asks for a relay to a topic, though it reaches the worker itself: %s", why)
 			}
 			moved, effects := Step(held, pullRequestAt(300, heldPullRequest("h2"), true))
 			if at := moved.Tasks[0].At; at != 3 || !owesPlace(effects, 3) {
@@ -76,21 +78,20 @@ func TestAnImplementationPassWaitsForItsOwnPullRequestAtItsCommit(t *testing.T) 
 	t.Run("an unread live pull request can still be behind", func(t *testing.T) {
 		t.Parallel()
 		_, effects := Step(with(heldAt("h1"), coding), NewReport(200, unread(coded)))
-		if len(effects) != 1 || effects[0].Notice.Kind != NoticePullRequestMissing ||
-			!strings.Contains(effects[0].Notice.Why, "If the live head is older and does not contain h2") ||
-			!strings.Contains(effects[0].Notice.Why, "carry the pull request to the pushed commit") {
-			t.Fatalf("the unread coder pass needs conditional instructions for a live head behind the report: %s", encoded(effects))
+		why, told := toldOnly(effects, cCoder, "coder")
+		if !told || !strings.Contains(why, "If the live head is older and does not contain h2") ||
+			!strings.Contains(why, "carry the pull request to the pushed commit") {
+			t.Fatalf("the unread coder pass needs conditional instructions to the coder for a live head behind the report: %s", encoded(effects))
 		}
 	})
 	t.Run("a custom worker reports again at the newer head", func(t *testing.T) {
 		t.Parallel()
 		held, effects := Step(with(heldAt("h3"), coding), NewReport(200, coded))
-		if held.Tasks[0].At != 2 || len(effects) != 1 || effects[0].Notice.Kind != NoticePullRequestMissing {
-			t.Fatalf("the report at h2 did not hold at place 2 with one notice: %s", encoded(effects))
+		why, told := toldOnly(effects, cCoder, "coder")
+		if held.Tasks[0].At != 2 || !told {
+			t.Fatalf("the report at h2 did not hold at place 2 with one tell to the coder's claim %s: %s", cCoder, encoded(effects))
 		}
-		why := effects[0].Notice.Why
 		for _, want := range []string{
-			"notifications.role.LEG-7/coder",
 			"If the live head is newer and contains h2",
 			"complete again at the live head",
 		} {
@@ -115,4 +116,18 @@ func owesPlace(effects []Effect, place int64) bool {
 	return slices.ContainsFunc(effects, func(e Effect) bool {
 		return e.Kind == EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == place
 	})
+}
+
+// toldOnly is the words of effects where they are one pull-request-missing tell of task a to the
+// claim worker on role, and nothing else: no notice to the owner, no start, no refusal.
+func toldOnly(effects []Effect, worker, role string) (string, bool) {
+	if len(effects) != 1 {
+		return "", false
+	}
+	e := effects[0]
+	if e.Kind != EffectTell || e.Tell.Claim != worker || e.Tell.Role != role || e.Tell.Task != "a" ||
+		!strings.HasPrefix(e.Tell.Why, "pull-request-missing: ") {
+		return "", false
+	}
+	return e.Tell.Why, true
 }

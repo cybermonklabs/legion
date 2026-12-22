@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -81,15 +80,18 @@ func seedCoderHandoff(t *testing.T, pool *store.Pool) {
 }
 
 // A pass of a step of the type implementation that waits for its task's pull request is told to
-// the architect as the implementer's is, by the read a completion queues and by the daemon's start
-// read alike. CAPTURE-1's task a stands at its coder's step, the coder passed at handoff-a, and
-// GitHub lists no open pull request on the task's branch legion/CAPTURE-1: each read lists that
-// branch once and tells the architect pull-request-missing naming the branch and handoff-a.
+// that step's worker as the implementer's is, by the read a completion queues and by the daemon's
+// start read alike. CAPTURE-1's task a stands at its coder's step, the coder passed at handoff-a,
+// and GitHub lists no open pull request on the task's branch legion/CAPTURE-1: each read lists
+// that branch once and sends the coder, on its claim legion-capture-capture-1-coder, the
+// pull-request-missing recovery naming the coder, the branch and handoff-a, and tells the
+// architect nothing.
 //
 // The faults it catches are the reads kept to the built-in implementer standing in implementing:
 // issueRecords.implementing reading only phase.Implementing and tellMissing reading the row of
 // claim.RoleImplementer (the read after a completion lists the branch and tells nobody), and
-// record's handedOffSQL selecting only a run of the role implementer (the start lists nothing).
+// record's handedOffSQL selecting only a run of the role implementer (the start lists nothing);
+// and the recovery sent to the implementer's claim, or to the architect, rather than the coder's.
 func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -116,11 +118,7 @@ func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1" {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want the task's branch legion/CAPTURE-1 once, no error", got, err)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1") || !strings.Contains(reasons[0], "handoff-a") ||
-				!strings.Contains(reasons[0], "coder") {
-				t.Fatalf("the read told pull-request-missing %q, want one naming the coder, the branch legion/CAPTURE-1 and handoff-a", reasons)
-			}
+			wantMissingRecovery(t, pool, "legion-capture-capture-1-coder", "coder", "legion/CAPTURE-1", "handoff-a", "coder")
 		})
 	}
 }

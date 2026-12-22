@@ -3914,15 +3914,10 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	return err
 }
 
-// capPrompt publishes a kept prompt to one agent of a task (record.CapPrompt) to the Envoy topic of
-// the claim the row names, the worker on that agent's step, and to nothing else. The workflow writes
-// one for the head of an input task to an implementation task that reads it (workflow's
-// tellInputHead), and for a rejected review to its reviewer or to the implementation tasks it
-// failed (workflow's clarifyAttestationFailure, and the workflow core's late review report). Each
-// asks that agent for work or
-// tells it what its work reads, so it must reach the agent: it publishes with keep and names no
-// source session, through the flow every kept role message takes (publishKeptToRole, which says
-// what each answer does to the row). A role whose pod an idle release took is woken, and the
+// capPrompt keeps instructions for the named task worker, not its architect. Use it when delivery
+// matters even if the worker's pod was released, such as recovery after a held completion.
+// It names no source session and uses the same keep flow as a hook prompt (publishKeptToRole).
+// A role whose pod an idle release took is woken, and the
 // attempts after the resume has launched publish to its woken session; a role no session holds yet
 // makes the row its keeper for up to an hour after the later of the row's making and the role's
 // last ready (keptRoleMessageHoldBound, keptRoleMessageEnded). It rides the role-message lane

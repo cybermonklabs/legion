@@ -2721,7 +2721,7 @@ GROUPS = [
         "TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry",
         "TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase",
         "TestThePerIssueReadLooksUpARepositoryOnlyARecordNames",
-        "TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest",
+        "TestThePerIssueReadTellsTheWorkerOfAMissingPullRequest",
         "TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn",
         "TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch",
         "TestThePlansSlotDriftOpensARoundThroughTheSweep",

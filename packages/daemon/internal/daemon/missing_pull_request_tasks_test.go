@@ -130,6 +130,69 @@ func openOn(number int, branch, head string) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: number, Branch: branch, HeadSHA: head, Failing: []string{}}
 }
 
+// The claims the implementer's steps of CAPTURE-1 run on (record.StepRunClaim of each step's
+// agent): seedUnrecorded's built-in implementer and seedTasks' task a, whose agent is implementer,
+// and seedTasks' task b, whose agent is implementer-2.
+const (
+	captureImplementer  claim.Token = "legion-capture-capture-1-implementer"
+	captureImplementer2 claim.Token = "legion-capture-capture-1-implementer-2"
+)
+
+// missingRecoveryPrefix begins the words of each pull-request-missing recovery the daemon sends
+// the worker whose step of the type implementation waits for its task's pull request.
+const missingRecoveryPrefix = "pull-request-missing: "
+
+// missingRecovery is a pull-request-missing recovery the outbox holds: a kept prompt
+// (record.CapPrompt) to the claim of worker, on role's step, whose body begins
+// missingRecoveryPrefix.
+type missingRecovery struct {
+	worker claim.Token
+	role   claim.Role
+	body   string
+}
+
+// missingRecoveries is each pull-request-missing recovery the outbox holds, oldest first.
+func missingRecoveries(t *testing.T, pool *store.Pool) []missingRecovery {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload->>'claim', payload->>'role', payload->>'body' from outbox
+		where kind = $1 and starts_with(payload->>'body', $2) order by id`, string(record.OutboxKindCapPrompt), missingRecoveryPrefix)
+	if err != nil {
+		t.Fatalf("read the pull-request-missing recoveries: %v", err)
+	}
+	defer rows.Close()
+	var sent []missingRecovery
+	for rows.Next() {
+		var token, role, body string
+		if err := rows.Scan(&token, &role, &body); err != nil {
+			t.Fatalf("read a pull-request-missing recovery: %v", err)
+		}
+		sent = append(sent, missingRecovery{worker: claim.Token(token), role: claim.Role(role), body: body})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the pull-request-missing recoveries: %v", err)
+	}
+	return sent
+}
+
+// wantMissingRecovery fails t unless the outbox holds one pull-request-missing recovery, to the
+// claim worker on role's step, whose words name each of words, and no pull-request-missing notice
+// to the issue's architect: the recovery goes to the worker alone.
+func wantMissingRecovery(t *testing.T, pool *store.Pool, worker claim.Token, role claim.Role, words ...string) {
+	t.Helper()
+	sent, owner := missingRecoveries(t, pool), noticeReasons(t, pool, "pull-request-missing")
+	if len(sent) != 1 || len(owner) != 0 {
+		t.Fatalf("the read sent the pull-request-missing recoveries %+v and told the architect %q, want one to %s and none", sent, owner, worker)
+	}
+	if got := sent[0]; got.worker != worker || got.role != role {
+		t.Fatalf("the recovery went to %s on the %s's step, want %s on the %s's", got.worker, got.role, worker, role)
+	}
+	for _, want := range words {
+		if !strings.Contains(sent[0].body, want) {
+			t.Fatalf("the recovery to %s says %q, want it to name %q", worker, sent[0].body, want)
+		}
+	}
+}
+
 // listingStandIn is GitHub's REST API answering every list of acme/widgets' open pull requests
 // with none, and recording the head branch each list asked for; any other read fails.
 func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
@@ -182,12 +245,13 @@ func taskPullReadStandIn(t *testing.T, prs ...record.PullRequest) (*issueReadSta
 // A missing pull request is the completing task's own. CAPTURE-1's task a stands at its review
 // with its pull request #86 open on legion/CAPTURE-1.a; its task b's implementer completed at
 // handoff-b, and GitHub lists no open pull request on b's branch legion/CAPTURE-1.b. The read of
-// b's pull request lists b's branch alone and tells the architect pull-request-missing naming
-// legion/CAPTURE-1.b and handoff-b.
+// b's pull request lists b's branch alone and sends b's implementer, on its claim
+// legion-capture-capture-1-implementer-2, the pull-request-missing recovery naming
+// legion/CAPTURE-1.b and handoff-b, and tells the architect nothing.
 //
 // The fault it catches is a's open pull request read as b's, so b stays in implementing and
 // nobody is told: the read of a's branch, and the workflow's read of the row of a's branch,
-// a's #86, which lets the implementation move.
+// a's #86, which lets the implementation move; and the recovery sent to a's implementer.
 func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -199,10 +263,7 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
-	}
+	wantMissingRecovery(t, pool, captureImplementer2, claim.RoleImplementer, "legion/CAPTURE-1.b", "handoff-b")
 }
 
 // The read a completion queues judges the pull request of the task whose step completed
@@ -281,8 +342,8 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 // is chosen for each task (record.Store.HandedOffWithoutOpenOrMergedPullRequest), not for the
 // issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1.a, and its task b's
 // implementer completed at handoff-b with none recorded on legion/CAPTURE-1.b, where GitHub lists
-// none either. The start reads #86 once, lists b's branch once, and tells the architect
-// pull-request-missing for b.
+// none either. The start reads #86 once, lists b's branch once, and sends b's implementer the
+// pull-request-missing recovery, telling the architect nothing.
 //
 // The fault it catches is an issue left out of the start's look-up because one of its tasks has a
 // pull request open, so another task's completion waits for one with nobody told.
@@ -299,15 +360,12 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 	if a != 1 || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v, want #86 once and b's branch alone, once", a, got)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the start told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
-	}
+	wantMissingRecovery(t, pool, captureImplementer2, claim.RoleImplementer, "legion/CAPTURE-1.b", "handoff-b")
 }
 
 // The read applies a missing pull request (intake.PullRequestMissing) only for a task whose step
 // stands at implementing unheld: a held task waits on its owner, whose decision restarts its
-// implementer, and no step works on the pull request the fact would ask its architect for. The
+// implementer, and no step works on the pull request the fact would ask its worker for. The
 // read of the held task's pull request lists its branch, applies no fact and tells nobody: for
 // task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1.a,
 // and for the one task of a plan of one, held as the workflow holds it, with its issue held from
@@ -354,8 +412,9 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want the held task's branch %s alone, no error", got, err, tc.branch)
 			}
-			if applied, reasons := headReads(t, pool, "pull-request-missing"), noticeReasons(t, pool, "pull-request-missing"); applied != 0 || len(reasons) != 0 {
-				t.Fatalf("the read applied %d missing pull requests and told %q, want none: task %s is held", applied, reasons, tc.task)
+			if applied, sent, reasons := headReads(t, pool, "pull-request-missing"), missingRecoveries(t, pool), noticeReasons(t, pool, "pull-request-missing"); applied != 0 || len(sent) != 0 || len(reasons) != 0 {
+				t.Fatalf("the read applied %d missing pull requests, sent the recoveries %+v and told the architect %q, want none: task %s is held",
+					applied, sent, reasons, tc.task)
 			}
 		})
 	}
@@ -403,24 +462,26 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 	}
 }
 
-// Startup selection and the missing-PR notice both read the stored task's standing. A stale
-// copied issue hold must suppress neither the branch lookup nor the architect's notice.
+// Startup selection and the missing-PR recovery both read the stored task's standing. A stale
+// copied issue hold must suppress neither the branch lookup nor the recovery to the task's worker.
 // Negative control: restore the copied-phase filter in handedOffSQL, or make implementing read
-// Issue.RunningAt again. Respectively the branch-list or notice assertion below receives none.
+// Issue.RunningAt again. Respectively the branch-list or recovery assertion below receives none.
 func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, branch, commit string
 		ids                  []string
 		reviewing            string
+		// worker is the claim of the stored task's implementer, which the recovery goes to.
+		worker claim.Token
 		// prs is each pull request recorded open: task a's #86 where a stands at its review, so the
 		// start reads #86 by its number and looks up no branch of a, as in
 		// TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff.
 		prs []record.PullRequest
 	}{
-		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1.a", commit: "handoff-a"},
-		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
-		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b",
+		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1.a", commit: "handoff-a", worker: captureImplementer},
+		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff", worker: captureImplementer},
+		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b", worker: captureImplementer2,
 			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1.a", "code")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -443,10 +504,7 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 			if got := listed(); len(got) != 1 || got[0] != "acme:"+tc.branch {
 				t.Fatalf("the start listed %v, want only the stored task's branch %s once", got, tc.branch)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.branch) || !strings.Contains(reasons[0], tc.commit) {
-				t.Fatalf("the start told missing pull request %q, want the stored task's branch %s and commit %s", reasons, tc.branch, tc.commit)
-			}
+			wantMissingRecovery(t, pool, tc.worker, claim.RoleImplementer, tc.branch, tc.commit)
 		})
 	}
 }

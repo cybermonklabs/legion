@@ -22,6 +22,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
+- **A `pull-request-missing` notice for your step.** Check the live pull request. If none is open, open it from the named branch. If it is already at your reported commit, wait for Legion to record it. Otherwise follow the recovery the notice gives for that head. Ask the architect to decide the issue's phase if the work should not go on.
 - **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.

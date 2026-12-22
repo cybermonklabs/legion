@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -182,8 +183,10 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 }
 
 // A completion GitHub could not be read for, at another head than the pull request's, is held and
-// the owner told the pull request is missing; the engine's pull request event at the completion's
-// commit, through the events door, moves the task on and starts the tester.
+// its worker told directly that the pull request is missing: one kept prompt to the implementer's
+// claim, and no pull-request-missing notice to the architect and no role message. The engine's
+// pull request event at the completion's commit, through the events door, moves the task on and
+// starts the tester.
 func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -195,8 +198,12 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	held := r.apply(report.Key, workflow.NewReport(0, report))
 	heldEffects := workflowEffects(held.Effects)
-	if len(heldEffects) == 0 || heldEffects[len(heldEffects)-1].Notice.Kind != workflow.NoticePullRequestMissing {
-		t.Fatalf("the held completion emitted %+v, want the pull-request-missing notice last", held.Effects)
+	if len(heldEffects) == 0 {
+		t.Fatalf("the held completion emitted %+v, want the pull-request-missing tell to the implementer's claim %s last", held.Effects, implementer.Claim)
+	}
+	if last := heldEffects[len(heldEffects)-1]; last.Kind != workflow.EffectTell || last.Tell.Claim != implementer.Claim || last.Tell.Task != "default" ||
+		last.Tell.Role != string(claim.RoleImplementer) || !strings.HasPrefix(last.Tell.Why, "pull-request-missing: ") {
+		t.Fatalf("the held completion emitted %+v, want the pull-request-missing tell to the implementer's claim %s last", held.Effects, implementer.Claim)
 	}
 	moved := record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"}
 	r.seedPullRequest(moved)
@@ -213,14 +220,28 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	if len(starts) != 1 || starts[0].Role != claim.RoleTester {
 		t.Fatalf("the outbox holds the starts %+v, want the tester's", starts)
 	}
+	var prompts []record.CapPrompt
+	for _, prompt := range payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind()) {
+		if strings.HasPrefix(prompt.Body, "pull-request-missing: ") {
+			prompts = append(prompts, prompt)
+		}
+	}
+	if len(prompts) != 1 || prompts[0].Role != claim.RoleImplementer || string(prompts[0].Claim) != implementer.Claim {
+		t.Errorf("the pull-request-missing kept prompts are %+v, want the held completion's one to the implementer's claim %s", prompts, implementer.Claim)
+	}
 	var missing int
 	for _, notice := range payloads[record.Notice](r, "notice") {
 		if notice.Kind == "pull-request-missing" {
 			missing++
 		}
 	}
-	if missing != 1 {
-		t.Errorf("pull-request-missing notices = %d, want the held completion's one", missing)
+	if missing != 0 {
+		t.Errorf("pull-request-missing notices = %d, want none: the held completion tells its worker, not its architect", missing)
+	}
+	for _, message := range payloads[record.RoleMessage](r, record.RoleMessage{}.OutboxKind()) {
+		if strings.HasPrefix(message.Body, "pull-request-missing: ") {
+			t.Errorf("the held completion queued the role message %+v, want its tell only as the kept prompt that reaches a released worker", message)
+		}
 	}
 }
 

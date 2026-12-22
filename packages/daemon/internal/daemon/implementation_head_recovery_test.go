@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -30,14 +31,15 @@ const handedOffReadFailed = "read the pull request of an issue whose agent hande
 // The second implementer's commit reaches the task's branch on GitHub, whose synchronize the rig
 // never sends, and it completes at that commit: the route lists the branch's open pull requests
 // and finds the pull request at the reported commit, while the record holds it at the first. The
-// task stays at step 2, and its owner is told to check the live head and, where it is the reported
-// commit, not to push again. The read the completion queued (readHandedOff) follows GitHub's head
-// (followHead) and moves the task to its review on the same branch, which still stands at the
-// reported commit.
+// task stays at step 2, and the second implementer, on its own claim's topic, is sent the
+// pull-request-missing recovery: check the live head and, where it is the reported commit, do not
+// push again. The architect is told nothing. The read the completion queued (readHandedOff)
+// follows GitHub's head (followHead) and moves the task to its review on the same branch, which
+// still stands at the reported commit.
 //
-// The fault it catches is the held notice that says GitHub did not move the pull request onto the
-// push and asks for an empty carry commit after the route read GitHub at the reported commit (the
-// core's notice before R7-1).
+// The faults it catches are the held recovery that says GitHub did not move the pull request onto
+// the push and asks for an empty carry commit after the route read GitHub at the reported commit
+// (the core's notice before R7-1), and the recovery told to the architect rather than the worker.
 func TestAHeldImplementationAtTheLiveHeadMovesOnTheQueuedReadWithNoPush(t *testing.T) {
 	t.Parallel()
 	r, github := newHeadRecoveryRig(t)
@@ -46,25 +48,24 @@ func TestAHeldImplementationAtTheLiveHeadMovesOnTheQueuedReadWithNoPush(t *testi
 	recorded, number := openThroughTheFirstImplementer(r, github)
 	second, step := expectOrderedStep(r, "a", 2, phase.Implementing)
 	reported := completeAheadOfTheRecord(r, github, second, step, recorded, number)
-
-	told := r.waitArchitectNotices(r.key, "pull-request-missing", 1)[0].Payload
+	told := missingRecoveryTold(r, second.token)
 	for _, want := range []string{
 		recorded,
 		"Check the live pull request head on GitHub.",
 		"If the live head is " + reported + ", do not push again.",
 	} {
 		if !strings.Contains(told, want) {
-			t.Errorf("the owner was told %q of the completion at %s held on #%d recorded at %s, want it to say %q", told, reported, number, recorded, want)
+			t.Errorf("the worker was told %q of the completion at %s held on #%d recorded at %s, want it to say %q", told, reported, number, recorded, want)
 		}
 	}
 	for _, refused := range []string{"GitHub did not move", "carry the pull request to the pushed commit"} {
 		if strings.Contains(told, refused) {
-			t.Errorf("the owner was told %q of the completion at %s, which the route read GitHub at: want no %q", told, reported, refused)
+			t.Errorf("the worker was told %q of the completion at %s, which the route read GitHub at: want no %q", told, reported, refused)
 		}
 	}
 	assertFollowedWithNoPush(r, step.branch, reported, number)
-	if notices := r.architectNotices(r.key, "pull-request-missing"); len(notices) != 1 {
-		t.Fatalf("the owner was told %d pull-request-missing notices, want the hold's one: %+v", len(notices), notices)
+	if sent, owner := missingRecoveriesTo(r, second.token), r.architectNotices(r.key, "pull-request-missing"); len(sent) != 1 || len(owner) != 0 {
+		t.Fatalf("after following the head, the worker has %d recoveries and the architect %d pull-request-missing notices, want 1 and 0", len(sent), len(owner))
 	}
 }
 
@@ -73,14 +74,17 @@ func TestAHeldImplementationAtTheLiveHeadMovesOnTheQueuedReadWithNoPush(t *testi
 // Task a runs `implementer coder reviewer acceptance:owner`, coder a plan role of the type
 // implementation. The implementer opens the task's pull request; the coder's commit reaches the
 // task's branch on GitHub with no synchronize, and the coder passes at it. The route finds GitHub
-// at that commit and the record at the implementer's, so the task holds at the coder's step.
-// GitHub answers 503 to the read of the pull request the completion queued, which fails and leaves
-// the hold. The daemon restarts with GitHub answering, and its start read (readIssuesAtStart)
-// follows the head and moves the task to its review, with no push.
+// at that commit and the record at the implementer's, so the task holds at the coder's step, and
+// the coder, on its own claim's topic, is sent the pull-request-missing recovery naming both
+// heads, with nothing told to the architect. GitHub answers 503 to the read of the pull request
+// the completion queued, which fails and leaves the hold. The daemon restarts with GitHub
+// answering, and its start read (readIssuesAtStart) follows the head and moves the task to its
+// review, with no push and still nothing told to the architect.
 //
 // The fault it catches is a custom step held at a commit GitHub already shows that only a webhook
 // or a new completion can release: the start read leaving the task's open pull request unread, or
-// the pull request event at the held commit moving only the built-in implementer.
+// the pull request event at the held commit moving only the built-in implementer; and the hold's
+// recovery sent to the architect, or to the built-in implementer's claim, rather than the coder's.
 func TestTheStartReadAfterARestartReleasesACustomStepHeldAtTheReportedHead(t *testing.T) {
 	t.Parallel()
 	r, github := newHeadRecoveryRig(t, stepOrderModel)
@@ -99,9 +103,41 @@ func TestTheStartReadAfterARestartReleasesACustomStepHeldAtTheReportedHead(t *te
 	if pr := recordedPullRequestOn(r, step.branch); pr == nil || pr.HeadSHA != recorded {
 		t.Fatalf("after the failed read the record holds %+v on %s, want #%d still at %s", pr, step.branch, number, recorded)
 	}
+	told := missingRecoveryTold(r, coder.token)
+	for _, want := range []string{recorded, "If the live head is " + reported + ", do not push again."} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the coder was told %q of the completion at %s held on #%d recorded at %s, want it to say %q", told, reported, number, recorded, want)
+		}
+	}
 	github.down.Store(false)
 	r.restartAttestation()
 	assertFollowedWithNoPush(r, step.branch, reported, number)
+	if owner := r.architectNotices(r.key, "pull-request-missing"); len(owner) != 0 {
+		t.Fatalf("after the restart the architect has %d pull-request-missing notices, want none: the recovery is the coder's", len(owner))
+	}
+}
+
+// missingRecoveriesTo is each pull-request-missing recovery the listener took on the topic of the
+// claim worker, oldest first: a kept prompt whose words begin missingRecoveryPrefix.
+func missingRecoveriesTo(r *tasksRig, worker claim.Token) []listenerPublish {
+	return slices.DeleteFunc(r.notices.acceptedOn(notify.RoleTopicPrefix+string(worker)), func(p listenerPublish) bool {
+		return !strings.HasPrefix(p.Message, missingRecoveryPrefix)
+	})
+}
+
+// missingRecoveryTold waits for the hold of the rig's issue to send worker its pull-request-missing
+// recovery or to tell the architect, and fails the test unless worker was sent one recovery and
+// the architect no pull-request-missing notice. It answers the recovery's words.
+func missingRecoveryTold(r *tasksRig, worker claim.Token) string {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the hold to tell its worker or its architect", func() bool {
+		return len(missingRecoveriesTo(r, worker))+len(r.architectNotices(r.key, "pull-request-missing")) != 0
+	})
+	sent := missingRecoveriesTo(r, worker)
+	if owner := r.architectNotices(r.key, "pull-request-missing"); len(sent) != 1 || len(owner) != 0 {
+		r.t.Fatalf("the recovery was sent to worker %s %d times and its architect %d times, want 1 and 0", worker, len(sent), len(owner))
+	}
+	return sent[0].Message
 }
 
 // headRecoveryGitHub is what the tasks rig's GitHub (serveGitHub) saw of the reads of the task's

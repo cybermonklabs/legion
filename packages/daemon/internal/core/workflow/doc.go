@@ -63,7 +63,7 @@
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
 //     (each merge forward of the same stretch of work that landed before it, oldest first) and
 //     Withdrawn. A MergeForward whose Head is "" is no ask.
-//   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
+//   - Implementer: the claim the implementer of that task works under, to receive recovery:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
 //   - MovedAt: the time the issue last moved: its last report taken, its last pull request event
@@ -333,7 +333,7 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - notice: Notice tells To of Kind "pull-request-missing" or "review-stuck" why. Of Kind
+//   - notice: Notice tells To of Kind "review-stuck" why. Of Kind
 //     "pr-merged", it tells the architect, for Task, with no Place or Phase, that the task's own
 //     pull request merged to main while the task stood outside its merge (Why names the pull
 //     request, the issue, the task and MergeNoticePhase). A
@@ -368,8 +368,7 @@
 //     episode the effect's id) and closes it on the next report of that task by that role it takes;
 //     the architect is told at its deadline where nothing closed it.
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
-//     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
-//     which an input of its work passed or failed its attestation.
+//     (record.CapPrompt), for attestation news or how to recover a held implementation completion.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     WorkLimit core.DeliverBound; or Kind "start" for a busy agent's held start, Subject
@@ -677,8 +676,7 @@
 //     PullRequest lets an implementation move (open at r.Commit, or merged other than into another
 //     issue's branch) or is merged into another issue's branch (a merged one at another head than
 //     r.Commit was refused at 14c); where it is open at another head than r.Commit, T is held and
-//     notice (pull-request-missing) to Owner, the record being behind GitHub or ahead of the
-//     route's read; with none, T is held; a pull request event moves it on;
+//     its worker receives pull-request-missing; with none, T is held; a pull request event moves it on;
 //     testing and any other step move on at pass and return at fail;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
@@ -918,7 +916,7 @@
 // does, carrying row's
 // report under its phase's handoff word, telling Owner phase-finished and ending row's run, where the tree
 // does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
-// another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
+// another head, where p.Tells and PullRequest is open, tell the worker how to recover. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
 // A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names
