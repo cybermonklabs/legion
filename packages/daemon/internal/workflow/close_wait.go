@@ -393,9 +393,12 @@ func unreadCause(issue record.Issue, view closeView) string {
 // there, the change still named open, and nothing asks for a read of its checks or judges that
 // change until a request starts the next one (R1). A read queued before the park still lands and
 // judges nothing (judgeOpenChange), so the park stands as the person left it (R2). Unlike
-// runsNextChange, a held issue still works its change: only done stops its judge.
+// runsNextChange, a held issue still works its change: only done stops its judge, and a stop for
+// Dispatch backlog, owed or ended, until the issue returns (R36 of dispatch://INFRA-3570/spec):
+// the stopped issue keeps its change and each task where it stood, so no read is asked and none
+// that lands ends or moves the change while it is stopped.
 func worksOpenChange(issue record.Issue) bool {
-	return record.OnNextChange(issue) && issue.Phase != phase.Done
+	return record.OnNextChange(issue) && issue.Phase != phase.Done && !issue.WantsBacklogStop() && issue.BacklogAt == nil
 }
 
 // checksJudged says whether a read of issue's checks lands on a judge: the close of an issue in

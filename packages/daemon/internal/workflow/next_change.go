@@ -800,8 +800,8 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // generation (read_generation_differs), or a reason it carries is not resolved (unresolved_reason).
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if !worksOpenChange(issue) {
-		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
-			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
+		e.logOnCommit(ctx, "workflow: an issue at done or stopped for Dispatch backlog works no change, so its open change is not judged", "issue", issue.Key,
+			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange, "dispatchStatus", issue.DispatchStatus)
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)

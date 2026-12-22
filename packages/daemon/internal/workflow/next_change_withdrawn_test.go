@@ -74,12 +74,13 @@ func (r *waitRig) readOfAnotherMerge() {
 // sent. Without that ask the change waits for the read again on the backoff of the read it could
 // not count (closeReadAgain), up to an hour out, or for another event that reads its checks. The
 // withdrawal of one of two reported defects leaves the change open in its phase, carrying the
-// other, whether or not a read lands after it. A change a person parked stays as the park left it
-// (R2): the issue is at done, which works no change (worksOpenChange), so neither the withdrawal of
+// other, whether or not a read lands after it. A change a person stops with a backlog stays as the
+// stop left it (R36 of dispatch://INFRA-3570/spec, as R2 keeps a park): the issue stands in the
+// change's phase, stopped, which works no change (worksOpenChange), so neither the withdrawal of
 // its last defect nor a new version of the Verification document asks for a read of its checks
 // (checksJudged), the withdrawal judges no change but its stored wait names it (waitNamesDefects),
-// and a read queued before the park judges nothing when it lands (judgeOpenChange). Without that
-// guard the change ends over the park: the issue moves to verifying, a write of testing is queued
+// and a read queued before the stop judges nothing when it lands (judgeOpenChange). Without that
+// guard the change ends over the stop: the issue moves to verifying, a write of testing is queued
 // over the person's backlog, and the next passing read fails its fact.
 // Boot and tick recover a change held by a failed claim. A stale answer retries before a fresh
 // read settles its last reason. Another pending reason preserves the hold. Dispatch backlog
@@ -344,14 +345,15 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	}
 }
 
-// parkedChangeStands parks the rig's root with a person's backlog while its change stands in
+// parkedChangeStands stops the rig's root with a person's backlog while its change stands in
 // implementing, then withdraws defect, its last reported defect, has a new version of the
-// Verification document come, and lands a read of the checks queued before the park. It fails the
-// test unless the park stands through all three: the root at done with the status backlog and the
-// change still named open, no read asked by the withdrawal or the version, the withdrawal named in
-// the stored wait, the withdrawn defect no longer among its reasons and close-wait.md's row queued
-// for it, no status write and no start of a worker queued after the park, and each fact applied
-// with no error (the rig's fact).
+// Verification document come, and lands a read of the checks queued before the stop. It fails the
+// test unless the stop stands through all three (R36 of dispatch://INFRA-3570/spec): the root in
+// implementing, Dispatch showing backlog, its stop recorded and the change still named open, no
+// read asked by the withdrawal or the version, the withdrawal named in the stored wait, the
+// withdrawn defect no longer among its reasons and close-wait.md's row queued for it, no status
+// write and no start of a worker queued after the stop, and each fact applied with no error (the
+// rig's fact).
 func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	t.Helper()
 	open := rig.issue(waitRoot)
@@ -359,9 +361,10 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 		Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
 	parked := func(when string) {
 		t.Helper()
-		if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != changeGeneration || got.NextChange != changeGeneration {
-			t.Fatalf("%s %s stands in %s with status %s at generation %d with change %d open, want it parked at done with backlog and change %d as the park left it",
-				waitRoot, when, got.Phase, got.Status, got.Generation, got.NextChange, changeGeneration)
+		if got := rig.issue(waitRoot); got.Phase != phase.Implementing || got.DispatchStatus != "backlog" || got.BacklogAt == nil ||
+			got.Generation != changeGeneration || got.NextChange != changeGeneration {
+			t.Fatalf("%s %s stands in %s with Dispatch status %s, backlog stop at %v, at generation %d with change %d open, want it stopped in implementing with backlog and change %d as the stop left it",
+				waitRoot, when, got.Phase, got.DispatchStatus, got.BacklogAt, got.Generation, got.NextChange, changeGeneration)
 		}
 	}
 	parked("after a-person's backlog")
