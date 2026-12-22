@@ -443,7 +443,7 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 // runOnlySwitch sends the boot's host model-fallback read (`config get retry.modelFallback`) to
 // read and every other run op to rest, and answers the gate and configure-credential ops done: the
 // boot's own gate — its gate op, and its run of `--help`, which reads that the pane user's Oh My Pi
-// takes --resume-in-cwd (checkPaneResumeInCWD) — and its credential fix-up pass, and its
+// takes --resume-in-cwd (checkPaneSessionFlags) — and its credential fix-up pass, and its
 // model-fallback read alone hits read.
 type runOnlySwitch struct{ read, rest paneuser.Switch }
 

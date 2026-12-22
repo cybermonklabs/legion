@@ -11,7 +11,7 @@ import (
 // for a resume by the file and by the id alike, and `--resume-in-cwd`, so the session runs in the
 // directory the pane starts it in (Runtime.workspaceDir) and not in the directory it was saved in
 // while that directory still exists. The daemon's boot gate refuses a configured Oh My Pi that does
-// not take the flag (internal/daemon's checkPaneResumeInCWD), so no pane is handed a flag its Oh My
+// not take the flag (internal/daemon's checkPaneSessionFlags), so no pane is handed a flag its Oh My
 // Pi does not know. The flag picks the directory alone. The model is quoted when necessary, and
 // @default is bare.
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {

@@ -354,7 +354,7 @@ func stopLegion(t *testing.T, cmd *exec.Cmd, exited <-chan struct{}) {
 // repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
 // the executable, behind the installed plugin manifests and loaded-extension markers the boot's
 // probe checks. It answers `--version` as the fork's 18.18.6 line does and `--help` with the
-// --resume-in-cwd line the tmux boot gate reads (checkPaneResumeInCWD), and every pane's resume
+// --resume-in-cwd line the tmux boot gate reads (checkPaneSessionFlags), and every pane's resume
 // carries that flag, which the stand-in ignores. It answers the wrapper's path and the
 // stand-in's stderr log beside it.
 func standinOMP(t *testing.T, home, contract, standin string) (string, string) {

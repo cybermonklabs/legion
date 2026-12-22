@@ -3051,6 +3051,21 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	}
 }
 
+// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
+// identity of its own at the secrets broker in place of the shared token file; a deployment without
+// it tells the runtime nothing of a broker.
+func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
+	}
+	cfg.DispatchTokenBroker = false
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
+	}
+}
+
 // Every launch secret's pointer is a pane variable the operator may not set
 // (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
 // Envoy bearer's, the git origin's CA bundle's, the deployment's private-name rule file's and the

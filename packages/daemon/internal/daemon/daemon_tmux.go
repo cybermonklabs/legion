@@ -112,7 +112,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			if err := verify(ctx); err != nil {
 				return err
 			}
-			return checkPaneResumeInCWD(ctx, cfg, image)
+			return checkPaneSessionFlags(ctx, cfg, image)
 		}
 		if reads.pane != nil {
 			// Under a pane user the boot goes on past a gate that refuses (below), so each launch
@@ -175,7 +175,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	return nil
 }
 
-// checkPaneResumeInCWD is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
+// checkPaneSessionFlags is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
 // it (image: the configured invocation behind omp_launch_prefix, under the pane's environment),
 // takes --resume-in-cwd, which every Oh My Pi resume a pane makes carries (tmux's innerCommand), so
 // the resumed session runs in the pane's launch directory and not in the directory it was saved
@@ -185,7 +185,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 // Image.Shown has it, never a launch-prefix argument, and its version, or that the version could
 // not be read. A deployment that runs no role on Oh My Pi resumes none (config.Backends) and
 // reads nothing; the architect runs on Oh My Pi alone, so every deployment reads it today.
-func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
+func checkPaneSessionFlags(ctx context.Context, cfg config.Config, image capabilities.Image) error {
 	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
 		return nil
 	}
