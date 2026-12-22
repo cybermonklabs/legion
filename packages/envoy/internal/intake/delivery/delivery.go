@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ErrUnreadable is wrapped by Read's error for a message that is no delivery a receiver stored and
@@ -45,8 +46,8 @@ type Route string
 
 // The two routes the receiver serves.
 const (
-	GitHub Route = "github"
-	Slack  Route = "slack"
+	GitHub Route = topology.IntakeGitHubRoute
+	Slack  Route = topology.IntakeSlackRoute
 )
 
 // Routes is both routes, so a test that walks them covers a route added later.
@@ -128,14 +129,14 @@ func Durable(route Route) string {
 func HookLabel(hookID string) string { return hookID }
 
 // InlineLimit is the largest body a stored delivery carries inline; a larger one is an object.
-const InlineLimit = 512 << 10
+const InlineLimit = topology.IntakeInlineLimit
 
 // LargestMessage is the most bytes a stored delivery's message takes, its header block and its
 // content together: the delivery stream's largest message, which equals nats-server's default
 // max_payload, past which nats.go refuses a publish before it sends it (nats.go v1.55.0 publish
 // counts the header block and the data alike). Only a Slack delivery reaches it, through its
 // content's sender's id, which Slack bounds nowhere; GitHub's sender's id is a request header.
-const LargestMessage = 1 << 20
+const LargestMessage = topology.IntakeLargestMessage
 
 // Delivery is one stored delivery.
 type Delivery struct {

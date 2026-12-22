@@ -397,7 +397,7 @@ theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow
   kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' kept_step
 
-theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
+theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Kept a st) : Kept a (rejoinAttester st ti c) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step
 
