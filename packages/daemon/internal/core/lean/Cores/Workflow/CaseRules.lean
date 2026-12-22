@@ -1513,7 +1513,7 @@ example :
     let a : Task := { (default : Task) with id := "a", «at» := 1, state := TaskVerifying, line := [merge] }
     let done : Task := { a with state := TaskDone }
     let b : Task := { done with id := "b" }
-    let run : Run := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1, given := true }
+    let run := { Demo.r1 with task := "a", place := 1, role := Merger, claim := "m" }
     let r : Report := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
     let s : State := { (default : State) with
       tasks := [a, b]
