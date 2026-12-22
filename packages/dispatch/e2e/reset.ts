@@ -26,6 +26,8 @@ const tables = [
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
+  // Run steps, events and grants follow their run through foreign keys.
+  "going_runs",
   "architecture_sources",
   "legion_current",
   "legion_observations",
