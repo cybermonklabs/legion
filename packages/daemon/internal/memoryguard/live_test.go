@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
@@ -651,7 +652,7 @@ func (r *liveRun) startGuard() {
 	r.guard = g
 	r.stopGuard = sync.OnceFunc(func() {
 		cancel()
-		<-done
+		testwait.Receive(r.t, "the guard's Run to return after its context ended", done)
 	})
 }
 
