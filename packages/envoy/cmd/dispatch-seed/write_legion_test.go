@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"testing"
@@ -24,8 +25,8 @@ var legionTables = []string{
 	"legion_settings", "legion_current", "workflow_nodes", "workflow_tuples", "issue_sessions", "session_titles",
 }
 
-// TestSeedWritesTheLegionHistoryAtProductionsShape seeds a fresh database at testScale and holds
-// the Legion history it writes to its shape: every table of it holds rows; the issues that carry
+// TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
+// shape: every table of it holds rows; the issues that carry
 // Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues; the open
 // ones are the sizes' count, and every worked issue's `tree` names its tree's root;
 // legion_current holds the newest of the history's observations of every field, changed when it
@@ -40,8 +41,17 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	run := seedAtOnce(t, testScale, database)[0]
-	s, l := run.sizes, run.legion
+	// Keep a closed issue, a large and a small page tree, an open non-root, and an
+	// out-of-tree filing. Four blocks include a changed waiting line and a repeated
+	// one. The rest of the database can stay small; none of its counts set that shape.
+	s := newSizes(0.001)
+	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
+	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
+	run, err := seed(ctx, database, s, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := run.legion
 	project := run.plan.projects[legionProject].Key
 	worked := make([]string, len(l.issues))
 	for w := range l.issues {
