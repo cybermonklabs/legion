@@ -463,8 +463,9 @@ func pathPattern(expression ast.Expr) (string, bool) {
 	return built, strings.HasPrefix(built, "/")
 }
 
-// formatVerb is one verb of a fmt format, its flags, width and precision with it, or the escaped
-// %%.
+// formatVerb is one verb of a fmt format, with flags and a width and precision written as numbers,
+// or the escaped %%. A verb with a * width or an [n] index matches nothing here, so its format
+// counts fewer verbs than arguments and its path is refused.
 var formatVerb = regexp.MustCompile(`%%|%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]`)
 
 // sprintfPattern reads expression where it is a call of fmt.Sprintf (sprintf true): its literal

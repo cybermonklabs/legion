@@ -41,15 +41,15 @@
 // shared pool's own statement methods, which it judges at their calls.
 //
 // It reads the write routes the Legion daemon's client calls from the source of every non-test Go
-// file under its package's directory, ClientDir, read from disk relative to the repository root
-// (ReadClient, which api's daemonClientWriteRoutes reads them with too), and reports each the walk
-// does not reach, at its route's declaration, and each send of the client whose method and path no
-// call of its transports shows, at api's package clause. The rule is held to what it must see, so
-// it cannot pass by seeing nothing: the functions of Reached are reached, a bare pool statement is
-// seen, each stop of Stops is met and each function of Allowed reached. An entry whose function is
-// gone is reported at its package's clause, and a route declaration whose method, pattern, handler,
-// mounts, scopes, write class, fence mark or Replay the route reader cannot read is reported at
-// that declaration or field.
+// file under its package's directory, ClientDir, but testdata and directories starting with . or _,
+// read from disk relative to the repository root (ReadClient, which api's daemonClientWriteRoutes
+// reads them with too), and reports each the walk does not reach, at its route's declaration, and
+// each send of the client whose method and path no call of its transports shows, at api's package
+// clause. The rule is held to what it must see, so it cannot pass by seeing nothing: the functions
+// of Reached are reached, a bare pool statement is seen, each stop of Stops is met and each
+// function of Allowed reached. An entry whose function is gone is reported at its package's clause,
+// and a route declaration whose method, pattern, handler, mounts, scopes, write class, fence mark
+// or Replay the route reader cannot read is reported at that declaration or field.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
@@ -115,7 +115,7 @@ import (
 // and every census entry the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewrite",
-	Doc:      "reports each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; each write route the daemon's client calls that the rule does not walk; and a stale entry of fencewrite's censuses",
+	Doc:      "reports each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; each write route the daemon's client calls that the rule does not walk; each send of the daemon's client it cannot read; and a stale entry of fencewrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }

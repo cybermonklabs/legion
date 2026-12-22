@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/daemon/internal/dispatch/*.go daemonClientWriteRoutes (TestARaiseRefusesEachDaemonRouteBeforeItCommits) reads the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write route it calls
+//ci:reads packages/daemon/internal/dispatch/**/*.go daemonClientWriteRoutes (TestARaiseRefusesEachDaemonRouteBeforeItCommits) reads the Legion daemon's client, runtime-relative to the repository root (repositoryRoot), for each write route it calls
 
 // legion_fence_routes_test.go holds the Legion fence's first check over its class: every write
 // route both versions mount runs behind the wrapper (fenceDaemonWrites). It also lists the write

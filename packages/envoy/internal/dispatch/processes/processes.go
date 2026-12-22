@@ -623,8 +623,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // so a process admitted again after its heartbeat lapsed registers this build's. A process with no
 // rank row records no rank lock order; one with no keyword row reads as 0; one with no excerpt row
 // reads refs alone; one with no barrier row requires no mergeability cutoff; one with no version
-// forms row reads as an earlier build. Feature tables avoid locking the registry that every page
-// reads.
+// forms row reads as an earlier build. No feature table's migration takes a lock on the registry
+// that every page reads.
 //
 // Before that statement, in one of its own, it writes id's row in server_process_fence_protocols
 // at this build's Legion fence protocol, FenceProtocol, where the row is not there already. The
