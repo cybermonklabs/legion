@@ -770,13 +770,16 @@ theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (i
 
 /-- Sending the checked result writes neither tasks nor report history. -/
 theorem same_tellMergerApproval (st : Stepping) (ti : Nat) : Same st (tellMergerApproval st ti) := by
+  have marked (mark : String) : Same st { st with s.pullRequest.mergerTold := mark } :=
+    ⟨rfl, rfl, rfl, [], by simp⟩
   unfold tellMergerApproval
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact Same.refl _
-    | exact Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (same_emit _ _)
-    | exact ⟨rfl, rfl, rfl, [], by simp⟩
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  repeat' first
+    | with_reducible exact Same.refl _
+    | with_reducible exact marked _
+    | with_reducible exact (marked _).trans (same_emit _ _)
+    | with_reducible exact ((marked _).trans (same_emit _ _)).trans (same_emit _ _)
+    | split
 
 /-- When approval checking leaves everything as it was, sending the result keeps the task table. -/
 theorem same_tellMerger (st : Stepping) (ti : Nat) (checked : (checkMergerApproval st ti).2 = st) :
