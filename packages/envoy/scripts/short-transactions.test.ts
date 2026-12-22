@@ -26829,6 +26829,58 @@ st_stage_meaning_graph --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" --mi
   );
 });
 
+test("RA1: stage-author-nodes hands PostgreSQL its fixture database and the four figures, and refuses figures that give a person no tie before it connects", () => {
+  const dir = join(work, `ra1-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "fixture.json"), "{}");
+  const sent = join(dir, "psql-args");
+  // psql stands in for PostgreSQL and keeps the variables it was given; bun answers fixture.json's
+  // database.
+  const stage = (flags: string) =>
+    recipeShell(
+      ["st_stage_author_nodes", "st_value", "st_positive", "st_refuse", "st_die"],
+      `require_commands() { :; }
+usage() { :; }
+st_log() { :; }
+bun() { echo fixture_db; }
+psql() { printf '%s\\n' "$@" | grep '=' >"$ST_SENT"; cat >/dev/null; }
+st_stage_author_nodes --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" ${flags}`,
+      [],
+      { ST_ADMIN: "postgres://stage", ST_FIXTURE: dir, ST_SENT: sent }
+    );
+  const ran = stage("--interactions 17 --person-ties 53200 --top-ties 37500 --persons 10");
+  expect(ran.stderr.toString()).toBe("");
+  expect(ran.exitCode).toBe(0);
+  expect(readFileSync(sent, "utf8").split("\n")).toEqual([
+    "ON_ERROR_STOP=1",
+    "db=fixture_db",
+    "interactions=17",
+    "person_ties=53200",
+    "top_ties=37500",
+    "persons=10",
+    "",
+  ]);
+  for (const [flags, refusal] of [
+    [
+      "--interactions 17 --person-ties 37500 --top-ties 37500 --persons 10",
+      "--top-ties must be fewer than --person-ties",
+    ],
+    [
+      "--interactions 17 --person-ties 37505 --top-ties 37500 --persons 10",
+      "--person-ties less --top-ties must give each of the other 9 persons a tie",
+    ],
+    ["--interactions 17 --person-ties 53200 --top-ties 37500 --persons 1", "--persons takes 2 or more"],
+    ["--interactions 0 --person-ties 53200 --top-ties 37500 --persons 10", "--interactions must be"],
+    ["--person-ties 53200 --top-ties 37500 --persons 10", "stage-author-nodes needs"],
+  ] as const) {
+    rmSync(sent, { force: true });
+    const refused = stage(flags);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr.toString()).toContain(refusal);
+    expect(existsSync(sent)).toBe(false);
+  }
+});
+
 let leftByMH16: string | undefined;
 
 test("MH16: a test's own files under work go when it ends, so a whole-file run holds one test's files at a time", () => {

@@ -6366,6 +6366,27 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   so `--match-run` holds between their runs exactly as it would between two runs on one cluster.
 - The servers under test and R3's reader are not in the archive: each is built from its own
   commit, as above.
+- `stage-author-nodes --admin-dsn-env NAME --fixture-dir DIR --interactions N --person-ties T
+  --top-ties K --persons P` stages, on a restored fixture before `checkpoint` packs it again,
+  production's authorship and author-reserved nodes at a growth factor. Production's only
+  author-reserved nodes are command-bar runs, and its `authored_by` ties into persons spread over
+  a few persons, most into one, where the seed writes every item as one person. The stage ranks
+  the nodes tied into a person by the md5 of `kind:id`, keeps the first ones' ties into the person
+  most tied now, ties the next ones to P - 1 other persons in shares of 1/k of the rest (each a
+  person node the stage makes where the fixture lacks it), so the persons take T ties with the
+  runs' and the first K, and ties every node past them to the fixture's session nodes in turn. A
+  moved node's `authored_by` tuple and `made_by` name its new author; its relational author
+  columns (a comment's author, an ask's asker) still name the seed's person, so a path whose cost
+  follows those columns reads the seed's whole share. It then writes N gone runs, author-reserved,
+  each made by one of the persons in turn, with the tuples the store states of a run and the
+  sweep's state tuple an hour later. No trigger runs: the staged rows stand as production's do
+  once its workers have drained what their writes queued. It refuses a fixture that already holds
+  a node of another visibility than `project`, an interaction or a `changed_by_run` tuple, and
+  stops unless the nodes of another visibility afterwards are exactly the runs it wrote and every
+  moved node kept its `project` visibility, so no access read answers otherwise. It prints the
+  shape before and after (ties per person, ties into sessions, the moved nodes by kind, the runs,
+  `graph_nodes` by kind and visibility, `changed_by_run`), vacuums and analyzes `graph_nodes` and
+  `graph_tuples`, and leaves the fingerprint comment as it was.
 
 ### The drive
 

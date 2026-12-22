@@ -2119,6 +2119,300 @@ alter database :"db" with allow_connections false;
 SQL
 }
 
+# st_stage_author_nodes reshapes, in a restored fixture running as postgres-start left it, the graph
+# store's authorship and its author-reserved nodes to production's shape at a growth factor, the
+# figures its flags give. Production's author-reserved nodes are command-bar runs alone, and its
+# authored_by ties into persons spread over a few persons, most into one; the seed writes every
+# item as one person. So it ranks the nodes tied by authored_by into a person in an order of their
+# own (md5 of kind:id), keeps the first ones' ties into the person most tied now, ties the next ones
+# to the other --persons less one in decreasing shares (1/k of the rest), each a person node the
+# stage makes as the store makes one where the fixture lacks it, and ties every one past
+# --person-ties less --interactions to the fixture's session nodes in turn: a moved node's tuples
+# and made_by name its new author, and its relational author columns stay as they were. It then
+# writes --interactions gone command-bar runs as the store holds them an hour after they were
+# asked, author-reserved, each made by one of those persons in turn, with its base attributes, its
+# words, ends_at and source, its authored_by into its person and the sweep's state tuple. The
+# staged rows stand as production's do once its workers have drained what their writes queued, so
+# no trigger runs. It refuses a fixture that already holds a node of another visibility than
+# project, an interaction or a changed_by_run tuple, and stops unless the nodes of another
+# visibility afterwards are exactly the runs it wrote and no moved node changed visibility, the one
+# column every access read of a moved node reads. It prints the shape before and after, vacuums
+# and analyzes graph_nodes and graph_tuples, and gives the database back to its template state; the
+# fixture's fingerprint comment stands. checkpoint then packs it.
+st_stage_author_nodes() {
+  local admin_env="" fixture_dir="" interactions="" person_ties="" top_ties="" persons=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
+      --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --interactions) interactions=${2:-}; st_value "$1" "$interactions"; shift 2 ;;
+      --person-ties) person_ties=${2:-}; st_value "$1" "$person_ties"; shift 2 ;;
+      --top-ties) top_ties=${2:-}; st_value "$1" "$top_ties"; shift 2 ;;
+      --persons) persons=${2:-}; st_value "$1" "$persons"; shift 2 ;;
+      *) st_refuse "stage-author-nodes does not take $1" ;;
+    esac
+  done
+  [[ -n "$admin_env" && -n "$fixture_dir" && -n "$interactions" && -n "$person_ties" && -n "$top_ties" && -n "$persons" ]] ||
+    st_refuse "stage-author-nodes needs --admin-dsn-env, --fixture-dir, --interactions, --person-ties, --top-ties and --persons"
+  st_positive --interactions "$interactions"
+  st_positive --person-ties "$person_ties"
+  st_positive --top-ties "$top_ties"
+  st_positive --persons "$persons"
+  ((persons >= 2)) || st_refuse "--persons takes 2 or more: the person most tied and those the rest spread over"
+  ((top_ties < person_ties)) || st_refuse "--top-ties must be fewer than --person-ties: the rest spread over the other persons"
+  ((person_ties - top_ties >= persons - 1)) || st_refuse "--person-ties less --top-ties must give each of the other $((persons - 1)) persons a tie"
+  require_commands bun psql
+  local dsn="${!admin_env:-}" database
+  [[ -n "$dsn" ]] || st_refuse "--admin-dsn-env $admin_env names no set variable"
+  [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
+  database="$(bun "$st_ts" get --file "$fixture_dir/fixture.json" --key database)" || st_die "could not read fixture.json"
+  st_log "staging $interactions author-reserved runs and $person_ties authored_by ties into $persons persons (the most into one $top_ties) in the fixture $database"
+  psql "$dsn" -X -v ON_ERROR_STOP=1 -v db="$database" -v interactions="$interactions" \
+    -v person_ties="$person_ties" -v top_ties="$top_ties" -v persons="$persons" <<'SQL' ||
+alter database :"db" with allow_connections true;
+select current_database() as admin_db \gset
+\connect :"db"
+set session_replication_role = replica;
+begin;
+create temporary table stage_figures as
+select :interactions::int as interactions, :person_ties::int as person_ties, :top_ties::int as top_ties,
+  :persons::int as persons;
+create temporary table stage_tuples_before as
+select count(*) filter (where kind = 'changed_by_run') as changed_by_run,
+  count(*) filter (where kind = 'authored_by' and to_kind = 'person') as person_tie_rows,
+  count(*) filter (where kind = 'authored_by' and to_kind = 'session') as session_tie_rows
+from graph_tuples;
+create temporary table stage_hidden_before as
+select kind, id, visibility from graph_nodes where visibility <> 'project';
+create temporary table stage_sources as
+select g.from_kind, g.from_id, min(g.to_id) as person, count(*) as tie_rows, count(distinct g.to_id) as tied_persons
+from graph_tuples g where g.to_kind = 'person' and g.kind = 'authored_by'
+group by g.from_kind, g.from_id;
+analyze stage_sources;
+\echo == before: the shape of the fixture
+select (select count(*) from graph_nodes) as graph_nodes, (select count(*) from stage_hidden_before) as hidden_nodes,
+  (select count(*) from graph_nodes where kind = 'interaction') as interactions, t.changed_by_run,
+  t.person_tie_rows, t.session_tie_rows, (select count(*) from stage_sources) as person_tied_nodes,
+  (select count(*) from stage_sources where tied_persons > 1) as nodes_tied_to_several_persons,
+  (select count(*) from graph_nodes where kind = 'person') as person_nodes,
+  (select count(*) from graph_nodes where kind = 'session') as session_nodes
+from stage_tuples_before t;
+select person, count(*) as tied_nodes, sum(tie_rows) as tie_rows from stage_sources group by person order by 2 desc, 1 limit 20;
+do $$
+declare
+  f stage_figures%rowtype;
+  held bigint;
+begin
+  select * into f from stage_figures;
+  select count(*) into held from stage_hidden_before;
+  if held > 0 then
+    raise exception 'the fixture holds % nodes of another visibility than project: stage-author-nodes stages a fixture that holds none', held;
+  end if;
+  select count(*) into held from graph_nodes where kind = 'interaction';
+  if held > 0 then
+    raise exception 'the fixture holds % interaction nodes: stage-author-nodes stages a fixture that holds none', held;
+  end if;
+  select changed_by_run into held from stage_tuples_before;
+  if held > 0 then
+    raise exception 'the fixture holds % changed_by_run tuples: production holds none', held;
+  end if;
+  select count(*) into held from stage_sources;
+  if held < f.person_ties - f.interactions then
+    raise exception 'the fixture ties % nodes into persons, fewer than the % the persons take besides their runs', held, f.person_ties - f.interactions;
+  end if;
+  if held > f.person_ties - f.interactions and not exists (select 1 from graph_nodes where kind = 'session') then
+    raise exception 'the fixture holds no session node to tie the % nodes past the persons'' ties to', held - (f.person_ties - f.interactions);
+  end if;
+end $$;
+-- The persons, most tied first: the fixture's, then made ones up to --persons. Each made one is
+-- recorded as the user actor the fixture's most tied person's nodes carry, under its own login.
+select n.made_by::text as person_actor
+from stage_sources s join graph_nodes n on n.kind = s.from_kind and n.id = s.from_id
+where s.person = (select person from stage_sources group by person order by count(*) desc, person limit 1)
+order by s.from_kind, s.from_id limit 1 \gset
+create temporary table stage_persons as
+with held as (
+  select person as login, count(*) as tied from stage_sources group by person
+), made as (
+  select format('staged-person-%s@dispatch.invalid', lpad(position::text, 2, '0')) as login, 0::bigint as tied
+  from generate_series(1, (select persons from stage_figures)) position
+), ranked as (
+  select login, row_number() over (order by tied desc, login) as position
+  from (select * from held union all select * from made where login not in (select login from held)) persons
+)
+select position::int, login, jsonb_set(:'person_actor'::jsonb, '{id}', to_jsonb(login)) as actor,
+  exists (select 1 from graph_nodes n where n.kind = 'person' and n.id = login) as existed,
+  0 as ties, 0 as runs
+from ranked where position <= (select persons from stage_figures);
+with spread as (
+  select position, 1.0 / (position - 1) as weight from stage_persons where position > 1
+), share as (
+  select position, floor((f.person_ties - f.top_ties) * weight / sum(weight) over ())::int as ties
+  from spread cross join stage_figures f
+)
+update stage_persons p set ties = share.ties from share where p.position = share.position;
+update stage_persons set ties = (select top_ties from stage_figures) where position = 1;
+update stage_persons set ties = ties + (select person_ties from stage_figures) - (select sum(ties) from stage_persons)
+where position = 2;
+update stage_persons p set runs = (select count(*) from generate_series(1, f.interactions) run
+  where (run - 1) % f.persons + 1 = p.position)
+from stage_figures f;
+do $$
+declare short record;
+begin
+  select position, ties, runs into short from stage_persons where ties - runs < 0 or ties < 1 order by position limit 1;
+  if found then
+    raise exception 'person % takes % ties, fewer than its % runs or none', short.position, short.ties, short.runs;
+  end if;
+end $$;
+create temporary table stage_sessions as
+select (row_number() over (order by id) - 1)::int as position, id from graph_nodes where kind = 'session';
+analyze stage_persons;
+analyze stage_sessions;
+create temporary table stage_moves as
+with ranked as (
+  select s.from_kind, s.from_id, s.person,
+    row_number() over (order by md5(s.from_kind || ':' || s.from_id), s.from_kind, s.from_id) as rank
+  from stage_sources s
+), bounds as (
+  select login, actor, sum(ties - runs) over (order by position) as upto,
+    coalesce(sum(ties - runs) over (order by position rows between unbounded preceding and 1 preceding), 0) as after
+  from stage_persons
+), assigned as (
+  select r.from_kind, r.from_id, r.person, r.rank, 'person' as to_kind, b.login as to_id, b.actor
+  from ranked r join bounds b on r.rank > b.after and r.rank <= b.upto
+  union all
+  select r.from_kind, r.from_id, r.person, r.rank, 'session', ss.id, jsonb_build_object('id', ss.id, 'kind', 'session')
+  from ranked r
+  join stage_sessions ss
+    on ss.position = (r.rank - (select sum(ties - runs) from stage_persons) - 1) % (select count(*) from stage_sessions)
+  where r.rank > (select sum(ties - runs) from stage_persons)
+)
+select a.*, n.visibility as visibility_before, (a.to_kind, a.to_id) is distinct from ('person', a.person) as moved
+from assigned a join graph_nodes n on n.kind = a.from_kind and n.id = a.from_id;
+create index on stage_moves (from_kind, from_id);
+analyze stage_moves;
+do $$
+begin
+  if (select count(*) from stage_moves) <> (select count(*) from stage_sources) then
+    raise exception 'the stage assigned % of the % person-tied nodes an author', (select count(*) from stage_moves),
+      (select count(*) from stage_sources);
+  end if;
+end $$;
+update graph_tuples g set to_kind = m.to_kind, to_id = m.to_id, who = m.actor
+from stage_moves m
+where g.to_kind = 'person' and g.kind = 'authored_by' and g.from_kind = m.from_kind and g.from_id = m.from_id and m.moved;
+update graph_nodes n set made_by = m.actor
+from stage_moves m
+where n.kind = m.from_kind and n.id = m.from_id and m.moved;
+select made_at::text as person_made_at from graph_nodes
+where kind = 'person' and id = (select login from stage_persons where position = 1) \gset
+insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+select 'person', login, 'person', 'project', 'live', '{}', :'person_made_at'::timestamptz, actor, 0
+from stage_persons where not existed order by login;
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+select 'person', p.login, attribute.kind, 'value', attribute.value, :'person_made_at'::timestamptz, p.actor, 0, null, true
+from stage_persons p cross join (values (1, 'visibility', 'project'), (2, 'state', 'live')) as attribute(ordinal, kind, value)
+where not p.existed order by p.login, attribute.ordinal;
+-- The runs, an hour apart, the last an hour before the newest item the fixture holds.
+create temporary table stage_runs as
+with newest as (
+  select date_trunc('second', max(made_at)) as at from graph_nodes where kind in ('comment', 'ask', 'issue', 'message')
+)
+select run, md5('short-transactions staged run ' || run)::uuid::text as id, p.login,
+  jsonb_build_object('id', p.login, 'kind', 'user', 'proven', true) as actor,
+  newest.at - make_interval(hours => f.interactions - run + 1) as asked,
+  'the staged command-bar question ' || run as words
+from stage_figures f cross join newest cross join generate_series(1, f.interactions) run
+join stage_persons p on p.position = (run - 1) % f.persons + 1;
+insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+select 'interaction', id, 'interaction', 'author', 'gone',
+  jsonb_build_object('words', words, 'ends_at', to_char((asked + interval '30 seconds') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    'source', 'going_requests'),
+  asked, actor, 0
+from stage_runs order by id;
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+select 'interaction', r.id, stated.kind, stated.to_kind, stated.to_id, stated.at, stated.who, 0, null, true
+from stage_runs r cross join lateral (values
+  (1, 'visibility', 'value', 'author', r.asked, r.actor),
+  (2, 'state', 'value', 'live', r.asked, r.actor),
+  (3, 'words', 'value', r.words, r.asked, r.actor),
+  (4, 'ends_at', 'value', to_char((r.asked + interval '30 seconds') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), r.asked, r.actor),
+  (5, 'source', 'value', 'going_requests', r.asked, r.actor),
+  (6, 'authored_by', 'person', r.login, r.asked, r.actor),
+  (7, 'state', 'value', 'gone', r.asked + interval '1 hour', '{"id": "going-sweep", "kind": "system"}'::jsonb)
+) as stated(ordinal, kind, to_kind, to_id, at, who)
+order by r.run, stated.ordinal;
+\echo == the access reads: the nodes of another visibility than project, and the visibility of each moved node under each predicate an access read takes of it
+create temporary table stage_hidden_after as
+select kind, id, visibility from graph_nodes where visibility <> 'project';
+select (select count(*) from stage_hidden_before) as hidden_before, (select count(*) from stage_hidden_after) as hidden_after,
+  (select count(*) from (select kind, id from stage_hidden_after except select kind, id from stage_hidden_before
+    except select 'interaction', id from stage_runs) added) as added_besides_the_runs,
+  (select count(*) from (select kind, id from stage_hidden_before except select kind, id from stage_hidden_after) gone) as removed;
+select count(*) as moved_nodes,
+  count(*) filter (where m.visibility_before = 'author') as author_reserved_before,
+  count(*) filter (where n.visibility = 'author') as author_reserved_after,
+  count(*) filter (where m.visibility_before = 'project') as visible_to_every_reader_before,
+  count(*) filter (where n.visibility = 'project') as visible_to_every_reader_after,
+  count(*) filter (where m.visibility_before <> 'project') as in_graph_nodes_hidden_before,
+  count(*) filter (where n.visibility <> 'project') as in_graph_nodes_hidden_after
+from stage_moves m join graph_nodes n on n.kind = m.from_kind and n.id = m.from_id
+where m.moved;
+do $$
+begin
+  if exists (select kind, id from stage_hidden_after except select kind, id from stage_hidden_before
+      except select 'interaction', id from stage_runs)
+    or exists (select kind, id from stage_hidden_before except select kind, id from stage_hidden_after)
+    or (select count(*) from stage_hidden_after where kind = 'interaction' and visibility = 'author')
+      <> (select count(*) from stage_runs) then
+    raise exception 'the nodes of another visibility than project are not the fixture''s and the staged runs alone';
+  end if;
+  if exists (select 1 from stage_moves m join graph_nodes n on n.kind = m.from_kind and n.id = m.from_id
+      where m.moved and n.visibility is distinct from m.visibility_before) then
+    raise exception 'a moved node changed visibility';
+  end if;
+  if exists (select 1 from stage_moves where moved and visibility_before <> 'project') then
+    raise exception 'a moved node is not project-visible, so its made_by enters an access read';
+  end if;
+end $$;
+commit;
+\echo == after: the staged shape
+select count(*) filter (where kind = 'changed_by_run') as changed_by_run,
+  count(*) filter (where kind = 'authored_by' and to_kind = 'person') as person_tie_rows,
+  count(*) filter (where kind = 'authored_by' and to_kind = 'session') as session_tie_rows
+from graph_tuples;
+\echo == ties into each person (authored_by, by tied node), the most tied first
+select g.to_id as person, count(distinct (g.from_kind, g.from_id)) as tied_nodes, count(*) as tie_rows,
+  count(*) filter (where g.from_kind = 'interaction') as runs
+from graph_tuples g where g.to_kind = 'person' and g.kind = 'authored_by'
+group by g.to_id order by 2 desc, 1;
+select sum(tied) as person_tied_nodes, max(tied) as most_into_one_person, count(*) as persons_tied
+from (select count(distinct (g.from_kind, g.from_id)) as tied from graph_tuples g
+  where g.to_kind = 'person' and g.kind = 'authored_by' group by g.to_id) per;
+\echo == ties into sessions
+select count(*) as session_tie_rows, count(distinct to_id) as sessions_tied, max(tied) as most_into_one_session
+from (select to_id, count(*) over (partition by to_id) as tied from graph_tuples
+  where to_kind = 'session' and kind = 'authored_by') t;
+\echo == the moved nodes, whose graph authorship now differs from their relational author columns
+select from_kind, to_kind as new_author_kind, count(*) as nodes from stage_moves where moved group by 1, 2 order by 1, 2;
+\echo == author-reserved runs
+select count(*) as runs, count(*) filter (where n.visibility = 'author') as author_reserved,
+  count(*) filter (where n.state = 'gone') as gone,
+  count(*) filter (where n.made_by->>'kind' = 'user' and exists (select 1 from graph_nodes p
+    where p.kind = 'person' and p.id = n.made_by->>'id')) as made_by_a_person
+from graph_nodes n where n.kind = 'interaction';
+\echo == graph_nodes by kind and visibility
+select kind, visibility, count(*) from graph_nodes group by 1, 2 order by 1, 2;
+vacuum (analyze) graph_nodes;
+vacuum (analyze) graph_tuples;
+-- PostgreSQL refuses to disallow connections to the database the session is connected to.
+\connect :"admin_db"
+alter database :"db" with allow_connections false;
+SQL
+    st_die "could not stage the author-reserved runs and authorship in $database"
+}
+
 # --- drive -----------------------------------------------------------------------------------------
 
 # st_meaning_catalog_wrapper TEST_BINARY SCRIPT LIST_LOG: where TEST_BINARY, the api package's
@@ -3826,6 +4120,7 @@ case "$st_command" in
   checkpoint) st_checkpoint "$@" ;;
   restore) st_restore "$@" ;;
   stage-meaning-graph) st_stage_meaning_graph "$@" ;;
+  stage-author-nodes) st_stage_author_nodes "$@" ;;
   drive) st_drive "$@" ;;
   cold-case) st_cold_case "$@" ;;
   analyze) st_analyze "$@" ;;
