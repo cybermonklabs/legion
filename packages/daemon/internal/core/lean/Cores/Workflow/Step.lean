@@ -1313,6 +1313,16 @@ def ciMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping :
     st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
   return (all, st)
 
+def reportCIMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping :=
+  if ciInputFailure st.s t r then ciMergedDefects st t r else (false, st)
+
+/-- A marked CI input failure keeps the verdict in the report rather than handing it to a serial check decision. -/
+def reportTesterRecord (ciFail : Bool) (t : Task) (r : Report) (reported : Phase) (row : Row)
+    (kept : List Attestation) : Row × List Attestation :=
+  if ciFail then
+    ({ row with serial := 0, serialKnown := false, returnTo := 0, testedHead := "" }, kept)
+  else testerRecord t r reported row kept
+
 /-- Go's `testingEvent` (`testing.go`) up to its drop: each task's step (`testingEventStep`) in task order, and the
 attestations settled where a decision moved a task. Go writes this inline in `testingEvent`; the copy names it so that
 `TestingRules.wait_bound_drops_its_wait` reads the drop alone. -/
@@ -1476,9 +1486,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with completed := «at», failedTasks := r.failedTasks }
   let ciFail := ciInputFailure st.s t r
   let statesRecord := statesDecide r && reported == Testing && !ciFail
-  let (recorded, kept) := if ciFail then
-    ({ row with serial := 0, serialKnown := false, returnTo := 0, testedHead := "" }, kept)
-    else testerRecord t r reported row kept
+  let (recorded, kept) := reportTesterRecord ciFail t r reported row kept
   row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
@@ -1533,7 +1541,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      let (mergedDefects, next) := if ciInputFailure st.s t r then ciMergedDefects st t r else (false, st)
+      let (mergedDefects, next) := reportCIMergedDefects st t r
       st := if mergedDefects then moveOn next ti carried ended { worked with result := ResultFailed }
         else returnWork next ti r.returnTo carried "" ended worked
   else if stands == Reviewing then

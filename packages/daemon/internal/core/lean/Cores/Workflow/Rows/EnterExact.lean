@@ -436,35 +436,24 @@ theorem busy_iff (s : State) (t : Task) :
 theorem forget_eq (q : Stepping) (task : String) :
     ∃ ra, forgetRunningAgent q task = { q with s.runningAgents := ra } ∧ (∀ o ∈ ra, o ∈ q.s.runningAgents) ∧
       (∀ o ∈ q.s.runningAgents, o.task ≠ task → o ∈ ra) := by
-  unfold forgetRunningAgent
+  refine ⟨leftAgents q.s task, rfl, ?_⟩
+  unfold leftAgents
   split
-  · exact ⟨q.s.runningAgents, rfl, fun o h => h, fun o h _ => h⟩
-  · dsimp only
-    generalize hti : taskIndex (q.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task = p
-    obtain ⟨i, found⟩ := p
-    cases found
-    · exact ⟨q.s.runningAgents, rfl, fun o h => h, fun o h _ => h⟩
-    · refine ⟨_, rfl, fun o ho => ?_, fun o ho hne => ?_⟩
-      · rw [← List.eraseIdx_eq_take_drop_succ] at ho
-        obtain ⟨j, hj, -, rfl⟩ := List.mem_eraseIdx_iff_getElem.1 ho
-        exact List.getElem_mem hj
-      · rw [← List.eraseIdx_eq_take_drop_succ]
-        have hf : firstIndex task ((q.s.runningAgents.map fun a => { (default : Task) with id := a.task }).map
-            (·.id)) = some i := by
-          rw [taskIndex_eq] at hti
-          revert hti
-          cases firstIndex task ((q.s.runningAgents.map fun a => { (default : Task) with id := a.task }).map (·.id))
-          · simp
-          · simp
-        have hg := firstIndex_some_get hf
-        simp only [List.map_map, List.getElem?_map, Option.map_eq_some_iff, Function.comp] at hg
-        obtain ⟨oi, hoi, hti'⟩ := hg
+  · unfold forgotten
+    split
+    next i hfind =>
+      obtain ⟨hi, hmatch, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hfind
+      simp only [forgettableOccupant, Bool.and_eq_true, beq_iff_eq] at hmatch
+      constructor
+      · exact fun _ ho => (List.eraseIdx_sublist _ _).subset ho
+      · intro o ho hne
         obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 ho
-        refine List.mem_eraseIdx_iff_getElem.2 ⟨j, hj, fun hji => hne ?_, rfl⟩
-        subst hji
-        rw [List.getElem?_eq_getElem hj, Option.some.injEq] at hoi
-        rw [hoi]
-        exact hti'
+        refine List.mem_eraseIdx_iff_getElem.2 ⟨j, hj, ?_, rfl⟩
+        intro hj'
+        subst j
+        exact hne hmatch.1
+    next => exact ⟨fun _ h => h, fun _ h _ => h⟩
+  · exact ⟨fun _ h => h, fun _ h _ => h⟩
 
 theorem remember_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
     ∃ ra, rememberRunningAgent q t step claim = { q with s.runningAgents := ra } := by

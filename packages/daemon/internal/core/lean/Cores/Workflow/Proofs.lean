@@ -268,9 +268,8 @@ def attestedOf (s : State) (r : Report) : List Attestation :=
 /-- The row and the evidence rule 17 keeps of `r`: a tester's report at testing on a serial record keeps no verdict, and
 its evidence waits for the testing decision (`testerRecord`). -/
 def recordOf (s : State) (t : Core.Time) (r : Report) : Row × List Attestation :=
-  if ciInputFailure s (Case.task s r) r then
-    ({ (baseRow s t r) with serial := 0, serialKnown := false, returnTo := 0, testedHead := "" }, attestedOf s r)
-  else testerRecord (Case.task s r) r (Case.reported s r) (baseRow s t r) (attestedOf s r)
+  reportTesterRecord (ciInputFailure s (Case.task s r) r) (Case.task s r) r (Case.reported s r)
+    (baseRow s t r) (attestedOf s r)
 
 /-- The row rule 17 writes, before a technical read defers it. -/
 def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
@@ -368,7 +367,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      let (mergedDefects, next) := if ciInputFailure st.s t r then ciMergedDefects st t r else (false, st)
+      let (mergedDefects, next) := reportCIMergedDefects st t r
       st := if mergedDefects then moveOn next ti carried ended { worked with result := ResultFailed }
         else returnWork next ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
@@ -1783,7 +1782,7 @@ theorem afterTaken_testing (hc : Case.current s r = true)
         moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else if (r.verdict == VerdictFail) = true then
         let st := stepTaken s t r
-        let (merged, next) := if ciInputFailure st.s (Case.task s r) r then ciMergedDefects st (Case.task s r) r else (false, st)
+        let (merged, next) := reportCIMergedDefects st (Case.task s r) r
         if merged then moveOn next (Case.index s r) (carried s t r) (ended s t r) { (worked s t r) with result := ResultFailed }
         else returnWork next (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
       else stepTaken s t r)) := by
@@ -6766,6 +6765,13 @@ theorem Al.ciMergedDefects {st : Stepping} {t : Task} {r : Report} (h : Al L st)
   cases p
   exact hp
 
+theorem Al.reportCIMergedDefects {st : Stepping} {t : Task} {r : Report} (h : Al L st) :
+    Al L (reportCIMergedDefects st t r).2 := by
+  unfold Workflow.reportCIMergedDefects
+  split
+  · exact Al.ciMergedDefects h
+  · exact h
+
 theorem Al.checkUnchangedFix {st : Stepping} {t : Task} {f : CIFix} (h : Al L st) :
     Al L (checkUnchangedFix st t f) := by
   ok_unfold [Workflow.checkUnchangedFix]
@@ -6844,7 +6850,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
   | testing _ _ _ ih => exact Al.decideTesting ih
   | ciReview _ _ ih => exact Al.ciReviewResult ih
-  | ciDefects _ _ _ ih => exact Al.ciMergedDefects ih
+  | ciDefects _ _ _ ih => exact Al.reportCIMergedDefects ih
   | ite _ _ iha ihb => exact al_ite iha ihb
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by

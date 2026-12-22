@@ -6359,6 +6359,48 @@ func TestStepAgreesWithLean(t *testing.T) {
 			})
 		}
 	})
+	t.Run("ci_pending_checks_hold_final_pass", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                   string
+			leavesCI, checksPassed bool
+			wantWait               string
+		}{
+			{name: "pending_checks", leavesCI: true, wantWait: workflow.WaitCI},
+			{name: "passing_checks", leavesCI: true, checksPassed: true},
+			{name: "core_without_ci"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				claim := genClaim(workflow.Implementer)
+				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: tc.leavesCI,
+					PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Task: "a", Head: "h"},
+					Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, BranchHead: "h",
+						PullState: workflow.PullRequestOpen, PullHead: "h",
+						Line: []workflow.LineStep{{Role: workflow.Implementer, Claim: claim, Phase: workflow.Implementing, Implements: true}}}},
+					Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: claim, Entry: 1, Given: true}}}
+				if tc.checksPassed {
+					start.Tested = []workflow.TestedStates{{Task: "a", Head: "h", SetKnown: true, Checks: []string{"unit"},
+						States: []workflow.CheckState{{Check: "unit", State: "yes", CICase: "success", Ended: true}}}}
+				}
+				report := workflow.Report{Key: "final-pass", Task: "a", Role: workflow.Implementer, Claim: claim,
+					Generation: 3, Serving: 3, Entry: 1, Commit: "h", Verdict: workflow.VerdictPass, Body: caseImplBody}
+				events := []workflow.Event{workflow.NewReport(300, report)}
+				states, effects := goAnswers(start, events)
+				next := states[0]
+				wantState := workflow.TaskState(workflow.TaskDone)
+				if tc.wantWait == workflow.WaitCI {
+					wantState = workflow.TaskRunning
+				}
+				if next.Tasks[0].Wait != tc.wantWait || next.Tasks[0].State != wantState ||
+					!slices.ContainsFunc(next.Applied, func(a workflow.Applied) bool { return a.Key == report.Key }) {
+					t.Fatalf("pass did not record and wait as expected: task=%+v effects=%+v", next.Tasks[0], effects[0])
+				}
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+				if err != nil || d != nil {
+					t.Fatalf("disagreement=%v error=%v", d, err)
+				}
+			})
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

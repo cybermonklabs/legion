@@ -231,12 +231,7 @@ theorem opensSince_waitAgent {issue owner : String} {pre : List Effect} (st : St
       fun _ => ⟨rfl, rfl, rfl⟩⟩⟩
 
 theorem opensSince_forget {issue owner : String} {pre : List Effect} (st : Stepping) (task : String)
-    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (forgetRunningAgent st task) := by
-  unfold forgetRunningAgent
-  split
-  · exact h
-  · dsimp only
-    split <;> exact h
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (forgetRunningAgent st task) := h
 
 theorem opensSince_remember {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (h : OpensSince issue owner pre st) :

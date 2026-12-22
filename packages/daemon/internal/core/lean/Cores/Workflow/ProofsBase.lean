@@ -794,7 +794,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | testing {st : Stepping} (ti : Nat) (cause : String) : Reach s t r st → Reach s t r (decideTesting st ti cause).2
   | ciReview {st : Stepping} (task : String) : Reach s t r st → Reach s t r (ciReviewResult st task)
   | ciDefects {st : Stepping} (task : Task) (report : Report) :
-      Reach s t r st → Reach s t r (ciMergedDefects st task report).2
+      Reach s t r st → Reach s t r (reportCIMergedDefects st task report).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
@@ -889,7 +889,7 @@ elab "reach_step" : tactic => do
         | _ => x.appArg!
       match inner.getAppFn.constName? with
       | some ``Workflow.decideTesting => `(tactic| apply Reach.testing)
-      | some ``Workflow.ciMergedDefects => `(tactic| apply Reach.ciDefects)
+      | some ``Workflow.reportCIMergedDefects => `(tactic| apply Reach.ciDefects)
       | _ =>
         let f ← Term.exprToSyntax inner.appArg!
         `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
@@ -1144,6 +1144,21 @@ theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
     r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true :=
   ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
 
+theorem report_branch_head_changed {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r)
+    (hBranch : BranchCompletionRefused s r) :
+    ∃ words, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_BRANCH_HEAD_CHANGED" words := by
+  have f0 := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  have fe := hJ.entry_bools
+  simp only [BranchCompletionRefused, Bool.and_eq_true, and_assoc] at hBranch
+  obtain ⟨fc, hi, hh⟩ := hBranch
+  have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true :=
+    Bool.and_eq_true.mpr ⟨hi, hh⟩
+  navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC]
+  exact ⟨_, rfl⟩
+
 /-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
 theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hRL : RefusedLater s r) :
     RefShape s t r (report s t r) := by
@@ -1166,10 +1181,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   · -- A current report.
     have fc : Case.current s r = true := hc
     by_cases hBranch : BranchCompletionRefused s r
-    · have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true :=
-        by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hBranch
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC]
-      exact Or.inr ⟨_, _, _, rfl⟩
+    · obtain ⟨words, hw⟩ := report_branch_head_changed (t := t) hJ hBranch
+      exact Or.inr ⟨409, "HANDOFF_BRANCH_HEAD_CHANGED", words, hw⟩
     have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
       Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hBranch)
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
