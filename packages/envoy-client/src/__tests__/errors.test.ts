@@ -19,9 +19,8 @@ describe("messageFor", () => {
     expect(messageFor(null)).toBe("null");
   });
 
-  // The tree of dispatch://INFRA-1523 read three refusals through curl because the command printed
-  // no code, while skill://using-dispatch has every agent branch on the code. A Node errno error carries
-  // a `code` of its own and is none of Dispatch's business, which is why `fromDispatch` decides.
+  // Node errno errors carry their own `code`; only a Dispatch refusal gives callers a reason
+  // to branch on a Dispatch code.
   test("a refusal Dispatch decided prints its code before its message", () => {
     expect(
       messageFor(new DispatchServiceError("NOT_AUTHOR", 403, "only the author may edit"))
