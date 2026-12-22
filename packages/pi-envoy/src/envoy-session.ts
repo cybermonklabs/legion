@@ -112,7 +112,7 @@ export interface HostAgentRef {
  */
 interface MainThreadResolver {
   readonly channel: BroadcastChannel;
-  readonly workerLinks: Map<string, MainWorkerDirectLink>;
+  readonly workerLinks: WorkerDirectLinks;
   hostRoster: () => Iterable<HostAgentRef>;
 }
 
@@ -203,6 +203,9 @@ interface MainWorkerDirectLink {
   stop(): void;
   dispose(): void;
 }
+
+// A null link has already had an owner. It cannot discover a new one before the worker closes.
+type WorkerDirectLinks = Map<string, MainWorkerDirectLink | null>;
 
 type DirectResult = { readonly value: string } | { readonly error: string };
 type DirectWaiters = Map<number, PromiseWithResolvers<string>>;
@@ -339,7 +342,7 @@ function openMainWorkerDirectLink(
   request: WorkerDirectRequest,
   owner: object,
   relay: SubagentTopicRelay,
-  links: Map<string, MainWorkerDirectLink>
+  links: WorkerDirectLinks
 ): MainWorkerDirectLink {
   const { linkID, childID } = request;
   const channel = workerDirectChannel(linkID);
@@ -386,7 +389,7 @@ function openMainWorkerDirectLink(
     dispose: () => {
       stop();
       channel.close();
-      links.delete(linkID);
+      if (links.get(linkID) === link) links.delete(linkID);
     },
   };
   try {
@@ -401,16 +404,17 @@ function openMainWorkerDirectLink(
 
 async function handleWorkerDirectRequest(
   request: WorkerDirectRequest,
-  links: Map<string, MainWorkerDirectLink>
+  links: WorkerDirectLinks
 ): Promise<void> {
   const { childID, kind, linkID, requestID } = request;
-  let link = links.get(linkID);
+  const binding = links.get(linkID);
+  let link = binding ?? undefined;
   if (link !== undefined && (link.childID !== childID || !link.target.open())) return;
   let result: DirectResult;
   try {
     // A resumed worker gets a fresh link and attaches to any alias the parent kept for it.
     // Resolve again on address if the owner was not yet recorded at worker startup.
-    if (link === undefined && kind !== "direct-close") {
+    if (binding === undefined && kind !== "direct-close") {
       const record = resolveOnMainThread(request.sessionFile ?? undefined, childID, true);
       if (record && record.topicRelay !== undefined) {
         link = openMainWorkerDirectLink(request, record.owner, record.topicRelay, links);
@@ -441,8 +445,10 @@ async function handleWorkerDirectRequest(
   try {
     channel.postMessage({ kind: "direct-result", requestID, ...result });
   } finally {
-    if (link === undefined) channel.close();
-    else if (kind === "direct-close") link.dispose();
+    if (link === undefined) {
+      channel.close();
+      if (kind === "direct-close" && binding === null) links.delete(linkID);
+    } else if (kind === "direct-close") link.dispose();
   }
 }
 
@@ -450,7 +456,8 @@ async function handleWorkerDirectRequest(
 export function reattachWorkerDirectReplyTarget(childID: string, parentOwner: object): void {
   let latest: MainWorkerDirectLink | undefined;
   for (const link of store[MAIN_THREAD_RESOLVER]?.workerLinks.values() ?? []) {
-    if (link.owner === parentOwner && link.childID === childID && link.target.open()) latest = link;
+    if (link?.owner === parentOwner && link.childID === childID && link.target.open())
+      latest = link;
   }
   latest?.relay.attachDirect(latest.target, childID);
 }
@@ -554,7 +561,7 @@ function mainThreadResolver(hostRoster: () => Iterable<HostAgentRef>): MainThrea
   }
   const channel = new BroadcastChannel(CHANNEL);
   channel.unref();
-  const workerLinks = new Map<string, MainWorkerDirectLink>();
+  const workerLinks: WorkerDirectLinks = new Map();
   channel.addEventListener("message", (event) => {
     const ask: unknown = event.data;
     if (isWorkerDirectRequest(ask)) {
@@ -633,8 +640,11 @@ export function recordEnvoySession(entry: {
   if (key === undefined) {
     heldIDs.delete(entry.owner);
     heldKeys.delete(entry.owner);
-    for (const link of store[MAIN_THREAD_RESOLVER]?.workerLinks.values() ?? []) {
-      if (link.owner === entry.owner) link.dispose();
+    const links = store[MAIN_THREAD_RESOLVER]?.workerLinks;
+    for (const [id, link] of links ?? []) {
+      if (link?.owner !== entry.owner) continue;
+      links?.set(id, null);
+      link.dispose();
     }
     return undefined;
   }
@@ -846,7 +856,7 @@ export function resetEnvoySessionsForTests(): void {
   delete store[ENVOY_SESSIONS];
   delete store[RECORD_OWNERS];
   const resolver = store[MAIN_THREAD_RESOLVER];
-  for (const link of resolver?.workerLinks.values() ?? []) link.dispose();
+  for (const link of resolver?.workerLinks.values() ?? []) link?.dispose();
   resolver?.channel.close();
   delete store[MAIN_THREAD_RESOLVER];
 }

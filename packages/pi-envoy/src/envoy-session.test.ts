@@ -619,6 +619,35 @@ test("a worker claims its own reply address and waits for its own transcript wri
     await expect(onWorkerThread({ kind: "direct-address" })).rejects.toThrow(
       "broker refused the alias"
     );
+    recordEnvoySession({
+      previousKey: A.file,
+      sessionFile: undefined,
+      sessionID: "",
+      hostRoster: () => [],
+      owner,
+    });
+    let replacementCalls = 0;
+    recordEnvoySession({
+      previousKey: undefined,
+      sessionFile: A.file,
+      sessionID: B.id,
+      hostRoster: () => [],
+      owner: {},
+      topicRelay: {
+        ...relay,
+        attachDirect() {
+          replacementCalls++;
+        },
+        async directAddress() {
+          replacementCalls++;
+          return "wrong-root-address";
+        },
+        async detachDirect() {},
+      },
+    });
+    expect(await onWorkerThread({ kind: "direct-address" })).toBe("");
+    expect(replacementCalls).toBe(0);
+    directTarget = undefined;
   } finally {
     await onWorkerThread({ kind: "direct-close" }).finally(resetEnvoySessionsForTests);
   }
