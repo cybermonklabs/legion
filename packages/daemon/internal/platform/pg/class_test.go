@@ -3,9 +3,11 @@ package pg
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -228,6 +230,76 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 		if counts[ClassFacts].InUse != 4 || counts[ClassAPI].InUse != 1 {
 			t.Fatalf("in-use counts while held: %#v", counts)
 		}
+	})
+	t.Run("session forms", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 2)
+		ctx := context.Background()
+		for _, class := range []Class{ClassFacts, ClassOutbox, ClassAPI, ClassSupervise, ClassBoot} {
+			before := pool.ClassCounts()[class].Wait.Count
+			session, err := pool.Session(Track(ctx, class))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOnlyClass(t, pool, class, 1)
+			session.Release(ctx)
+			wantOnlyClass(t, pool, class, 0)
+			if got := pool.ClassCounts()[class].Wait.Count; got != before+1 {
+				t.Errorf("a pooled session in %s recorded %d waits, want one", class, got-before)
+			}
+		}
+		config := pool.Config().ConnConfig
+		hold, err := Dial(ctx, config, ClassHold, pool.Counts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassHold, 1)
+		if err := hold.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassHold, 0)
+		sessions, err := DialSessionStore(ctx, config, pool.Counts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassSessions, 1)
+		if err := sessions.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassSessions, 0)
+		for _, class := range []Class{ClassHold, ClassSessions} {
+			if got := pool.ClassCounts()[class].Wait.Count; got != 1 {
+				t.Errorf("a dialled connection in %s recorded %d waits, want one", class, got)
+			}
+		}
+
+		t.Run("refused hold dial", func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := listener.Addr().(*net.TCPAddr).Port
+			if err := listener.Close(); err != nil {
+				t.Fatal(err)
+			}
+			refused := config.Copy()
+			refused.Host, refused.Port = "127.0.0.1", uint16(port)
+			refused.TLSConfig, refused.Fallbacks = nil, nil
+			refused.ConnectTimeout = time.Second
+			before := pool.ClassCounts()[ClassHold].Wait.Count
+			conn, err := Dial(ctx, refused, ClassHold, pool.Counts())
+			if conn != nil {
+				_ = conn.Close(ctx)
+				t.Fatal("Dial opened a connection to the closed listener")
+			}
+			if !errors.Is(err, syscall.ECONNREFUSED) {
+				t.Fatalf("Dial returned %v, want a refused connection", err)
+			}
+			wantOnlyClass(t, pool, ClassHold, 0)
+			if got := pool.ClassCounts()[ClassHold].Wait.Count; got != before+1 {
+				t.Fatalf("the failed hold dial recorded %d waits, want one", got-before)
+			}
+		})
 	})
 	t.Run("a waited acquisition enters its bucket", testClassWait)
 }
