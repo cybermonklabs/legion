@@ -16,7 +16,12 @@ test("the relay delivers a new failure after all earlier checks at the same head
   };
   const prior = { id: 1, name: "fixture-ci", status: "completed", conclusion: "success" };
   const late = { ...prior, id: 2, conclusion: "failure" };
-  const received: { action: string; check_run: typeof prior }[] = [];
+  const received: {
+    action: string;
+    check_run: typeof prior;
+    repository: { full_name: string };
+    sender: { login: string };
+  }[] = [];
   const thirdPass = Promise.withResolvers<void>();
   let passes = 0;
   const server = Bun.serve({
