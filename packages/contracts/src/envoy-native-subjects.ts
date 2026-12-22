@@ -72,12 +72,20 @@ export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as 
  *  `<prefix>read.daemon.<token>` for a daemon's trusted read. */
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
 /** The role service's request subjects: `<prefix>catchup.session.<sid>.<ctx>` for a session
- *  context's ordered role catch-up (`roleCatchupSubject`). */
+ *  context's ordered role catch-up (`roleCatchupSubject`), and
+ *  `<prefix>successors.<caller>.<identity>` for a chain caller's request (`roleChainSubject`). */
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
+/** The role service's verb of the chain endpoint, the token after ENVOY_ROLE_SERVICE_PREFIX. */
+export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
+/** The callers of the chain endpoint, each a token of its request subject and reply prefix. */
+export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "fanout"] as const;
+export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
 /** The reply prefix of a session context's requests: `<prefix><sid>.<ctx>`. */
 export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
 /** The reply prefix of a daemon's requests: `<prefix><token>`. */
 export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
+/** The reply prefix of a chain caller's requests: `<prefix><caller>.<identity>`. */
+export const ENVOY_CALLER_INBOX_PREFIX = "_INBOX_envoy." as const;
 /** The barrier the operator's `agent-input-cut` verb publishes, a named control family of
  *  ENVOY_NOTIFICATIONS that answers no project. */
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
@@ -141,6 +149,8 @@ const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
 const SESSION_SERVICE_TOKEN = ".session.";
 /** The role service's verb of the ordered role catch-up. */
 const ROLE_CATCHUP_VERB = "catchup";
+/** What every chain request subject begins with: the role service's prefix and the chain verb. */
+const ROLE_CHAIN_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_CHAIN_VERB}.`;
 /** The longest instance token of a presence key: the base64url, with no padding, of the longest
  *  client instance id, 86 characters. */
 const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
@@ -198,8 +208,9 @@ function clientLineBytes(verb: string, ...argumentBytes: number[]): number {
   return verb.length + argumentBytes.reduce((sum, bytes) => sum + 1 + bytes, 0) + "\r\n".length;
 }
 
-/** The largest session id for which `bytesAt(sid)`, a length that grows by the same whole number
- *  of bytes for each byte of the session id, stays within `limit`. */
+/** The largest token, a session id or a chain caller's identity, for which `bytesAt(sidBytes)`, a
+ *  length that grows by the same whole number of bytes for each byte of the token, stays within
+ *  `limit`. */
 function largestSessionIdWithin(limit: number, bytesAt: (sidBytes: number) => number): number {
   const fixed = bytesAt(0);
   return Math.floor((limit - fixed) / (bytesAt(1) - fixed));
@@ -253,6 +264,62 @@ export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
       "SUB",
       sid + Math.max(SESSION_SUBJECT_MAX_OVERHEAD, SESSION_REPLY_MAX_OVERHEAD),
       NATS_SUBSCRIPTION_ID_MAX_DIGITS
+    )
+  )
+);
+
+/** The longest chain caller's bytes, a token of each chain request subject and reply prefix. */
+const ROLE_CHAIN_CALLER_MAX_BYTES = Math.max(
+  ...ENVOY_ROLE_CHAIN_CALLERS.map((caller) => caller.length)
+);
+
+/** What a chain request subject holds besides its identity, 34 bytes:
+ *  `envoy.roles.v1.successors.<caller>.` of the longer caller, `catchup`. */
+const ROLE_CHAIN_SUBJECT_MAX_OVERHEAD = ROLE_CHAIN_PREFIX.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1;
+
+/** What the longest reply subject of a chain request holds besides its identity, 87 bytes: its
+ *  reply prefix, `_INBOX_envoy.<caller>.` of the longer caller (21), and the longest suffix a
+ *  native library writes after it, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES (66). */
+const ROLE_CHAIN_REPLY_MAX_OVERHEAD =
+  ENVOY_CALLER_INBOX_PREFIX.length +
+  ROLE_CHAIN_CALLER_MAX_BYTES +
+  1 +
+  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
+
+/**
+ * The most bytes a chain caller's identity holds, derived as ENVOY_NATIVE_SESSION_ID_MAX_BYTES is:
+ * the largest identity for which both of these hold.
+ * - The reply subject of a chain request fits SUBJECT_MAX_BYTES. It holds 87 bytes besides the
+ *   identity (ROLE_CHAIN_REPLY_MAX_OVERHEAD), so it allows 4,032 − 87 = 3,945 bytes; the request
+ *   subject, 34 bytes besides it (ROLE_CHAIN_SUBJECT_MAX_OVERHEAD), is shorter.
+ * - The PUB and HPUB lines a caller sends with its request subject and that reply subject fit
+ *   NATS_MAX_CONTROL_LINE_BYTES, measured whole: the verb, the spaces and the closing CRLF, with
+ *   each size field at NATS_SIZE_FIELD_MAX_DIGITS.
+ *   `HPUB <subject> <reply> <header size> <total size>\r\n` is
+ *   4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤ 4,096, so id ≤ 1,973, and
+ *   `PUB <subject> <reply> <size>\r\n` is 11 bytes shorter and allows 1,979.
+ * So the bound is 1,973 bytes, which the HPUB line sets. A longer identity builds a subject that
+ * NATS refuses at the first request, so the builders and the parser refuse it.
+ * envoy-native-subjects.test.ts builds each subject and line at the bound with the builders and
+ * one byte past it, and computes the bound again from the builders.
+ */
+export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
+  largestSessionIdWithin(SUBJECT_MAX_BYTES, (id) => id + ROLE_CHAIN_REPLY_MAX_OVERHEAD),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (id) =>
+    clientLineBytes(
+      "PUB",
+      id + ROLE_CHAIN_SUBJECT_MAX_OVERHEAD,
+      id + ROLE_CHAIN_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS
+    )
+  ),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (id) =>
+    clientLineBytes(
+      "HPUB",
+      id + ROLE_CHAIN_SUBJECT_MAX_OVERHEAD,
+      id + ROLE_CHAIN_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS,
+      NATS_SIZE_FIELD_MAX_DIGITS
     )
   )
 );
@@ -429,6 +496,54 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
  *  session whose scope sees the role's project. */
 export function roleCatchupSubject(sid: string, ctx: string): string {
   return `${ENVOY_ROLE_SERVICE_PREFIX}${ROLE_CATCHUP_VERB}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+}
+
+function isRoleChainCaller(caller: string): caller is RoleChainCaller {
+  return (ENVOY_ROLE_CHAIN_CALLERS as readonly string[]).includes(caller);
+}
+
+/** Whether `identity` is a chain caller's identity: one subject token of at most
+ *  ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES bytes, the bound read first. The builders and the parser
+ *  both ask it, so the parser refuses whatever the builders refuse. */
+function isRoleChainIdentity(identity: string): boolean {
+  return utf8Bytes(identity) <= ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES && isSubjectToken(identity);
+}
+
+/** `caller` and `identity`, the two tokens a chain request subject and its reply prefix end in. */
+function callerAndIdentity(caller: string, identity: string): string {
+  if (!isRoleChainCaller(caller)) refuse("not a chain caller", caller);
+  if (!isRoleChainIdentity(identity)) {
+    refuse(
+      `not an identity of one subject token of at most ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES} bytes`,
+      identity
+    );
+  }
+  return `${caller}.${identity}`;
+}
+
+/** A chain caller's request to the role service, `envoy.roles.v1.successors.<caller>.<identity>`:
+ *  `caller` one of ENVOY_ROLE_CHAIN_CALLERS and `identity` one subject token of at most
+ *  ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES bytes. */
+export function roleChainSubject(caller: string, identity: string): string {
+  return `${ROLE_CHAIN_PREFIX}${callerAndIdentity(caller, identity)}`;
+}
+
+/** The reply prefix of a chain caller's requests, `_INBOX_envoy.<caller>.<identity>`, for the
+ *  caller and identity `roleChainSubject` takes. */
+export function roleChainReplyPrefix(caller: string, identity: string): string {
+  return `${ENVOY_CALLER_INBOX_PREFIX}${callerAndIdentity(caller, identity)}`;
+}
+
+/** The caller and identity a chain request subject names (`roleChainSubject`), or undefined for
+ *  any other subject, a reply prefix among them. */
+export function parseRoleChainSubject(
+  subject: string
+): { caller: RoleChainCaller; identity: string } | undefined {
+  if (!subject.startsWith(ROLE_CHAIN_PREFIX)) return undefined;
+  const [caller = "", identity = "", ...extra] = subject.slice(ROLE_CHAIN_PREFIX.length).split(".");
+  return extra.length === 0 && isRoleChainCaller(caller) && isRoleChainIdentity(identity)
+    ? { caller, identity }
+    : undefined;
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {

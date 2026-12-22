@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -187,6 +188,56 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 // session whose scope sees the role's project.
 func RoleCatchupSubject(sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+}
+
+// roleChainPrefix opens every chain request subject: the role service's prefix and the chain verb.
+const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
+
+// validRoleChainIdentity reports whether identity is a chain caller's identity: one subject token
+// of at most RoleChainIdentityMaxBytes bytes, the bound read first. The builders and the parser
+// both ask it, so the parser refuses whatever the builders refuse.
+func validRoleChainIdentity(identity string) bool {
+	return len(identity) <= RoleChainIdentityMaxBytes && ValidSubjectToken(identity)
+}
+
+// underRoleChain is prefix followed by caller and identity, the two tokens a chain request subject
+// and its reply prefix end in: caller one of roleChainCallers, and identity a chain caller's
+// identity.
+func underRoleChain(prefix, caller, identity string) (string, error) {
+	if !slices.Contains(roleChainCallers, caller) {
+		return "", fmt.Errorf("native: %q is not a chain caller", caller)
+	}
+	if !validRoleChainIdentity(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, RoleChainIdentityMaxBytes)
+	}
+	return prefix + caller + "." + identity, nil
+}
+
+// RoleChainSubject is a chain caller's request to the role service,
+// envoy.roles.v1.successors.<caller>.<identity>: caller RoleChainCallerCatchup or
+// RoleChainCallerFanout, and identity one subject token of at most RoleChainIdentityMaxBytes bytes.
+func RoleChainSubject(caller, identity string) (string, error) {
+	return underRoleChain(roleChainPrefix, caller, identity)
+}
+
+// RoleChainReplyPrefix is the reply prefix of a chain caller's requests,
+// _INBOX_envoy.<caller>.<identity>, for the caller and identity RoleChainSubject takes.
+func RoleChainReplyPrefix(caller, identity string) (string, error) {
+	return underRoleChain(callerInboxPrefix, caller, identity)
+}
+
+// ParseRoleChainSubject is the caller and identity a chain request subject names
+// (RoleChainSubject); ok is false for any other subject, a reply prefix among them.
+func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, roleChainPrefix)
+	if !ok {
+		return "", "", false
+	}
+	caller, identity, _ = strings.Cut(rest, ".")
+	if !slices.Contains(roleChainCallers, caller) || !validRoleChainIdentity(identity) {
+		return "", "", false
+	}
+	return caller, identity, true
 }
 
 // SessionReplyPrefix is the reply prefix of a session context's requests.

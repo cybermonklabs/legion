@@ -26,6 +26,10 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
+  ENVOY_ROLE_CHAIN_CALLERS,
+  ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
+  ENVOY_ROLE_CHAIN_VERB,
+  ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_TRANSFERS_BUCKET,
   envoyNativeFamilies,
@@ -33,10 +37,13 @@ import {
   isNativeSessionId,
   mailboxFenceSubject,
   parseAgentInputSubject,
+  parseRoleChainSubject,
   projectWakeSubject,
   readNativeOrigin,
   repositoryAuthoritySubject,
   roleCatchupSubject,
+  roleChainReplyPrefix,
+  roleChainSubject,
   roleDeadLetterSubject,
   roleMailboxSubject,
   sessionLiveSubject,
@@ -95,6 +102,15 @@ const subjects = vectors<{
     native: BoundCase[];
     legacy: BoundCase[];
   };
+  role_chain: {
+    identity_max_bytes: number;
+    subject_max_bytes: number;
+    control_line_max_bytes: number;
+    reply_suffix_max_bytes: number;
+    size_field_max_digits: number;
+    fill: string;
+    parse: { subject: string; caller?: string; identity?: string; refused?: boolean }[];
+  };
 }>("subjects");
 
 const agentInput = vectors<{
@@ -126,6 +142,8 @@ const builders: Record<string, (args: Args) => string> = {
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleCatchupSubject: (a) => roleCatchupSubject(text(a, 0), text(a, 1)),
+  roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
+  roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
@@ -575,6 +593,166 @@ test("each native builder takes a session id up to the native bound and refuses 
     );
     expect(() => buildAt(row, ENVOY_SESSION_ID_MAX_BYTES + 1), row.fn).toThrow();
   }
+});
+
+const chain = subjects.role_chain;
+const CHAIN_BUILDERS = ["roleChainSubject", "roleChainReplyPrefix"];
+
+// The twin of TestRoleChainSubjectVectors. The role_chain section's identity bound and the inputs
+// it is derived from are the exported ones. For each builder and each caller the vectors build an
+// identity at the bound and refuse that identity a byte longer, so the refusal is the bound's. The
+// parser reads each request subject the vectors build back to its caller and identity, refuses
+// each parse case the vectors refuse, and refuses each request subject built by string from a
+// refused row's arguments, so it refuses whatever the builders refuse.
+describe("TestRoleChainSubjectVectors", () => {
+  test("the section's identity bound and its inputs are the exported ones", () => {
+    expect({
+      identity: ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
+      subject: SUBJECT_MAX_BYTES,
+      controlLine: NATS_MAX_CONTROL_LINE_BYTES,
+      replySuffix: ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
+      sizeField: NATS_SIZE_FIELD_MAX_DIGITS,
+    }).toEqual({
+      identity: chain.identity_max_bytes,
+      subject: chain.subject_max_bytes,
+      controlLine: chain.control_line_max_bytes,
+      replySuffix: chain.reply_suffix_max_bytes,
+      sizeField: chain.size_field_max_digits,
+    });
+  });
+
+  test("each builder builds each caller's identity at the bound and refuses it a byte longer", () => {
+    const missing: string[] = [];
+    for (const fn of CHAIN_BUILDERS) {
+      for (const caller of ENVOY_ROLE_CHAIN_CALLERS) {
+        const atBound = subjects.builders.find(
+          (row) =>
+            row.fn === fn &&
+            row.args[0] === caller &&
+            utf8Bytes(text(row.args, 1)) === ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES
+        );
+        if (atBound === undefined) {
+          missing.push(
+            `${fn}(${caller}, an identity of ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES} bytes)`
+          );
+          continue;
+        }
+        const identity = text(atBound.args, 1);
+        const longer = subjects.refused.some(
+          (row) =>
+            row.fn === fn &&
+            row.args[0] === caller &&
+            text(row.args, 1).startsWith(identity) &&
+            utf8Bytes(text(row.args, 1)) === utf8Bytes(identity) + 1
+        );
+        if (!longer) missing.push(`a refused ${fn}(${caller}, that identity and one byte more)`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  test("parseRoleChainSubject reads each request subject back and refuses whatever the builders refuse", () => {
+    expect(chain.parse.length).toBeGreaterThanOrEqual(12);
+    for (const row of chain.parse) {
+      expect<unknown>({ subject: row.subject, got: parseRoleChainSubject(row.subject) }).toEqual({
+        subject: row.subject,
+        got: row.refused ? undefined : { caller: row.caller, identity: row.identity },
+      });
+    }
+    for (const { args, want } of subjects.builders.filter((row) => row.fn === "roleChainSubject")) {
+      expect<unknown>({ want, got: parseRoleChainSubject(want) }).toEqual({
+        want,
+        got: { caller: text(args, 0), identity: text(args, 1) },
+      });
+    }
+    for (const { args } of subjects.refused.filter((row) => row.fn === "roleChainSubject")) {
+      const subject = `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_CHAIN_VERB}.${text(args, 0)}.${text(args, 1)}`;
+      expect({ subject, got: parseRoleChainSubject(subject) }).toEqual({ subject, got: undefined });
+    }
+  });
+});
+
+/** What a chain caller sends for an identity of `bytes` bytes of the fill: each caller's request
+ *  subject and reply subject (its reply prefix and the native reply suffix), and the PUB and HPUB
+ *  lines that carry them. Past the bound, where the builders refuse the identity, each is the one
+ *  at the bound with the longer identity put in by string. */
+function chainSentAt(bytes: number): { name: string; text: string; limit: number }[] {
+  const at = Math.min(bytes, ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES);
+  const atBound = chain.fill.repeat(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES);
+  const withIdentity = (built: string) =>
+    bytes > ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES
+      ? built.replace(atBound, chain.fill.repeat(bytes))
+      : built;
+  return ENVOY_ROLE_CHAIN_CALLERS.flatMap((caller) => {
+    const identity = chain.fill.repeat(at);
+    const subject = withIdentity(roleChainSubject(caller, identity));
+    const reply = withIdentity(roleChainReplyPrefix(caller, identity)) + NATIVE_REPLY_SUFFIX;
+    return [
+      { name: `${caller}'s request subject`, text: subject, limit: SUBJECT_MAX_BYTES },
+      { name: `${caller}'s reply subject`, text: reply, limit: SUBJECT_MAX_BYTES },
+      {
+        name: `PUB of ${caller}'s request`,
+        text: clientLine("PUB", subject, reply, LARGEST_SIZE),
+        limit: NATS_MAX_CONTROL_LINE_BYTES,
+      },
+      {
+        name: `HPUB of ${caller}'s request`,
+        text: clientLine("HPUB", subject, reply, LARGEST_SIZE, LARGEST_SIZE),
+        limit: NATS_MAX_CONTROL_LINE_BYTES,
+      },
+    ];
+  });
+}
+
+// The chain identity bound is derived from both limits with the builders, as the native session-id
+// bound is: each subject's, reply subject's and line's length at a one-byte and a two-byte identity
+// gives what each byte of it adds, and so the longest identity for which it fits its limit. That is
+// the exported bound. At it every subject and whole line of both callers fits; one byte past it
+// both builders refuse the identity for each caller, and the same subjects and lines built by
+// string break a limit, so the bound is the largest that fits.
+test("the chain identity bound is derived from both limits: at it every subject and whole line fits, one byte past it one does not", () => {
+  const one = chainSentAt(1);
+  const two = chainSentAt(2);
+  let derived = Number.POSITIVE_INFINITY;
+  one.forEach(({ text, limit }, i) => {
+    const perByte = utf8Bytes(two[i]?.text ?? "") - utf8Bytes(text);
+    if (perByte > 0) {
+      derived = Math.min(derived, Math.floor((limit - utf8Bytes(text)) / perByte) + 1);
+    }
+  });
+  const over = ({ text, limit }: { text: string; limit: number }) => utf8Bytes(text) > limit;
+  const past = chain.fill.repeat(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES + 1);
+  const accepted = ENVOY_ROLE_CHAIN_CALLERS.flatMap((caller) =>
+    [roleChainSubject, roleChainReplyPrefix].flatMap((build) => {
+      try {
+        build(caller, past);
+        return [`${build.name}(${caller})`];
+      } catch {
+        return [];
+      }
+    })
+  );
+  expect({
+    replySuffix: NATIVE_REPLY_SUFFIX.length,
+    sizeField: LARGEST_SIZE.length,
+    derived,
+    overTheLimitAtTheBound: chainSentAt(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES)
+      .filter(over)
+      .map(
+        ({ name, text, limit }) => `${name}: ${utf8Bytes(text)} bytes, measured whole, > ${limit}`
+      ),
+    acceptedOneBytePastTheBound: accepted,
+    somethingBreaksOneBytePastTheBound: chainSentAt(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES + 1).some(
+      over
+    ),
+  }).toEqual({
+    replySuffix: ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
+    sizeField: NATS_SIZE_FIELD_MAX_DIGITS,
+    derived: ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
+    overTheLimitAtTheBound: [],
+    acceptedOneBytePastTheBound: [],
+    somethingBreaksOneBytePastTheBound: true,
+  });
 });
 
 test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {

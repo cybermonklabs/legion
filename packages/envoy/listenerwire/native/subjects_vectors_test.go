@@ -122,6 +122,8 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
 	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
+	"roleChainSubject":           twoTexts(native.RoleChainSubject),
+	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err
@@ -618,6 +620,86 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 			t.Errorf("ProjectWakeSubject(%q, %t) = %q, want a refusal", row.Project, row.Private, got)
 		case !row.Refused && (err != nil || got != row.Want):
 			t.Errorf("ProjectWakeSubject(%q, %t) = %q, %v; want %q", row.Project, row.Private, got, err, row.Want)
+		}
+	}
+}
+
+// roleChainParse is a parse case of the role_chain section: a subject ParseRoleChainSubject reads
+// back to its caller and identity, or one it refuses.
+type roleChainParse struct {
+	Subject  string `json:"subject"`
+	Caller   string `json:"caller"`
+	Identity string `json:"identity"`
+	Refused  bool   `json:"refused"`
+}
+
+// The chain endpoint's subjects, the twin of describe("TestRoleChainSubjectVectors") in
+// src/envoy-native-subjects.test.ts. The role_chain section's identity bound and the inputs that
+// twin derives it from are the generated ones. For each builder and each caller the vectors build
+// an identity at the bound and refuse that identity a byte longer, so the refusal is the bound's.
+// ParseRoleChainSubject reads each request subject the vectors build back to its caller and
+// identity, refuses each parse case the vectors refuse, and refuses each request subject built by
+// string from a refused row's arguments, so it refuses whatever the builders refuse.
+func TestRoleChainSubjectVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Builders  []builderVector `json:"builders"`
+		Refused   []builderVector `json:"refused"`
+		RoleChain struct {
+			IdentityMaxBytes    int              `json:"identity_max_bytes"`
+			SubjectMaxBytes     int              `json:"subject_max_bytes"`
+			ControlLineMaxBytes int              `json:"control_line_max_bytes"`
+			ReplySuffixMaxBytes int              `json:"reply_suffix_max_bytes"`
+			SizeFieldMaxDigits  int              `json:"size_field_max_digits"`
+			Parse               []roleChainParse `json:"parse"`
+		} `json:"role_chain"`
+	}
+	readVectors(t, "subjects", &vectors)
+	chain := vectors.RoleChain
+	atLeast(t, "role chain parse cases", len(chain.Parse), 12)
+	exported := []int{native.RoleChainIdentityMaxBytes, native.SubjectMaxBytes, native.NatsMaxControlLineBytes, native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits}
+	if shared := []int{chain.IdentityMaxBytes, chain.SubjectMaxBytes, chain.ControlLineMaxBytes, chain.ReplySuffixMaxBytes, chain.SizeFieldMaxDigits}; !slices.Equal(exported, shared) {
+		t.Errorf("RoleChainIdentityMaxBytes, SubjectMaxBytes, NatsMaxControlLineBytes, NativeReplySuffixMaxBytes, NatsSizeFieldMaxDigits = %v; want the shared %v", exported, shared)
+	}
+
+	for _, fn := range []string{"roleChainSubject", "roleChainReplyPrefix"} {
+		for _, caller := range []string{native.RoleChainCallerCatchup, native.RoleChainCallerFanout} {
+			built := buildersOf(vectors.Builders, fn)
+			at := slices.IndexFunc(built, func(row builderVector) bool {
+				identity, _ := row.Args[1].(string)
+				return row.Args[0] == caller && len(identity) == native.RoleChainIdentityMaxBytes
+			})
+			if at < 0 {
+				t.Errorf("the shared %s vectors build no %s identity of RoleChainIdentityMaxBytes, %d bytes", fn, caller, native.RoleChainIdentityMaxBytes)
+				continue
+			}
+			identity, _ := built[at].Args[1].(string)
+			if !slices.ContainsFunc(buildersOf(vectors.Refused, fn), func(row builderVector) bool {
+				refused, _ := row.Args[1].(string)
+				return row.Args[0] == caller && strings.HasPrefix(refused, identity) && len(refused) == len(identity)+1
+			}) {
+				t.Errorf("the shared %s refusals hold no %s identity one byte past the %d-byte identity at the bound", fn, caller, len(identity))
+			}
+		}
+	}
+
+	for _, row := range chain.Parse {
+		caller, identity, ok := native.ParseRoleChainSubject(row.Subject)
+		if ok == row.Refused || caller != row.Caller || identity != row.Identity {
+			t.Errorf("ParseRoleChainSubject(%q) = %q, %q, %t; want %q, %q, %t", row.Subject, caller, identity, ok, row.Caller, row.Identity, !row.Refused)
+		}
+	}
+	for _, row := range buildersOf(vectors.Builders, "roleChainSubject") {
+		if caller, identity, ok := native.ParseRoleChainSubject(row.Want); !ok || caller != row.Args[0] || identity != row.Args[1] {
+			t.Errorf("ParseRoleChainSubject(%q) = %q, %q, %t; want %v, %v, true", row.Want, caller, identity, ok, row.Args[0], row.Args[1])
+		}
+	}
+	for _, row := range buildersOf(vectors.Refused, "roleChainSubject") {
+		caller, _ := row.Args[0].(string)
+		identity, _ := row.Args[1].(string)
+		subject := native.RoleServicePrefix + native.RoleChainVerb + "." + caller + "." + identity
+		if gotCaller, gotIdentity, ok := native.ParseRoleChainSubject(subject); ok {
+			t.Errorf("ParseRoleChainSubject(%q) = %q, %q, true, the subject of the refused %s(%v); want a refusal", subject, gotCaller, gotIdentity, row.Fn, row.Args)
 		}
 	}
 }
