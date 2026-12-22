@@ -324,19 +324,21 @@ func readerHistory(r *ownerStepsRig, planned, defaults readerTree, now time.Time
 				if err != nil {
 					return err
 				}
-				if err := readerRun(ctx, tx, r.records, task, token, started, ended); err != nil {
-					return err
-				}
+				var pr *record.PullRequest
 				if !merged.IsZero() {
 					branch, err := r.records.AssignTaskBranch(ctx, tx, task.ID)
 					if err != nil {
 						return err
 					}
-					if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Generation: 1,
-						Repo: liveRepo, Number: 1, Branch: branch, Base: "main", HeadSHA: stepRecordsHead,
-						State: record.PullRequestMerged, MergeSHA: stepRecordsHead, MergedAt: merged}); err != nil {
+					pr = &record.PullRequest{Issue: issue, Generation: 1, Repo: liveRepo, Number: 1,
+						Branch: branch, Base: "main", HeadSHA: stepRecordsHead,
+						State: record.PullRequestMerged, MergeSHA: stepRecordsHead, MergedAt: merged}
+					if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
 						return err
 					}
+				}
+				if err := readerRun(ctx, tx, r.records, task, token, started, ended, pr); err != nil {
+					return err
 				}
 				if issue == planned.root && n < 2 {
 					session := r.newSession("reader-reviewer")
@@ -371,7 +373,7 @@ func readerHistory(r *ownerStepsRig, planned, defaults readerTree, now time.Time
 	}
 }
 
-func readerRun(ctx context.Context, tx pgx.Tx, records record.Store, task record.PlanTask, token claim.Token, started, ended time.Time) error {
+func readerRun(ctx context.Context, tx pgx.Tx, records record.Store, task record.PlanTask, token claim.Token, started, ended time.Time, pr *record.PullRequest) error {
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	state := record.TaskRunning
 	if !ended.IsZero() {
@@ -381,7 +383,7 @@ func readerRun(ctx context.Context, tx pgx.Tx, records record.Store, task record
 		return err
 	}
 	run, err := records.StartRun(ctx, tx, task.ID, place, record.RunStart{
-		Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 1}, PullRequestRead: true,
+		Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 1}, PullRequestRead: true, PullRequest: pr,
 		Record: func(record.StepRef) record.StepRecord {
 			var end *time.Time
 			if !ended.IsZero() {
