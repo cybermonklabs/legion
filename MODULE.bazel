@@ -797,6 +797,15 @@ use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch6
 # CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
+# The released CLI that //packages/envoy/cmd/dispatch:issue_create_clients_test runs.
+http_archive(
+    name = "issue_create_cli",
+    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
+    integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],
+)
+
 http_archive(
     name = "seaweedfs_linux_amd64",
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',

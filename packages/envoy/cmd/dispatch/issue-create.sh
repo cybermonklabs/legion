@@ -11,8 +11,24 @@ export DISPATCH_TEST_DATABASE_URL=${LEGION_TEST_PG_DSN:?} BROKER_TEST_DATABASE_U
 export ISSUE_CREATE_BASE_BIN=$TEST_SRCDIR/${ISSUE_CREATE_BASE_BIN:?}
 export ISSUE_CREATE_DISPATCH_BIN=$TEST_SRCDIR/${ISSUE_CREATE_DISPATCH_BIN:?}
 export ISSUE_CREATE_BROKER_BIN=$TEST_SRCDIR/${ISSUE_CREATE_BROKER_BIN:?}
-export ISSUE_CREATE_EVIDENCE_DIR=$TEST_TMPDIR/receiver
-mkdir -p "$ISSUE_CREATE_EVIDENCE_DIR"
+case $1 in
+  TestIssueCreateClientsLive)
+    export ISSUE_CREATE_CLI_ROOT=$root
+    export ISSUE_CREATE_OLD_CLI=$TEST_SRCDIR/${ISSUE_CREATE_OLD_CLI:?}
+    export ISSUE_CREATE_WEB_DIST=$TEST_SRCDIR/${ISSUE_CREATE_WEB_DIST:?}
+    export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR=$TEST_TMPDIR/clients
+    ISSUE_CREATE_CHROMIUM=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())')
+    ISSUE_CREATE_BROWSER_TMPDIR=$(mktemp -d /tmp/issue-browser.XXXXXXXX)
+    export ISSUE_CREATE_CHROMIUM ISSUE_CREATE_BROWSER_TMPDIR
+    trap 'rm -rf -- "$ISSUE_CREATE_BROWSER_TMPDIR"' EXIT
+    mkdir -p "$ISSUE_CREATE_CLIENTS_EVIDENCE_DIR"
+    ;;
+  TestIssueCreateReceiverLive)
+    export ISSUE_CREATE_EVIDENCE_DIR=$TEST_TMPDIR/receiver
+    mkdir -p "$ISSUE_CREATE_EVIDENCE_DIR"
+    ;;
+  *) exit 2 ;;
+esac
 cd "$root/packages/envoy/cmd/dispatch"
 log=$TEST_TMPDIR/issue-create.log
 status=0

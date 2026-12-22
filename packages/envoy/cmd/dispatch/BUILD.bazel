@@ -638,6 +638,30 @@ with_tools_test(
     tools = ["bun", "bun_checkout", "source_tree"],
 )
 
+# keep
+with_tools_test(
+    name = "issue_create_clients_test",
+    size = "large",
+    test = "//bazel/sh:checkout.sh",
+    args = ["packages/envoy/cmd/dispatch/issue-create.sh", "TestIssueCreateClientsLive"],
+    data = _ISSUE_CREATE_DATA + [
+        "//packages/dispatch:package.json",
+        "//packages/dispatch:web_dist",
+        "//scripts:e2e/issue-create-clients.ts",
+        "@issue_create_cli//:bin/dispatch",
+        "@issue_create_cli//:dist/dispatch.js",
+    ],
+    deadline = 720,
+    env = dict(
+        _ISSUE_CREATE_ENV,
+        ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
+        ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
+    ),
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = ["bun", "bun_checkout", "playwright_chromium", "source_tree"],
+)
+
 # The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
 # time. Give that test its own CI target; tagged discovery still runs all other memory tests.
 # Both targets use the same Dispatch and Postgres fixtures and run alone when executed locally.
