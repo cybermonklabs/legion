@@ -112,7 +112,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
 		m.registrations.mark(body.SessionID)
-		if err != nil && !lostItsConnection(err) {
+		if err != nil && !unanswered(err) {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
 		return registeredSession{}, nil, nil

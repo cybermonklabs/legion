@@ -449,7 +449,7 @@ func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDep
 			return
 		}
 		logRewriteFailed(m.logger, sessionID, outcome, err)
-		if lostItsConnection(err) || errors.Is(err, nats.ErrConnectionClosed) {
+		if unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) {
 			break
 		}
 	}

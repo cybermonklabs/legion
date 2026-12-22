@@ -233,7 +233,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		release, held := cfg.roleKeepDrains.tryHold(role)
-		guard := &keptRoleGuard{release: release, held: held, take: func(context.Context) (func(), bool) { return cfg.roleKeepDrains.tryHold(role) }}
+		guard := &keptRoleGuard{release: release, held: held, take: func(context.Context) (func(), bool) { return cfg.roleKeepDrains.tryHold(role) },
+			role: role, guards: cfg.roleKeepDrains, logger: cfg.logger}
 		lanes := walk.lanes[role]
 		var left []keptLane
 		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
@@ -652,7 +653,8 @@ type keptLaneWait struct {
 func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane, release func()) []keptLaneWait {
 	handoverCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	guard := &keptRoleGuard{release: release, held: true, take: func(context.Context) (func(), bool) { return cfg.roleKeepDrains.tryHold(role) }}
+	guard := &keptRoleGuard{release: release, held: true, take: func(context.Context) (func(), bool) { return cfg.roleKeepDrains.tryHold(role) },
+		role: role, guards: cfg.roleKeepDrains, logger: cfg.logger}
 	waiting, err := sweptRoleHandover(handoverCtx, cfg, role, records, lanes, guard)
 	if !guard.held && handoverCtx.Err() == nil {
 		return nil

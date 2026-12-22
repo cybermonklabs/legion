@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,11 +10,49 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// A report a handover owes once the listener's stop has given up its wait for the handovers
+// (roleKeepGuards.await, whose context ended first) is not run: the stop goes on to drain the role
+// lane and then the main client the report publishes through, so a report started then races
+// those drains. It is dropped with a warning that names the stop. Here a handover the stop waits
+// for never returns, the stop's wait ends at a context already done, and a report owed afterwards
+// on a guard of that set must not run by the time the handover has let the guard go.
+//
+// The control is keptRoleGuard.owe running every report it is owed whatever the stop did: the
+// report runs, and the row fails at its check that it did not.
+func TestAReportOwedAfterTheStopGaveUpItsWaitIsDropped(t *testing.T) {
+	t.Parallel()
+	guards := newRoleKeepGuards()
+	stuck := make(chan struct{})
+	if !guards.run(func(context.Context) { <-stuck }) {
+		t.Fatal("the set admitted no handover before its stop")
+	}
+	t.Cleanup(func() { close(stuck) })
+	ended, end := context.WithCancel(context.Background())
+	end()
+	if guards.await(ended) {
+		t.Fatal("the stop's wait reported every handover returned while one still runs")
+	}
+	const role = "kept-stop-gave-up"
+	logs := &cmdtest.LockedBuffer{}
+	guard := &keptRoleGuard{role: role, guards: guards, logger: logging.NewWithWriter("test", logs)}
+	var ran atomic.Bool
+	guard.owe(func() { ran.Store(true) })
+	guard.letGo()
+	if ran.Load() {
+		t.Fatal("a report owed after the stop gave up its wait ran, against the drains the stop makes next")
+	}
+	if lines := linesIn(logs.String(), "listener kept role report dropped: the listener's stop gave up its wait for the role's handover before the report ran", map[string]any{"role": role}); len(lines) != 1 {
+		t.Fatalf("the dropped report was logged %d times naming role %s, want once; log:\n%s", len(lines), role, logs.String())
+	}
+}
 
 // End to end: a forward's confirm that did not land, whose read back did not answer either, ends
 // the walk unsettled (unsettledConfirm); the handover lets the guard go, reads the cursor again

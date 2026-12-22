@@ -1180,3 +1180,160 @@ func TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds(t *testing.T) {
 		}
 	})
 }
+
+// A shutdown made while a handover is under way ends the handover and waits for it to return, with
+// what it owes reported: the walk's forward ends with the context the set hands the handover
+// (roleKeepGuards.run), which the stop's end cancels (roleKeepGuards.end), and the stop's wait
+// (roleKeepGuards.await) returns only once the handover has, the refused copy's report run by then
+// (keptRoleGuard.letGo). The forward is held until its context ends, and then until the stop's
+// wait begins (roleKeepGuards.awaiting), so the handover is still running, whatever the machine's
+// pace, at every moment before that wait. Every wait of the row is bounded only by the test's
+// give-up.
+//
+// The controls are roleKeepGuards.run handing the handover a context the end does not cancel: the
+// forward is held for good, and the row fails at its check of the stop's wait; and the row's end
+// with no wait after it: nothing lets the forward go, the handover still runs, and the row fails
+// at its check that no handover runs.
+func TestAShutdownMidHandoverEndsItAndKeepsItsReports(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	guards := newRoleKeepGuards()
+	cfg.roleKeepDrains = guards
+	const (
+		role   = "kept-shutdown-mid-handover"
+		holder = "ses_kept_shutdown_mid_handover"
+	)
+	refused := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-refused")
+	refused.Payload = `{"delivery":{"mode":"steer"}}`
+	for _, item := range []contracts.Envelope{refused, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")} {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+			t.Fatalf("keep %s; the listener log says why:\n%s", item.DedupeKey, harness.logs.String())
+		}
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+	exceptions := subscribeRoleExceptions(t, harness.client.Conn, role)
+	forwarding, waiting := make(chan struct{}), make(chan struct{})
+	var entered sync.Once
+	letGo := sync.OnceFunc(func() { close(waiting) })
+	t.Cleanup(letGo)
+	guards.awaiting = letGo
+	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+		return func() (bus.StoredAck, error) {
+			entered.Do(func() { close(forwarding) })
+			<-ctx.Done()
+			<-waiting
+			return bus.StoredAck{}, ctx.Err()
+		}, nil
+	}
+
+	startHandover(cfg, role, runKeptRoleDrain)
+	testwait.Receive(t, "the walk's forward of the copy after the refused one", forwarding)
+	guards.end()
+	if !guards.await(testwait.Context(t)) {
+		t.Fatalf("the handover had not returned by the test's give-up after the stop ended it; log:\n%s", harness.logs.String())
+	}
+	assertDeliveryException(t, exceptions, refused, "delivery_failed")
+	guards.running.mu.Lock()
+	running := guards.running.n
+	guards.running.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("the stop's wait returned with %d handovers still running", running)
+	}
+}
+
+// A kept copy the role's holder refuses for its delivery mode is reported - its line, its count
+// and its delivery_failed exception - before the copies that follow it on the lane are forwarded:
+// the walk owes the report once its cursor write has landed, and the handover runs it at once, off
+// the guard (keptRoleGuard.owe), while the walk goes on. The row holds the forward of the next copy
+// until the refusal's exception has gone out, bounded only by the test's give-up, and then reads
+// the order of the lines.
+//
+// The control is owe holding each report until the handover lets the guard go (letGo,
+// awaitReports): the exception does not go out while the next forward waits for it, and the row
+// fails at its check of that forward once the test's give-up has ended the wait.
+func TestAKeptCopysRefusalIsReportedBeforeTheForwardsThatFollowIt(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	const (
+		role   = "kept-report-order"
+		holder = "ses_kept_report_order"
+	)
+	refused := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-refused")
+	refused.Payload = `{"delivery":{"mode":"steer"}}`
+	for _, item := range []contracts.Envelope{
+		refused,
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1"),
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-2"),
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-3"),
+	} {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+			t.Fatalf("keep %s; the listener log says why:\n%s", item.DedupeKey, harness.logs.String())
+		}
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+	exceptions := subscribeRoleExceptions(t, harness.client.Conn, role)
+	var (
+		first     sync.Once
+		reported  atomic.Bool
+		forwarded atomic.Int32
+	)
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		first.Do(func() {
+			if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err == nil {
+				reported.Store(true)
+			}
+		})
+		forwarded.Add(1)
+		return nil
+	})
+
+	err := drainKeptRole(testwait.Context(t), cfg, role, time.Now)
+	// The order is read first: a handover that held the report while its forward waited for it
+	// runs out the test's give-up there, and its answer says only that.
+	if !reported.Load() {
+		t.Fatalf("the refused copy's exception had not gone out when the next copy was forwarded, by the test's give-up (the handover answered %v); log:\n%s", err, harness.logs.String())
+	}
+	if err != nil {
+		t.Fatalf("the handover answered %v", err)
+	}
+	logs := harness.logs.String()
+	refusal := strings.Index(logs, keptRoleRefusalLines.modeUnadvertised)
+	forward := strings.Index(logs, "listener role forwarded")
+	if n := forwarded.Load(); refusal < 0 || forward < 0 || refusal > forward || n != 3 {
+		t.Fatalf("the refusal's line is at %d and the first forward's at %d, with %d copies forwarded; want the refusal first and 3 forwarded:\n%s", refusal, forward, n, logs)
+	}
+}
+
+// The reports a handover owes run as they are owed (keptRoleGuard.owe), with the guard still
+// held, so what the handover holds back does not grow with the copies its walks end: each of a
+// hundred reports runs before the next is owed. The wait for each is bounded only by the test's
+// give-up.
+//
+// The control is owe holding each report until the handover lets the guard go (letGo,
+// awaitReports): the first report never runs, and the row fails at its wait for it.
+func TestAHandoversReportsRunAsTheyAreOwed(t *testing.T) {
+	t.Parallel()
+	guard := &keptRoleGuard{}
+	for i := range 100 {
+		ran := make(chan struct{})
+		guard.owe(func() { close(ran) })
+		testwait.Receive(t, fmt.Sprintf("report %d to run before the next is owed", i), ran)
+	}
+	guard.awaitReports()
+}
+
+// subscribeRoleExceptions subscribes on conn to the exceptions of role's messages, and flushes the
+// subscription so none published after it returns is missed.
+func subscribeRoleExceptions(t *testing.T, conn *natsgo.Conn, role string) *natsgo.Subscription {
+	t.Helper()
+	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
+	if err != nil {
+		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception subscription: %v", err)
+	}
+	return exceptions
+}

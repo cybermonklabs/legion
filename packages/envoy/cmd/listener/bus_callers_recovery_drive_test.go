@@ -46,7 +46,12 @@ func holdAtThePassStart(cfg *listenerDeliveryHandlerConfig, hold *testnats.Reply
 // run passes do so: the claim route's (runTakenRoleDrain, handOverTakenRole) and the sweep's
 // (handOverSweptRole, sweptRoleHandover). The hold withholds the read's reply, then cuts the
 // connection and refuses every reconnect until another caller has taken the guard while the
-// connection was down.
+// connection was down. The handovers' bounds, their windows among them, run on a clock nothing
+// moves (newHeldBounds), so nothing but the handover lets the guard go.
+//
+// The control is keptRoleGuard.awaitReconnect waiting for the connection (bus.Reconnected) before
+// it lets the guard go: the handover keeps the guard through the outage, and each row fails at its
+// take of the guard, at the test's give-up.
 func TestATakeoverPassWhoseEndReadTheDropLostIsRunAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -74,6 +79,7 @@ func TestATakeoverPassWhoseEndReadTheDropLostIsRunAgainOnceTheConnectionIsBack(t
 			t.Parallel()
 			const previous = "ses_lost_end_read_previous"
 			rig := newSweptGuardRig(t, testnats.URL(t), "lost-end-read-"+id.New(), "ses_lost_end_read_holder")
+			rig.cfg.clock = newHeldBounds()
 			kept := rig.keep(t, bus.Keep{}, "kept")
 			ctx := testwait.Context(t)
 			taken := listenerTestEnvelope(contracts.RoleTopicPrefix+rig.role, rig.role+"-taken")
