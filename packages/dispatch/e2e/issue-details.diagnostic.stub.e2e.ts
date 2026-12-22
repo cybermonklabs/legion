@@ -1,7 +1,10 @@
 /** @stack stub
- *  Exercises the Details helper's click diagnosis in a browser. Each row writes its own control
- *  with `page.setContent`, so it needs no recording, server response or seed; it tests normal
- *  opening, an unresponsive renderer, and delayed or completed clicks that leave Details shut.
+ *  Exercises the click diagnosis of the helper that opens the issue page's folded sidebar
+ *  (`openIssueDetails`, `e2e/issue-details.ts`) and of the click helpers under it, in a browser.
+ *  Each row writes its own control with `page.setContent`, so it needs no recording, server
+ *  response or seed: a fold's disclosure named "Details" and the box it opens, which holds the
+ *  sidebar, as the page lays them out from 761 to 1279 px (`SidebarFold`). It tests normal
+ *  opening, an unresponsive renderer, and delayed or completed clicks that leave the fold shut.
  *  Every row runs the helpers on `fast`, about a tenth of the suite's bounds, and each renderer
  *  hold and delay a row writes is reckoned from `fast`, so a row meets the failure a bound ends in
  *  a second or two rather than waiting out the suite's own bound. */
@@ -64,23 +67,29 @@ function expectSuiteBoundsUnderActionTimeout(testInfo: TestInfo): void {
   expect(postTrialTimeoutMs + 5_000).toBeLessThanOrEqual(testInfo.project.use.actionTimeout ?? 0);
 }
 
-/** Draws a Details button and its panel as the issue header lays them out, with a click handler
- *  that holds the renderer for `blockForMs` and then opens the panel unless `opens` is false. */
+/** Draws a fold's disclosure, named "Details", and the box it opens, which holds the sidebar, as
+ *  the issue page lays them out under its header from 761 to 1279 px (`SidebarFold`), with a
+ *  click handler that holds the renderer for `blockForMs` and then opens the box unless `opens` is
+ *  false. */
 async function drawDetails(
   page: Page,
   drawing: { blockForMs?: number; opens?: boolean } = {}
 ): Promise<void> {
   await page.setContent(`
     <section data-testid="issue-header">
-      <button aria-expanded="false" data-clicks="0" type="button">Details</button>
-      <section data-testid="issue-details" hidden>Issue details</section>
+      <div data-sidebar-fold>
+        <button aria-controls="sidebar-fold" aria-expanded="false" data-clicks="0" type="button">Details</button>
+      </div>
+      <section data-testid="issue-details" hidden id="sidebar-fold">
+        <div data-issue-sidebar>Issue properties</div>
+      </section>
     </section>
   `);
   await page
     .getByRole("button", { exact: true, name: "Details" })
     .evaluate((button, { blockForMs = 0, opens = true }) => {
       const panel = document.querySelector<HTMLElement>('[data-testid="issue-details"]');
-      if (panel === null) throw new Error("the Details panel is missing");
+      if (panel === null) throw new Error("the sidebar's fold is missing");
       button.addEventListener("click", () => {
         button.setAttribute("data-clicks", String(Number(button.getAttribute("data-clicks")) + 1));
         const until = performance.now() + blockForMs;

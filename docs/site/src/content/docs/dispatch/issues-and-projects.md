@@ -310,40 +310,44 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ### The header
 
-The header holds the issue's key, title, and pin, then its controls in groups. When the header is
-too narrow, a whole group moves to the next line:
+The header holds the issue's status, as its icon, and its whole title, which wraps at any width
+and is never cut. Beside them stand the linked pull request, as one link with its number and
+state, and the parent path, where a long parent title is cut and its link names it whole. Then
+come whose turn it is (`Waiting on you · N` or `Waiting on agents · N`), **Pin**, **Close issue**
+and a **⋯** menu with **Agents following** (the agent sessions subscribed to the issue, each with
+**Unsubscribe**, which stops delivery to it and tells it so), **Set the parent** and **Copy
+reference**. A closed issue says so, with **Reopen**.
 
-- **State**: status, priority, assignee, progress, and an approval chip once someone has asked for
-  the spec to be approved (or the steps of the project's approval gate).
-- **Attention**: whose turn it is (`Waiting on you (N)` or `Waiting on agents (N)`, counting the
-  issue's open asks), a warning when nobody holds the issue's message route, or its holder has
-  stopped answering, and the claim with **Release** beside it.
+Choose the title, or press `e`, to edit it. A list that still clamps a title shows the whole of
+it on hover.
+
+### The properties
+
+The issue's properties stand in a sidebar, each a name and a value with the control that changes
+it, in six groups:
+
+- **People**: the assignee, the claim with **Release** beside it, the message route (where new
+  asks, comments and messages on the issue go, with a warning when nobody holds it or its holder
+  has stopped answering), and the collaborators.
 - **Labels**, at most ten and then **+N**, which shows the rest.
-- **Close issue** and **Details**. A closed issue says so above its key, with **Reopen**.
+- **Where it sits**: the priorities the issue advances, its parent (which you can edit to move the
+  issue under another), its children and everything under it, its due date, its spec's tasks, and
+  the issues it is blocked by and blocks, each ten and then **+N**. A due date saves when you leave
+  the box or press Enter; Escape puts back the day the issue holds. A closed issue's due date
+  can't be changed until the issue is reopened.
+- **Review**: the approval chip once someone has asked for the spec to be approved, or the steps
+  of the project's approval gate.
+- **Code**: the GitHub pull requests linked to the issue, each with its state and checks, the
+  other links, the repository the issue's work lands in, the components of the project's
+  architecture the issue belongs to, and the issue's documents and files.
+- **About**: who opened the issue and when, and when it was last updated.
 
-Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
-than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
-
-**Details** opens the issue's other properties, each a name and a value with the control that
-changes it. It stays open or closed as you left it, on every issue, in this browser:
-
-- **Advances**: the priorities the issue serves.
-- **Opened by**: who opened the issue.
-- **Message route**: where new asks, comments and messages on the issue go, with a line under it
-  that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
-  to one and tells it so.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here.
-- **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
-- **Repository**: the repository the issue's work lands in.
-- **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
-  change saves when you leave the box or press Enter; Escape puts back the day the issue holds.
-  A closed issue's due date can't be changed until the issue is reopened.
-- **Components** shows which parts of the project's architecture the issue belongs to. When the
-  project has an architecture source you can change them, picking from the components of every
-  source of the project.
-- **Pull requests** lists the GitHub pull requests linked to the issue, each with its state and
-  checks, and **Links** the other links. Each list shows ten and then **+N**.
+From 1280 px wide the sidebar stands beside the body. From 761 to 1279 px it folds under the
+header behind one control that names its groups. That control or `Shift+M` opens and folds it.
+The pull request's **+N more** link opens the fold and scrolls to Code. A change Dispatch
+refuses opens the fold and scrolls to the affected row. At 760 px and below the sidebar
+stands after the body. **Referenced by**, which lists every issue, document, ask, comment and
+message that links here, stands under the body.
 
 ### Changes Dispatch has not confirmed
 

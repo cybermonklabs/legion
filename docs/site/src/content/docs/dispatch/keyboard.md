@@ -160,6 +160,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
+| `Shift+M` | Open or fold the issue's properties, where they fold under the header (761 to 1279 px wide) |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
 | `t p` | Plan tab |

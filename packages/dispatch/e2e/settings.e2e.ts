@@ -2,7 +2,6 @@
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
@@ -15,7 +14,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
-import { openIssueDetails } from "./issue-details";
+import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import {
   answerTo,
   dropFirstAnswer,
@@ -151,11 +150,12 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const repository = listTrigger(page, repositoryLabel);
     const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
     await expect(inheritedBadge).toBeVisible();
-    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
-    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
-    await expect(repository).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
+    // Where the inherited value comes from, said beside it (the design's 11.2, Code).
+    await expect(issueDetailsRow(page, "repository").locator("[data-repo-inherited]")).toHaveText(
+      "from the project"
     );
+    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
+    await expect(repository).toHaveAccessibleDescription("acme/widgets, from the project");
     // Inherit represents an empty issue repository. No repository option is picked, and the
     // list's text box starts empty.
     await repository.click();

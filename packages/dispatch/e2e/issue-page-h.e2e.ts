@@ -569,11 +569,10 @@ test("every property with a value is visible in Details at every width @phone", 
         `Development's rows are out of order at ${width} px`
       ).toHaveText(ONE_DEVELOPMENT_ROWS);
       // Each row's glyph is drawn inside its own column, before the row's name (`Row`'s
-      // `w-3.5`): the page's typeface drew Blocked by's ⊘ 19 px wide in that 14 px column, to
-      // 2 px from the name, and a face of the machine drew Opened by's ☺ 15.3 px wide in it. An
-      // icon is measured by its own box and a text glyph by its text, since the span around
-      // either is the column itself, once the page's typeface has loaded, since that is what
-      // draws ⊘. Soft, so that a width it fails at does not stop the widths after it.
+      // `w-4`): the page's typeface drew Blocked by's ⊘ 19 px wide at the row's text size.
+      // An icon is measured by its own box and a text glyph by its text, since the span around
+      // either is the column itself, once the page's typeface has loaded. Soft, so that a width
+      // it fails at does not stop the widths after it.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const glyphs = await marginSlot(page)
         .locator(ROW_GLYPHS)

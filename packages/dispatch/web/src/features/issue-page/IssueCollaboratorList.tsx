@@ -13,13 +13,18 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { collaboratorSections } from "../issue/collaborator-sections";
+import {
+  SHARED_ANSWER_LINES as ANSWER_LINES,
+  SHARED_CONTROL_LABELS as CONTROL_LABELS,
+  SHARED_EMPTY_STATE_LINES as EMPTY_STATE_LINES,
+  SHARED_STATE_LINES as STATE_LINES,
+} from "../issue/shared-page-words";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { groupsDrawn, useListPages } from "./details-leaves";
-import { pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { groupsDrawn, useListPages } from "./details-list-pages";
+import { pageChrome } from "./page-text-marks";
 import { PROPERTY_LABELS } from "./property-labels";
 
 /** The page's word for each Legion role's list, and for each way a collaborator worked the

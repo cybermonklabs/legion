@@ -465,12 +465,15 @@ test("an approval entry links a stale document at the version the review approve
   }
 });
 
-// Outside `NoTooltips` the options of the new issue page's surface draw exactly what `main` draws.
-// Each pair draws a control without the option and with it; inside `NoTooltips` the same pair
-// differs, so a pass outside is no pair that draws nothing either way. The exception is `author`
-// on a session: inside, every form of `AgentName` names a session as an author is named, so
-// `author` changes nothing there either, and the case names those pairs as the same inside.
-test("outside NoTooltips inRow, author, versions and exact change nothing", async () => {
+// Outside `NoTooltips` the options of the new issue page's surface draw exactly what `main` draws,
+// but for `inRow` where today's sidebar draws a row's value: the claim as one sentence whose
+// dots keep their words (step 9's review, fix 11), and the priorities' trigger's "Add a priority"
+// on an issue that advances none (fix 29). Each pair draws a control without the option and with
+// it; inside `NoTooltips` the same pair differs, so a pass outside is no pair that draws nothing
+// either way. The exception is `author` on a session: inside, every form of `AgentName` names a
+// session as an author is named, so `author` changes nothing there either, and the case names
+// those pairs as the same inside.
+test("outside NoTooltips author, versions and exact change nothing, and inRow changes only today's sidebar rows", async () => {
   const waiting = waitingLiveness();
   const throughAgent: Actor = { act: { session: LIVE_SESSION }, id: "alice", kind: "user" };
   const steps = () => [specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" })];
@@ -604,7 +607,11 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
       sameInside.push(name);
     }
   }
-  expect(changedOutside).toEqual([]);
+  expect(changedOutside.map((changed) => changed.name)).toEqual([
+    "ClaimChip inRow",
+    "ClaimChip inRow and author, waiting to come free",
+    "IssuePriorityLine inRow, advancing none",
+  ]);
   expect(sameInside).toEqual([
     "ClaimChip author, a session nothing names",
     "AgentName author, a session's actor",
@@ -1385,11 +1392,13 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
  *  their own when they do not fit. */
 const BOX_DISPLAYS = ["flex", "inline-flex", "grid", "inline-grid"];
 
-// Inside `NoTooltips` a claim in a row of Details is plain words that wrap between words as a
-// sentence does (the prototype's `.frow .fv`): no flex box moves a piece that does not fit whole
-// to a line of its own, and a space stands between each two pieces. Outside `NoTooltips`, with
-// `inRow` or without, and inside it as the header's pill, the claim's markup is the one recorded
-// in `RECORDED_CLAIMS`.
+// A claim in a row (`inRow`) is plain words that wrap between words as a sentence does (the
+// prototype's `.frow .fv`): no flex box moves a piece that does not fit whole to a line of its
+// own, a space stands between each two pieces, and the spaces around each "·" do not break, so
+// no line ends with "·" and none starts with "· not running" (step 9's review, fix 11). It is
+// so on either page: today's sidebar draws the row too. Outside `NoTooltips` without `inRow`,
+// and inside it as the header's pill, the claim's markup is the one recorded in
+// `RECORDED_CLAIMS`.
 test("inRow draws the claim as a sentence that wraps between words", async () => {
   for (const state of CLAIM_STATES) {
     const read = await readClaim(state, "inside", true, (chip) => {
@@ -1419,7 +1428,7 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
       return {
         claimed,
         className: classOf(chip),
-        sentence: pieces[state].join(" "),
+        sentence: pieces[state].join(" ").replaceAll(" · ", "\u00a0·\u00a0"),
         text: chip.textContent,
       };
     });
@@ -1431,14 +1440,20 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
     expect(read.text).toBe(read.sentence);
   }
 
+  const outsideHeld = await readClaim("held", "outside", true, (chip) => ({
+    className: classOf(chip),
+    claimed: chip.querySelector(":scope > time")?.textContent ?? "",
+    text: chip.textContent,
+  }));
+  expect(outsideHeld.className.filter((token) => BOX_DISPLAYS.includes(token))).toEqual([]);
+  expect(outsideHeld.text).toBe(`Implementer\u00a0·\u00a0${outsideHeld.claimed}`);
+
   const drawn: Record<string, readonly string[]> = {};
   const want: Record<string, readonly string[]> = {};
   for (const state of CLAIM_STATES) {
     drawn[`outside ${state}`] = await readClaim(state, "outside", false, claimShape);
-    drawn[`outside inRow ${state}`] = await readClaim(state, "outside", true, claimShape);
     drawn[`inside ${state}`] = await readClaim(state, "inside", false, claimShape);
     want[`outside ${state}`] = RECORDED_CLAIMS.outside[state];
-    want[`outside inRow ${state}`] = RECORDED_CLAIMS.outside[state];
     want[`inside ${state}`] = RECORDED_CLAIMS.inside[state];
   }
   expect(drawn).toEqual(want);

@@ -31,6 +31,7 @@ const REASONS = {
   19: "19. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
   20: "20. `MarginColumn` starts the address's reader-act watch before the margin loads and passes it as `addressActs`: from the reader's first act it ends what of the address's landing and of the margin's arrival would take the focus - the linked thread's expansion, a held compose's reveal, a held reply's thread, and the opening of Details or of the phone's review panel - and leaves the landing's scroll of its card and its quote, a composer's address and its draft as they were. No mount ends, as (12) and (15) say.",
   21: "21. `MarginColumn` mounts the margin on the first route where the margin draws - a route with a margin, the new issue page's Details, or any route below the compact layout - and keeps it mounted from then on (`useMarginNeeded`). Before that no composer of the margin exists, and every compose, reply and editor the margin holds is on a route where it draws, which mounted it already; so the latch mounts none of them late, and once set it unmounts none.",
+  22: "22. The box at the head of the margin's column that today's issue page draws its properties sidebar into (`data-margin-sidebar`, `useMarginSidebarBox`) holds no composer, and whether the margin draws it - the shell's `keepsSidebar`, the margin's code still coming, a compact or Details margin - moves no compose: the compose and every card stand under the tabs below it, keyed by their thread whatever the box holds.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -40,6 +41,13 @@ const OFFER_ISSUE_CLOSED = `${HOST} · a suggestion compose offering an earlier 
 const OFFER_LAPSED = `${HOST} · a compose offering an earlier draft, then signed in again after a lapse (the margin's compose)`;
 
 export const coverage: readonly CoverageEntry[] = [
+  ...answers("MarginSheet | - | form | (compactSheet || drawer) ? …", { reason: REASONS[22] }),
+  ...answers("MarginSlotProvider | - | form | keepsSidebar && codeComing && …", {
+    reason: REASONS[22],
+  }),
+  ...answers("AppShell | - | form | marginColumnShown && !isCompactViewport && …", {
+    reason: REASONS[22],
+  }),
   ...answers(
     "MarginComposerSlot | MarginComposerSlot <MentionComposer mutationKey={sendKey}> | address prop | anchor={composer.anchor}",
     cells(`${HOST} · Close, then Discard draft? (the margin's compose)`),
