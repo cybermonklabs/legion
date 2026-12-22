@@ -1,0 +1,9 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -15,5 +15,6 @@ go_library(
+ go_binary(
+     name = "v8",
+     embed = [":gitleaks_lib"],
+     visibility = ["//visibility:public"],
++    x_defs = {"github.com/zricethezav/gitleaks/v8/version.Version": "8.30.1"},
+ )

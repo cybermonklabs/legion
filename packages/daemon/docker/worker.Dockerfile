@@ -2811,7 +2811,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
     test "$(stat -c '%u:%g %a' /opt/legion/githooks/private-names)" = "0:0 755"; \
-    test "$(command -v gitleaks)" = /opt/legion/bin/gitleaks; gitleaks version; \
+    test "$(command -v gitleaks)" = /opt/legion/bin/gitleaks; \
+    gitleaks_version="$(gitleaks version)"; echo "gitleaks version: $gitleaks_version"; \
+    test "$gitleaks_version" = 8.30.1; \
     prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
     test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
     prepush_work="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-work)"; echo "prepush-work: $prepush_work"; \

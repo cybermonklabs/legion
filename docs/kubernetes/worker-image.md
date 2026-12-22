@@ -85,12 +85,14 @@ It carries:
 
 - the check that runs first for pushes to [`cybermonklabs/legion`](https://github.com/cybermonklabs/legion):
   `/opt/legion/githooks/private-names` runs `gitleaks` from `PATH`, with the deployment's rules file named by `PRIVATE_NAMES_GITLEAKS_CONFIG`.
-  The image installs the Go module's version at `/opt/legion/bin/gitleaks`, but does not include the rules.
+  The image installs gitleaks 8.30.1, the one version the hook accepts, at `/opt/legion/bin/gitleaks`, but does not include the rules.
   Without that setting, the hook looks for `${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml`.
-  The check reads added lines, commit messages, changed paths, pushed tag annotations, and ref names.
+  The check reads added lines, commit messages, whole commit and tag objects, changed paths, and ref names.
   A merge contributes only paths that differ from every parent; the hook compares those paths with the first parent.
-  If the named remote fetches from the guarded repository, the hook reports a finding in a commit without blocking only when it verifies that a live branch there already contains the commit.
-  The hook refuses other findings, unreadable rules, or errors from Git or Gitleaks.
+  The hook reads what the destination already holds only from the remote tips in git's update lines and from one live `git ls-remote` of its branches, made anonymously over HTTPS to github.com; it never reads local tracking refs.
+  It makes that lookup for a push of 33 commits or more, to leave out what the live tips reach, and for a finding, which passes only in a commit a live tip reaches.
+  When this clone lacks the tip of the destination's default branch, the hook fetches that branch's commits by name, and refuses the push if the fetch fails.
+  The hook refuses other findings, unreadable rules, a gitleaks of another version, or errors from Git or Gitleaks.
   After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
 
 - what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:

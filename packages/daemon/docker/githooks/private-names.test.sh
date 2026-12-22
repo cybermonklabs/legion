@@ -376,25 +376,25 @@ check_tags() (
   landed "$public" refs/heads/topic "$merge"
 )
 
-check_tracking_proof() (
-  local public=$scratch/tracking-$1/github.com/cybermonklabs/legion.git
+check_live_proof() (
+  local public=$scratch/live-proof-$1/github.com/cybermonklabs/legion.git
   local base published unpublished log
-  new_guarded_fixture "$scratch/tracking-source-$1" "$public"
+  new_guarded_fixture "$scratch/live-proof-source-$1" "$public"
   git remote add origin "$public"
   base=$(git rev-parse HEAD)
-  git push origin main main:refs/heads/scratch > "$push_log" 2>&1 || fail 'could not seed tracking fixture'
+  git push origin main main:refs/heads/scratch > "$push_log" 2>&1 || fail 'could not seed the live-proof fixture'
   git switch -qc prior
   printf '%s\n' zebracorn-fixture >> note.txt
   git commit -qam zebracorn-fixture
   published=$(git rev-parse HEAD)
 
-  # Seed the already-public commit directly in the scratch remote before fetching its tracking ref.
+  # Publish the commit with the term in the destination directly, with no tracking ref for it:
+  # only the hook's live lookup shows that the destination holds it.
   git --git-dir="$public" fetch -q "$PWD" refs/heads/prior:refs/heads/prior
-  git fetch -q origin
   git push origin HEAD:refs/heads/reuse > "$push_log" 2>&1 || fail 'the already-public commit did not push'
   landed "$public" refs/heads/reuse "$published"
   log=$(<"$push_log")
-  [[ $log == *"finding in $published is already public on refs/remotes/origin/prior"* ]] ||
+  [[ $log == *"finding in $published is already public on refs/heads/prior"* ]] ||
     fail 'the already-public push was not verified and reported'
 
   git switch -q main
@@ -412,7 +412,7 @@ check_tracking_proof() (
 check_five_cold_merges() (
   local public=$scratch/five-$1/github.com/cybermonklabs/legion.git
   local seed=$scratch/five-source-$1 clone=$scratch/five-clone-$1 trace=$scratch/five-packets-$1
-  local i j tip resolved first_parent old wants oid
+  local i j tip resolved first_parent base_note main_tip wants oid
   new_guarded_fixture "$seed" "$public"
   git config uploadpack.allowFilter true
   git switch -qc topic
@@ -437,7 +437,9 @@ check_five_cold_merges() (
   tip=$(git rev-parse HEAD)
   resolved=$(git rev-parse HEAD:note.txt)
   first_parent=$(git rev-parse HEAD^1:note.txt)
-  old=$(git rev-parse topic)
+  # The topic commit's patch reads the note's base version beside its own.
+  base_note=$(git rev-parse topic^:note.txt)
+  main_tip=$(git rev-parse main)
 
   git clone -q --filter=blob:none --no-checkout -b five "file://$seed" "$clone" > "$push_log" 2>&1 ||
     fail 'could not make the five-merge cold clone'
@@ -445,19 +447,20 @@ check_five_cold_merges() (
   git config core.hooksPath "$scratch/hooks"
   git remote add guarded "$public"
   git update-ref refs/remotes/guarded/main refs/remotes/origin/main
-  git update-ref refs/remotes/guarded/topic "$old"
   [[ $(git rev-list --count --merges HEAD --not origin/topic origin/main) == 5 ]] ||
     fail 'expected exactly five merges new to the destination'
-  for oid in "$resolved" "$first_parent"; do
+  for oid in "$resolved" "$first_parent" "$base_note"; do
     if GIT_NO_LAZY_FETCH=1 git cat-file -e "$oid" > /dev/null 2>&1; then fail "cold clone already has $oid"; fi
   done
 
-  # Trace the hook alone so pack generation cannot add unrelated fetch requests.
-  printf 'refs/heads/five %s refs/heads/topic %s\n' "$tip" "$old" |
+  # Trace the hook alone so pack generation cannot add unrelated fetch requests. As a push to main,
+  # git's update line names main's tip, which leaves out main's own five commits; the topic commit
+  # is in the range.
+  printf 'refs/heads/five %s refs/heads/main %s\n' "$tip" "$main_tip" |
     GIT_TRACE_PACKET="$trace" "$scratch/hooks/pre-push" guarded "$public" > "$push_log" 2>&1 ||
     fail 'the cold five-merge scan refused a clean push'
   wants=$(awk '/fetch> want / { print $NF }' "$trace" | sort -u)
-  [[ $wants == "$(printf '%s\n' "$resolved" "$first_parent" | sort -u)" ]] ||
+  [[ $wants == "$(printf '%s\n' "$resolved" "$first_parent" "$base_note" | sort -u)" ]] ||
     fail "the hook asked for the wrong blobs: $wants"
   [[ $(grep -c 'fetch> command=fetch' "$trace") == 1 ]] ||
     fail 'expected one batched fetch for the five merges'
@@ -465,17 +468,23 @@ check_five_cold_merges() (
   landed "$public" refs/heads/topic "$tip"
 )
 
-# empty_branch <branch> <count>: switch to a new branch <branch> at HEAD with <count> empty commits.
-empty_branch() {
+# empty_commits <count>: <count> empty commits on the current branch.
+empty_commits() {
   local i
-  git switch -qc "$1"
-  for ((i = 1; i <= $2; i++)); do git commit -q --allow-empty -m "Wide commit $i of $1"; done
+  for ((i = 1; i <= $1; i++)); do git commit -q --allow-empty -m "Wide commit $i"; done
 }
 
-# live_branch_lists <trace> <public>: how many times the hook listed the branches of <public> live,
+# live_branch_lists <trace> <public>: how many times the hook listed the live branches of <public>,
 # read from the GIT_TRACE2_EVENT file <trace>.
 live_branch_lists() {
-  grep -F '"event":"start"' "$1" | grep -cF ",\"ls-remote\",\"$2\",\"refs/heads/*\"" || true
+  grep -F '"event":"start"' "$1" |
+    grep -cF ",\"ls-remote\",\"--symref\",\"$2\",\"HEAD\",\"refs/heads/*\"" || true
+}
+
+# live_branch_fetches <trace>: how many times the hook fetched a live branch's commits, read from
+# the GIT_TRACE2_EVENT file <trace>.
+live_branch_fetches() {
+  grep -F '"event":"start"' "$1" | grep -F '"fetch"' | grep -cF '"--filter=tree:0"' || true
 }
 
 # patch_scanned <trace>: the commits whose patches gitleaks read (its `git log -p ... --no-walk`),
@@ -485,106 +494,177 @@ patch_scanned() {
     grep -oE '"[0-9a-f]{40}"' | tr -d '"' | sort -u || true
 }
 
-# More than 32 new commits start the wide walk. With each tracking ref at its live tip, the live
-# branch list excludes the published side branch, so only the one new commit is scanned.
+# The hook runs its live lookup and its fetch of a live branch under timeout. This one, first on
+# PATH, refuses `git $REFUSE_GIT` as a remote that cannot be read does, and records that in
+# $REFUSED_GIT; the push itself still reaches the destination. Every other command runs under the
+# real timeout, $REAL_TIMEOUT.
+refusing_timeout=$scratch/refusing-timeout
+mkdir -p "$refusing_timeout"
+cat > "$refusing_timeout/timeout" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" git $REFUSE_GIT "*)
+    : > "$REFUSED_GIT"
+    echo "fatal: the fixture remote refuses git $REFUSE_GIT" >&2
+    exit 128 ;;
+esac
+exec "$REAL_TIMEOUT" "$@"
+SH
+chmod +x "$refusing_timeout/timeout"
+real_timeout=$(command -v timeout) || fail 'no timeout on PATH'
+
+# A push of 34 commits starts the live lookup. With every branch tip it reports held here, the
+# lookup leaves out the published side branch and the default branch, so only the one new commit
+# is scanned, and nothing is fetched.
 check_wide_range_narrows() (
   local public=$scratch/wide-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-trace-$1 tip
   new_guarded_fixture "$scratch/wide-source-$1" "$public"
   git remote add origin "$public"
   git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the wide fixture'
-  empty_branch side 33
+  git switch -qc side
+  empty_commits 32
   git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
-  [[ $(git rev-parse refs/remotes/origin/side) == "$(git --git-dir="$public" rev-parse refs/heads/side)" ]] ||
-    fail 'the side tracking ref is not at its live tip'
   git switch -qc topic
   printf '%s\n' 'Wide work' > wide.txt
   git add wide.txt
   git commit -qm 'Add wide work'
   tip=$(git rev-parse HEAD)
-  [[ $(git rev-list --count HEAD ^origin/main) == 34 ]] || fail 'the wide push does not send 34 commits'
+  [[ $(git rev-list --count HEAD) == 34 ]] || fail 'the wide push does not send 34 commits'
   rm -f "$trace" "$updates" "$args"
   GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
-    fail 'the wide push with live tracking refs was refused'
+    fail 'the wide push with live tips held here was refused'
   landed "$public" refs/heads/topic "$tip"
   [[ $(live_branch_lists "$trace" "$public") == 1 ]] || fail 'the wide push did not list the live branches once'
+  [[ $(live_branch_fetches "$trace") == 0 ]] || fail 'the wide push fetched a branch this clone holds'
   [[ $(patch_scanned "$trace") == "$tip" ]] ||
     fail "the wide push scanned $(patch_scanned "$trace" | wc -l) commits, not its one new commit"
 )
 
-# A tracking ref left at a tip the destination rewrote away hides nothing: the wide walk excludes
-# live tips alone, so the commit with the term under the stale ref is scanned and refused.
-check_wide_range_stale_tracking() (
-  local public=$scratch/wide-stale-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-stale-trace-$1
-  local base planted rewritten log
-  new_guarded_fixture "$scratch/wide-stale-source-$1" "$public"
+# A branch the destination moved away from a commit with the term (stale), or deleted, keeps its
+# tracking ref here at that commit. The tracking ref hides nothing: the 34-commit push still scans
+# the commit and is refused.
+check_wide_range_gone_branch() (
+  local public=$scratch/wide-gone-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-gone-trace-$1
+  local base planted rewritten variant log
+  new_guarded_fixture "$scratch/wide-gone-source-$1" "$public"
   git remote add origin "$public"
   base=$(git rev-parse HEAD)
-  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the stale fixture'
-  git switch -qc prior
-  printf '%s\n' zebracorn-fixture > prior.txt
-  git add prior.txt
-  git commit -qm 'Add prior work'
-  planted=$(git rev-parse HEAD)
-  git push -q --no-verify origin prior > "$push_log" 2>&1 || fail 'could not publish the prior branch'
-  # The destination moves prior to a newer commit without the term; the tracking ref keeps the older tip.
-  rewritten=$(git commit-tree -p "$base" -m 'Rewrite prior' "$base^{tree}")
-  git branch rewrite "$rewritten"
-  git --git-dir="$public" fetch -q "$PWD" +refs/heads/rewrite:refs/heads/prior
-  [[ $(git rev-parse refs/remotes/origin/prior) == "$planted" ]] || fail 'the prior tracking ref moved'
-  landed "$public" refs/heads/prior "$rewritten"
-  [[ -z $(git --git-dir="$public" for-each-ref --contains "$planted") ]] ||
-    fail 'a branch of the destination still holds the planted commit'
-  empty_branch wide-stale 41
-  [[ $(git rev-list --count HEAD ^origin/main) == 42 ]] || fail 'the stale wide push does not send 42 commits'
-  rm -f "$trace" "$updates" "$args"
-  GIT_TRACE2_EVENT=$trace refused origin refs/heads/wide-stale fixture-term
-  log=$(<"$push_log")
-  [[ $log == *"$planted"* ]] || fail 'the refusal did not name the planted commit'
-  [[ $log != *'already public on'* ]] || fail 'the stale tracking ref was accepted as proof'
-  [[ $(live_branch_lists "$trace" "$public") == 1 ]] || fail 'the stale wide push did not list the live branches once'
-  [[ $'\n'$(patch_scanned "$trace")$'\n' == *$'\n'"$planted"$'\n'* ]] ||
-    fail 'the stale tracking ref kept the planted commit out of the patch scan'
+  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the gone-branch fixture'
+  for variant in stale deleted; do
+    git switch -qC "prior-$variant" "$base"
+    printf '%s\n' "zebracorn-fixture $variant" > prior.txt
+    git add prior.txt
+    git commit -qm "Add prior work ($variant)"
+    planted=$(git rev-parse HEAD)
+    git push -q --no-verify origin "prior-$variant" > "$push_log" 2>&1 || fail "could not publish prior-$variant"
+    case $variant in
+      stale)
+        # The destination moves the branch to a newer commit without the term.
+        rewritten=$(git commit-tree -p "$base" -m 'Rewrite prior' "$base^{tree}")
+        git branch -f rewrite "$rewritten"
+        git --git-dir="$public" fetch -q "$PWD" "+refs/heads/rewrite:refs/heads/prior-$variant"
+        landed "$public" "refs/heads/prior-$variant" "$rewritten"
+        ;;
+      deleted)
+        git --git-dir="$public" update-ref -d "refs/heads/prior-$variant"
+        landed "$public" "refs/heads/prior-$variant" ''
+        ;;
+    esac
+    [[ $(git rev-parse "refs/remotes/origin/prior-$variant") == "$planted" ]] ||
+      fail "the prior-$variant tracking ref does not name the planted commit"
+    [[ -z $(git --git-dir="$public" for-each-ref --contains "$planted") ]] ||
+      fail "a branch of the destination still holds the planted commit of prior-$variant"
+    git switch -qc "wide-$variant"
+    empty_commits 32
+    [[ $(git rev-list --count HEAD) == 34 ]] || fail "the $variant wide push does not send 34 commits"
+    rm -f "$trace" "$updates" "$args"
+    GIT_TRACE2_EVENT=$trace refused origin "refs/heads/wide-$variant" fixture-term
+    log=$(<"$push_log")
+    [[ $log == *"$planted"* ]] || fail "the $variant refusal did not name the planted commit"
+    [[ $log != *'is already public'* ]] || fail "the $variant tracking ref was accepted as proof"
+    [[ $(live_branch_lists "$trace" "$public") == 1 ]] ||
+      fail "the $variant wide push did not list the live branches once"
+    [[ $'\n'$(patch_scanned "$trace")$'\n' == *$'\n'"$planted"$'\n'* ]] ||
+      fail "the $variant tracking ref kept the planted commit out of the patch scan"
+  done
 )
 
-# When the live branch list cannot be read, the wide walk keeps the whole range: the published side
-# branch is scanned again, and the new commit with the term is refused.
+# A live lookup that fails proves nothing. A side branch of 32 commits, the first with the term, is
+# published; a 34-commit push on top of it is refused while the lookup fails, with every commit
+# scanned and the finding unproven, and pushes once the lookup works, which leaves the published
+# side branch, finding and all, out of the scan.
 check_wide_range_failed_lookup() (
   local public=$scratch/wide-lookup-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-lookup-trace-$1
-  local bin=$scratch/wide-lookup-bin-$1 tried=$scratch/wide-lookup-tried-$1 real_timeout planted expected
+  local refused_git=$scratch/wide-lookup-refused-$1 finding tip expected log
   new_guarded_fixture "$scratch/wide-lookup-source-$1" "$public"
   git remote add origin "$public"
   git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the lookup fixture'
-  empty_branch side 33
+  git switch -qc side
+  printf '%s\n' zebracorn-fixture > side.txt
+  git add side.txt
+  git commit -qm 'Add side work'
+  finding=$(git rev-parse HEAD)
+  empty_commits 31
   git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
   git switch -qc topic
-  printf '%s\n' zebracorn-fixture > topic.txt
+  printf '%s\n' 'Topic work' > topic.txt
   git add topic.txt
   git commit -qm 'Add topic work'
-  planted=$(git rev-parse HEAD)
-  expected=$(git rev-list HEAD ^origin/main | sort)
+  tip=$(git rev-parse HEAD)
+  expected=$(git rev-list HEAD | sort)
   [[ $(wc -l <<< "$expected") == 34 ]] || fail 'the lookup push does not send 34 commits'
-  # The hook's live listing fails as an unreachable remote's does, while the push still reaches
-  # the destination: the hook runs `git ls-remote` under timeout, and this timeout refuses it.
-  real_timeout=$(command -v timeout) || fail 'no timeout on PATH'
-  mkdir -p "$bin"
-  cat > "$bin/timeout" <<'SH'
-#!/usr/bin/env bash
-case " $* " in
-  *" git ls-remote "*)
-    : > "$WIDE_LOOKUP_TRIED"
-    echo 'fatal: the fixture remote cannot be listed' >&2
-    exit 128 ;;
-esac
-exec "$WIDE_LOOKUP_TIMEOUT" "$@"
-SH
-  chmod +x "$bin/timeout"
-  rm -f "$trace" "$updates" "$args" "$tried"
-  PATH=$bin:$PATH WIDE_LOOKUP_TRIED=$tried WIDE_LOOKUP_TIMEOUT=$real_timeout GIT_TRACE2_EVENT=$trace \
-    refused origin refs/heads/topic fixture-term
-  [[ -e $tried ]] || fail 'the wide push never tried the live listing'
-  [[ $(<"$push_log") == *"$planted"* ]] || fail 'the refusal did not name the planted commit'
+  rm -f "$trace" "$updates" "$args" "$refused_git"
+  PATH=$refusing_timeout:$PATH REFUSE_GIT=ls-remote REFUSED_GIT=$refused_git REAL_TIMEOUT=$real_timeout \
+    GIT_TRACE2_EVENT=$trace refused origin refs/heads/topic \
+    'private-names: could not verify that the findings were already public'
+  [[ -e $refused_git ]] || fail 'the wide push never tried the live lookup'
+  log=$(<"$push_log")
+  [[ $log == *"$finding"* ]] || fail 'the refusal did not name the commit of the unproven finding'
+  [[ $log != *'is already public'* ]] || fail 'a failed lookup proved a finding public'
   [[ $(patch_scanned "$trace") == "$expected" ]] ||
-    fail "a failed live listing narrowed the scan to $(patch_scanned "$trace" | wc -l) of 34 commits"
+    fail "a failed live lookup narrowed the scan to $(patch_scanned "$trace" | wc -l) of 34 commits"
+  rm -f "$trace" "$updates" "$args"
+  GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
+    fail 'the same push was refused with a working lookup'
+  landed "$public" refs/heads/topic "$tip"
+  log=$(<"$push_log")
+  [[ $log != *fixture-term* ]] || fail 'the working lookup still reported the published finding'
+  [[ $(patch_scanned "$trace") == "$tip" ]] || fail 'the working lookup did not narrow the scan to the new commit'
+)
+
+# When this clone lacks the tip of the destination's default branch, the hook fetches that branch.
+# A failed fetch refuses even a clean push, and the same push goes through once the fetch works.
+check_wide_range_failed_fetch() (
+  local public=$scratch/wide-fetch-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-fetch-trace-$1
+  local refused_git=$scratch/wide-fetch-refused-$1 ahead tip
+  new_guarded_fixture "$scratch/wide-fetch-source-$1" "$public"
+  git --git-dir="$public" config uploadpack.allowFilter true
+  git remote add origin "$public"
+  empty_commits 32
+  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the fetch fixture'
+  # Someone else moves the destination's main ahead; this clone never sees that commit.
+  ahead=$(git --git-dir="$public" -c user.name=Other -c user.email=other@example.invalid \
+    commit-tree -p main -m 'Move main ahead' 'main^{tree}')
+  git --git-dir="$public" update-ref refs/heads/main "$ahead"
+  if GIT_NO_LAZY_FETCH=1 git cat-file -e "$ahead" 2> /dev/null; then fail 'this clone holds the new main'; fi
+  git switch -qc topic
+  printf '%s\n' 'Topic work' > topic.txt
+  git add topic.txt
+  git commit -qm 'Add topic work'
+  tip=$(git rev-parse HEAD)
+  [[ $(git rev-list --count HEAD) == 34 ]] || fail 'the fetch push does not send 34 commits'
+  rm -f "$trace" "$updates" "$args" "$refused_git"
+  PATH=$refusing_timeout:$PATH REFUSE_GIT=fetch REFUSED_GIT=$refused_git REAL_TIMEOUT=$real_timeout \
+    refused origin refs/heads/topic 'run `git fetch` of the default branch, then push again'
+  [[ -e $refused_git ]] || fail 'the wide push never tried to fetch the default branch'
+  [[ $(<"$push_log") == *"could not fetch the live tip of refs/heads/main from $public"* ]] ||
+    fail 'the refusal did not name the branch it could not fetch'
+  rm -f "$trace" "$updates" "$args"
+  GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
+    fail 'the same push was refused with a working fetch'
+  landed "$public" refs/heads/topic "$tip"
+  [[ $(live_branch_fetches "$trace") == 1 ]] || fail 'the hook did not fetch the default branch once'
+  [[ $(patch_scanned "$trace") == "$tip" ]] || fail 'the fetched tip did not narrow the scan to the new commit'
 )
 
 check_early_hook_exit() {
@@ -702,15 +782,16 @@ exercise() {
   rm -f "$updates" "$args"
   check_octopus_merge "$mode"
   check_tags "$mode"
-  check_tracking_proof "$mode"
+  check_live_proof "$mode"
   check_five_cold_merges "$mode"
   check_cold_conflict_resolution "$mode"
   check_malformed_rules
   check_many_known_refs "$mode"
   check_unavailable_promisor "$mode"
   check_wide_range_narrows "$mode"
-  check_wide_range_stale_tracking "$mode"
+  check_wide_range_gone_branch "$mode"
   check_wide_range_failed_lookup "$mode"
+  check_wide_range_failed_fetch "$mode"
   cd -- "$scratch"
   rm -rf -- "$scratch/work" "$public" "$other"
   rm -f "$updates" "$args"
