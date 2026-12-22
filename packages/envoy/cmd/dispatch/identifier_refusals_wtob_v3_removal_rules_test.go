@@ -24,20 +24,19 @@ const (
 	wtobV3OwnSession      = "ar1os-1-person-scope-ordinary"
 	wtobV3OwnPerson       = `{"kind":"user","id":"ada@example.test","act":{"token_id":"e3861fc3-d631-48cb-aff6-a8bb7c15ba0c","token_name":"idref-person","scopes":["person"]},"proven":true}`
 	wtobV3OwnSessionActor = `{"kind":"session","id":"ar1os-1-person-scope-ordinary","owner":"ada@example.test"}`
-	wtobV3OwnDocument     = "224e5631-783d-4cc1-9172-e2359597642d"
-	wtobV3OwnDocTopic     = "notifications.dispatch.document.ARC9DF59B6.own-3a5e97aa-md"
 )
 
 // wtobV3OwnSide is one build's removal: its events' actor and notify, their payload's by where it
-// is not the actor ("" for the actor), their ids, the destinations of its subscription.removed, the
-// subjects it publishes that event on, its envelope's source_session ("" for none), whether its
-// publishes require the notification stream (WB-13), and the issue_sessions rows its window
-// changed. win is its window.
+// is not the actor ("" for the actor), the removed document's id on this side ("" on an issue
+// route), the events' ids, the destinations of its subscription.removed, the subjects it publishes
+// that event on, its envelope's source_session ("" for none), whether its publishes require the
+// notification stream (WB-13), and the issue_sessions rows its window changed. win is its window.
 type wtobV3OwnSide struct {
 	win      identifierTimeWindow
 	actor    string
 	notify   bool
 	by       string
+	document string
 	ids      [2]int64
 	dests    []string
 	subjects []string
@@ -47,12 +46,14 @@ type wtobV3OwnSide struct {
 }
 
 // wtobV3OwnRemoval is a subscriber removal of the session on route pattern at path, sent with cred,
-// as each side recorded it; issue and project name the removal's issue, and document is the removed
-// document's id, "" on an issue route.
+// as each side recorded it under caseID: issue names the removal's issue ("" on a document route),
+// project its project, docTopic the removed document's subject prefix ("" on an issue route), and
+// seq the removal request's events.seq, its completion's the next.
 type wtobV3OwnRemoval struct {
-	pattern, path, issue, project, document, session string
-	cred                                             identifierCredentialKind
-	w, b                                             wtobV3OwnSide
+	caseID, pattern, path, issue, project, docTopic, session string
+	seq                                                      int
+	cred                                                     identifierCredentialKind
+	w, b                                                     wtobV3OwnSide
 }
 
 // delta is one side's window: the removal's two events, its subscription.removed's publishes, and
@@ -60,9 +61,9 @@ type wtobV3OwnRemoval struct {
 // events are created 100 and 110 ms into the window.
 func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelta {
 	created := [2]string{side.win.Start.Add(100 * time.Millisecond).Format(time.RFC3339Nano), side.win.Start.Add(110 * time.Millisecond).Format(time.RFC3339Nano)}
-	topic, owners, project := "notifications.dispatch.issue."+o.issue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, o.issue), o.project
-	if o.document != "" {
-		topic, owners, project = wtobV3OwnDocTopic+".>", fmt.Sprintf(`"issue_key":null,"artifact_id":%q`, o.document), "ARC9DF59B6"
+	topic, owners := "notifications.dispatch.issue."+o.issue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, o.issue)
+	if o.docTopic != "" {
+		topic, owners = o.docTopic+".>", fmt.Sprintf(`"issue_key":null,"artifact_id":%q`, side.document)
 	}
 	by := side.by
 	if by == "" {
@@ -81,7 +82,7 @@ func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelt
 			panic(err)
 		}
 		return fmt.Sprintf(`{"id":%d,%s,"project_key":null,"seq":%d,"type":%q,"actor":%s,"notify":%t,"created_at":%q,"payload":%s,"published_destinations":%s}`,
-			side.ids[i], owners, i+2, kind, side.actor, side.notify, created[i], payload(pending), published)
+			side.ids[i], owners, o.seq+i, kind, side.actor, side.notify, created[i], payload(pending), published)
 	}
 	row := func(text string, id int64) r4TableRow {
 		image, err := decodeStrictJSON([]byte(text))
@@ -91,8 +92,8 @@ func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelt
 		return wtobFxRow(fmt.Sprintf("id=%d", id), "added", nil, image.(map[string]any))
 	}
 	rows := []r4TableRow{row(event(0, "subscription.remove_requested", true, []string{}), side.ids[0]), row(event(1, "subscription.removed", false, side.dests), side.ids[1])}
-	text := fmt.Sprintf(`{"id":%d,%s,"project":%q,"seq":3,"type":"subscription.removed","actor":%s,"notify":%t,"created_at":%q,"payload":%s,"quiet":false}`,
-		side.ids[1], owners, project, side.actor, side.notify, created[1], payload(false))
+	text := fmt.Sprintf(`{"id":%d,%s,"project":%q,"seq":%d,"type":"subscription.removed","actor":%s,"notify":%t,"created_at":%q,"payload":%s,"quiet":false}`,
+		side.ids[1], owners, o.project, o.seq+1, side.actor, side.notify, created[1], payload(false))
 	var notes []map[string]any
 	for i, subject := range side.subjects {
 		envelope := wtobFxOutbox(side.ids[1], subject, text)
@@ -108,16 +109,44 @@ func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelt
 	}
 	tables := map[string][]r4TableRow{"events": rows, "issue_sessions": append([]r4TableRow{}, side.sessions...)}
 	d := wtobFxDelta(side.win, tables, map[string][]map[string]any{"nats": notes}, map[string]int64{"nats_stream_head": int64(len(notes))})
-	d.Projects = map[string]string{o.issue: o.project}
+	d.Projects = map[string]string{}
+	if o.issue != "" {
+		d.Projects[o.issue] = o.project
+	}
 	return d
 }
 
 func (o wtobV3OwnRemoval) build() identifierWToBCase {
-	return identifierWToBCase{Mode: compareWToB, CaseID: "own-session-subscriber-controls/v1-issues/person-scope/ordinary",
+	return identifierWToBCase{Mode: compareWToB, CaseID: o.caseID,
 		W: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, o.delta(o.w), nil),
 		B: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, o.delta(o.b), nil),
 		Request: identifierWToBRequest{Method: http.MethodDelete, Pattern: o.pattern, Path: o.path,
 			Body: []byte(fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"}}`, o.session)), Credential: o.cred}}
+}
+
+// compare is the comparison in mode of c, a case o builds, under builders: of its request effects
+// beside B's key echo as wtobFxEffects compares them, or with answers of its own answers, with W's
+// and B's document ids bound as the harness binds the ids each side's request path names
+// (artifacts.id).
+func (o wtobV3OwnRemoval) compare(t *testing.T, mode identifierComparisonMode, c identifierWToBCase, answers bool, builders ...wtobFxBuilder) identifierComparisonResult {
+	t.Helper()
+	rules, errs := wtobFxRules(c, builders...)
+	cfg := identifierComparisonConfig{Mode: mode, IDBinder: newIdentifierIDBinder()}
+	if o.docTopic != "" {
+		if err := cfg.IDBinder.BindPair(o.w.document, o.b.document, "artifacts.id"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identifierWToBApply(&cfg, rules, errs)
+	w, b := c.W, c.B
+	if !answers {
+		header := http.Header{}
+		if key, ok := headerValuesCanonical(c.B.Header, "Idempotency-Key"); ok {
+			header["Idempotency-Key"] = key
+		}
+		w, b = wtobFxNeutral(c.W.RequestEffects, nil), wtobFxNeutral(c.B.RequestEffects, header)
+	}
+	return compareIdentifierAnswersUnrecorded(w, b, cfg)
 }
 
 // wtobV3OwnSessionRow is B's issue_sessions row of the removing session at at, as its window added it.
@@ -126,24 +155,25 @@ func wtobV3OwnSessionRow(issue, session string, at time.Time) r4TableRow {
 		map[string]any{"first_at": at.Format(time.RFC3339Nano), "issue_key": issue, "session_id": session})
 }
 
-// wtobV3RecordedOwnRemoval is the recorded issue removal: W's events 6 and 7, published on the
+// wtobV3RecordedOwnRemoval is the recorded v1 issue removal: W's events 6 and 7, published on the
 // issue's key-only subject and the removed session's agent subject; B's 8 and 9, on the key-only and
 // the project-keyed subject, with source_session and B's issue_sessions row at its first event.
 func wtobV3RecordedOwnRemoval() wtobV3OwnRemoval {
-	return wtobV3IssueOwnRemoval("/api/v1/issues/{key}/subscribers/{session_id}", wtobV3OwnIssue, wtobV3OwnProject, wtobV3OwnSession, [2]int64{6, 7}, [2]int64{8, 9})
+	return wtobV3IssueOwnRemoval("own-session-subscriber-controls/v1-issues/person-scope/ordinary", "/api/v1/issues/{key}/subscribers/{session_id}",
+		wtobV3OwnIssue, wtobV3OwnProject, wtobV3OwnSession, 2, [2]int64{6, 7}, [2]int64{8, 9})
 }
 
 // wtobV3IssueOwnRemoval is a person token's removal of session's subscription to issue of project
 // on the issue route pattern, as census 21 recorded each such removal: W's events wIDs, published on
 // the issue's key-only subject and the removed session's agent subject; B's bIDs, on the key-only
 // and the project-keyed subject, with source_session and B's issue_sessions row at its first event.
-func wtobV3IssueOwnRemoval(pattern, issue, project, session string, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
+func wtobV3IssueOwnRemoval(caseID, pattern, issue, project, session string, seq int, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
 	keyOnly := contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")
 	projectKeyed := contracts.DispatchIssueSubject(project, issue, "subscription.removed")
 	agent := "notifications.agent." + session
 	return wtobV3OwnRemoval{
-		pattern: pattern, path: strings.NewReplacer("{key}", issue, "{session_id}", session).Replace(pattern),
-		issue: issue, project: project, session: session, cred: credPersonalPerson,
+		caseID: caseID, pattern: pattern, path: strings.NewReplacer("{key}", issue, "{session_id}", session).Replace(pattern),
+		issue: issue, project: project, session: session, seq: seq, cred: credPersonalPerson,
 		w: wtobV3OwnSide{win: wtobFxLWin, actor: wtobV3OwnPerson, notify: true, ids: wIDs, dests: []string{keyOnly, agent}, subjects: []string{keyOnly, agent}},
 		b: wtobV3OwnSide{win: wtobFxRWin, actor: fmt.Sprintf(`{"kind":"session","id":%q,"owner":"ada@example.test"}`, session), notify: false, ids: bIDs,
 			dests: []string{keyOnly, projectKeyed}, subjects: []string{keyOnly, projectKeyed}, source: session, stream: true,
@@ -151,18 +181,30 @@ func wtobV3IssueOwnRemoval(pattern, issue, project, session string, wIDs, bIDs [
 	}
 }
 
-// wtobV3RecordedKeyedOwnRemoval is the recorded keyed removal of
-// own-session-subscriber-controls/v2-issues/person-scope's ordinary-keyed step (private request
-// effects 11d8304cc0f8f50a): the issue removal's events and publishes, under a fresh key both
-// builds stored, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the private
-// recipients header naming its subscription.removed; each side's read of the removed session's
-// interests and its unsubscribe, then B's interests reads of that event's two owner topic subjects;
-// and each side's 204, Vary as its keyed layer sends it.
-func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
-	const issue, project, session, key = "AR1574C85B-1", "AR1574C85B", "ar1os-2-person-scope-keyed", "ar1os-2-person-scope-2320-keyed"
-	o := wtobV3IssueOwnRemoval("/api/v2/issues/{key}/subscribers/{session_id}", issue, project, session, [2]int64{14, 15}, [2]int64{20, 21})
+// wtobV3DocumentOwnRemoval is a person token's removal of session's subscription to a document of
+// project, whose subject prefix is docTopic, on the document route pattern, as census 21 recorded
+// each such removal: W's document wDoc and events wIDs, published on the document's subject and the
+// removed session's agent subject; B's document bDoc and events bIDs, on the document's subject
+// alone, with source_session. The path names W's document. No issue_sessions row is written.
+func wtobV3DocumentOwnRemoval(caseID, pattern, project, docTopic, session, wDoc, bDoc string, seq int, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
+	docSubject := docTopic + ".subscription.removed"
+	agent := "notifications.agent." + session
+	return wtobV3OwnRemoval{
+		caseID: caseID, pattern: pattern, path: strings.NewReplacer("{id}", wDoc, "{session_id}", session).Replace(pattern),
+		project: project, docTopic: docTopic, session: session, seq: seq, cred: credPersonalPerson,
+		w: wtobV3OwnSide{win: wtobFxLWin, actor: wtobV3OwnPerson, notify: true, document: wDoc, ids: wIDs, dests: []string{docSubject, agent}, subjects: []string{docSubject, agent}},
+		b: wtobV3OwnSide{win: wtobFxRWin, actor: fmt.Sprintf(`{"kind":"session","id":%q,"owner":"ada@example.test"}`, session), notify: false, document: bDoc, ids: bIDs,
+			dests: []string{docSubject}, subjects: []string{docSubject}, source: session, stream: true},
+	}
+}
+
+// wtobV3KeyedOwnRemoval is o sent under key, as census 21 recorded each keyed own removal: both
+// builds stored the key, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the
+// private recipients header naming its subscription.removed; each side read the removed session's
+// interests and unsubscribed it, and B then read the interests of each owner topic subject of that
+// event; each side's 204 carries Vary as its keyed layer sends it.
+func wtobV3KeyedOwnRemoval(o wtobV3OwnRemoval, key string) identifierWToBCase {
 	c := o.build()
-	c.CaseID = "own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed"
 	c.Request.IdempotencyKey = key
 	keyRow := func(headers map[string]any) r4TableRow {
 		return wtobFxRow("login=ada@example.test,idempotency_key="+key, "added", nil, map[string]any{"idempotency_key": key, "status": wtobFxNum(204), "headers": headers})
@@ -170,17 +212,21 @@ func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
 	c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{keyRow(map[string]any{})}
 	c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{keyRow(map[string]any{
 		"Idempotency-Key": wtobTestLines(key), "Link": wtobTestLines(wtobLinkV2ServiceDesc), "Vary": wtobTestLines(wtobVaryMergedPrefer...),
-		"X-Content-Type-Options": wtobTestLines("nosniff"), wtobPrivateRecipients: wtobTestLines(`{"known":true,"items":[],"event_ids":[21]}`),
+		"X-Content-Type-Options": wtobTestLines("nosniff"), wtobPrivateRecipients: wtobTestLines(fmt.Sprintf(`{"known":true,"items":[],"event_ids":[%d]}`, o.b.ids[1])),
 	})}
 	removal := func() []map[string]any {
-		return []map[string]any{wtobFxListenerCall(http.MethodGet, "/v1/interests/"+session, nil), wtobFxListenerCall(http.MethodPost, "/v1/interests/unsubscribe", nil)}
+		return []map[string]any{wtobFxListenerCall(http.MethodGet, "/v1/interests/"+o.session, nil), wtobFxListenerCall(http.MethodPost, "/v1/interests/unsubscribe", nil)}
 	}
 	c.W.RequestEffects.Calls["listener"] = removal()
 	c.W.RequestEffects.Probes["listener_requests"] = 2
-	c.B.RequestEffects.Calls["listener"] = append(removal(),
-		wtobFxInterestCall(contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")),
-		wtobFxInterestCall(contracts.DispatchIssueSubject(project, issue, "subscription.removed")))
-	c.B.RequestEffects.Probes["listener_requests"] = 4
+	reads := removal()
+	for _, subject := range o.b.dests {
+		if strings.HasPrefix(subject, "notifications.dispatch.") {
+			reads = append(reads, wtobFxInterestCall(subject))
+		}
+	}
+	c.B.RequestEffects.Calls["listener"] = reads
+	c.B.RequestEffects.Probes["listener_requests"] = int64(len(reads))
 	header := func(vary []string) http.Header {
 		return http.Header{"Vary": vary, "Idempotency-Key": {key}, "Link": {wtobLinkV2ServiceDesc}, "X-Content-Type-Options": {"nosniff"}}
 	}
@@ -189,38 +235,53 @@ func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
 	return c
 }
 
-// wtobV3TestWB12e holds WB-12e to the own-session removals of own-session-subscriber-controls'
-// person-scope steps as census 21 recorded them: the v1 and v2 issue removals pass under WB-10a,
-// WB-12d, WB-13 and WB-12e, as does the document removal, which publishes on the document's subject
-// alone, and the keyed v2 issue removal passes with WB-4a and WB-4c beside them; the same rules fail
-// in B-to-H and without WB-12e; and each near miss fails by name.
+// wtobV3TestWB12e holds WB-12e to the six own-session removals of own-session-subscriber-controls'
+// person-scope steps, each with its recorded values (r02-get, run
+// 20261220T191643Z-eaff8cee8ce5-0002): the v1 and v2 issue and document removals pass under WB-10a,
+// WB-12d, WB-13 and WB-12e, and the two keyed v2 removals with WB-4a and WB-4c beside them; the same
+// rules fail in B-to-H, and without WB-12e, or, under a key, without WB-4a or WB-4c; and each near
+// miss fails by name.
 func wtobV3TestWB12e(t *testing.T) {
 	builders := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB12eAnswer, wtobWB13Answer}
 	without := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB13Answer}
 	recorded := wtobV3RecordedOwnRemoval()
-	wtobFxExpect(t, "the recorded issue removal", true, wtobFxEffects(compareWToB, recorded.build(), builders...))
-	wtobFxExpect(t, "the recorded issue removal in B-to-H", false, wtobFxEffects(compareBToH, recorded.build(), builders...))
-	wtobV3ExpectNamed(t, "the recorded issue removal without WB-12e", "table:events", wtobFxEffects(compareWToB, recorded.build(), without...))
+	const v2Issue, v2Project = "AR1574C85B-1", "AR1574C85B"
+	const v2Doc, v2DocW, v2DocB = "notifications.dispatch.document.AR01C3EAAF.own-de2efdb2-md", "d5d56251-8dfb-45c3-860f-6d481489501a", "d1288586-5451-4b5f-bcac-0891238e65cf"
+	for _, tc := range []struct {
+		name string
+		o    wtobV3OwnRemoval
+	}{
+		{"the recorded v1 issue removal (b7ed98c7cc45ed8e)", recorded},
+		{"the recorded v1 document removal (fa3f20e660223987)", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v1-artifacts/person-scope/ordinary",
+			"/api/v1/artifacts/{id}/subscribers/{session_id}", "ARC9DF59B6", "notifications.dispatch.document.ARC9DF59B6.own-3a5e97aa-md", "ar1os-3-person-scope-ordinary",
+			"224e5631-783d-4cc1-9172-e2359597642d", "dd58a410-668a-4f2c-b348-cefb4f6d9b56", 2, [2]int64{20, 21}, [2]int64{28, 29})},
+		{"the recorded v2 issue removal (ccf0d65312554a1f)", wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary",
+			"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-ordinary", 2, [2]int64{12, 13}, [2]int64{18, 19})},
+		{"the recorded v2 document removal (6a838565492e9ee5)", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary",
+			"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-ordinary", v2DocW, v2DocB, 2, [2]int64{26, 27}, [2]int64{38, 39})},
+	} {
+		wtobFxExpect(t, tc.name, true, tc.o.compare(t, compareWToB, tc.o.build(), false, builders...))
+		wtobFxExpect(t, tc.name+" in B-to-H", false, tc.o.compare(t, compareBToH, tc.o.build(), false, builders...))
+		wtobV3ExpectNamed(t, tc.name+" without WB-12e", "table:events", tc.o.compare(t, compareWToB, tc.o.build(), false, without...))
+	}
 
-	document := recorded
-	document.pattern, document.path, document.document = "/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v1/artifacts/"+wtobV3OwnDocument+"/subscribers/"+wtobV3OwnSession, wtobV3OwnDocument
-	docSubject := wtobV3OwnDocTopic + ".subscription.removed"
-	agent := "notifications.agent." + wtobV3OwnSession
-	document.w.dests, document.w.subjects = []string{docSubject, agent}, []string{docSubject, agent}
-	document.b.dests, document.b.subjects, document.b.sessions = []string{docSubject}, []string{docSubject}, nil
-	wtobFxExpect(t, "the recorded document removal", true, wtobFxEffects(compareWToB, document.build(), builders...))
-	wtobFxExpect(t, "the recorded document removal without WB-12e", false, wtobFxEffects(compareWToB, document.build(), without...))
-
-	ordinary := wtobV3IssueOwnRemoval("/api/v2/issues/{key}/subscribers/{session_id}", "AR1574C85B-1", "AR1574C85B", "ar1os-2-person-scope-ordinary", [2]int64{12, 13}, [2]int64{18, 19})
-	wtobFxExpect(t, "the recorded v2 issue removal", true, wtobFxEffects(compareWToB, ordinary.build(), builders...))
-	wtobFxExpect(t, "the recorded v2 issue removal without WB-12e", false, wtobFxEffects(compareWToB, ordinary.build(), without...))
-
-	keyed := wtobV3RecordedKeyedOwnRemoval()
 	keyedBuilders := append(slices.Clone(builders), wtobWB4aAnswer, wtobWB4cAnswer)
-	wtobFxExpect(t, "the recorded keyed removal", true, wtobFxAnswers(compareWToB, keyed, keyedBuilders...))
-	wtobFxExpect(t, "the recorded keyed removal in B-to-H", false, wtobFxAnswers(compareBToH, keyed, keyedBuilders...))
-	wtobV3ExpectNamed(t, "the recorded keyed removal without WB-12e", "table:events", wtobFxAnswers(compareWToB, keyed, append(slices.Clone(without), wtobWB4aAnswer, wtobWB4cAnswer)...))
-	wtobFxExpect(t, "the recorded keyed removal without WB-4c", false, wtobFxAnswers(compareWToB, keyed, append(slices.Clone(builders), wtobWB4aAnswer)...))
+	for _, tc := range []struct {
+		name, key string
+		o         wtobV3OwnRemoval
+	}{
+		{"the recorded keyed v2 issue removal (11d8304cc0f8f50a)", "ar1os-2-person-scope-2320-keyed", wtobV3IssueOwnRemoval("own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed",
+			"/api/v2/issues/{key}/subscribers/{session_id}", v2Issue, v2Project, "ar1os-2-person-scope-keyed", 4, [2]int64{14, 15}, [2]int64{20, 21})},
+		{"the recorded keyed v2 document removal (df5438bd2c4ec66e)", "ar1os-4-person-scope-2834-keyed", wtobV3DocumentOwnRemoval("own-session-subscriber-controls/v2-artifacts/person-scope/ordinary-keyed",
+			"/api/v2/artifacts/{id}/subscribers/{session_id}", "AR01C3EAAF", v2Doc, "ar1os-4-person-scope-keyed", v2DocW, v2DocB, 4, [2]int64{28, 29}, [2]int64{40, 41})},
+	} {
+		c := wtobV3KeyedOwnRemoval(tc.o, tc.key)
+		wtobFxExpect(t, tc.name, true, tc.o.compare(t, compareWToB, c, true, keyedBuilders...))
+		wtobFxExpect(t, tc.name+" in B-to-H", false, tc.o.compare(t, compareBToH, c, true, keyedBuilders...))
+		wtobV3ExpectNamed(t, tc.name+" without WB-12e", "table:events", tc.o.compare(t, compareWToB, c, true, append(slices.Clone(without), wtobWB4aAnswer, wtobWB4cAnswer)...))
+		wtobFxExpect(t, tc.name+" without WB-4a", false, tc.o.compare(t, compareWToB, c, true, append(slices.Clone(builders), wtobWB4cAnswer)...))
+		wtobFxExpect(t, tc.name+" without WB-4c", false, tc.o.compare(t, compareWToB, c, true, append(slices.Clone(builders), wtobWB4aAnswer)...))
+	}
 
 	named := func(name string, edit func(o *wtobV3OwnRemoval)) {
 		t.Helper()
