@@ -136,9 +136,13 @@ test("Conversation draws an unknown or broken block as formatted markdown with i
     await expect(card.locator("[data-markdown-fallback]")).toHaveCount(0);
   }
 
+  // A message is drawn as the comment card with its id, whose collapsed preview cuts the body to
+  // two lines, so each fence line is a paragraph of its own only in the open thread.
   for (const message of scene.stored) {
     const card = page.locator(`[data-turn="comment:${message}"]`);
     await expect(card).toHaveCount(1);
+    await card.getByRole("button", { exact: true, name: "Expand thread" }).click();
+    await expect(card.getByRole("button", { exact: true, name: "Collapse thread" })).toBeVisible();
     await expect(card.locator("strong").filter({ hasText: /^bold$/ })).toBeVisible();
     for (const line of [":::a", "body words", ":::", "After"]) {
       await expect(card.locator("p").filter({ hasText: new RegExp(`^${line}$`) })).toHaveCount(1);

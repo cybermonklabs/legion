@@ -15,7 +15,7 @@ import {
   patchIssue,
 } from "./api";
 import { marginCard } from "./editor";
-import { clickWithRendererDiagnosis } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 
 // One agent component draws every agent the app shows (dispatch://INFRA-440): its current name,
 // whether it is running, and a link to its live conversation. These rows hold it to that in the
@@ -169,6 +169,23 @@ export async function expectAgent(
 
 export function messageTurn(page: Page, id: string): Locator {
   return page.locator(`[data-turn="comment:${id}"]`);
+}
+
+/** The thread of a Conversation turn, opened by its Expand thread: the turn itself where the page
+ *  opens the thread in place, and the full-screen Thread dialog where it opens it there, as it
+ *  does on a phone. A collapsed comment card draws no byline, so the author of each post in the
+ *  thread is drawn only once it is open. */
+export async function openedTurnThread(page: Page, turn: Locator): Promise<Locator> {
+  await clickWithRendererDiagnosis(
+    "the turn's Expand thread",
+    turn.getByRole("button", { exact: true, name: "Expand thread" })
+  );
+  const dialog = page.getByRole("dialog", { name: "Thread" });
+  const opened = await settledState("the turn's opened thread", [
+    ["dialog", dialog],
+    ["in place", turn.getByRole("button", { exact: true, name: "Collapse thread" })],
+  ]);
+  return opened === "dialog" ? dialog : turn;
 }
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {
