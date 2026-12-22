@@ -121,8 +121,9 @@ func identifierWrite(t *testing.T, logs *logtest.Buffer, route, field, sent stri
 
 // Labels keep their trim and case-folded keys. URLs keep their stored bytes, but the existing URL
 // parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	handler, database := newTestHandlerWithStore(t)
 	handler = eachIdentifierCaller(handler)
@@ -254,8 +255,9 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 // Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
 // session id outside a session route's grammar; deploys and markers keep their stored bytes.
 // Delivery settings retain each field's existing trim or lack of one.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	live := true
 	sends := []map[string]any{}
@@ -508,8 +510,8 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
@@ -585,8 +587,9 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 }
 
 // One server limits every route and field together on its own clock, not the wall clock.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestIdentifierWarningsAreLimitedAcrossRoutesAndFieldsForTenMinutes(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	held := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{clock: held})

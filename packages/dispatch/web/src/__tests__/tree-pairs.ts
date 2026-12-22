@@ -142,7 +142,7 @@ export const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   answer: ["asks", "entries"],
   description: ["options", "priorities"],
   label: ["options"],
-  name: ["linked_from", "links", "targets"],
+  name: ["description_references", "linked_from", "links", "targets"],
   reference: ["constraints", "sources"],
   title: ["rows"],
   value: ["constraints"],
