@@ -311,7 +311,9 @@ EOF
 # This deployment
 
 A scratch deployment of one test repository. Push your branch with `git push origin <branch>`.
-Do only the task you are given.
+Do only the task you are given. Declare no Legion wait unless your task's own text tells you to.
+If no task has reached you yet, do nothing about it: end your turn, and Legion gives you your
+task. A message that names no task asks only for the reply it names.
 EOF
 }
 
@@ -460,6 +462,10 @@ snapshot() {
   db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}') order by c.token" \
     >"$dir/claims.tsv" 2>&1
   claims_json >"$dir/claims.json" 2>&1 || true
+  # The daemon's record of each step: an open run is a step the daemon still holds its agent to,
+  # the attempt (starts) its task is, and any wait an agent declared.
+  db "select issue, task, kind, place, starts, claim, run, started_at, declared_wait from step_starts where issue in ('${issue_x:-}','${issue_y:-}') order by issue, task, kind, place" \
+    >"$dir/steps.tsv" 2>&1
   # One line per task: the prompts holding its task's text, the turns of its claim's session that
   # read the withheld text instead, and the session files holding its task's text.
   for task in x-silent x-wrong y-wait y-drop y-old y-noask; do
