@@ -93,7 +93,7 @@ type failedOn struct{ delivery, event, topic string }
 // are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
 // line's first words, so on's fields come after the error, never before.
 // A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
+// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
 func failureLine(action, result string, err error, on failedOn) string {
 	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
 	if on.topic != "" {

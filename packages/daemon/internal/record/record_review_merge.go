@@ -20,9 +20,10 @@ import (
 //
 // ToldStuckHead and ToldStuckState are the daemon's own mark beside it rather than anything the
 // review said: the head and GitHub's merge state an approval of this decision was last reported
-// stuck on, in the review-stuck notice an approval GitHub will not merge from writes (workflow's
-// settleRound, stuckMergeState), which the state build shows. ToldStuck is every finding already
-// told for ToldStuckHead: a state, or what held the head beside its state (a StuckHold). Together
+// stuck on, in the review-stuck notice an approval GitHub will not merge from writes (the workflow
+// core's settleRound, tellStuckMergeState), which the state build shows. ToldStuck is every
+// finding already told for ToldStuckHead: a state, or what held the head beside its state (a
+// StuckHold). Together
 // they make that notice once for each head and finding rather than once for each fact or for each
 // turn findings take: GitHub answers one head `blocked`, then `unknown` while it recomputes, then
 // `blocked` again, and a head held on a review request is held on a null `mergeable` for a while

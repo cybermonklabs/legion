@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The owner's sign-off of an acceptance-first task X before the join of its needs ends. Before
@@ -58,14 +61,6 @@ func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	return n
 }
 
-// joinWaitFactAnswered applies fact under id as applyFactsRaw does, but answers its error rather
-// than failing the test on it.
-func joinWaitFactAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
-	t.Helper()
-	bootBefore(t, pool, engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
-}
-
 // acceptanceFirstWaiting gives X, whose one step is the owner's acceptance, at its acceptance,
 // running and waiting for the join of its need A, with no joined head, on a plan that attests or
 // not, as ClassifyJoinWait's test does. On a plan that does not attest, A is seeded done and X
@@ -103,9 +98,11 @@ func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine,
 }
 
 // The sign-off before X's join is refused SIGNOFF_JOIN_WAITING, naming the reason, changes nothing
-// (X waits for its join, its row acts, nothing of X starts) and writes no sign-off mark. The control,
-// the sign-off once X's join landed, is taken and moves X past its acceptance: on a plan that does
-// not attest into merging, and on a plan that attests with its joined head as its passed head.
+// (X waits for its join, its row acts, nothing of X starts), writes no sign-off mark, and writes one
+// log line naming the issue and the task: the fact's refusal one, and the route's read-only
+// judgement of the same sign-off one more. The control, the sign-off once X's join landed, is taken
+// and moves X past its acceptance: on a plan that does not attest into merging, and on a plan that
+// attests with its joined head as its passed head.
 func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, attests := range []bool{false, true} {
@@ -127,7 +124,16 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 				t.Fatalf("setup: the issue stands in %s, want accepting, where X stands", issueAt(t, pool, key))
 			}
 			by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
+			var logged bytes.Buffer
+			engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+			refusedLines := func() []map[string]any {
+				if logged.Len() == 0 {
+					return nil
+				}
+				return logLines(t, &logged, slog.LevelInfo, "refused a sign-off of a task that waits for the join of its needs")
+			}
+			fact := intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"}
+			result, err := factAnswered(t, pool, engine, "sign-off-x", fact)
 			t.Logf("the sign-off: error %v; refusal %+v; unspent %t; sign-off marks of X %d", err, result.Refusal, result.Unspent, signOffMarks(t, pool, key, "x"))
 			joinWaitHeld(t, pool, engine, key, "x", stepPlace(1), before, "after the owner's sign-off before X's join")
 			if starts := taskStarts(t, pool, key, "x"); len(starts) != 0 {
@@ -139,6 +145,23 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			}
 			if marks := signOffMarks(t, pool, key, "x"); marks != 0 {
 				t.Errorf("the sign-off before X's join left %d sign-off marks of X, want none", marks)
+			}
+			if lines := refusedLines(); len(lines) != 1 || lines[0]["issue"] != key || lines[0]["task"] != "x" || lines[0]["code"] != "SIGNOFF_JOIN_WAITING" {
+				t.Errorf("the refused sign-off's log lines = %+v, want one naming %s, task x and SIGNOFF_JOIN_WAITING; the log:\n%s", lines, key, logged.String())
+			}
+			var judged *intake.Refusal
+			if err := store.TransactWith(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				judged, _, err = engine.SignOffRefusal(ctx, tx, fact)
+				return err
+			}); err != nil {
+				t.Fatalf("judge the sign-off before X's join read-only: %v", err)
+			}
+			if judged == nil || judged.Code != "SIGNOFF_JOIN_WAITING" {
+				t.Errorf("the route's judgement of the sign-off before X's join = %+v, want SIGNOFF_JOIN_WAITING", judged)
+			}
+			if lines := refusedLines(); len(lines) != 2 {
+				t.Errorf("after the judgement, the refused sign-offs' log lines = %+v, want two, one for each refused call; the log:\n%s", lines, logged.String())
 			}
 		})
 		t.Run("control: after the join, "+plan, func(t *testing.T) {
@@ -153,7 +176,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 					joined.State, joined.Place, joined.StepWait)
 			}
 			by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
+			result, err := factAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
 			after := tasksOf(t, pool, engine, key)["x"]
 			marks := signOffMarks(t, pool, key, "x")
 			t.Logf("the sign-off after X's join: error %v; refusal %+v; issue in %s; X = state %s, place %+v, wait %q, passed head %q, joined head %q; sign-off marks of X %d",

@@ -772,9 +772,12 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		return pullRequestEvent(s, at, p)
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	// An App review from the standing reviewer after completion answers the notice.
+	// An App review from the standing reviewer answers the notice where it was submitted more than
+	// answerSkew after the reviewer's completion, as the engine's reviewersAnswer read it: a
+	// Completed of 0 is the zero time, before every review with a submission time, so it is a round
+	// not completed yet or a completion a daemon older than migration 0026 wrote.
 	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
-		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
+		p.Review.Claim != "" && p.Review.Submitted != 0 && (row.Completed == 0 || p.Review.Submitted > row.Completed+answerSkew)
 	by := p.Cause
 	if p.Cause == CauseReview {
 		st.reviewOn(ti, p.Review)

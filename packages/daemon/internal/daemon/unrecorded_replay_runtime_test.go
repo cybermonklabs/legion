@@ -109,8 +109,9 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 //
 // Controls: leave a read out only for a hold whose read failed (held.readFailed in applyBoot), and
 // kept-every-attempt fails; do not apply a boot left with no reads, and every-read-held fails.
+//
+//nolint:paralleltest // hooks of #86 would reach every other test's #86.
 func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
-	// Not parallel: hooks of #86 would reach every other test's #86.
 	for _, tc := range []struct {
 		name                 string
 		readFails, everyRead bool
@@ -347,8 +348,9 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 //
 // Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
 // synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].
+//
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")

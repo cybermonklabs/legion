@@ -83,8 +83,9 @@ type Engine interface {
 	// the issue and the version of its plan.
 	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered.
-	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
+	// new pass of a task's last step, before any subsequent attestation.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	// BindApproval records the approval the core selected when the task moved on.
 	BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, binding workflow.ApprovalBinding) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
@@ -139,6 +140,10 @@ type Engine interface {
 	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
+	// open pull request at head to, whether only merges of main lead from from to it, unless the
+	// pull request already holds that observation (record.ForwardMergeRead.Carry).
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait

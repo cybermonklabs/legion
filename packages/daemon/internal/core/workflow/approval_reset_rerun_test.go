@@ -270,6 +270,46 @@ func TestARerunsHeldStartOutlivesAHoldOfItsTaskAtItsMerge(t *testing.T) {
 	})
 }
 
+// A lingering tree starts no rerun (oweCarriedReruns, the final review of 812105851f9e): where its
+// merge cannot land, the settle ends the run of task a's first rerun (runOver) and owes no new start
+// of it, at that settle or the next one. Where the merge can land, the run is kept and nothing is
+// owed either.
+func TestALingeringTreeStartsNoRerunItsRunEndEnded(t *testing.T) {
+	t.Parallel()
+	headMove := abChange(abGitHub("h3"), "synchronize", true)
+	headMove.At = 200
+	s, effects := rrStep(t, abAtMerge(abYes("h2")), headMove)
+	owe := rrOwed(effects, Tester, 3)
+	if owe == 0 {
+		t.Fatalf("the head move owed no tester's start at place 3: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(210, owe))
+	s.OpenRuns = []OpenRun{{Generation: s.Generation, Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 2}}
+	for _, c := range []struct {
+		name       string
+		cannotLand bool
+		open       int
+	}{
+		{name: "the merge cannot land: the run ends", cannotLand: true},
+		{name: "control: the merge can land: the run is kept", open: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := with(s, func(s *State) { s.Lingers, s.MergeCannotLand = true, c.cannotLand })
+			for _, at := range []core.Time{300, 310} {
+				var effects []Effect
+				s, effects = rrStep(t, s, NewSettle(at))
+				ended := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Place == 3 })
+				wantEnded := c.cannotLand && at == 300
+				if ended != wantEnded || rrOwed(effects, Tester, 3) != 0 || len(s.OpenRuns) != c.open {
+					t.Fatalf("the settle at %d ended the tester's run at place 3 %v (want %v), owed a new start %v, left open runs %+v; want no start owed: %v",
+						at, ended, wantEnded, rrOwed(effects, Tester, 3) != 0, s.OpenRuns, effectKinds(effects))
+				}
+			}
+		})
+	}
+}
+
 // A reset before a task stands at its merge leaves its approval no with the reset's reason, and no
 // round stands at the merge to set it yes again (final review of #11469 at 08819779, M1): the
 // merger was told to hold at the first fact at the merge (tellMerger) and nothing could lift it. The

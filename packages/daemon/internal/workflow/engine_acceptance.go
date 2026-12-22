@@ -280,34 +280,50 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{Refusal: refusal}, err
 }
 
+// signOffJoinWaiting is the core's refusal of a sign-off of a task whose step waits for the join of
+// its needs (signOffJudged), and signOffJoinWaitingLine the line each such refusal writes.
+const (
+	signOffJoinWaiting     = "SIGNOFF_JOIN_WAITING"
+	signOffJoinWaitingLine = "workflow: refused a sign-off of a task that waits for the join of its needs"
+)
+
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts.
+// written), and where nothing refuses it the scope of the task the sign-off accepts. A refusal
+// because the task waits for the join of its needs writes one log line naming the issue and the
+// task once its transaction commits, the route's read-only judgement or the fact's, so the
+// refused calls can be counted.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
+	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
+	if err != nil {
+		return TaskScope{}, nil, err
 	}
-	s, err := e.scopeOf(ctx, tx, issue, accepted)
+	if refusal != nil {
+		if refusal.Code == signOffJoinWaiting {
+			e.logOnCommit(ctx, signOffJoinWaitingLine, "issue", issue.Key, "tree", issue.Tree, "task", judged, "code", refusal.Code)
+		}
+		return TaskScope{}, refusal, nil
+	}
+	s, err := e.scopeOf(ctx, tx, issue, judged)
 	return s, nil, err
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts: the
-// phases row of the accepted step's role (acceptedRoleOn), or, where the acceptance is the task's
-// first step, a row of no role stamped with the issue alone, so the next step is told no report. A
-// line that holds no acceptance is an error, never a first step: the caller's task stands at
-// accepting, so such a line is a broken record.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts, and
+// whether a step stands before the acceptance (acceptedRoleOn): the phases row of the accepted
+// step's role, or, where the acceptance is the task's first step, a row of no role stamped with the
+// issue alone, so the next step is told no report. A line that holds no acceptance is an error,
+// never a first step: the caller's task stands at accepting, so such a line is a broken record.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return record.PhaseRow{Issue: issue.Key}, nil
+		return record.PhaseRow{Issue: issue.Key}, false, nil
 	}
 	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return report, err
+	return report, true, err
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:

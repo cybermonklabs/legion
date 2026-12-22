@@ -452,6 +452,11 @@ theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (
   ok_unfold [Workflow.queueAttestationRead]
   repeat' adds_step
 
+theorem AddsOwes.readForward {a x : Stepping} {t : Task} {head : String} (h : AddsOwes a x) :
+    AddsOwes a (readForward x t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' adds_step
+
 theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
   repeat' adds_step
@@ -648,7 +653,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.returnMoved hp
     · split
       · exact AddsOwes.rejoinAttester hp
-      · exact hp
+      · split
+        · exact AddsOwes.readForward hp
+        · exact hp
 
 /-! ## The clause -/
 

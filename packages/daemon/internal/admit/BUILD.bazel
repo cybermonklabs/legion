@@ -209,10 +209,12 @@ go_test(
         "stopped_worker_test.go",
         "tick_slots_test.go",
         "todo_wake_test.go",
+        "tree_clear_merge_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
         "tree_stalled_test.go",
+        "unslotted_close_wait_test.go",
         "unslotted_test.go",
         "verifying_test.go",
         "wait_log_test.go",
@@ -281,7 +283,6 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -341,11 +342,7 @@ go_srcs(
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
-    [
-        "admit.go",
-        "awaiting_person_test.go",
-        "hold_test.go",
-    ],
+    ["admit.go"],
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
     ],

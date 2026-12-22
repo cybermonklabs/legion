@@ -48,8 +48,14 @@ const (
 	Answered  Outcome = "answered"
 )
 
-// ValidOutcome says whether outcome is a work outcome of kind. A deferred technical read closes
-// answered when the merge-state read decides it; expiry or invalidation withdraws it.
+// ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core's
+// obligations take, `start`, `step` and `round` (the round obligation the workflow core opens
+// itself for an unanswered review round that does not wait on GitHub, workflow's openRound, closed
+// `answered` at the reviewer's next report; LEGION 2026-12-19 07:21:25Z), and the deferred technical
+// read, which closes `answered` when the merge-state read decides it; expiry or invalidation
+// withdraws it. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
+// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
+// it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":

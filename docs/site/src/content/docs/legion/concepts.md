@@ -113,8 +113,8 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The only statuses the controller sets are `todo`, `backlog` and `icebox` (`triage` is set by
-whoever files an issue). It reads pull requests as the review App.
+The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
+an issue. It reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -218,6 +218,11 @@ after origin rewrote or deleted its branch may not be kept.
 
 A failed test, a request for changes on a pull request in the review round or the fail of a step of a role of the deployment or of the issue's plan sends the issue back to the first step of the type implementation before the step that failed (the implementer's `implementing`, unless a role of the deployment or of the plan of that type stands before it), or to the earlier step a fail names with `return_to`.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
+
+If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+The tester reads the new head on the same branch and plan.
+The merge still needs evidence for that head.
+
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
@@ -304,23 +309,27 @@ A project's `default_steps` that leave the task `default` with neither load, and
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+so does an issue whose work started before its owner gave it a plan: a later version can change
+its task `default`, but not remove it once it has implementation work.
+A task has implementation work if it holds a branch, a pull request or a run of a step.
+Unmerged work that the record still attributes to the task from an earlier run also counts.
+A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
+but done or left, with a reason that names the task and its work: removing that work needs a
+recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
-its earlier owner gave: at its first step Legion deletes that plan, logs
-`workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
-`plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
-new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
-Its owner can give a version that changes nothing but the text of that running task, which Legion
-takes as for any issue.
+When an issue enters another tree or starts again as its own root, its first step normally takes the new owner's plan or the default steps.
+If that selection would omit unmerged work from an earlier owner's plan, Legion keeps the earlier plan and tells the receiving owner why.
+If the first step's role or model is no longer available, Legion keeps the plan and holds the task until the owner can give it a runnable step.
+An arm with `plan: default` normally runs the task `default`.
+Legion keeps a plan that an older release ran in that group if switching to the default steps would omit unmerged work.
+Its owner can still give a version that changes only the text of a running task.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
-A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
+At its first step the group passes over a plan that has no implementation work.
 Each version it deletes is logged as
 `workflow: a plan is not taken: the issue's group runs the project's default steps`.
 It is not logged as an earlier owner's plan.
@@ -956,14 +965,33 @@ It holds no admission slot, no worker starts for the phase, and the move suspend
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
+- each check of the approved version that the current version still holds has a check in
+  Dispatch's answer: one the answer leaves out holds the close, and the owning architect is told of
+  it once while it stays missing;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
+- each task's passed commit is held by a merged pull request of the issue's set.
+  Legion gives any missing commit to the architect as an input to the next change.
+  A cherry-pick or a rebase makes another commit and does not count.
+  Each new change carries the missing commit until a fresh read confirms a merge contains it, or a person closes the issue manually.
+  A later change does not have to prove the same commit again, even if it starts from a squash merge;
 - no defect waits, and no next change is open.
+
+An open row of a check's fail stops holding the close once the answer lists that check and every
+check of its id counts and passes. An open row of a production check's fail stops holding it once
+production checking is on and its production check passes. Every other open row holds it.
+
+A read of the checks counts only where it is of the issue's own generation and began after the
+issue's newest entry into `verifying` or into that generation, the start of a next change among
+them. A read whose answer is empty, does not decode, or is JSON `null` does not count. The
+upgrade to this release stamps, once, each issue in `verifying` or on a next change with no entry
+of its generation, such as one an earlier release stored, as entered then, so a read from before
+the upgrade does not close it.
 
 The daemon then closes it and writes `done`.
 The retro beside the merge holds no close, so the close on the checks does not wait for it.
-Where all of that already holds when the merge lands, the issue closes at the first read of its
-checks after it.
+The merge itself closes nothing, even where all of that already holds when it lands: the issue
+enters `verifying`, and the next read of its checks closes it.
 A merged issue that waits only for an issue beneath it stands in `verifying` too, so a root whose
 tree still runs waits there for the rest of its tree.
 A child held at `admitted` under its root starts at the root's merge, and the root's close waits
@@ -1014,7 +1042,7 @@ For an open issue whose own pull request merged, it reports a missing `before_me
 The checks themselves can still hold the close until their required passes stand.
 
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
+This applies when the task keeps its ID, or when a new task replaces a task with no implementation work.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
 Legion records which task carries each report.
 Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
@@ -1170,8 +1198,11 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-The owning architect's `done` on a child whose pull request merged is set back: such a child closes
-by its checks.
+When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
+`icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
+verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
+child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
@@ -1203,7 +1234,7 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done`, or a session's, closes the issue and leaves that request open.
+Another person's `done` closes the issue and leaves that request open; a session's is set back.
 Legion's message on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.

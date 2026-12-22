@@ -2,11 +2,13 @@ package workflow
 
 import "fmt"
 
-// The codes of the sign-off's refusals of its task (the engine's actScope and signOff).
+// The codes of the sign-off's refusals of its task (the engine's actScope and signOff), and of
+// its task's wait for the join of its needs (signOffJudged).
 const (
 	taskNotAtPhase          = "TASK_NOT_AT_PHASE"
 	taskRequired            = "TASK_REQUIRED"
 	signOffOutsideAccepting = "SIGNOFF_OUTSIDE_ACCEPTING"
+	signOffJoinWaiting      = "SIGNOFF_JOIN_WAITING"
 )
 
 const ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."

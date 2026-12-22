@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 	if helper := os.Getenv(helperEnv); helper != "" {
 		os.Exit(runHelper(helper))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // runHelper runs one case and prints its `key=value` lines. Its exit status is 0 whenever the case

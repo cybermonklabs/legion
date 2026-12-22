@@ -185,7 +185,16 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num), Round: g.num(),
-		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		Forward: g.forward()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -298,7 +307,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
-		Bind: workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()}}
+		Bind:    workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()},
+		Forward: g.readForward()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -342,7 +352,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -468,6 +478,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetApproval, leancopy.MarkApproval)},
 		{"Review", codecRoundTrip(leancopy.KindReview, (*codecGen).review, leancopy.PutReview,
 			leancopy.GetReview, leancopy.MarkReview)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

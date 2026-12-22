@@ -349,7 +349,7 @@ func (i Issue) ReviewOpen() bool {
 // ReviewRoundOpen says whether the issue's review round is open: ReviewOpen, or, for an issue that
 // is not held and stands at a step, a join of one of its tasks
 // that holds the reviewer's step (JoinedReviewTasks), whether that step runs, waits for its agent
-// or has reported. It starts and marks no step.
+// or has reported. The workflow core decides the round itself. It starts and marks no step.
 func (i Issue) ReviewRoundOpen() bool {
 	return i.ReviewOpen() || i.Hold == nil && standsAtStep(i.Phase) && i.joinsReview()
 }

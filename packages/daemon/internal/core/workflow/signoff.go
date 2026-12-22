@@ -33,15 +33,20 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 }
 
 // SignOffJudgement is the judgement of the owner's sign-off of task, "" where the call names none,
-// on s: the refusal, nil where none refuses it, and else the id of the task it accepts. It is the
-// judgement Step applies to a sign_off event (signOffJudged), which the sign_off route asks on a
-// state it loads read-only before it writes in Dispatch.
+// on s: the refusal, nil where none refuses it, and the id of the task it judged: the task it
+// accepts, or the task whose step waits for the join of its needs where that wait refuses it
+// (SIGNOFF_JOIN_WAITING, whose refusal the engine logs naming the task); "" for any other refusal.
+// It is the judgement Step applies to a sign_off event (signOffJudged), which the sign_off route
+// asks on a state it loads read-only before it writes in Dispatch.
 func SignOffJudgement(s State, task string) (*Refusal, string) {
 	code, words, ti := signOffJudged(s, task)
-	if code != "" {
-		return &Refusal{Status: 409, Code: code, Words: words}, ""
+	switch code {
+	case "":
+		return nil, s.Tasks[ti].ID
+	case signOffJoinWaiting:
+		return &Refusal{Status: 409, Code: code, Words: words}, s.Tasks[ti].ID
 	}
-	return nil, s.Tasks[ti].ID
+	return &Refusal{Status: 409, Code: code, Words: words}, ""
 }
 
 // signedOffRow is the acceptance's row of t signed off at at: the row as s holds it, completed at
@@ -71,7 +76,7 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 		return code, words, 0
 	}
 	if t := s.Tasks[ti]; t.Wait == WaitJoin {
-		return "SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords(t.ID, s.Issue), ti
+		return signOffJoinWaiting, signOffJoinWaitingWords(t.ID, s.Issue), ti
 	}
 	if code, names, holds := acceptanceHoldOf(s); holds {
 		return code, signOffHoldWords(code, s.Issue, names, heldAcceptanceBack(s.Tasks[ti])), ti
