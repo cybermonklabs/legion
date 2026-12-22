@@ -17,7 +17,7 @@ import (
 // schema there requires the problem's members and holds no other than it declares; each 2xx
 // status but 204 of such a route's keyed operation lists Problem as well, since ANSWER_NOT_KEPT
 // answers at the first answer's status; and the 410 of a route that declares ARTIFACT_DELETED
-// holds that refusal's members. A row of the INFRA-979 tree and a test hook keep ErrorBody under
+// holds that refusal's members. A row OfINFRA979 marks and a test hook keep ErrorBody under
 // application/json, and their default answer lists Problem beside it, for the router's refusals at
 // their paths.
 func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {

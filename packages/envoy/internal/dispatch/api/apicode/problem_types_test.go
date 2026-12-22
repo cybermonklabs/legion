@@ -8,7 +8,7 @@ import (
 )
 
 // The conditions the routes declare for a name follow its meaning as one sentence, each condition
-// once and in order, and a name no route declares a condition for keeps its meaning alone.
+// once and sorted, and a name no route declares a condition for keeps its meaning alone.
 func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) {
 	t.Parallel()
 	plain, err := ProblemTypes(nil)
@@ -29,17 +29,24 @@ func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(declared) != len(plain) {
+		t.Fatalf("ProblemTypes gives %d names with the routes' conditions, and %d without them", len(declared), len(plain))
+	}
+	reached := 0
 	for _, item := range declared {
 		want := meaning[item.Code]
 		switch item.Code {
 		case AskNotFound.Name():
-			want = joinSentences([]string{want, "Routes answer it for: ask missing; issue missing."})
+			want, reached = want+" Routes answer it for: ask missing; issue missing.", reached+1
 		case ParentCycle.Name():
-			want = joinSentences([]string{want, "Routes answer it for: issue missing; project missing."})
+			want, reached = want+" Routes answer it for: issue missing; project missing.", reached+1
 		}
 		if item.Meaning != want {
 			t.Errorf("%s's meaning = %q, want %q", item.Code, item.Meaning, want)
 		}
+	}
+	if reached != 2 {
+		t.Errorf("ProblemTypes gives %d of %s and %s, want both", reached, AskNotFound.Name(), ParentCycle.Name())
 	}
 }
 

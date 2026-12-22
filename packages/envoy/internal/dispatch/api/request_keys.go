@@ -1592,7 +1592,7 @@ func noteStoredRefusal(r *http.Request, status int, body []byte) {
 
 // replayedBody is the body a repeat is answered with for a kept answer of status, stored its
 // bytes. A kept 2xx is its own bytes. A kept refusal is its own bytes too, but where its message
-// can hold the words of a system Dispatch calls (R2 of dispatch://INFRA-7638): an earlier build
+// can hold the words of a system Dispatch calls: an earlier build
 // wrote the words of GitHub, of the Envoy listener or of the secrets broker into some of them, and
 // a key lives a day, so such a refusal is written again here as this build writes one. On a route
 // that relays the secrets broker the broker's rule decides a refusal the broker wrote, whatever

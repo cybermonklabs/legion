@@ -69,10 +69,10 @@ func (route apiRoute) layerRefusalCodes() []apicode.Code {
 // which has no row.
 //
 // A write the route's handler makes is held to handlerRefusalCodes on every /api/v2 row mount,
-// the rows of the INFRA-979 tree (OfINFRA979) included, whose handlers decode their own request
-// and so declare every refusal they write. A write a layer makes is held to layerRefusalCodes on
-// a mount the rules of /api/v2 bind (v2Bound) alone, since the layers of an INFRA-979 row are the
-// /api/v1 ones that tree's spec binds.
+// the rows OfINFRA979 marks included, whose handlers decode their own request and so declare
+// every refusal they write. A write a layer makes is held to layerRefusalCodes on a mount the
+// rules of /api/v2 bind (v2Bound) alone, since the layers of a row OfINFRA979 marks keep the
+// /api/v1 answers its clients read.
 //
 // A violation is reported to routePolicyReport, which this package's test binary sets so that
 // TestMain fails the binary on it. Where it is nil, in a server and in every other package's test

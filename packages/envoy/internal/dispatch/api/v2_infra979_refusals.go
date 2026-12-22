@@ -2,8 +2,8 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
-// The refusals of the nine /api/v2 rows of the INFRA-979 tree (OfINFRA979): the delivery reads,
-// the delivery settings, and the Legion board and daemon. Their handlers read their own query and
+// The refusals of the ten /api/v2 rows OfINFRA979 marks: the delivery reads, the delivery
+// settings, and the Legion board, observations and daemon. Their handlers read their own query and
 // body, so the decoder and the gates read none of it for them (apiRoute.decoded), and each row
 // declares every refusal its handler writes, which its route's policy holds the handler to
 // (apiRoute.refusalPolicy). The codes are the ones /api/v1 answers the same rows with.

@@ -370,7 +370,7 @@ func brokerRouteOf(patterns []string, called string) bool {
 // code, or a status, the call does not declare, and an answer that names no code, are 502
 // AGENT_SECRETS_REFUSAL_UNDECLARED naming the status and the code the broker answered, never its
 // words. /api/v1 answers the broker's status and code with the same fixed message and the same
-// two members (decision D1 of dispatch://INFRA-7638). None of the broker's words reaches either
+// two members. None of the broker's words reaches either
 // answer.
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T) {
 	t.Parallel()

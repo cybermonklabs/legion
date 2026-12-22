@@ -130,8 +130,7 @@ type spelling struct {
 }
 
 // spellings is each string literal of file that equals a wire name and stands as a value of a
-// const or var declaration (declaredValues), as an operand of == or !=, or as a case of a switch:
-// the places a code spelled as a string stands where a refusal is written or a code compared.
+// const or var declaration (declaredValues), as an operand of == or !=, or as a case of a switch.
 func spellings(pass *analysis.Pass, file *ast.File) []spelling {
 	var found []spelling
 	note := func(expr ast.Expr, where string) {

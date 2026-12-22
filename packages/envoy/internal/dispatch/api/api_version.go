@@ -84,8 +84,8 @@ func contextAPIVersion(ctx context.Context) apiVersion {
 }
 
 // refusalForm is the form apirefusal writes a refusal of route in: an RFC 9457 problem on a route
-// the rules of /api/v2 bind (v2Bound), /api/v2's ErrorBody on its other mounts - a row of the
-// INFRA-979 tree and a test hook, whose bodies keep that shape - and /api/v1's on every other.
+// the rules of /api/v2 bind (v2Bound), /api/v2's ErrorBody on its other mounts - a row OfINFRA979
+// marks and a test hook, whose bodies keep that shape - and /api/v1's on every other.
 func (route apiRoute) refusalForm() apirefusal.Form {
 	switch {
 	case route.v2Bound():

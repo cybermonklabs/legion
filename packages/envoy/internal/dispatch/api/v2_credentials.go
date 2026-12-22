@@ -272,7 +272,7 @@ var brokerCalls = []brokerCall{
 
 // brokerFixedMessages is the message of each refusal a brokerCall declares, by the code /api/v2
 // answers it under: Dispatch's own words for what the broker refused, never the broker's, whose
-// message may name anything its own system holds (R2 of dispatch://INFRA-7638). Every code of a
+// message may name anything its own system holds. Every code of a
 // call's Refusals, of brokerAccountRefusals and of a call's Missing has one
 // (TestEveryDeclaredBrokerCodeHasAFixedMessage). /api/v1 answers the broker's own code at the
 // broker's status under the same message (brokerMessageOnWire).

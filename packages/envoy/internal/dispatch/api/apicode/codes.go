@@ -1361,7 +1361,7 @@ var (
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
 // call (brokerCall in the api package), which /api/v2 answers with Dispatch's fixed message for
 // the code and the members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2 and apirefusal; dispatch://INFRA-4071/spec R7). /api/v1 names none of
+// (relayBrokerRefusalV2 and apirefusal). /api/v1 names none of
 // them: it answers the broker's status and code, among them, with the same fixed message.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or

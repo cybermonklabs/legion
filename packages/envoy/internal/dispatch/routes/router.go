@@ -1570,7 +1570,7 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 var apiV2Roots = []string{"/api/v2"}
 
 // routeRefusalForm is the form the router writes a refusal of req in: an RFC 9457 problem under
-// /api/v2's names on a path under /api/v2, a row of the INFRA-979 tree's and a test hook's among
+// /api/v2's names on a path under /api/v2, a row package api marks OfINFRA979 and a test hook among
 // them, since the router answers before any route's own layer, and /api/v1's on any other path,
 // the /auth routes, the GitHub proxy and the dashboard's among them.
 func routeRefusalForm(req *http.Request) apirefusal.Form {

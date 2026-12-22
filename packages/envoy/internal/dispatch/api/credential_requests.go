@@ -87,8 +87,8 @@ func (s *server) brokerCaller(w http.ResponseWriter, r *http.Request, deciding b
 // relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
 // success, and for a *cipher.Error the broker's status and code with Dispatch's own message, and
 // a call the broker never answered as writeBrokerUnanswered answers it. The browser sees the
-// broker's own status and code, e.g. 409 RECORD_TERMINAL, but none of its words (decision D1 of
-// dispatch://INFRA-7638): the message is the fixed one /api/v2 answers the code with
+// broker's own status and code, e.g. 409 RECORD_TERMINAL, but none of its words: the message is
+// the fixed one /api/v2 answers the code with
 // (brokerMessageOnWire), or one that names the status and code where no call declares it
 // (brokerUndeclaredMessage), and the body carries answer_id and approve_url beside code and error
 // and no other member of the broker's. A code that does not have a code's shape

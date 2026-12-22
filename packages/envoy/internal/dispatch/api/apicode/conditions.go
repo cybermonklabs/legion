@@ -2,8 +2,8 @@ package apicode
 
 // Condition names one condition a request can be refused for. A v2 route but a test hook
 // declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
-// one code on every route that declares it (dispatch://INFRA-4071/spec R7); a row of the
-// INFRA-979 tree, which keeps its /api/v1 answers, declares each refusal its handler writes too,
+// one code on every route that declares it; a row OfINFRA979 marks, which keeps its /api/v1
+// answers, declares each refusal its handler writes too,
 // since the handler is held to what its row declares. Like a Code it is a struct with an
 // unexported field, so a string does not convert to one.
 type Condition struct {

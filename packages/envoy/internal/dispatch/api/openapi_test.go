@@ -1084,24 +1084,36 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	}
 }
 
-// No layer writes the router's guards in front of the mount, the slow-write test hook's cut-off or
-// the missing store's answer for a request a deployment serves through an operation, so no
-// operation of the committed /api/v2 document lists those codes, whatever a row declares.
-func TestNoV2OperationListsACodeNoServedRequestDraws(t *testing.T) {
+// A layer of a row's mount may write a few codes the document names for no operation: the codes of
+// the router's guards, the slow-write test hook's cut-off and the missing store's answer, which
+// apiRoute.layerRefusalCodes admits beside the operation's own codes. No operation of the
+// committed /api/v2 document lists one of those, whatever a row declares.
+func TestNoV2OperationListsACodeTheDocumentLeavesOut(t *testing.T) {
 	t.Parallel()
 	var document openAPIDocumentForTest
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}
-	left := []apicode.Code{
-		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
-		apicode.DatabaseUnavailable,
+	left := map[apicode.Code]bool{}
+	for _, route := range openAPIRoutes(apiV2) {
+		if !route.v2Bound() {
+			continue
+		}
+		published := codeSet(route.operationCodes())
+		for _, code := range route.layerRefusalCodes() {
+			if !published[code] {
+				left[code] = true
+			}
+		}
+	}
+	if len(left) == 0 {
+		t.Fatal("no row's layers admit a code its operation does not list")
 	}
 	for _, pattern := range slices.Sorted(maps.Keys(document.Paths)) {
 		for method, operation := range document.Paths[pattern] {
-			for _, code := range left {
+			for code := range left {
 				if _, listed := operation.RefusalCodes[code.Name()]; listed {
-					t.Errorf("%s %s lists %s, which no request a deployment serves through it draws", strings.ToUpper(method), pattern, code.Name())
+					t.Errorf("%s %s lists %s, which the document leaves out of every operation", strings.ToUpper(method), pattern, code.Name())
 				}
 			}
 		}

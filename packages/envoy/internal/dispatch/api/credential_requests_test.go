@@ -363,7 +363,7 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 
 // A secret request is decided on the broker's page alone, so the broker refuses Dispatch's approve
 // or deny of one; the browser gets that refusal's status and code, Dispatch's own message for the
-// code (decision D1 of dispatch://INFRA-7638, never the broker's words), and the page it names,
+// code (never the broker's words), and the page it names,
 // which is the broker's approve_url as the broker sent it.
 func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	t.Parallel()

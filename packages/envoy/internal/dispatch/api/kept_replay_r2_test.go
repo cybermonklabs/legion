@@ -1,14 +1,14 @@
 package api
 
 // kept_replay_r2_test.go drives the replay of an answer an earlier build kept under an
-// idempotency key (replayStoredAnswer, decision D15 of dispatch://INFRA-7638): a kept 2xx is
+// idempotency key (replayStoredAnswer): a kept 2xx is
 // replayed byte for byte, a kept refusal the secrets broker wrote on a route that relays it under
-// decision D1's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept refusal of
+// relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept refusal of
 // any other route, or one the broker route wrote itself, with the fixed message of its code where
 // the code is one whose live message named what a system Dispatch calls answered, and every other
 // refusal byte for byte. A key lives a day, so a
 // body an earlier build stored with GitHub's, the listener's or the broker's words in it is
-// replayed by this build, and R2 holds the replay as it holds a live answer.
+// replayed by this build, and is held as a live answer is.
 
 import (
 	"context"

@@ -35,7 +35,7 @@ const (
 	// V1 answers /api/v1's names, in an ErrorBody of application/json.
 	V1 Form = 1
 	// V2 answers /api/v2's names, in an ErrorBody of application/json: the refusals of the own
-	// layers of the rows of the INFRA-979 tree and of the test hooks under /api/v2/_test/, whose
+	// layers of the rows package api marks OfINFRA979 and of the test hooks under /api/v2/_test/, whose
 	// bodies keep that shape.
 	V2 Form = 2
 	// V2Problem answers /api/v2's names in an RFC 9457 problem of application/problem+json: the

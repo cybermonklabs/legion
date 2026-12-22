@@ -39,8 +39,8 @@ type routerRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is why a refusal that keeps its code and status answers another message than it
-// answered before that change: the kind of change, and the pull request that made it.
+// messageChange is the change that made a refusal, which keeps its code and status, answer
+// another message than it did before: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
