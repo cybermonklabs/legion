@@ -321,6 +321,28 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		return len(live) != 0
 	}
+	// Reads may span dates, but a hole in a later date must not trigger
+	// repair before the earlier work has propagated its verified edges.
+	restoreLaterDates := func(queue *reviewPaintQueue, incomplete *reviewIncompleteObjects) {
+		date := visit[0].date
+		split := slices.IndexFunc(visit, func(entry *reviewPaintEntry) bool { return entry.date != date })
+		if split < 0 {
+			return
+		}
+		for _, entry := range visit[split:] {
+			if queue == &stale {
+				// readStale already propagated the verified entries.
+				if _, verified := store.commits[entry.id]; verified {
+					continue
+				}
+			} else if entry.marks&reviewDominated != 0 {
+				continue
+			}
+			heap.Push(queue, entry)
+		}
+		visit = visit[:split]
+		incomplete.ids = slices.DeleteFunc(incomplete.ids, func(id string) bool { return entries[id].date != date })
+	}
 	for {
 		if !byDate && len(common) != 0 {
 			heap.Init(&live)
@@ -336,23 +358,29 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			return nil, err
 		}
 		advanceStale := false
-		if !byDate || pendingRepair != nil {
+		orderedBatch := byDate && pendingRepair == nil
+		if !orderedBatch {
 			visit, live = live, visit[:0]
 		} else {
 			queue, limit := &live, reviewChunkObjects
 			crossDateLimit := 16
-			if credit != 0 && len(stale) != 0 && stale[0].before(live[0]) {
-				queue, limit = &stale, min(credit, reviewChunkObjects)
-				crossDateLimit = 128
-				advanceStale = true
+			var other *reviewPaintEntry
+			if len(stale) != 0 {
+				other = stale[0]
+				if credit != 0 && other.before(live[0]) {
+					queue, limit = &stale, min(credit, reviewChunkObjects)
+					crossDateLimit = 128
+					advanceStale = true
+					other = live[0]
+				}
 			}
-			// Batch across dates without letting a full heap of older entries
-			// delay reconsidering which paths are still live.
+			// Batch across dates, but leave the other queue's higher-priority
+			// work a chance to expose new edges before reading farther.
 			date := (*queue)[0].date
 			visit = visit[:0]
 			for len(*queue) != 0 && len(visit) < limit {
 				next := (*queue)[0]
-				if next.date != date && (len(visit) >= crossDateLimit || (advanceStale && !next.before(live[0]))) {
+				if next.date != date && (len(visit) >= crossDateLimit || (other != nil && other.before(next))) {
 					break
 				}
 				entry := heap.Pop(queue).(*reviewPaintEntry)
@@ -374,6 +402,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				if !errors.As(err, &pendingRepair) {
 					return nil, err
 				}
+				restoreLaterDates(&stale, pendingRepair)
+				if len(pendingRepair.ids) == 0 {
+					pendingRepair = nil
+					continue
+				}
 				deepestHole := 0
 				for _, id := range pendingRepair.ids {
 					deepestHole = max(deepestHole, entries[id].depth)
@@ -384,7 +417,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 			continue
 		}
-		credit = staleBurst * len(visit)
 
 		// A readable common commit may prove another commit in the batch
 		// irrelevant before the walk has to treat it as missing.
@@ -397,9 +429,13 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if err := store.readReviewParents(ctx, unread); err != nil && !errors.As(err, &incomplete) {
 			return nil, err
 		}
+		if incomplete != nil && orderedBatch {
+			restoreLaterDates(&live, incomplete)
+		}
 		for _, entry := range visit {
 			meet(entry)
 		}
+		credit = staleBurst * len(visit)
 		if incomplete != nil {
 			if err := resolveLiveHoles(incomplete); err != nil {
 				return nil, err
@@ -414,6 +450,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if err := store.readReviewParents(ctx, unread); err != nil {
 			if !errors.As(err, &incomplete) {
 				return nil, err
+			}
+			if orderedBatch {
+				restoreLaterDates(&live, incomplete)
+				credit = min(credit, staleBurst*len(visit))
 			}
 			if err := resolveLiveHoles(incomplete); err != nil {
 				return nil, err

@@ -540,14 +540,43 @@ func TestReviewIgnoresMissingOlderCommitWhenLivePathsCloseAtDifferentDates(t *te
 	farSide := reviewFixtureCommitTree(f.at(4), tree, "far side", stepB)
 	farBase := reviewFixtureCommitTree(f.at(110), tree, "far base", farFork, farSide)
 	farHead := reviewFixtureCommitTree(f.at(111), tree, "far head", farFork)
+	q := reviewFixtureCommitTree(f.at(100), tree, "stale grandparent", old)
+	batchParent := reviewFixtureCommitTree(f.at(100), tree, "stale parent", q)
+	batchFork := reviewFixtureCommitTree(f.at(100), tree, "batch fork", batchParent)
+	u := reviewFixtureCommitTree(f.at(100), tree, "path to fork", batchFork)
+	newSide := reviewFixtureCommitTree(f.at(200), tree, "new side", u)
+	oldSide := reviewFixtureCommitTree(f.at(10), tree, "old side", old)
+	batchBase := reviewFixtureCommitTree(f.at(210), tree, "batch base", batchFork, newSide, oldSide)
+	batchHead := reviewFixtureCommitTree(f.at(211), tree, "batch head", batchFork)
+	firstBase := reviewFixtureCommitTree(f.at(1), tree, "first common ancestor")
+	betterBase := reviewFixtureCommitTree(f.at(100), tree, "better base", firstBase, old)
+	leftSide := reviewFixtureCommitTree(f.at(150), tree, "left side", betterBase)
+	rightPath := reviewFixtureCommitTree(f.at(120), tree, "right path to better base", betterBase)
+	rightSide := reviewFixtureCommitTree(f.at(200), tree, "right side", rightPath)
+	betterLeft := reviewFixtureCommitTree(f.at(212), tree, "left with better base", firstBase, leftSide, oldSide)
+	betterRight := reviewFixtureCommitTree(f.at(213), tree, "right with better base", firstBase, rightSide)
+	missingStale := reviewFixtureCommitTree(f.at(1), tree, "missing on another stale path")
+	proof := reviewFixtureCommitTree(f.at(5), tree, "proof old is dominated", old)
+	proofParent := reviewFixtureCommitTree(f.at(175), tree, "proof parent", proof)
+	firstStale := reviewFixtureCommitTree(f.at(200), tree, "first stale", proofParent)
+	secondStale := reviewFixtureCommitTree(f.at(150), tree, "second stale", missingStale)
+	staleFork := reviewFixtureCommitTree(f.at(210), tree, "fork with stale paths", firstStale, secondStale)
+	liveSide := reviewFixtureCommitTree(f.at(100), tree, "live path to old side", oldSide)
+	staleLeft := reviewFixtureCommitTree(f.at(220), tree, "base with stale paths", staleFork, liveSide)
+	staleRight := reviewFixtureCommitTree(f.at(221), tree, "head with stale paths", staleFork)
 	f.checkout(head)
-	if err := os.Remove(f.loose(old)); err != nil {
-		t.Fatal(err)
+	for _, missing := range []string{old, missingStale} {
+		if err := os.Remove(f.loose(missing)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, tc := range []struct{ name, base, head, want string }{
 		{"two_live_date_groups", base, head, fork},
 		{"stale_path_gets_several_edges_ahead", farBase, farHead, farFork},
+		{"live_batch_does_not_skip_dominating_stale_path", batchBase, batchHead, batchFork},
+		{"live_batch_finds_better_base_before_requesting_missing_commit", betterLeft, betterRight, betterBase},
+		{"stale_batch_does_not_repair_before_dominating_another_path", staleLeft, staleRight, staleFork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
