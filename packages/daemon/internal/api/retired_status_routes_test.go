@@ -40,12 +40,13 @@ func TestStatusWritesAreNotDaemonRoutes(t *testing.T) {
 }
 
 func TestStatusWritesAreNotInTheServingContract(t *testing.T) {
+	requests := pluginRequests()
 	for _, route := range []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/waves/release",
 		"POST /legion/v1/children/rerun",
 	} {
-		if _, ok := pluginRequests[route]; ok {
+		if _, ok := requests[route]; ok {
 			t.Errorf("the current contract still accepts a request at %s", route)
 		}
 		if slices.ContainsFunc(Answers(), func(answer Answer) bool {

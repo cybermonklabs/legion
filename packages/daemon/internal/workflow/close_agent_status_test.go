@@ -9,6 +9,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{false, true} {
+		name := "implementing"
+		if merged {
+			name = "waiting for checks"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			seedRunClaim(t, rig.pool, waitRoot, claim.RoleImplementer, 1, "working", "", "session-implementer")
+			before := "in_progress"
+			if merged {
+				rig.seedChild(waitChild, phase.Merging, "retro")
+				rig.mergeChild()
+				rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+				before = "testing"
+			} else {
+				rig.seedChild(waitChild, phase.Implementing, before)
+			}
+			// The authenticated event already says Dispatch accepted the park.
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated",
+				Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: "session-implementer", StatusChanged: true})
+			if got := rig.issue(waitChild).Status; got != "backlog" {
+				t.Errorf("child's status after Dispatch accepted backlog = %s, want backlog", got)
+			}
+			if got := rig.reassertions(waitChild, before); got != 0 {
+				t.Errorf("daemon writes setting the child's status back to %s = %d, want none", before, got)
+			}
+		})
+	}
+}
+
 // A session cannot park or close a merged child while its checks wait. A controller can park it
 // but cannot close it. A later counted pass still closes the issue.
 func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
