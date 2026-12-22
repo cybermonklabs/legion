@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `.omp-pin` moves from `v18.18.6-sami.20261219-064046` to Oh My Pi `v18.18.6-sami.20261221-233719`
+  `.omp-pin` moves from `v18.18.6-sami.20261221-184018` to Oh My Pi `v18.18.6-sami.20261221-233719`
   (`8ab453ca`) of cybermonklabs/oh-my-pi, for worker images. What it changes for a worker, by the
   release that carries each change:
 
@@ -16,16 +16,6 @@ body: |-
     first open that finds the write lock free; fact recall's substring search in a session that sees
     at most 5,000 facts reads that session's facts through its index; memory startup claims no
     stage-1 job under the write lock when there is none to claim.
-  - `20261221-171620`: subagent workers no longer wait for roster re-scans.
-  - `20261221-175147`: a redraw with compacted history shown inline replays only the newest
-    `display.historyReplayMessages` stored messages (default 1000), and a running background job
-    whose call is behind the redrawn tail gets a live card.
-  - `20261221-131505`: the SQL session store reuses database connections between lease heartbeats,
-    with a 20-second client idle timeout, and bounds a dead writer's idle PostgreSQL transaction.
-  - `20261221-014547`: `OMP_SESSION_STORAGE=module` loads a session storage provider from
-    `OMP_SESSION_STORAGE_MODULE`; unset, nothing changes.
-  - `20261221-131505`, `20261221-153502` and `20261221-184018`: opt-in provider request capture and
-    system-prompt reanchoring, off by default.
 time: 2026-12-21T23:51:49Z
 custom:
   Issue: pr7277
