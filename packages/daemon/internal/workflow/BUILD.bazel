@@ -449,6 +449,7 @@ go_test(
         "pullrequest_head_repository_test.go",
         "reads_by_branch_test.go",
         "ready_reviewer_round_by_task_test.go",
+        "ready_take_test.go",
         "ready_worker_task_test.go",
         "recorded_fact_priority_test.go",
         "refusal_lasts_test.go",
