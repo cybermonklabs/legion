@@ -559,13 +559,13 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			thaw()
+			// The earlier attempt's publish, a role forward or a topic publish alike, went out and
+			// was never acknowledged, so the stream may hold it: the 503 maybe_stored, never a 504
+			// that would tell its sender nothing was stored.
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
-			if row.path.role {
-				earlierStatus, earlierOutcome = http.StatusGatewayTimeout, outcomeDeliveryFailed
-			}
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
-			} else if !row.path.role {
+			} else {
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal(earlier.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
 					t.Errorf("the earlier attempt answered %s, want code %q: it was sent but never acknowledged", earlier.Body.String(), listenerwire.CodeMaybeStored)

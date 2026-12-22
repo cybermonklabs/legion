@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  An issue that leaves the workflow no longer keeps reading its checks for nothing.
+  The leave drops the read of its checks that waits to run, unless an open production check of the issue will read it at its next look, and logs `workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it`.
+  A read of the checks that nothing will use is not made: its row ends before any call with `outbox close read ended` and outcome `unused`, and a read that fails after its issue left ends with `outbox close read finishes after its failed read: nothing reads its issue's checks now`.
+  A failed read of the checks is made again 1 s later, then twice as long after each failure, up to an hour, where it waited at most 64 s; an event that changes what the close waits for still makes it at once, a version or an approval of the issue's Verification document among them while the reads fail.
+  When a read of the project's checks answers, each read that began failing since the previous answer is made at once, with `outbox close read answered; a read that began failing since the previous answer is made due`, and such a read whose attempt was in flight then and fails is made again on the short backoff, with `outbox close read failed after another read of the project answered; it retries on the short backoff`.
+  The merge read logs `outbox merge read reads the issue's results` before each read of an issue's results.
+time: 2026-12-17T20:03:57Z
+custom:
+    Issue: INFRA-3663

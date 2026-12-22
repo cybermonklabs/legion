@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Separate registration tables hold
+// project's starting point (EarlierLegionIntake). Five registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -34,9 +34,12 @@
 // before it takes any lock (EarlierRankLockOrder); server_process_search_upkeep records whether it
 // does search upkeep after the writer's commit (Process.SearchUpkeep, migration 20261222012139),
 // which the search upkeep's fleet gate reads, so the upkeep queue and counts activate only once
-// the release before, which writes only the old shape, is gone; and
+// the release before, which writes only the old shape, is gone; and server_process_version_forms
+// records the highest version form the process reads (VersionForms, migration 20261222010750).
 // server_process_mergeable_barriers holds a print-enabled process's mergeability cutoff
-// (Instance.MergeableReadSince, migration 20261210080924).
+// (Instance.MergeableReadSince, migration 20261210080924). admit writes each in the statement that
+// writes the process's server_processes row, and deregister and prune delete each in the statement
+// that deletes it.
 package processes
 
 import (
@@ -208,6 +211,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// VersionForms is the highest version form this build reads, which admit registers in
+// server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
+// delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
+// row there is of a build before this one, which reads a delta row as a file version. Deregister
+// and prune delete a process's row there with its server_processes row; a row that an earlier
+// build's delete of a server_processes row leaves behind counts for nothing, since every reader
+// reads from the live server_processes rows.
+const VersionForms = 2
 
 // selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
 // $1 seconds of the database's now().
@@ -558,10 +570,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // row, it writes the process's feature rows in server_process_rank_lock_order,
 // server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document,
 // server_process_search_upkeep and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no search
-// upkeep row reads as the release before (Process.SearchUpkeep); one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// server_process_mergeable_barriers, and its row in server_process_version_forms with this build's
+// VersionForms, over the row that is there already, so a process admitted again after its
+// heartbeat lapsed registers this build's. A process with no rank row records no rank lock order;
+// one with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no search
+// upkeep row reads as the release before (Process.SearchUpkeep); one with no barrier row requires
+// no mergeability cutoff; one with no version forms row reads as an earlier build. Feature tables
+// avoid locking the registry that every page reads.
 //
 // The search upkeep row must be written by this statement and not a later one: the trigger
 // server_processes_search_upkeep_off fires after each row this statement inserts into
@@ -596,7 +611,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
+			select instance, $14::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
@@ -606,17 +621,21 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_search_upkeep (instance)
 			select instance from registered
 			on conflict (instance) do nothing
+		), forms as (
+			insert into server_process_version_forms (instance, version_forms)
+			select instance, $12::integer from registered
+			on conflict (instance) do update set version_forms = excluded.version_forms
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $12::timestamptz from registered where $12::timestamptz is not null
+		select instance, $13::timestamptz from registered where $13::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -838,6 +857,8 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), upkeep as (
 		delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+	), forms as (
+		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -874,6 +895,8 @@ const pruneStatement = `
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), upkeep as (
 		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
+	), forms as (
+		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (

@@ -120,6 +120,8 @@ export async function deleteProcessRegistration(instance: string): Promise<void>
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     ), upkeep as (
       delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), forms as (
+      delete from server_process_version_forms f using removed where f.instance = removed.instance
     ), barriers as (
       delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
     )
