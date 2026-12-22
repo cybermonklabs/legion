@@ -107,7 +107,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
 | `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
-| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and a `testing` after the last child closed | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
+| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
 | `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
 | `every-launch-endpoint-checked` | | the daemon launched a pane, and every pane it launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
 

@@ -76,6 +76,8 @@ function run(statuses: number[]) {
   // unchanged counts the reads of the list the stand-in answered 304: the relay asked with the
   // list's current ETag.
   let unchanged = 0;
+  // reads counts the relay's single reads of the pull request.
+  let reads = 0;
   const waiters: (() => void)[] = [];
   const changed = () => {
     for (const wake of waiters.splice(0)) wake();
@@ -89,6 +91,11 @@ function run(statuses: number[]) {
       if (url.pathname === "/list") {
         lists++;
         if (url.searchParams.has("unchanged")) unchanged++;
+        changed();
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === "/read") {
+        reads++;
         changed();
         return new Response(null, { status: 204 });
       }
@@ -116,14 +123,16 @@ function run(statuses: number[]) {
 case "$*" in
 *"pulls?"*)
   etag=$(cat "${pulls}/etag")
-  case "$*" in *"If-None-Match: $etag"*)
+  case "$*" in *"If-None-Match: $etag repos/"*)
     curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list?unchanged=1"
     printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1 ;;
   esac
   curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list"
   printf 'HTTP/2.0 200 OK\\r\\nEtag: %s\\r\\n\\r\\n' "$etag"
   jq -c '[.]' "${pulls}/list.json" ;;
-*"pulls/7"*) cat "${pulls}/7.json" ;;
+*"pulls/7"*)
+  curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/read"
+  cat "${pulls}/7.json" ;;
 *) printf '{"full_name":"o/r"}\\n' ;;
 esac
 `,
@@ -179,6 +188,7 @@ github_relay`,
   return {
     got,
     unchanged: () => unchanged,
+    reads: () => reads,
     show,
     showDetail,
     showList,
@@ -302,8 +312,11 @@ for (const [field, broken] of [
     r.show({ state: "open", merged: false, head: "a1" });
     r.start();
     await r.when(() => r.got.length >= 1);
+    const read = r.reads();
     r.showDetail(broken);
     r.showList({ state: "closed", merged: false, head: "c3" });
+    // The relay has read the broken answer, and the poll that read it has ended.
+    await r.when(() => r.reads() > read);
     await r.settled();
     r.showDetail({ state: "closed", merged: false, head: "c3" });
     await r.when(() => r.got.length >= 2);
