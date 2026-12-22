@@ -660,12 +660,13 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 	public := createInteractionIssue(t, handler, "OPEN", "Visible issue census control", "Public notes")
 	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"parent": public.Key}, http.StatusOK)
 	createReferenceAPIComment(t, handler, public.Key, "Related issue: dispatch://"+private)
-	related := createInteractionIssue(t, handler, "OPEN", "Visible child and dependent", "Public child notes")
-	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+related.Key,
-		map[string]any{"parent": private, "blocked_by": []string{private}}, http.StatusOK)
-	dependent := createInteractionIssue(t, handler, "OPEN", "Visible child of the public parent", "Public sibling notes")
-	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+dependent.Key,
-		map[string]any{"parent": public.Key, "blocked_by": []string{private}}, http.StatusOK)
+	newRelated := func(title, parent string) model.Issue {
+		return decodeBody[model.Issue](t, world.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "OPEN", "title": title, "parent": parent, "blocked_by": []string{private},
+		}, http.StatusCreated))
+	}
+	related := newRelated("Visible child and dependent", private)
+	newRelated("Visible child of the public parent", public.Key)
 	// Resolve the actor's access against the project's present policy, even for historical rows.
 	seedExec(t, world.raw, "hide census project from nonmembers", `update projects set owner='alice', visibility='private' where key=$1`, driveProject)
 	cut := databaseCut(t, world.raw)
