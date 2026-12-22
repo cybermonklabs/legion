@@ -3,11 +3,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "eventstore",
     srcs = [
+        "backup.go",
+        "ensemble.go",
         "eventstore.go",
         "reader.go",
         "scripts.go",
         "server.go",
     ],
+    embedsrcs = ["backup.sh"],
     importpath = "github.com/sjawhar/envoy/infra/eventstore",
     visibility = ["//visibility:public"],
     deps = [
@@ -19,13 +22,18 @@ go_library(
 
 go_test(
     name = "eventstore_test",
-    srcs = ["eventstore_test.go"],
+    srcs = [
+        "backup_test.go",
+        "ensemble_test.go",
+        "eventstore_test.go",
+    ],
     data = glob(["testdata/**"]),
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "@com_github_stretchr_testify//require",
     ],
 )
