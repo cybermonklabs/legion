@@ -236,8 +236,6 @@ type source struct {
 	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
 	// since State runs inside that transaction.
 	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
-	// Use the same turn cutoff as the sweep, not the state route's boot-record time.
-	started time.Time
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -295,7 +293,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		started:         p.started,
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,

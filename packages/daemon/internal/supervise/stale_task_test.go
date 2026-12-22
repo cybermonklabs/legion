@@ -1,11 +1,12 @@
 package supervise
 
 // A claim on an older plugin contract, in each state and at each event the machine decides: one
-// row for each machine row of the state table of the lazy relaunch. At a new contract the daemon
-// relaunches no idle claim at once. A task the daemon hands an idle stale claim relaunches it, and
-// the task reaches the new process in the same prompt as the relaunch's record; a claim in a turn
-// that began before this daemon started, or that carries a confirmed task, is relaunched at that
-// turn's end; and a turn a message starts on an idle stale claim runs on the old plugin.
+// row for each machine row of the state table of the lazy relaunch. A release alone relaunches no
+// claim. A task the daemon hands an idle claim registered below the task's minimum plugin contract
+// relaunches it once, and the task reaches the new process in the same prompt as the relaunch's
+// record; a claim in a turn with such a task queued behind it is relaunched at that turn's end,
+// and one working on a task it already confirmed is not; and a turn a message starts on an idle
+// stale claim runs on the old plugin.
 
 import (
 	"context"
@@ -456,9 +457,9 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A post that crosses its turn's end: the claim was posted in a turn that began before
-			// the daemon started, and the turn ended and a message turn began before the machine
-			// took the post. The message turn holds no relaunch, and its end relaunches nothing.
+			// A post that crosses its turn's end: the claim was posted in a turn, and the turn
+			// ended and a message turn began before the machine took the post. The message turn
+			// holds no relaunch, and its end relaunches nothing.
 			name: "a post that crosses its turn's end into a message turn",
 			drive: func(t *testing.T) {
 				h := newHarness(t)

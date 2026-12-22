@@ -59,11 +59,11 @@ const (
 // The walk to the state asked for spends the limiter's burst, so the relaunch raised after it
 // is one the pacing holds rather than one that runs where it is raised, which is the whole of
 // what these tests are about. The claim keeps the process it records and the state it is in,
-// because the park writes neither (waitOnMachine). PluginRelaunchable is left as the harness leaves
-// it, false: the machine's decision of a post never reads it — the daemon's pass, a task's relaunch
-// and the registration path do (refreshStalePlugins, sendPending, staleRegistration) — so a test
-// that walks a relaunched claim back to ready has its registration accepted rather than refused
-// for a contract this harness gives it no way to speak.
+// because the park writes neither (waitOnMachine). The daemon speaks refreshContract, and so do
+// the harness's own registrations (register), as stale(h) has it: a process a relaunch starts
+// comes up on this daemon's plugin, as a relaunch onto it does, so a test that walks a relaunched
+// claim back to ready has the work its relaunch was for sent to it, rather than held for a
+// registration below that work's floor (PluginRelaunchSpent).
 //
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
@@ -92,7 +92,7 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 	t.Helper()
 	h := pacedHarness(t, rate)
 	h.reach(state)
-	h.m.deps.PluginContract = refreshContract
+	h.deps.PluginContract, h.m.deps.PluginContract = refreshContract, refreshContract
 	h.queueRefreshWork()
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})

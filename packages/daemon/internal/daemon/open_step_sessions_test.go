@@ -87,6 +87,12 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		bBefore := w.d.claim(b)
 		launchesBefore = w.launchCount(a, "Resume")
 		mark := len(w.rt.Calls())
+		// The retry of the refused start waits its backoff on the daemon's clock (supervise's
+		// backOff), whose Sleep returns at once. The test holds each sleep that begins after the
+		// refusal until it has read the failure that refusal recorded, so the retry cannot replace
+		// that failure before the read.
+		release := w.clock.holdSleepsAfter(func() bool { return w.refusedStartOf(a) })
+		defer release()
 		w.pod.refuseNextStart(a, errOneRefusal)
 		w.ended[a] = true
 		w.claims[a].closeConn()
@@ -102,6 +108,9 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 				(held.State == "starting" || held.State == "failed to start")
 		}) {
 			t.Fatalf("kill: the daemon records %s once the pod refused its start, want that failure recorded: %s", a, recordText(held))
+		}
+		if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return w.clock.sleepsHeld() > 0 }) {
+			t.Fatalf("UNKNOWN kill: the retry of the refused start of %s waited no backoff on the daemon's clock within %s, so the test held nothing and the failure read above could have raced the retry", a, stepRecordsWait)
 		}
 		if now := w.d.claim(b); now.Locator == nil || bBefore.Locator == nil || now.Locator.Incarnation != bBefore.Locator.Incarnation {
 			t.Fatalf("kill: %s on the open step of task b left its process %s: the daemon records it %s", b, incarnationOf(bBefore), recordText(now))
@@ -139,7 +148,8 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	w.point("quiet past the old sleep", "in_progress", func() {
 		mark := len(w.rt.Calls())
 		w.quietUntil("quiet past the old sleep", quietSince, oldSleep+time.Minute)
-		w.watch(func() { w.keptRunning("quiet past the old sleep", incarnations) })
+		until, done := w.passesRun()
+		w.watch("quiet past the old sleep", until, done, func() { w.keptRunning("quiet past the old sleep", incarnations) })
 		if stops := w.stopsAndStarts(mark, "Stop", "Release", "Spawn", "Resume"); len(stops) > 0 {
 			t.Fatalf("quiet past the old sleep: the runtime stopped or started claims of %s once the clock passed the old sleep: %v", w.key, stops)
 		}
@@ -150,7 +160,8 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		mark := len(w.rt.Calls())
 		w.quietUntil("quiet past the old backstop", quietSince, oldSleep+oldBackstop+time.Minute)
 		w.settle("quiet past the old backstop")
-		w.watch(func() { w.keptRunning("quiet past the old backstop", incarnations) })
+		until, done := w.passesRun()
+		w.watch("quiet past the old backstop", until, done, func() { w.keptRunning("quiet past the old backstop", incarnations) })
 		if starts := w.stopsAndStarts(mark, "Spawn", "Resume"); len(starts) > 0 {
 			t.Fatalf("quiet past the old backstop: the runtime started claims of %s once the clock passed the old backstop: %v", w.key, starts)
 		}
@@ -208,7 +219,8 @@ func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 		if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return !slotHeld(t, w.st.Pool(), w.key) }) {
 			t.Fatalf("backlog: %s still holds its admission slot %s after the move", w.key, stepRecordsWait)
 		}
-		w.watch(func() {
+		until, done := w.passesRun()
+		w.watch("backlog", until, done, func() {
 			if w.anyProcess() {
 				t.Fatalf("backlog: a claim of %s in backlog records a process: %v", w.key, w.recordTexts())
 			}
@@ -496,14 +508,31 @@ func (w *openStepWalk) quietUntil(name string, since time.Time, quiet time.Durat
 		at.Format(time.RFC3339), quiet, w.passes.count()-passes, len(w.rt.CallsOf("ReconcileOrphans"))-sweeps)
 }
 
-// watch runs check for liveSettle: what a point must not see can land after the read that would
-// otherwise end it. check fails the point itself, so the condition never holds: Holds asks it at
-// each poll until liveSettle has passed, and once more after.
-func (w *openStepWalk) watch(check func()) {
-	testwait.Holds(liveSettle, 200*time.Millisecond, func() bool {
+// watch runs check until done answers true, at each poll and once after: what a point must not see
+// can land after the read that would otherwise end it, so the point watches until the work that
+// could make it has run, counted by done rather than timed. check fails the point itself. A done
+// that never answers true within 30s is no clean window, and fails the point as unknown; until
+// names what done waits for, for that failure.
+func (w *openStepWalk) watch(name, until string, done func() bool, check func()) {
+	w.t.Helper()
+	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
 		check()
-		return false
-	})
+		return done()
+	}) {
+		w.t.Fatalf("UNKNOWN %s: %s did not happen within 30s, so the check watched nothing that could act", name, until)
+	}
+	check()
+}
+
+// passesRun is a done for watch: one whole pod pass and one whole orphan sweep that both began
+// after this call, which are what act on a quiet claim. Each loop runs one pass or sweep at a
+// time, so the second start after the call ends the first one that began after it.
+func (w *openStepWalk) passesRun() (until string, done func() bool) {
+	passes, sweeps := w.passes.count(), len(w.rt.CallsOf("ReconcileOrphans"))
+	until = fmt.Sprintf("a whole pod pass and orphan sweep after pod pass %d and sweep %d", passes, sweeps)
+	return until, func() bool {
+		return w.passes.count() >= passes+2 && len(w.rt.CallsOf("ReconcileOrphans")) >= sweeps+2
+	}
 }
 
 // stopsAndStarts is each call of methods the runtime recorded, after the first mark, of a claim of
@@ -716,13 +745,18 @@ func (w *openStepWalk) anyClaimInTurn(wants func(claim.Token) bool) bool {
 // a jump moves. It starts behind by more than the two jumps together: the engine stamps the rows
 // it queues on this clock, and the outbox judges a row due by the wall clock, so a clock ahead of
 // the wall would leave each row queued after a jump waiting that far. Its timers fire on their own
-// at their moment, since the pod's start gate and a relaunch's backoff wait on them, and a jump
-// fires every timer it passes.
+// at their moment, since the pod's start gate waits on them, and a jump fires every timer it
+// passes. Its Sleep returns at once, unless the test holds it (holdSleepsAfter).
 type openStepClock struct {
 	t      *testing.T
 	mu     sync.Mutex
 	shift  time.Duration
 	timers map[*openStepTimer]bool
+	// holdAfter, while the test holds sleeps, says whether a Sleep that begins now waits for gate;
+	// held counts the sleeps that waited (holdSleepsAfter, sleepsHeld).
+	holdAfter func() bool
+	gate      chan struct{}
+	held      int
 }
 
 type openStepTimer struct {
@@ -756,15 +790,52 @@ func (c *openStepClock) At(due time.Time, f func()) supervise.Cancel {
 	return timer
 }
 
-func (c *openStepClock) Sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
+// Sleep returns at once, as heldClock's and waveClock's do, so no wait of the daemon runs on the
+// wall clock: a launch's backoff (supervise's backOff) and a session hold's release attempts.
+// While the test holds sleeps, a sleep that begins once the test's condition holds waits instead
+// for the test to let it go, or for ctx's end (holdSleepsAfter).
+func (c *openStepClock) Sleep(ctx context.Context, _ time.Duration) error {
+	c.mu.Lock()
+	holdAfter, gate := c.holdAfter, c.gate
+	c.mu.Unlock()
+	if holdAfter == nil || !holdAfter() {
 		return ctx.Err()
 	}
+	c.mu.Lock()
+	c.held++
+	c.mu.Unlock()
+	select {
+	case <-gate:
+	case <-ctx.Done():
+	}
+	return ctx.Err()
+}
+
+// holdSleepsAfter holds each Sleep that begins once after answers true, until the release it
+// answers runs, so the test reads what the daemon recorded before the try that sleep stands in
+// front of while that try cannot run. after runs outside the clock's lock. The release may run
+// more than once.
+func (c *openStepClock) holdSleepsAfter(after func() bool) (release func()) {
+	gate := make(chan struct{})
+	c.mu.Lock()
+	c.holdAfter, c.gate = after, gate
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.holdAfter, c.gate = nil, nil
+			c.mu.Unlock()
+			close(gate)
+		})
+	}
+}
+
+// sleepsHeld is how many sleeps the test has held (holdSleepsAfter).
+func (c *openStepClock) sleepsHeld() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.held
 }
 
 // jumpTo moves the clock to at, fires each timer due by then and moves the wall timer of each

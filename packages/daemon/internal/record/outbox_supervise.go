@@ -49,7 +49,9 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
-	// MinPluginContract is the numbered API contract the task needs, or zero for ordinary work.
+	// MinPluginContract is the numbered API contract the task needs, or zero for ordinary work. A
+	// release before this field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of 20261222091903_delivery_plugin_contract_floor takes it off every queued start.
 	MinPluginContract int `json:"minPluginContract,omitempty"`
 	// WaitID fences a time-wake task against later declarations on its original run.
 	WaitID string `json:"waitId,omitempty"`

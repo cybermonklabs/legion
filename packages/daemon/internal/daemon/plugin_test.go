@@ -641,8 +641,8 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 				MinPluginContract: 24},
 		}
 	}
-	// The live claim is in a turn that began before this daemon started; the queued claim records
-	// no process: the end of its session let its own go (supervise's letGo).
+	// The live claim is in a turn it began a minute ago; the queued claim records no process: the
+	// end of its session let its own go (supervise's letGo).
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
 	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateQueued, nil)}
@@ -668,7 +668,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		t.Fatalf("restore: %v", err)
 	}
 	logs := &syncBuffer{}
-	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true, started: now}}
+	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true}}
 
 	s.endPluginRounds(s.claims)
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
@@ -764,7 +764,7 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
 		t.Fatalf("end mid-turn = %v, want ErrInTurn", err)
 	}
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true, started: now}}
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true}}
 
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 

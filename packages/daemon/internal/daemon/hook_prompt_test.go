@@ -310,10 +310,13 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
-	// A machine takes its deps where it is built, so the clock and the pacing go in before the
-	// claim is created.
+	// A machine takes its deps where it is built, so the clock, the pacing and the plugin the
+	// daemon can install go in before the claim is created. The claim's marked work needs this
+	// daemon's plugin, and a daemon that can install none raises no relaunch for it (supervise's
+	// pluginRefreshAvailable).
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
+	sup.deps.PluginRelaunchable = true
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle

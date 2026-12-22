@@ -165,10 +165,10 @@ func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
 }
 
 // Concurrent relaunches can overload the API server: API Priority and Fairness answers some
-// requests 429, and etcd's throttle reaches a client as 500. A new plugin contract relaunches
-// the daemon-managed controller and a session registered and not yet ready at once, a session in
-// a turn when that turn ends, and an idle session with its next task; concurrent tasks can still
-// raise a wave of launches where no wake rate is set.
+// requests 429, and etcd's throttle reaches a client as 500. A new plugin contract alone
+// relaunches no session, the daemon-managed controller included; a session whose owed work needs a
+// newer plugin contract than it registered is relaunched once with that work, and concurrent
+// tasks can still raise a wave of launches where no wake rate is set.
 // Here 24 roles of eight issue pods relaunch at once while every fifth request a launch sends is
 // answered so. Half the pods run the layout before one container, whose launchers this daemon
 // cannot ask to push first, so the first relaunch into each replaces it (movedLayout) and every

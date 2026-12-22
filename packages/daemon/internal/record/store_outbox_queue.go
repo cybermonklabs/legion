@@ -1,10 +1,12 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -505,4 +507,60 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
+}
+
+// providerErrorsBatchReason is the reason of a provider-errors controller notice once its batch
+// names more than one claim (Postgres.CollectProviderError): the claims and their own reasons are
+// the batch's members.
+const providerErrorsBatchReason = "These agents each reached the provider-error notice threshold during one reporting interval."
+
+func (s *Postgres) CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (bool, error) {
+	if first.Kind != ProviderErrorsNotice || len(first.ProviderErrors) != 1 {
+		return false, fmt.Errorf("collect a provider error on %s: the notice is a %s notice naming %d claims, want a provider-errors notice naming one",
+			issue, first.Kind, len(first.ProviderErrors))
+	}
+	member := first.ProviderErrors[0]
+	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that
+	// leased the row while this waited for it leaves it out.
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where kind = $1 and project = $2 and payload->>'kind' = $3 and payload ? 'provider_errors'
+			and attempts = 0 and lease_token = '' and next_at > $4
+		order by next_at, id limit 1 for update`,
+		string(OutboxKindControllerNotice), project, string(ProviderErrorsNotice), now))
+	if errors.Is(err, pgx.ErrNoRows) {
+		opened, err := NewOutboxRow(issue, first, now.Add(window))
+		if err != nil {
+			return false, fmt.Errorf("open %s's provider-errors notice for %s: %w", project, member.Claim, err)
+		}
+		if err := s.Enqueue(ctx, tx, opened); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s's open provider-errors notice: %w", project, err)
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return false, fmt.Errorf("read %s's provider-errors notice %d: %w", project, row.ID, err)
+	}
+	// The query took a controller notice row whose payload is a provider-errors batch, so the
+	// payload is such a notice.
+	notice := payload.(ControllerNotice)
+	at, already := slices.BinarySearchFunc(notice.ProviderErrors, member.Claim, func(held ProviderErrorMember, token claim.Token) int {
+		return cmp.Compare(held.Claim, token)
+	})
+	if already {
+		return false, nil
+	}
+	notice.ProviderErrors = slices.Insert(notice.ProviderErrors, at, member)
+	notice.Claim, notice.Role, notice.Reason = "", "", providerErrorsBatchReason
+	joined, err := NewOutboxRow(row.Issue, notice, row.NextAt)
+	if err != nil {
+		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(joined.Payload)); err != nil {
+		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
+	}
+	return false, nil
 }
