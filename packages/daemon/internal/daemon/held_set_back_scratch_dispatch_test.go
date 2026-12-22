@@ -80,8 +80,9 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 // set-back is gone, before P's status lane runs, and R's wait then ends across the restart. R's
 // seed lane is not held here, so this case does not say whether the retro's event or a seed of the
 // boot ends the wait; the running case proves the end at the event, with no seed.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	t.Run("running", func(t *testing.T) {
 		held := &outboxHold{}
 		r, run, retro := heldSetBackWorld(t, held, []string{"Harbour crane anemometer", "Port logistics refit"})
