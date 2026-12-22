@@ -31,7 +31,8 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "//:reads_scripts_e2e_lib",
+        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
+        "//:.omp-pin",
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
@@ -139,6 +140,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
+    size = "small",
     args = ["scripts/e2e/lib"],
     test = ":gofmt_command",
     tools = [
@@ -182,6 +184,14 @@ filegroup(
         "proof-wait.sh",
     ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
+# The port holder the copy runner's Job starts each Dispatch build under
+# (scripts/search-measure/copy_run_job.py's boot), which copy_run_job_test's stub servers run.
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["held-port.py"],
+    visibility = ["//scripts/search-measure:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

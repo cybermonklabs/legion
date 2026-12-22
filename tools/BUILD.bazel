@@ -143,6 +143,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
+    size = "small",
     args = ["tools"],
     test = ":gofmt_command",
     tools = [

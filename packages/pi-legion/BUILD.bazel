@@ -159,7 +159,9 @@ _PLUGIN_TOOLS = [
 # packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the two
 # .gitignore files keep out of that key. The scorer reads these and runs no Go.
 _RIG_DATA = _PLUGIN_DATA + [
-    "//:reads_pi_legion",
+    # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
+    # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
+    "//:.omp-pin",
     "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
@@ -185,7 +187,7 @@ _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
@@ -222,7 +224,7 @@ _RIG_ENV = dict(
 # runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
 # so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
-    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
+    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
     "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
@@ -652,6 +654,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt_skill_scenarios",
+    size = "small",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
     test = ":gofmt_skill_scenarios_command",
     tools = [
