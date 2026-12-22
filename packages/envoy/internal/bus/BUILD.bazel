@@ -442,7 +442,7 @@ go_test_part(
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
-    deadline = 600,
+    deadline = 300,
     shared = True,
 )
 
