@@ -510,7 +510,7 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-for-a-person-" + uuid.NewString()
-	tour.brokerTokens.Says(token, personScopedTokenAnswer(caller.jkt))
+	tour.brokerSays(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
 	return request
@@ -526,14 +526,12 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 	body := maps.Clone(request.Body.(map[string]any))
 	body["force"] = true
 	request.Body = body
-	seedExec(t, tour.database, "the step's project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, body["project"])
+	madePrivateUntilHeld(t, tour, body["project"].(string))
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
 }
@@ -546,9 +544,7 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
-	seedExec(t, tour.database, "a project of the tour made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, private)
+	madePrivateUntilHeld(t, tour, private)
 	body := maps.Clone(request.Body.(map[string]any))
 	body["project"] = private
 	request.Body = body
@@ -556,9 +552,31 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
+}
+
+// madePrivateUntilHeld makes the tour's project key private, owned by alice, until t's refusal is
+// held, and then gives it back the owner and visibility it had. The tour is one deployment, and a
+// project left private holds its rows from every later caller of the tour that alice is not, so a
+// later refusal of a route whose path names such a row would answer the gate's 404 of a row nobody
+// holds (sightPath) instead of the refusal it names.
+func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
+	t.Helper()
+	var owner *string
+	var visibility string
+	if err := tour.database.Pool.QueryRow(context.Background(), `select owner, visibility from projects where key = $1`, key).Scan(&owner, &visibility); err != nil {
+		t.Fatalf("read the access of the tour's project %s: %v", key, err)
+	}
+	seedExec(t, tour.database, "the tour's project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, key)
+	testcleanup.Add(t, func() {
+		seedExec(t, tour.database, "the tour's project given back its access", `
+			update projects set owner = $2, visibility = $3 where key = $1
+		`, key, owner, visibility)
+	})
 }
 
 // tourNewerContentVersion is the markdown of a version holding an element no manifest of this
