@@ -236,8 +236,12 @@ instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
 
 /-- **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)").** An
 open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's own
-approval (`WorkUnstood`): #10082's settle skips it (the unstood `continue`, before any rejoin), and no case of
-`NextMove` reads it but through its inputs. After-cutover PR: the review handler as an engine write
+approval (`WorkUnstood`): the core's settle skips it (the unstood `continue`), and no case of `NextMove` reads it but
+through its inputs. The class also holds a task that implements nothing and waits before its first join (no joined
+head, no run at its first attesting place), which the settle rejoins in that skip (`GateRules.RejoinsUnjoined`,
+`FirstJoinRules.unjoined_in`; LEGION 2026-12-19 11:30:16Z), so `Excluded.workNotStanding` excludes that part with the
+rest; the stall is the rest (a task that implements, or one that joined or ran). After-cutover PR: the review handler
+as an engine write
 (`infra-6532/review-handler`, its unstood rejoin). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
@@ -382,23 +386,24 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     · exact hrh p i hra hh
     · exact NextMove.rerunSettle hra hns
   have hMg' : phaseAt t = Merging → t.pullState = PullRequestMerged →
-      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := fun hp hmg => by
-    rcases hMg hi hp hmg with h | h | h
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ replacedAtMerge t = true := fun hp hmg => by
+    rcases hMg hi hp hmg with h | h | h | h
     · exact Or.inl h
-    · exact Or.inr h
+    · exact Or.inr (Or.inl h)
     · exact absurd ⟨hp, h⟩ hrr
+    · exact Or.inr (Or.inr h)
   have merged : phaseAt t = Merging → t.pullState = PullRequestMerged → NextMove reaches s t := by
     intro hp hmg
     cases hb : t.pullMergedIntoIssueBase
-    · have hh : s.closeHeld = true := by
-        rcases hMg' hp hmg with h | h
-        · rw [hb] at h; exact absurd h (by decide)
-        · exact h
-      have hown : onMainByOwnPullRequest t = true := by simp [onMainByOwnPullRequest, hmg, hb]
-      exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hown hh) (hR _ _ (NoticeOwed.closeHeld hi hp hown hh))
+    · rcases hMg' hp hmg with h | hh | hx
+      · rw [hb] at h
+        exact absurd h (by decide)
+      · have hown : onMainByOwnPullRequest t = true := by simp [onMainByOwnPullRequest, hmg, hb]
+        exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hown hh) (hR _ _ (NoticeOwed.closeHeld hi hp hown hh))
+      · exact NextMove.replacement hi hp hx
     · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
         (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
-  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | ⟨hm, hpo | hcl | ⟨hown, hh⟩⟩ | hz
+  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | ⟨hm, hpo | hcl | ⟨hown, hh⟩ | hx⟩ | hz
   · exact NextMove.owed hi ho
   · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
     · exact NextMove.report hi ⟨r, hr, h1, h2, h3, hc⟩
@@ -422,6 +427,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
   · exact NextMove.mergeQueued ⟨hi, hm, hpo⟩
   · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hm hcl) (hR _ _ (NoticeOwed.pullRequestClosed hi hm hcl))
   · exact NextMove.notice _ (NoticeOwed.closeHeld hi hm hown hh) (hR _ _ (NoticeOwed.closeHeld hi hm hown hh))
+  · exact NextMove.replacement hi hm hx
   · exact absurd ⟨hi.1, hi.2, hz⟩ hu
 
 /-- A task at a step has started. -/

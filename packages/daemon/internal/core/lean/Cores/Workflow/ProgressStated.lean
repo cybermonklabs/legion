@@ -78,8 +78,10 @@ no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's ye
   line. DELETE's yes for INFRA-3570's owner, 2026-12-21; Go test `TestLoadedReviewingStepBelongsToReviewer`
   (S3Owner2: the plant failed only its reviewer subtest; the tester control passed).
 - A loaded task at its merge waits for neither attestation nor verification (`NoWaitAtMerge`), and the merge step
-  does not attest (`UnattestingMerges`). The loader checks the waits in `corerun/workflowcore/load.go` (`mergeContract`);
-  `lineSteps` builds the merge step without attestation. -/
+  does not attest (`UnattestingMerges`). `corerun/workflowcore/load.go:249–256` refuses the two waits;
+  `TestTheLoaderRefusesAStateThatBreaksTheMergeContract` detects either missing refusal (plants `daemon-go-k458w`
+  and `daemon-go-pjwf7`). `corerun/workflowcore/line.go:103–112,172–177` builds the synthetic merge without attestation;
+  `TestTheLoaderKeepsTheMergeContract` detects an attesting merge (plant `daemon-go-r2xb9`). -/
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
     (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s ∧
@@ -282,6 +284,44 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
     PlanCarriedOut stepFn ↔ DoneKept.StepKeepsTasks stepFn ∧ DoneKept.RunKeepsTasks stepFn ∧
       FactKeepsProgress stepFn ∧ RunKeepsProgress stepFn := Iff.rfl
 
+/-! ## The loader's contract on the plan's sinks (`OneSink`, `Progress.lean`): its controls -/
+
+/-- A step at `phase` of `role`. -/
+def sinkStep (phase role : String) : LineStep := { (default : LineStep) with phase, role }
+
+/-- Two tasks no task needs, as rows of two tasks with every stored needs array empty give them: `a` runs at its
+implementing step, so the issue's merge is still ahead, and `b` is done. The load refuses such a state
+(`TestTheLoaderRefusesAPlanOfTwoSinks`, `corerun/workflowcore/merge_contract_test.go`). -/
+def twoSinksBeforeMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with id := "b", «at» := 1, state := TaskDone, line := [sinkStep Implementing Implementer] }] }
+
+/-- The same plan with `b` needing `a`, unstarted (a waiting task loads running at place 0): `b` alone is a sink. -/
+def oneSinkBeforeMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with
+      id := "b", needs := ["a"], state := TaskRunning, line := [sinkStep Implementing Implementer] }] }
+
+/-- Two tasks no task needs with the merge under way: `a` done and `b` at its merge, the place its line ends with. The
+load gives it (the case "two merging tasks at the merge" of `TestTheLoaderKeepsTheMergeContract`). -/
+def twoSinksAtMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskDone, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with
+      id := "b", «at» := 3, state := TaskRunning,
+      line := [sinkStep Implementing Implementer, sinkStep Retro Implementer, sinkStep Merging Merger] }] }
+
+/-- `OneSink` fails of a plan of two sinks whose merge is still ahead: the contract is not vacuous. -/
+theorem oneSink_refutes_two_sinks : ¬ OneSink twoSinksBeforeMerge := by decide
+
+/-- `OneSink` holds of a plan of one sink whose merge is still ahead. -/
+theorem oneSink_one_sink : OneSink oneSinkBeforeMerge := by decide
+
+/-- `OneSink` holds of a plan of two sinks at its merge, which the load gives. -/
+theorem oneSink_two_sinks_at_merge : OneSink twoSinksAtMerge := by decide
+
 end Progress
 end Workflow
 
@@ -303,3 +343,9 @@ end Workflow
 #guard_msgs in #print axioms Workflow.Progress.factActsL_of
 /-- info: 'Workflow.Progress.factsOKL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.factsOKL_of
+/-- info: 'Workflow.Progress.oneSink_refutes_two_sinks' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_refutes_two_sinks
+/-- info: 'Workflow.Progress.oneSink_one_sink' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_one_sink
+/-- info: 'Workflow.Progress.oneSink_two_sinks_at_merge' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_two_sinks_at_merge

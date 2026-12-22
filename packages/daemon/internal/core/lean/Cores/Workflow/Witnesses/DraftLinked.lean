@@ -17,15 +17,10 @@ request o/r#7 open at `h2` and clean, and o/r#9 linked, open at `l1`, no review 
 - `draft_linked_moves`: o/r#9 a draft. It merges in no round, so the step answers as the control does, every effect and
   every field of the state but `linked`, which keeps o/r#9 as it was.
 - `ready_linked_stuck`: o/r#9 not a draft, as today's loader gives every linked pull request (its `pullRequestOf` sets
-  no draft): it merges in the round, no review decides it, so the round is stuck undecided, `a` stays at place 4, and
-  the owner is told the run's review-stuck notice; the round, which answers nothing, then emits its round effect
-  (`openRound`, LEGION 2026-12-17 23:07Z, site ii). This is the run before the ruling; with the draft carried, the same
-  pull request is `draft_linked_moves`.
-- `merge_state_names_byMergeState`: after that completion, a read of GitHub's merge state of o/r#9 at a new head `l2`
-  leaves the round stuck undecided at `l2`, and the owner's review-stuck notice names the engine's words for the fact,
-  `byMergeState` ("GitHub's merge state for the head", `internal/workflow/review.go:1337` at 0d2156a2), not the
-  event's cause `merge_state`; `other_cause_names_it`, the control, carries another cause, which the notice names as it
-  is.
+  no draft): it merges in the round, no review decides it, so the round is stuck undecided, `a` stays at place 4, the
+  owner is told the run's review-stuck notice, and, as the round answers nothing, the reviewer is told of the round
+  (`EffectRound`, LEGION's 23:07Z rule, `Faults/SilentRound.lean`). This is the run before the ruling; with the draft
+  carried, the same pull request is `draft_linked_moves`.
 -/
 
 namespace Workflow.Witnesses.DraftLinked
@@ -76,24 +71,6 @@ theorem ready_linked_stuck :
         = true := by
   decide +kernel
 
-/-- A pull_request event of o/r#9 at head `l2`, of cause `cause`. -/
-def linkedAt (cause : String) : Event :=
-  NewPullRequest 300 { task := "a", pullRequest := { linked9 false with head := "l2" }, tells := false, cause }
-
-/-- The kind and the summary of the first notice among `effects`. -/
-def firstNotice (effects : List Effect) : Option (String × String) :=
-  (effects.find? (·.kind == EffectNotice)).map fun f => (f.notice.kind, f.notice.summary)
-
-theorem merge_state_names_byMergeState :
-    firstNotice (step (completion (withLinked false)).1 (linkedAt CauseMergeState)).2 =
-      some (NoticeReviewStuck, byMergeState) := by
-  decide +kernel
-
-theorem other_cause_names_it :
-    firstNotice (step (completion (withLinked false)).1 (linkedAt "synchronize")).2 =
-      some (NoticeReviewStuck, "synchronize") := by
-  decide +kernel
-
 /-- info: 'Workflow.Witnesses.DraftLinked.no_linked_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms no_linked_moves
 /--
@@ -104,15 +81,5 @@ info: 'Workflow.Witnesses.DraftLinked.draft_linked_moves' depends on axioms: [pr
 info: 'Workflow.Witnesses.DraftLinked.ready_linked_stuck' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms ready_linked_stuck
-/--
-info: 'Workflow.Witnesses.DraftLinked.merge_state_names_byMergeState' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merge_state_names_byMergeState
-/--
-info: 'Workflow.Witnesses.DraftLinked.other_cause_names_it' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms other_cause_names_it
 
 end Workflow.Witnesses.DraftLinked

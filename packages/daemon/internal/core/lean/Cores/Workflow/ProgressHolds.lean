@@ -139,6 +139,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | rerunReport hm _ => exact hr hm.1.1
   | rerunHeld _ hm _ _ _ _ _ => exact hr hm.1.1
   | rerunSettle hm _ => exact hr hm.1.1
+  | replacement hi _ _ => exact hr hi.1
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -180,6 +181,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | rerunReport hm _ => exact hM hm.2.1
   | rerunHeld _ hm _ _ _ _ _ => exact hM hm.2.1
   | rerunSettle hm _ => exact hM hm.2.1
+  | replacement _ hm _ => exact hM hm
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -208,6 +210,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | rerunReport hm _ => exact hni hm.1
   | rerunHeld _ hm _ _ _ _ _ => exact hni hm.1
   | rerunSettle hm _ => exact hni hm.1
+  | replacement hi _ _ => exact hni hi
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default

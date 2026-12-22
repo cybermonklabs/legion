@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// queuedOpenAttestationsLine is the boot's line for the attestations of open runs it queued onto
-// Dispatch (workflowRuntime.openUncountedRuns).
 const queuedOpenAttestationsLine = "queued the attestations of open runs onto Dispatch"
 
-// The boot sends Dispatch again an attestation whose queued row has gone: the boot's step that
-// opens the runs an earlier release began (openUncountedRuns) queues one row of that attestation's
-// key and logs the count, 1. A row that names no step record, as an earlier release wrote it, stays
-// local, since Dispatch cannot take it. A second boot, the first boot's row still queued, queues
-// nothing more and logs no count. With the boot's call to record.Store.QueueOpenAttestations
-// removed, the first boot queues no row and this test fails.
+// Dispatch needs a step record to publish a verdict; older rows without one stay local.
 func TestTheBootQueuesAgainAnAttestationThatNamesItsRun(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

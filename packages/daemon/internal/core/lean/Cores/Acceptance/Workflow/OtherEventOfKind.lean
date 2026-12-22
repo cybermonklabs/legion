@@ -74,19 +74,14 @@ theorem refutes : ¬ SettlePassesAt plant := by
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
   rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hK := hA.kept
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
   subst hA0
   have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
     decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  have hO : oweCarriedReruns D = D :=
-    Rows.oweCarriedReruns_of_none D (by rw [later_tasks hK rfl hB hC hD hfin]; decide +kernel)
-  rw [hO, returnLacking_not_attests hDa, plant_at] at hS
-  have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
-  rw [hDo] at ho
-  exact absurd ho (by decide +kernel)
+  have hCB : C = B := later_same hC (by rw [hB]; exact hfin)
+  have hCl : C.s.lingers = false := congrArg (fun st => st.s.lingers) (hCB.trans hB)
+  rw [hD.2 hCl, hCB, hB, plant_at] at hS
+  exact absurd (congrArg (fun p => p.1.owed) hS) (by decide +kernel)
 
 /-- info: 'AccWf.OtherEventOfKind.AtSettle.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms plant_at
@@ -217,7 +212,7 @@ theorem refutes : ¬ ValidReportAdvances plant := by
   rw [plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨hv, hst, hatt, hm0⟩ := case_facts
-  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt
+  obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt (by decide +kernel) (by decide +kernel)
   have hm : true = (at_ 3).mergerOwed := congrArg State.mergerOwed hs
   rw [hm0] at hm
   exact Bool.false_ne_true hm.symm

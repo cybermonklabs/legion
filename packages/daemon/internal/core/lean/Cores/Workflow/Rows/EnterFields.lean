@@ -23,8 +23,8 @@ def Entered (t u : Task) : Prop :=
 theorem Entered.refl (t : Task) : Entered t t := ⟨rfl, Or.inl rfl, Or.inl rfl⟩
 
 theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) : (enterReady st t step claim mb c reason ended fromAgent failed fresh).s.tasks = st.s.tasks := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
@@ -49,26 +49,27 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     unfold retroHoldOf
     simp [hheld]
   have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks, hkk] at hf
+  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks, hkk] at hf
   -- the task at `k` after the holds
-  have hH : Entered t ((holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2.s.tasks.getD k default) := by
+  have hH : Entered t
+      ((holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2.s.tasks.getD k default) := by
     unfold holdsStart
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-      Bool.false_and, forgetRunningAgent_tasks, hkk]
+      Bool.false_and, clearSignOff_tasks, forgetRunningAgent_tasks, hkk]
     split
     · unfold awaitChildren
       simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
       split
       all_goals
         simp only [emit_tasks]
-        rw [putTask_getD_same (by simpa [forgetRunningAgent_tasks] using hkl)]
+        rw [putTask_getD_same (by simpa [clearSignOff_tasks, forgetRunningAgent_tasks] using hkl)]
         exact ⟨rfl, Or.inr rfl, Or.inl rfl⟩
-    · rw [forgetRunningAgent_tasks, hget]; exact Entered.refl t
+    · rw [clearSignOff_tasks, forgetRunningAgent_tasks, hget]; exact Entered.refl t
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hH ⊢
+  generalize hp : holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -92,7 +93,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
           simp only [key, Prod.mk.injEq] at hkey
           unfold stepAt
           rw [hkey.2.1, hkey.2.2.2]
-        rw [afterEntry_tasks, enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
+        rw [enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
         exact hH
 
 end Workflow.Rows

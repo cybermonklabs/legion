@@ -17,7 +17,8 @@ Do not require the check while an open run's plan or the project's `default_step
 That task publishes `[]`, so the check would require no attestation.
 Checking new plan input does not update plans already in force.
 Do not require the Dispatch check until replacing a task cannot reuse an earlier verdict and replay cannot attach the verdict to a different role's step record.
-At each boot this release queues the attestations of each open run that no queued row writes (`QueueOpenAttestations` in `record/attestations.go`), so an attestation an earlier release wrote reaches Dispatch at the first boot of this release.
+On boot, the daemon queues each open run's current attestations that name a step record and do not already have a publication queued (`QueueOpenAttestations` in `record/attestations.go`).
+An earlier verdict with no identifiable step record stays in the daemon's database.
 
 Before rolling back a project's daemon, stop requiring the Dispatch check in every repository that project serves.
 The earlier daemon can revoke a pass without publishing the revocation, so Dispatch could still read the old pass during the rollback.
@@ -28,7 +29,7 @@ The outbox is shared by every project's daemon on the database, so both statemen
 Both statements commit together, so a failed plan update leaves the queued attestation records intact.
 A second run changes nothing.
 
-From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
 ```sh
 sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/attestation_record_way_back.sql
@@ -38,5 +39,6 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/attestation_record_way
 
 The attestation rows are deleted, though the release before would leave them alone, because it still writes `task_attestations` and queues no record of them: a row left in place would send Dispatch, at the roll forward, a fact the daemon may since have replaced.
 The daemon's own `task_attestations` rows stay, so its completion rules read them as before.
-What the rollback costs is each attestation whose write had not reached Dispatch, and each one the release before writes: nothing sends it while the release before runs, so Dispatch's check of the pull request that carries its task finds it missing, or finds the fact Dispatch held at the rollback, until the roll forward's first boot queues the attestations of each open run (`QueueOpenAttestations`).
+No verdict is sent while the earlier daemon runs, so Dispatch sees the last verdict it received, if any.
+On roll forward, the first boot queues the current verdicts it can link to step records.
 The plan rows are stripped rather than deleted, as the needs' way back strips them ([Rolling back the release that records each task's needs](rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs)): a stripped row is the write the release before would have made.

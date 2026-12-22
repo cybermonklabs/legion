@@ -62,7 +62,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
-    (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
+    (hnw : ¬ WritesAcceptance s r) (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
     (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
     Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
@@ -70,7 +70,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     unfold AttestationRefused
     rw [hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
+  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hnw, hl, hR, hF, hA⟩
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
@@ -85,8 +85,8 @@ def EntryKeeps (T' X : Task) : Prop :=
   X.pass = T'.pass ∧ X.line = T'.line ∧ (X.wait = T'.wait ∨ X.wait = WaitAgent)
 
 theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) (hi : i < B.s.tasks.length) :
     EntryKeeps T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKeeps T' X → EntryKeeps T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
@@ -100,10 +100,6 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
-  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
-      {at' : Core.Time} {step : LineStep} {suf : List Effect},
-      AfterOutput next last ra pre at' T' step suf s' effs → s'.tasks = next.tasks :=
-    fun ho => by rw [ho.1]; exact Rows.afterEntry_tasks _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -118,25 +114,20 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hafter ho]; exact hw _ hwait)
-          (fun ho => by rw [hafter ho]; exact hw _ hwait)
+        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) {j : Nat} (hj : i ≠ j) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) {j : Nat} (hj : i ≠ j) :
     s'.tasks.getD j default = B.s.tasks.getD j default := by
   have hw : ∀ X : Task, (B.s.tasks.set i X).getD j default = B.s.tasks.getD j default := fun _ =>
     Workflow.getD_set_ne hj
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
-  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
-      {at' : Core.Time} {step : LineStep} {suf : List Effect},
-      AfterOutput next last ra pre at' T' step suf s' effs → s'.tasks = next.tasks :=
-    fun ho => by rw [ho.1]; exact Rows.afterEntry_tasks _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -151,30 +142,204 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hafter ho]; exact hw _) (fun ho => by rw [hafter ho]; exact hw _)
+        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _) (fun ho => by rw [hout ho]; exact hw _)
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]; exact hw _
 
-/-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation:
-it leaves it as it was, makes it done, or sets it waiting for a verifying (`settle_moves_frame`). -/
+theorem passRecorded_pass (st : Stepping) (j : Nat) :
+    (SettleFrame.passRecorded st j).1.pass = (st.s.tasks.getD j default).pass := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> rfl
+  · rfl
+
+/-- `passAttested` keeps the count of returns of the task it passes. -/
+theorem passAttested_pass (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    ((passAttested st j).2.s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
+  have hr := passRecorded_pass st j
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
+  generalize SettleFrame.passRecorded st j = p at hr ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hr ⊢
+  rw [SettleFrame.passGate_eq]
+  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
+    SettleFrame.getD_set_self hj
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
+  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hW.1.length]; simpa [putTask] using hj
+  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
+  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
+  have hMp : (M.2.s.tasks.getD j default).pass = t.pass := by
+    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
+  split
+  · split
+    · unfold waitAttestation
+      dsimp only
+      split
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMp, hr]
+      · rw [hMp, hr]
+    · split
+      · simp only [putTask, SettleFrame.getD_set_self hl, hMp, hr]
+      · rw [hMp, hr]
+  · split
+    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
+    · rfl
+
+/-- An entry's frame read at an index `j` equal to the frame's: the task there keeps its key. -/
+theorem frame_key_at {k j : Nat} {a b : List Task} (h : Rows.Frame k a b) (e : k = j) :
+    Rows.key (b.getD j default) = Rows.key (a.getD j default) := by
+  subst e
+  exact h.2.2
+
+/-- A move on keeps the count of returns and the line of the task it moves: it writes its place, state and wait, and
+its entry keeps the key (`Rows.enter_frame`). -/
+theorem moveOn_pass_line (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    ((moveOn x j c n w).s.tasks.getD j default).pass = (x.s.tasks.getD j default).pass ∧
+      ((moveOn x j c n w).s.tasks.getD j default).line = (x.s.tasks.getD j default).line := by
+  have hp := passAttested_pass x j hj
+  have hln := C5Reach.passAttested_line x j hj
+  obtain ⟨hF, -⟩ := SettleFrame.passAttested_frame x j
+  have hlen : j < (passAttested x j).2.s.tasks.length := by rw [hF.1.length]; exact hj
+  have hNP : ((passAttested x j).2.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested x j = p at hp hln hlen hNP ⊢
+  obtain ⟨held, st1⟩ := p
+  dsimp only at hp hln hlen hNP ⊢
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    generalize hT : st1.s.tasks.getD j default = T at hp hln
+    have hM := SettleFrame.same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
+    have hl1 : j < st2.s.tasks.length := by rw [hM.1]; exact hlen
+    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1]; exact hNP
+    split
+    · rw [(SettleFrame.same_emit _ _).1, (SettleFrame.same_tellEnded _ _).1]
+      simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.getD_set_self hl1]
+      exact ⟨hp, hln⟩
+    · rw [(SettleFrame.same_emit _ _).1]
+      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+        rw [putTask, SettleFrame.map_id_set (by rw [hT2])]; exact hN1
+      have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+        simpa [putTask] using hl1
+      have hti : taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
+          ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+        have := SettleFrame.taskIndex_nodup hN2 hl2
+        simp only [putTask, SettleFrame.getD_set_self hl1] at this ⊢
+        exact this
+      have hk : Rows.key ({ T with «at» := T.«at» + 1 } : Task) =
+          Rows.key ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD
+            (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }) ({ T with «at» := T.«at» + 1 } : Task).id).1
+            default) := by
+        rw [hti]; simp only [putTask, SettleFrame.getD_set_self hl1]
+      have hE := Rows.enter_frame { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+        { T with «at» := T.«at» + 1 } false c "" n hk
+      have h3 := frame_key_at hE (congrArg Prod.fst hti)
+      have h4 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default) = { T with «at» := T.«at» + 1 } := by
+        rw [putTask, SettleFrame.getD_set_self hl1]
+      have hpass : ((enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n).s.tasks.getD j default).pass = T.pass := by
+        have h5 := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) h3
+        simp only [Rows.key] at h5
+        rw [h5]
+        show ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default).pass = T.pass
+        rw [h4]
+      have hline : ((enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n).s.tasks.getD j default).line = T.line := by
+        have h5 := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.2) h3
+        simp only [Rows.key] at h5
+        rw [h5]
+        show ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).getD j default).line = T.line
+        rw [h4]
+      exact ⟨hpass.trans hp, hline.trans hln⟩
+  · simp only [↓reduceIte]
+    split
+    · rw [(SettleFrame.same_emit _ _).1]; exact ⟨hp, hln⟩
+    · exact ⟨hp, hln⟩
+
+/-- What the settle keeps of task `j`, where `a`'s task at `j` implements: its count of returns and its line. -/
+def PassLine (a x : Stepping) : Prop :=
+  ∀ j, implements (a.s.tasks.getD j default) = true →
+    (x.s.tasks.getD j default).pass = (a.s.tasks.getD j default).pass ∧
+      (x.s.tasks.getD j default).line = (a.s.tasks.getD j default).line
+
+theorem PassLine.of_done {a x y : Stepping} (h : PassLine a x)
+    (hd : ∀ j, SettleFrame.DoneOrSame (x.s.tasks.getD j default) (y.s.tasks.getD j default)) : PassLine a y := by
+  intro j hi
+  rcases hd j with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+/-- A move on of task `ti` keeps `PassLine`: the moved task keeps its count and line (`moveOn_pass_line`), and the
+others are as they were or made done (`moveOn_frame`). -/
+theorem PassLine.moveOn {a x : Stepping} (h : PassLine a x) {ti : Nat} (c : Handoff) (n : Notice) (w : StepRecord)
+    (hti : ti < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) : PassLine a (moveOn x ti c n w) := by
+  intro j hi
+  by_cases hj : j = ti
+  · subst hj
+    obtain ⟨h1, h2⟩ := moveOn_pass_line x j c n w hti hN
+    obtain ⟨h3, h4⟩ := h j hi
+    exact ⟨h1.trans h3, h2.trans h4⟩
+  · have hd := (SettleFrame.moveOn_frame x ti c n w hti hN).1.2 j hj
+    rcases hd with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+theorem PassLine.acceptedMove {a x : Stepping} (h : PassLine a x) (p : Phase) (t : Task) (k : Nat) :
+    PassLine a (acceptedMove p t k x) := by
+  intro j hi
+  rw [acceptedMove_s]
+  exact h j hi
+
+/-- A rejoin, carried or not, writes only a task that implements nothing, or holds the task waiting for a verifying,
+which writes only its wait, so it keeps `PassLine`. -/
+theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) (c : Bool := false) :
+    PassLine a (rejoinAttester x ti c) := by
+  intro j hi
+  have hfr := SettleFrame.rejoin_frame x ti c
+  rcases hfr.2 with heq | ⟨-, -, -, -, hwv⟩ | ⟨himp, -⟩
+  · rw [heq]; exact h j hi
+  · by_cases hj : j = ti
+    · subst hj
+      rw [hwv]
+      exact h j hi
+    · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+  by_cases hj : j = ti
+  · subst hj
+    exfalso
+    have hl := (h j hi).2
+    have : implements (x.s.tasks.getD j default) = implements (a.s.tasks.getD j default) := by
+      unfold implements; rw [hl]
+    rw [this, hi] at himp
+    exact absurd himp (by decide)
+  · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+
+/-- The settle of the attestations keeps the count of returns of a task that implements, whether it waits for its
+attestation or not: every round's moves keep it (`moveOn_pass_line`), its finish makes tasks done, and its rejoins
+write only tasks that implement nothing or hold a task waiting for a verifying, writing only its wait. It sets a task
+waiting for a verifying, too, through that hold (`settle_moves_frame`'s `RepeatedHold`). -/
+theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    PassLine st (settleAttestations st) :=
+  SettleRepeat.settle_from_of (fun x => (x.s.tasks.map (·.id)).Nodup)
+    (fun x hx => by rw [(SettleFrame.settled_pass x hx).2.2.1]; exact hx)
+    (fun x hx => by rw [SignOffRest.settleSignOffs_ids x hx]; exact hx)
+    PassLine
+    (fun a x hx hr => SignOffRest.settlePass_of (PassLine a)
+      (fun y hy => hy.of_done (SettleFrame.whole_finishAttested y).2)
+      (fun y ti c hy _ => hy.rejoin ti c)
+      (fun y ti c n w hy hti hNy _ _ _ => hy.moveOn c n w hti hNy)
+      (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
+    (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)
+      (fun b ti _ hb hlt hNb _ _ => (hb.moveOn _ _ _ hlt hNb).acceptedMove _ _ _) x hx hr)
+    st st hN (fun _ _ => ⟨rfl, rfl⟩)
+
+/-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation
+(`settle_keeps_passLine`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
     (himp : implements (st.s.tasks.getD j default) = true)
     (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
-    ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
-  obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
-  rcases hj j with h1 | h1 | ⟨hp, -⟩ | hhold
-  · rw [h1]
-  · rw [h1]
-  · rcases hp with hp | hp
-    · exact absurd hp hw
-    · rw [himp] at hp; exact absurd hp (by decide)
-  · have hnot : ¬ ((st.s.tasks.getD j default).wait = WaitAttestation ∨
-        implements (st.s.tasks.getD j default) = false) := by
-      rintro (h | h)
-      · exact hw h
-      · rw [himp] at h
-        exact absurd h (by decide)
-    rw [hhold.eq_of_not_ordinary hnot]
+    ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass :=
+  (settle_keeps_passLine st hN j himp).1
 
 /-! ## Where the revoke meets the attestation wait
 
@@ -228,40 +393,12 @@ theorem owedAt_leftFrom_other (q : Stepping) (X : Task) (d : Int64) (u : Task) (
       have hb : (o.task == X.id) = false := by rw [h1]; exact beq_false_of_ne hu
       simp [hb]
   · exact Iff.rfl
-/-- Telling the merger owes and withdraws no start. -/
-theorem tellMerger_owed (st : Stepping) (ti : Nat) : (tellMerger st ti).s.owed = st.s.owed := by
-  unfold tellMerger
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals rfl
-
-/-- What follows an entry of `t` (`afterEntry`) owes or withdraws only starts of the task `t`'s id finds: the rerun of
-its first stale step (`oweRerun`, `rerunStart`), then the merger told. -/
-theorem afterEntry_owedBut (X : Stepping) (t : Task) (step : LineStep) {x : String}
-    (hx : (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default).id = x) :
-    StartAgentStep.OwedBut X.s.owed (afterEntry X t step).s.owed x := by
-  subst hx
-  unfold afterEntry
-  split
-  · dsimp only
-    rw [tellMerger_owed]
-    unfold oweRerun
-    dsimp only
-    split
-    · exact StartAgentStep.OwedBut.refl _ _
-    · split
-      · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq X (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default).id
-        rw [hr]
-        exact (StartAgentStep.rerunStart_puts _ _ _ _ _).2.2.2
-      · exact StartAgentStep.OwedBut.refl _ _
-  · exact StartAgentStep.OwedBut.refl _ _
 
 /-- An entry changes the owed starts of the entered task alone: every other task is owed at its place and role as
-before. The entered index is one of the tasks' (`hi`): what follows the entry of a merge (`afterEntry`) owes the rerun
-of the task its id finds. -/
+before. -/
 theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) (u : Task) (hu : u.id ≠ T'.id) :
+    (h : Entry B i T' mb c reason ended suffix s' effs) (u : Task) (hu : u.id ≠ T'.id) :
     OwedAt s' u ↔ OwedAt B.s u := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.owed = next.owed :=
@@ -277,23 +414,6 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         !(o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).1.role)) ++ extra →
       (OwedAt s' u ↔ OwedAt B.s u) :=
     fun extra hx ho hn => StartAgentRelease.owed_filter _ hm extra hx ((hout ho).trans hn) u hu
-  have filtN : ∀ {next : State} (extra : List Owed), (∀ o ∈ extra, o.task = T'.id) →
-      next.owed = B.s.owed.filter (fun o =>
-        !(o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).1.role)) ++ extra →
-      (OwedAt next u ↔ OwedAt B.s u) :=
-    fun extra hx hn => StartAgentRelease.owed_filter _ hm extra hx hn u hu
-  have after : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
-      {at' : Core.Time} {step : LineStep} {suf : List Effect},
-      AfterOutput next last ra pre at' T' step suf s' effs → ∀ X : Task, X.id = T'.id →
-      next.tasks = B.s.tasks.set i X → (OwedAt s' u ↔ OwedAt next u) := by
-    intro next last ra pre at' step suf ho X hX hn
-    have hmem : T'.id ∈ next.tasks.map (·.id) := by
-      rw [hn]
-      exact List.mem_map.2 ⟨X, List.mem_set hi X, hX⟩
-    have hb := afterEntry_owedBut ⟨{ next with lastEffect := last, runningAgents := ra }, pre, at'⟩ T' step
-      (Rows.taskIndex_mem hmem).2
-    rw [ho.1]
-    exact StartAgentStep.owedAt_but hb u hu
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -308,10 +428,8 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
           (fun ho => filt [] (by simp) ho (List.append_nil _).symm) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7
-          (fun ho => (after ho _ (by split <;> rfl) rfl).trans (filtN [] (by simp) (List.append_nil _).symm))
-          (fun ho => (after ho _ (by split <;> rfl) rfl).trans
-            (filtN _ (fun o ho' => by rw [List.mem_singleton.1 ho']) rfl))
+        exact by_bool j6 j7 (fun ho => filt [] (by simp) ho (List.append_nil _).symm)
+          (fun ho => filt _ (fun o ho' => by rw [List.mem_singleton.1 ho']) ho rfl)
     · exact same (h2 hh hc) rfl
   · exact same (h1 hh) rfl
 
@@ -356,11 +474,10 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       · obtain ⟨j6, j7⟩ := hr
         refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
         · exact absurd hq.1 (by simp [hmer])
-        · have ho' := (afterOutput_iff (Rows.afterEntry_of_ne _ _ _ hmer)).1 ho
-          rw [hget _ ho' rfl, hw]
+        · rw [hget _ ho rfl, hw]
           refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_⟩
           unfold OwedAt
-          rw [hout ho']
+          rw [hout ho]
           exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
   · rw [hget _ (h2 hh hc) rfl]
     exact ⟨rfl, rfl, rfl, Or.inr rfl, Or.inr (Or.inr rfl)⟩
@@ -481,7 +598,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   obtain ⟨hA, hR, hM⟩ := hsteps _ hXmem _ (Rows.mem_of_stepAt himpX) himpX
   have hmoved : returnedInput q.s a = { W.s.tasks.getD (taskIndex q.s.tasks a).1 default with
       «at» := lastImplementation (W.s.tasks.getD (taskIndex q.s.tasks a).1 default), state := TaskRunning,
-      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1, reruns := [] } := by
+      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1 } := by
     unfold returnedInput
     dsimp only
     rw [hqk]
@@ -520,7 +637,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
       default).2.2.2
   have hS := entry_started hEn hltL hhp (by rw [hstepm]; exact hA) (by rw [hstepm]; exact hM)
   have hO := fun j (hj : (taskIndex q.s.tasks a).1 ≠ j) => entry_others hEn hj
-  have hOw := entry_owedAt_other hEn hltL
+  have hOw := entry_owedAt_other hEn
   generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
     (returnedInput q.s a) true c "" default = E at hEn hS hO hOw hids' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq
@@ -684,21 +801,15 @@ theorem contract_of_set {S S' : State} {i : Nat} {X : Task} (h : S'.tasks = S.ta
     · rw [hv]
       decide
 
-/-- Rule 17 keeps the rows' contract: it writes no task's id or line (at a reviewer's completion it writes the round of
-the report's task, `RoundOn`, INFRA-6532 spec R7 revised 2026-12-19). -/
+/-- Rule 17 keeps the rows' contract: it writes no task's id or line. -/
 theorem contract_failBase {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
     (ha : s.attests = true) (hC : Rows.Contract s) : Rows.Contract (failBase s t r).s := by
-  obtain ⟨-, hR⟩ := failBase_attestTaken (t := t) hc ha
-  have hJ : Rows.Contract { s with tasks := joinedTasks s r } := by
-    unfold joinedTasks
-    split
-    · exact contract_of_eq rfl hC
-    · exact contract_of_set rfl hC rfl rfl
-  unfold RoundOn at hR
-  split at hR
-  · obtain ⟨k, -, ht⟩ := hR
-    exact contract_of_set (S := { s with tasks := joinedTasks s r }) ht hJ rfl rfl
-  · exact contract_of_eq hR hJ
+  obtain ⟨L, ev, he⟩ := failBase_attestTaken (t := t) hc ha
+  rw [he]
+  unfold joinedTasks
+  split
+  · exact contract_of_eq rfl hC
+  · exact contract_of_set rfl hC rfl rfl
 
 /-- Before the settle of a failed attestation report, the attester waits at its own place. Where the tasks meet
 `Rows.Contract`, entering that wait leaves no start owed at that place and role. When no task verifies, each revocable
@@ -738,18 +849,8 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
     (n := ended s t r) (w := worked s t r) heq
-  have hY0 : Case.stands s r = Reviewing → ((returnWork (failBase s t r) (Case.index s r) (failRt s r)
-      (carried s t r) (failReason s t r) (ended s t r) (worked s t r)).s.tasks.getD (Case.index s r) default).round =
-      0 := fun hR => by
-    rw [hYS]
-    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.tasks.getD (Case.index s r)
-      default).round = 0
-    rw [returnAttested_taskAt _ _ _ hlen katt himp hin hfailed]
-    obtain ⟨-, -, -, -, hwt, -⟩ := waitAttestation_withdraws (failBase s t r) (Case.index s r)
-    rw [hwt, getD_set_self_proof hlen]
-    exact failBase_round hv ha hR
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
-    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r)) (endsNoRound_zero hY0)
+    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r))
   have hpre : (afterTaken s t r).s =
       { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
     rw [afterTaken_failAttest hv ha hnl hf, hL, hYS]
@@ -793,10 +894,6 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
 #guard_msgs in #print axioms retroHold_held
 /-- info: 'Workflow.RevokeRules.entry_owedAt_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_owedAt_other
-/-- info: 'Workflow.RevokeRules.tellMerger_owed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms tellMerger_owed
-/-- info: 'Workflow.RevokeRules.afterEntry_owedBut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms afterEntry_owedBut
 /-- info: 'Workflow.RevokeRules.entry_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_started
 /-- info: 'Workflow.RevokeRules.waitAttestation_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

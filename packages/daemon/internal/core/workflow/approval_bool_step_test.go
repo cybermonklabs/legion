@@ -386,6 +386,60 @@ func TestAReviewRerunCannotApproveAnUnboundReplacement(t *testing.T) {
 	}
 }
 
+func TestReviewRerunHeldAtItsMergeNeedsACurrentCompletion(t *testing.T) {
+	t.Parallel()
+	heldTask := func(s *State) { s.Tasks[0].State = TaskHeld }
+	withoutRunTwo := func(s *State) {
+		s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(r Run) bool { return r.Place == 4 && r.Role == Reviewer && r.Entry == 2 })
+	}
+	heldStart := func(s *State) {
+		s.AgentWaiters = []AgentWaiter{{Generation: s.Generation, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Since: 280, Episode: 9,
+			Start: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing}}}
+	}
+	owesEntryTwo := func(s *State) {
+		s.Owed = append(slices.Clone(s.Owed), Owed{Effect: 9, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2})
+	}
+	for _, c := range []struct {
+		name      string
+		changes   []func(*State)
+		entry     int64
+		completes bool
+	}{
+		{name: "held at its merge, the review names no entry", changes: []func(*State){heldTask}},
+		{name: "held at its merge, the rerun's start held for its agent, the review names entry 1",
+			changes: []func(*State){heldTask, withoutRunTwo, heldStart}, entry: 1},
+		{name: "held at its merge, entry 2 owed and not raised, the review names entry 1",
+			changes: []func(*State){heldTask, withoutRunTwo, owesEntryTwo}, entry: 1},
+		{name: "control: held at its merge, entry 2 raised and delivered", changes: []func(*State){heldTask},
+			entry: 2, completes: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := abRerunOwed()
+			for _, change := range c.changes {
+				start = with(start, change)
+			}
+			vote := abAppApproves(23, "h2", c.entry)
+			vote.Submitted = 400
+			assertReviewChangesNothing(t, start, vote)
+			report := reviewerCompletion(VerdictPass)
+			report.Entry = c.entry
+			held, effects := Step(start, NewReport(400, report))
+			if held.PullRequest.Approval.Yes || !slices.Equal(held.Tasks[0].Reruns, []int64{4}) {
+				t.Fatalf("completion while held changed approval or reruns: %+v, %v; effects %v",
+					held.PullRequest.Approval, held.Tasks[0].Reruns, effectKinds(effects))
+			}
+			released := with(start, func(s *State) { s.Tasks[0].State = TaskRunning })
+			got, effects := Step(released, NewReport(410, report))
+			if got.PullRequest.Approval.Yes != c.completes || c.completes && (len(got.Tasks[0].Reruns) != 0 || !rrEndsAt(effects, 4)) ||
+				!c.completes && (!slices.Equal(got.Tasks[0].Reruns, []int64{4}) || rrEndsAt(effects, 4)) {
+				t.Errorf("completion of entry %d after release: approval %+v, reruns %v, effects %v; want pass=%v",
+					c.entry, got.PullRequest.Approval, got.Tasks[0].Reruns, effectKinds(effects), c.completes)
+			}
+		})
+	}
+}
+
 // abCheck also checks the merger is never newly told to merge while its work is stale.
 func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 	t.Helper()

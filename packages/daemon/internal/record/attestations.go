@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
+// AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
@@ -361,11 +361,7 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
-// PutAttestation writes one attestation into task_attestations, replacing the row of its key only
-// with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
-// names the attesting run's step record: a carried run gives a verdict in a generation it did not
-// start in, so the run is read in a's generation or the latest earlier one that holds it.
+// Store the step record that gave the verdict: a carried run may have started in an earlier generation.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)

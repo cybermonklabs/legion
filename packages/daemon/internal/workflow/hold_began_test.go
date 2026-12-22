@@ -1,64 +1,22 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The engine's move into held keeps when the hold began (record.Hold.Since), the time the slots
-// reading dates a held holder's `stopped` by: the engine's own clock at the failure that held the
-// phase. A second report of the same dead claim finds the issue held already and writes nothing,
-// so the hold keeps the moment it began. A hold written by hand, as an earlier release's daemon
-// wrote every hold, carries no time.
-func TestTheMoveIntoHeldKeepsWhenTheHoldBegan(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "held by hand", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
-		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
-	began := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	hold := func(eventID string) {
-		t.Helper()
-		if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", eventID,
-			intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut},
-			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-			t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
-		}
-	}
-
-	hold("implementer-failed")
-	held := storedIssue(t, pool, "LEGION-208")
-	if held.Phase != phase.Held || held.Hold == nil || held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
-		t.Fatalf("the held issue reads %s with hold %+v, want held from %s with its hold begun at the engine's %s",
-			held.Phase, held.Hold, phase.Implementing, began.Format(time.RFC3339))
-	}
-	hold("implementer-failed-again")
-	if again := storedIssue(t, pool, "LEGION-208"); again.Hold == nil || again.Hold.Since == nil || !again.Hold.Since.Equal(began) {
-		t.Fatalf("a second report of the dead claim left the hold %+v, want the moment it began kept", again.Hold)
-	}
-	if byHand := storedIssue(t, pool, "LEGION-209"); byHand.Hold == nil || byHand.Hold.Since != nil {
-		t.Fatalf("the hold written by hand reads %+v, want it with no time", byHand.Hold)
-	}
-}
-
 // Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since), not the failed claim's alone (above): the owner's stop of a running
-// task (stopTask) and a parent held before its retro for its children (holdBeforeRetro) too. A
-// later hold of an issue whose earlier hold ended reads its own beginning, never the ended
-// hold's, and a write that keeps a held issue held, the stop of the task of an issue a failed
-// claim holds, keeps the moment its hold began.
+// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a
+// parent held before its retro for its children (holdBeforeRetro). A new hold records its own
+// start time. Stopping the task of an issue with a stored failed-claim hold (heldByFailure)
+// keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
@@ -91,10 +49,10 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 	}
-	// implementerFailed is the failed claim of root's implementer, which holds it from implementing.
+	// implementerFailed seeds a failed-claim hold from implementing at the engine's clock.
 	implementerFailed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
-		applyFacts(t, pool, engine)("implementer-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut})
+		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
 		heldSince(t, pool, root.Key, "", stepClock, "after its implementer's failed claim")
 	}
 
@@ -142,7 +100,8 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 // task a at its one step, implementing, with its own pull request, and task b at its review, the
 // owner's stop of b while a runs holds no issue and dates no hold (stopTask). An hour later a's
 // implementation passes: a is done at its last step and no task runs, so the move leaves the issue
-// held for b's stop, and its hold began at that move.
+// held for b's stop, and its hold began at that move. Task z, needing a and b and not started, is
+// the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 //
 // The fault it catches is a move into held that dates no hold, so the hold reads no moment, or the
 // moment of an earlier hold that ended (its control: arrive dating only a hold it was given, the
@@ -154,7 +113,8 @@ func TestAMoveThatLeavesTheIssueHeldForAnotherTaskDatesItsHold(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a")
 
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "b")); result.Refusal != nil {

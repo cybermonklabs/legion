@@ -35,32 +35,29 @@ def guarded (s : State) (e : Event) : State × List Effect :=
 theorem guarded_at : guarded onMainHeld event = guardedOut := by
   simp only [guarded, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the event is the implementing gate's own (no cause, so no review), own at
-`onMainHeld` (which holds #42, INFRA-6532's slice S1) and names task `a`, at index 0, which is held at `h2` (judged:
-implementing, its steps not passed, its implementer's row holding the completion); the tree does not linger; the pull
-request merged at `h7`, settled against `h2`; `a`'s work is on main; the plant's answer is not the end as work on
-main. -/
+/-- The facts the refutations read: the event is own at `onMainHeld` (which holds #42, INFRA-6532's slice S1) and
+names task `a`, at index 0, which is held at `h2` (judged: implementing, its steps not passed, its implementer's row
+holding the completion); the tree does not linger; the pull request merged at `h7`, settled against `h2`; `a`'s work is
+on main; the plant's answer is not the end as work on main. -/
 theorem facts :
-    event.pullRequest.cause = "" ∧ PullRequestRules.Own onMainHeld event.pullRequest ∧
-      PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 ∧
+    PullRequestRules.Own onMainHeld event.pullRequest ∧ PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 ∧
       PullRequestRules.Judged (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) ∧
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) ∧
       onMainHeld.lingers = false ∧
       (event.pullRequest.pullRequest.state = PullRequestMerged ∨
         event.pullRequest.pullRequest.state = PullRequestClosed) ∧
       PullRequestRules.SettledAt event.pullRequest.pullRequest
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)).commit ∧
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)).commit ∧
       PullRequestRules.WorkOnMain (onMainHeld.tasks.getD 0 default) event.pullRequest ∧
       guardedOut ≠ PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
   decide +kernel
 
 /-- The guarded plant does not end the hold. -/
 theorem refutes_ends : ¬ HoldEndsRule guarded := by
   intro h
-  obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
-  have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm
+  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
+  have h1 := h onMainHeld 300 event.pullRequest 0 ho hn hJ hl hm
   rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_t hS,
     RoundRules.ite_t hW] at h1
   exact hne h1
@@ -68,15 +65,14 @@ theorem refutes_ends : ¬ HoldEndsRule guarded := by
 /-- The guarded plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   intro h
-  obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
-  have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
+  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
   have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
       PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
-    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
-      RoundRules.ite_t hS, RoundRules.ite_t hW]
-  have h1 := h onMainHeld event rfl hc
-  rw [← pull_request_event_rule onMainHeld event rfl hc, guarded_at] at h1
+        (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
+    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hn hJ hl hm, RoundRules.ite_t hS,
+      RoundRules.ite_t hW]
+  have h1 := h onMainHeld event rfl
+  rw [← pull_request_event_rule onMainHeld event rfl, guarded_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: at `onMainHeld` and `event` the copy moves `a` on to place 3 with its passed head `h7`, and the plant

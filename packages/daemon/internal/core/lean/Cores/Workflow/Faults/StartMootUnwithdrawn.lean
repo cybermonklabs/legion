@@ -53,56 +53,53 @@ def otherGeneration : Event := NewAgentAvailable 300 9
 def ownGeneration : Event := NewAgentAvailable 300 3
 
 theorem unchanged : (Workflow.step waiting otherGeneration).2 = [] := by
-  decide
+  decide +kernel
 
 /-- `waiting` holds one start: task `a`'s, of generation 3 and episode 1. -/
 theorem waiting_starts : ∀ x ∈ waiting.agentWaiters, x.generation = 3 ∧ x.episode = 1 ∧ x.task = "a" := by
-  decide
+  decide +kernel
 
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
-  have hf : (step waiting otherGeneration).2.getD 0 default ∈ (step waiting otherGeneration).2 := by decide
+  have hf : (step waiting otherGeneration).2.getD 0 default ∈ (step waiting otherGeneration).2 := by decide +kernel
   obtain ⟨-, hok⟩ := h waiting otherGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩ | ⟨hr, -⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩
   · have hk : ((step waiting otherGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
-  · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩ | ⟨hrs, -⟩
-    · exact absurd hgen (by decide)
+  · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
+    · exact absurd hgen (by decide +kernel)
     · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
-      · exact (by decide : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
-    · exact absurd hrs.1 (by decide)
+      · exact (by decide +kernel : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
-  · exact absurd hr (by decide)
 
 theorem refutes_episode : ¬ MootOnlyAtWithdrawal stepEpisode := by
   intro h
   have hf : (stepEpisode waiting ownGeneration).2.getD 0 default ∈ (stepEpisode waiting ownGeneration).2 := by
-    decide
+    decide +kernel
   obtain ⟨-, hok⟩ := h waiting ownGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩ | ⟨hr, -⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩
   · have hk : ((stepEpisode waiting ownGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
   · rw [(waiting_starts w hw).2.1] at hep
-    exact absurd hep (by decide)
+    exact absurd hep (by decide +kernel)
   · exact (by decide : ∀ g ∈ (stepEpisode waiting ownGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
-  · exact absurd hr (by decide)
 
 theorem refutes_close : ¬ CloseOnlyAtOutcome stepClose := by
   intro h
   have hf : (stepClose waiting (NewAgentAvailable 300 3)).2.getD 0 default ∈
       (stepClose waiting (NewAgentAvailable 300 3)).2 := by
-    decide
+    decide +kernel
   rcases h waiting (NewAgentAvailable 300 3) _ hf (by decide) with
     ⟨o, ho, -⟩ | ⟨-, -, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩
-  · exact (by decide : ∀ o ∈ waiting.owed, False) o ho
+  · exact (by decide +kernel : ∀ o ∈ waiting.owed, False) o ho
   · rw [(waiting_starts w hw).2.1] at hep
-    exact absurd hep (by decide)
+    exact absurd hep (by decide +kernel)
   · exact (by decide : ∀ g ∈ (stepClose waiting (NewAgentAvailable 300 3)).2, g.kind ≠ EffectAwaitAgent) g hg hk
 
 /-- info: 'Workflow.Faults.StartMootUnwithdrawn.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/

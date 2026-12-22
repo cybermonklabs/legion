@@ -46,8 +46,8 @@ theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ((grows_putTask _ _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
   · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
 
-theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (awaitChildren st ti t mb c n) := by
+theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    {reason : String} : Grows st (awaitChildren st ti t mb c n reason) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   split
@@ -62,8 +62,8 @@ theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
     | exact Grows.refl _
     | exact grows_rememberRunningAgent _ _ _ _
 
-theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (holdsStart st t mb c n).2 := by
+theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String} :
+    Grows st (holdsStart st t mb c n reason).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -122,6 +122,18 @@ theorem fr_tellMerger (st : Stepping) (ti : Nat) : Fr st (tellMerger st ti) := b
   repeat' split
   all_goals first
     | exact Fr.refl _
+    | exact (hT _).trans (fr_emit _ _)
+    | exact hT _
+
+private theorem fr_tellMergerApproval (st : Stepping) (ti : Nat) : Fr st (tellMergerApproval st ti) := by
+  have hT : ∀ told : String, Fr st { st with s.pullRequest.mergerTold := told } :=
+    fun _ => ⟨by same_rfl, grows_of_eq rfl rfl⟩
+  unfold tellMergerApproval
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  repeat' split
+  all_goals first
+    | exact Fr.refl _
+    | exact ((hT _).trans (fr_emit _ _)).trans (fr_emit _ _)
     | exact (hT _).trans (fr_emit _ _)
     | exact hT _
 
@@ -196,13 +208,82 @@ theorem grows_oweRerun (st : Stepping) (ti : Nat) (why : String) : Grows st (owe
     · exact grows_withTasks ((grows_forgetRunningAgent _ _).trans (grows_rerunStart _ _ _ _ _)) _
     · exact Grows.refl _
 
+theorem grows_bindMergePull (st : Stepping) (ti : Nat) : Grows st (bindMergePull st ti) := by
+  unfold bindMergePull
+  split
+  · exact Grows.refl _
+  · exact grows_putTask _ _ _
+
+theorem fr_bindMergePull (st : Stepping) (ti : Nat) : Fr st (bindMergePull st ti) := by
+  unfold bindMergePull
+  dsimp only
+  split
+  · exact Fr.refl _
+  · rename_i h
+    have hz : (st.s.tasks.getD ti default).mergePull = 0 := by
+      by_contra hn
+      apply h
+      simp [hn]
+    refine fr_task st ti _ ?_
+    simp [view, replacedAtMerge, hz]
+
+theorem grows_prepareDeferredApprovalRerun (st : Stepping) (ti : Nat) (t : Task) :
+    Grows st (prepareDeferredApprovalRerun st ti t).2 := by
+  unfold prepareDeferredApprovalRerun markApprovalRerunUnavailable
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact Grows.refl _ | exact grows_of_eq rfl rfl | exact grows_putTask _ _ _
+
+theorem grows_withdrawAgentWaits (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (withdrawAgentWaits st which by_) := by
+  unfold withdrawAgentWaits
+  dsimp only [Id.run, pure, bind]
+  refine forIn_inv (fun b : Stepping × Nat => Grows st b.1) (Grows.refl _) fun _ _ b hb => ?_
+  dsimp only [Id.run, pure, ForInStep.value]
+  repeat' split
+  all_goals first | exact hb | exact hb.trans (grows_removeAgentWait _ _) | exact hb.trans (grows_mootAgentWait _ _ _)
+
+theorem grows_supersedeReruns (st : Stepping) (t : Task) : Grows st (supersedeReruns st t) := by
+  unfold supersedeReruns
+  dsimp only [Id.run, pure, bind]
+  refine Grows.trans ?_ (grows_withdrawAgentWaits _ _ _)
+  refine forIn_inv (Grows st) (Grows.refl _) fun _ _ b hb => ?_
+  dsimp only [Id.run, pure, ForInStep.value]
+  split
+  · exact hb.trans (grows_mootOwed _ _ _)
+  · exact hb
+
+theorem grows_rerunAgain (st : Stepping) (ti : Nat) (why : String) (places : List Int64) (restart : Bool) :
+    Grows st (rerunAgain st ti why places restart) := by
+  unfold rerunAgain
+  dsimp only
+  refine (grows_bindMergePull st ti).trans ((grows_supersedeReruns _ _).trans (Grows.trans (grows_putTask _ _ _) ?_))
+  split
+  · exact grows_oweRerun _ _ _
+  · exact Grows.refl _
+
+theorem grows_checkMergerApproval (st : Stepping) (ti : Nat) : Grows st (checkMergerApproval st ti).2 := by
+  unfold checkMergerApproval discardUnbackedApproval carryLegacyApproval markApprovalRerunUnavailable
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact Grows.refl _
+    | exact grows_of_eq rfl rfl
+    | exact (grows_of_eq rfl rfl).trans (grows_rerunAgain _ _ _ _ _)
+
 /-- `afterEntry` only adds effects. -/
 theorem grows_afterEntry (st : Stepping) (t : Task) (step : LineStep) : Grows st (afterEntry st t step) := by
   unfold afterEntry
   split
-  · dsimp only
-    exact (grows_oweRerun _ _ _).trans (fr_tellMerger _ _).2
   · exact Grows.refl _
+  · dsimp only
+    refine Grows.trans ?_ ((grows_checkMergerApproval _ _).trans ?_)
+    · split
+      · exact grows_oweRerun _ _ _
+      · exact Grows.refl _
+    · split
+      · exact (fr_tellMergerApproval _ _).2
+      · exact Grows.refl _
 
 theorem grows_rerunTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : Grows X (rerunTail X t step claim mb c reason n) := by
@@ -490,7 +571,7 @@ theorem rerunWait_keeps {P Q : List (String × Int64)} {S : Stepping} (h : Keeps
       agentWaiters := put (S.s.agentWaiters.filter (·.task != t.id))
         (newWait S { t with «at» := p } (stepAt t p).1 { (default : Owe) with claim, reason } since) waitCmp } := by
     refine core_dischargeOr hA htm (Or.inr ?_) hPQ
-    refine carried_idle hrun hw hstep (fun _ _ => Or.inr (Or.inr hhr)) hic fun p' hra => ?_
+    refine carried_idle hrun hw hstep (fun _ _ => Or.inr (Or.inr (Or.inl hhr))) hic fun p' hra => ?_
     have e : p' = p := by
       have := hra.2.2
       rw [hhd] at this
@@ -580,7 +661,8 @@ theorem rerunStart_keeps {P Q : List (String × Int64)} {X : Stepping} (hI : Inv
     have hKE := hKM2.trans (offKept_tail _ ({ t with «at» := p } : Task) (stepAt t p).1 (claimOf X.s t p) false default
       why default p)
     refine keeps_withTasks (Keeps.discharge hE (by rw [hKE.1]; exact htm) (fun _ => ?_) hPQ) hKE.1
-    refine carried_idle hrun hw hstep (fun _ _ => Or.inr (Or.inr hhr)) (idleCarried_off hic hKE hpne) fun p' hra => ?_
+    refine carried_idle hrun hw hstep (fun _ _ => Or.inr (Or.inr (Or.inl hhr)))
+      (idleCarried_off hic hKE hpne) fun p' hra => ?_
     have e : p' = p := by
       have := hra.2.2
       rw [hhd] at this
@@ -612,11 +694,12 @@ theorem afterEntry_keeps {P Q : List (String × Int64)} {X : Stepping} (h : Keep
   obtain ⟨hps, hpm⟩ := hc.contract.rerunPlaces t htm p (by rw [hrr]; exact List.mem_cons_self)
   have hph : phaseAt t = Merging := by unfold phaseAt; rw [← hstp]; exact hm
   have hstand : standing t = Merging := by rw [rerun_standing hrun hstep, ← hstp, hm]
-  have hcond : (step.phase == Merging && !t.reruns.isEmpty) = true := by simp [hm, hrr]
-  simp only [afterEntry, hcond, ↓reduceIte, hti]
-  refine tellMerger_keeps ?_ i
-  simp only [oweRerun, ht, hhd, hps, hstand, beq_self_eq_true, Bool.and_self, ↓reduceIte]
-  exact rerunStart_keeps hI hi ht hrun hw hstep hph hhd hps hpm hP hic hPQ _
+  have hList : t.reruns.isEmpty = false := by simp [hrr]
+  have hStarted : Keeps Q (oweRerun X i (X.s.tasks.getD i default).rerunWhy) := by
+    simp only [oweRerun, ht, hhd, hps, hstand, beq_self_eq_true, Bool.and_self, ↓reduceIte]
+    exact rerunStart_keeps hI hi ht hrun hw hstep hph hhd hps hpm hP hic hPQ _
+  simpa only [afterEntry, hm, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hList, Bool.not_false,
+    hti, Bool.or_true, tellMerger] using tellMerger_keeps hStarted i
 
 theorem afterEntry_cond {step : LineStep} {t : Task} :
     (step.phase == Merging && !t.reruns.isEmpty) = true ↔ step.phase = Merging ∧ t.reruns ≠ [] := by
@@ -627,9 +710,9 @@ task stands as it stood, and the task, idle there, carries its idle history (its
 merged into the issue's base). -/
 theorem mergeEntry_kept (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (hm : step.phase = Merging) (hstp : step = (stepAt t t.«at»).1)
-    (hne : t.reruns ≠ []) :
-    (enterReady st t step claim mb c reason n false default).s.tasks = st.s.tasks ∧
-      IdleCarried (enterReady st t step claim mb c reason n false default).s t := by
+    (hne : t.reruns ≠ []) (fresh : Bool := false) :
+    (enterReady st t step claim mb c reason n false default fresh).s.tasks = st.s.tasks ∧
+      IdleCarried (enterReady st t step claim mb c reason n false default fresh).s t := by
   have hT : (step.phase == Merging && takesMergeNow st.s t) = false := by
     unfold takesMergeNow
     cases hr : t.reruns with
@@ -652,27 +735,56 @@ theorem mergeEntry_kept (st : Stepping) (t : Task) (step : LineStep) (claim : St
     simp only [Bool.and_eq_true, beq_iff_eq] at hB
     exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩)))
 
-theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Grows st (enterRest st t mb c reason n) := by
+theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : Grows st (enterRest st t mb c reason n fresh) := by
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
   · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
     · rw [enterRest_ready st t mb c reason n ha hb]
-      exact (grows_enterReady _ _ _ _ _ _ _ _).trans (grows_afterEntry _ _ _)
+      have hR : ∀ (prep : Task × Stepping), Grows st prep.2 →
+          Grows st (afterEntry (enterReady prep.2 prep.1 (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
+            mb c reason n false default fresh) prep.1 (stepAt t t.«at»).1) :=
+        fun _ h => (h.trans (grows_enterReady _ _ _ _ _ _ _ _ fresh)).trans (grows_afterEntry _ _ _)
+      split
+      · exact hR _ (grows_prepareDeferredApprovalRerun _ _ _)
+      · exact hR _ (Grows.refl _)
     · rw [enterRest_busy st t mb c reason n ha hb]
       exact ((grows_entered st t (stepAt t t.«at»).1 st.s.agentWaiters _ st.effects st.s.lastEffect
         (grows_of_eq rfl rfl)).trans (grows_waitAgent _ _ _ _ _)).trans (grows_tellEnded _ _)
   · rw [enterRest_accepting st t mb c reason n ha]
     exact (grows_putRun _ _).trans (grows_tellEnded _ _)
 
-/-- `enter` only adds effects, on every branch, holds included. -/
-theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Grows st (enter st t mb c reason n) := by
-  rw [enter_eq]
+private theorem enter_with_binding (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (n : Notice) (fresh : Bool) :
+    enter st t mb c reason n fresh =
+      let F := forgetRunningAgent st t.id
+      let i := taskIndex F.s.tasks t.id
+      let B := if i.2 then bindMergePull F i.1 else F
+      let T := if i.2 then B.s.tasks.getD i.1 default else t
+      let C := clearSignOff B T
+      let H := holdsStart C T mb c n reason
+      if H.1 then rememberHeldRetroAgent H.2 T.id
+      else enterRest H.2 (H.2.s.tasks.getD (taskIndex H.2.s.tasks T.id).1 default) mb c reason n fresh := by
+  unfold enter enterRest
   dsimp only
-  have h1 := (grows_forgetRunningAgent st t.id).trans (grows_holdsStart (forgetRunningAgent st t.id) t mb c n)
-  split
-  · exact h1.trans (grows_rememberHeldRetroAgent _ _)
-  · exact h1.trans (grows_enterRest _ _ _ _ _ _)
+  split <;> rfl
+
+private theorem grows_enter_from_forget (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (n : Notice) (fresh : Bool) : Grows (forgetRunningAgent st t.id) (enter st t mb c reason n fresh) := by
+  rw [enter_with_binding]
+  dsimp only
+  refine Grows.trans ?_ (Grows.trans (grows_clearSignOff _ _) (Grows.trans
+    (grows_holdsStart _ _ mb c n (reason := reason)) ?_))
+  · split
+    · exact grows_bindMergePull _ _
+    · exact Grows.refl _
+  · split
+    · exact grows_rememberHeldRetroAgent _ _
+    · exact grows_enterRest _ _ _ _ _ _ fresh
+
+/-- `enter` only adds effects, on every branch, holds included. -/
+theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : Grows st (enter st t mb c reason n fresh) :=
+  (grows_forgetRunningAgent st t.id).trans (grows_enter_from_forget st t mb c reason n fresh)
 
 /-- The busy read is false at a merge (`agentBusyUnder`, `Step.lean:186-187`): the core waits for no merge's agent. -/
 theorem agentBusyUnder_merging {s : State} {t : Task} {step : LineStep} {claim : String} {identity : AgentIdentity}
@@ -688,10 +800,11 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enterRest st t mb c reason n) := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enterRest st t mb c reason n fresh) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n))
+  · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n fresh))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
@@ -701,18 +814,31 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
       · -- the task enters its merge with stale steps to run again: it stays exempt through the entry, and the start
         -- of its first stale step, owed or held after it, discharges it
         obtain ⟨hm, hne⟩ := afterEntry_cond.mp hae
-        have hX := mergeEntry_kept st t (stepAt t t.«at»).1 (claimOf st.s t t.«at») mb c reason n hm rfl hne
+        have hlist : t.reruns.isEmpty = false := by
+          cases hrr : t.reruns
+          · exact absurd hrr hne
+          · rfl
+        have hprep : prepareDeferredApprovalRerun st (taskIndex st.s.tasks t.id).1 t = (t, st) := by
+          unfold prepareDeferredApprovalRerun
+          simp [hlist]
+        simp only [hm, beq_self_eq_true, ↓reduceIte, hprep]
+        have hX := mergeEntry_kept st t (stepAt t t.«at»).1 (claimOf st.s t t.«at») mb c reason n hm rfl hne fresh
         refine afterEntry_keeps (P := (t.id, t.«at») :: Q)
           (enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) (fun _ _ => List.mem_cons_self)
-            (fun x hx hx' => List.mem_cons_of_mem _ (hPQ x hx hx')) (claimOf st.s t t.«at») mb c reason n)
+            (fun x hx hx' => List.mem_cons_of_mem _ (hPQ x hx hx')) (claimOf st.s t t.«at») mb c reason n fresh)
           (by rw [hX.1]; exact hi) (by rw [hX.1]; exact ht) hrun hw hstep rfl hm hne List.mem_cons_self hX.2 ?_
         intro x hx hx'
         rcases List.mem_cons.mp hx with rfl | hx
         · exact absurd rfl hx'
         · exact hx
-      · rw [afterEntry_of_ne (Bool.of_not_eq_true hae)]
-        exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc)
-          (fun hm hne => absurd (afterEntry_cond.mpr ⟨hm, hne⟩) hae) hPQ _ mb c reason n
+      · by_cases hm : (stepAt t t.«at»).1.phase = Merging
+        · have hnil : t.reruns = [] := Classical.byContradiction fun hn =>
+            hae (afterEntry_cond.mpr ⟨hm, hn⟩)
+          simp only [hm, beq_self_eq_true, ↓reduceIte]
+          unfold prepareDeferredApprovalRerun
+          simp only [hnil, Id.run, pure, bind]
+        · simpa [hm, afterEntry] using enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc)
+            (fun he _ => (hm he).elim) hPQ (claimOf st.s t t.«at») mb c reason n fresh
     · rw [enterRest_busy st t mb c reason n ha hb]
       dsimp only
       have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
@@ -742,14 +868,10 @@ theorem enter_keeps_of {P Q : List (String × Int64)} {st : Stepping} {i : Nat} 
       ∀ o ∈ (forgetRunningAgent st t.id).s.runningAgents, o.task ≠ t.id)
     (hi : i < st.s.tasks.length) (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enter st t mb c reason n) := by
-  have hg : Grows (forgetRunningAgent st t.id) (enter st t mb c reason n) := by
-    rw [enter_eq]
-    dsimp only
-    split
-    · exact (grows_holdsStart _ t mb c n).trans (grows_rememberHeldRetroAgent _ _)
-    · exact (grows_holdsStart _ t mb c n).trans (grows_enterRest _ _ _ _ _ _)
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enter st t mb c reason n fresh) := by
+  have hg := grows_enter_from_forget st t mb c reason n fresh
   rcases h with hb | hI
   · exact Or.inl (hb.grows hg)
   have hc := (invAt_iff.mp hI).1
@@ -757,26 +879,41 @@ theorem enter_keeps_of {P Q : List (String × Int64)} {st : Stepping} {i : Nat} 
   have hN : (st.s.tasks.map (·.id)).Nodup := hFt ▸ hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
   obtain ⟨-, hbn, hrs, hoc, -, -⟩ := hc.noHolds
-  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n hbn hrs hoc (by rw [hFt, hti]; dsimp only; rw [ht])
-  rw [enter_eq]
+  let B := bindMergePull (forgetRunningAgent st t.id) i
+  let T := B.s.tasks.getD i default
+  have hB : Fr (forgetRunningAgent st t.id) B := fr_bindMergePull _ _
+  have hvB : B.s.tasks.map view = st.s.tasks.map view := by rw [hB.1.tasks, hFt]
+  have hvT : view T = view t := by rw [show T = B.s.tasks.getD i default from rfl, view_getD hvB i, ht]
+  have htiB : taskIndex B.s.tasks T.id = (i, true) := by
+    rw [(view_eq hvT).1, C5Frames.taskIndex_ids (ids_of_view hvB)]
+    exact hti
+  let C := clearSignOff B T
+  have hCF : Fr (forgetRunningAgent st t.id) C := hB.trans (fr_clearSignOff B T)
+  have hF : Keeps P C := (ProgressEntry.Keeps.start hI).fr hCF
+  have hCt : C.s.tasks = B.s.tasks := clearSignOff_tasks B T
+  have hH := fr_holdsStart C T mb c n (reason := reason)
+    (hCF.1.beneath.trans hbn) (hCF.1.resting.trans hrs) (hCF.1.children.trans hoc) (by rw [hCt, htiB]; rfl)
+  rw [enter_with_binding]
   dsimp only
-  rw [hH.1]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := Keeps.fr (Or.inr hI) hH.2
+  rw [hFt, hti]
+  simp only [↓reduceIte, hH.1, Bool.false_eq_true]
+  have hKH : Keeps P (holdsStart C T mb c n reason).2 := hF.fr hH.2
   have hSH := hH.2.1
-  generalize (holdsStart (forgetRunningAgent st t.id) t mb c n).2 = H at hKH hSH ⊢
-  have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
-  have htiH : taskIndex H.s.tasks t.id = (i, true) := by
-    rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti
+  generalize (holdsStart C T mb c n reason).2 = H at hKH hSH ⊢
+  have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hCt, hvB]
+  have htiH : taskIndex H.s.tasks T.id = (i, true) := by
+    rw [(view_eq hvT).1, C5Frames.taskIndex_ids (ids_of_view hvH) t.id]
+    exact hti
   rw [htiH]
   dsimp only
   have hv : view (H.s.tasks.getD i default) = view t := by rw [view_getD hvH i, ht]
   obtain ⟨hid, hl, -, hat, hst, hwt, -⟩ := view_eq hv
   have hiH : i < H.s.tasks.length := by rw [length_of_view hvH]; exact hi
-  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents := hSH.running
+  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents :=
+    hSH.running.trans hCF.1.running
   refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
     (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
-    mb c reason n
+    mb c reason n fresh
   intro _ o ho
   rw [hid]
   exact hgone hI o (hrH ▸ ho)
@@ -786,14 +923,15 @@ theorem enter_keeps_of {P Q : List (String × Int64)} {st : Stepping} {i : Nat} 
 theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enter st t mb c reason n) := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enter st t mb c reason n fresh) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_enter st t mb c reason n))
+  · exact Or.inl (hb.grows (grows_enter st t mb c reason n fresh))
   have hc := (invAt_iff.mp hI).1
   exact enter_keeps_of (forgetRunningAgent_keeps (Or.inr hI) t.id)
     (fun _ => forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1) hi ht hrun hw hstep hP hPQ
-    mb c reason n
+    mb c reason n fresh
 
 /-! ## Int64 facts of a place -/
 

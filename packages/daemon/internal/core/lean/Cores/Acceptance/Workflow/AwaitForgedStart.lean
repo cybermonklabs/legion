@@ -49,26 +49,33 @@ theorem holdsStale_withdraws :
 
 /-- `staleAwait` enters `z` at place 1 at no step: the guard fails on the claim. -/
 theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.id = "z" → claimOf retroState t 1 ≠ "old") t ht hid hcl
   · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
 
 /-- Nor at the place after the retro run's: no attestation wait answers for the moot. -/
 theorem not_entered_after : ¬ C5Frames.EnteredByEvent retroState staleAwait zRetroOwed.task (zRetroOwed.place + 1) := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hp (by decide +kernel)
   · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
 
 theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
   intro h
   have hf : zRetroMoot ∈ (holdsStale retroState staleAwait).2 := by rw [holdsStale_withdraws.2.2.2.1]; decide
-  obtain ⟨-, ⟨o, ho, hm, hc⟩ | ⟨hs, -⟩ | ⟨hr, -⟩⟩ := h retroState staleAwait _ hf (by decide)
+  obtain ⟨-, ⟨o, ho, hm, hc⟩ | ⟨hs, -⟩⟩ := h retroState staleAwait _ hf (by decide)
   · have hep : o.effect = 9 := (congrArg Core.Moot.episode hm).symm
     rw [holdsStale_withdraws.2.2.2.1] at ho hc
     have hoz : o = zRetroOwed := by
@@ -77,19 +84,18 @@ theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
       · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen],
           ¬ (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry)) g hg)
     subst hoz
-    rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ | hrs⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+    rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ |
+      ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact not_entered (hent (by unfold C5Frames.DistinctTasks; decide +kernel))
+    · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen], g.kind ≠ EffectTakeMerge) g hg)
     · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.pullState ≠ PullRequestMerged) t ht hb
     · exact not_entered_after (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
-    · exact absurd hrs.1 (by decide)
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hs (by decide)
-  · exact absurd hr (by decide)
 
 /--
 info: 'AccWf.AwaitForgedStart.holdsStale_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]

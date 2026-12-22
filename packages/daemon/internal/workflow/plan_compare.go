@@ -48,9 +48,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
+		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
+			return intake.PlanRefused(given.unattested), nil
+		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -101,6 +105,16 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		running = append(running, moved...)
 	}
+	stored := given.stored.StepTypes()
+	kept := make(plan.StepTypes, len(stored))
+	for task, types := range stored {
+		if given.writesAnew(task) {
+			continue
+		}
+		kept[task] = types
+	}
+	given.unattested, given.warned = plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
+	running = append(running, given.unattested...)
 	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}

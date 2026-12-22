@@ -68,6 +68,7 @@ type retroHold struct {
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
+		t.RetroHeldMovedBack = movedBack
 		st.holdRetro(ti, t, hold, ended)
 		return true
 	}
@@ -83,24 +84,36 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 }
 
 // retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
-// moved past its steps (heldBefore). A sign-off takes no acceptance while any of them holds it,
-// which exempts a task whose last step is the owner's acceptance; no report moves a task out of that
-// step, since the architect's completion is refused, so every report's move past the steps is one
-// the holds read.
+// moved past its steps (heldBefore). The settle's sign-off pass and the sign-off event read the same
+// holds (acceptanceHoldOf) before they move a task out of the owner's acceptance, so a task whose
+// last step is the acceptance is held there; no report moves a task out of that step, since the
+// architect's completion is refused, so every report's move past the steps is one the holds read.
 func retroHoldOf(s State, t Task) (retroHold, bool) {
 	before, at := heldBefore(t)
 	if !at {
 		return retroHold{}, false
 	}
-	switch {
-	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
-	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
-	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
+	if code, names, holds := acceptanceHoldOf(s); holds {
+		return retroHold{code: code, names: names, before: before}, true
 	}
 	return retroHold{}, false
+}
+
+// acceptanceHoldOf is the first of the three holds on the issue's acceptance, in R8's order, with
+// the issues it names (the engine's acceptanceHeld): an issue beneath it still in the workflow
+// (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). It
+// is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
+// event read them through it.
+func acceptanceHoldOf(s State) (code, names string, holds bool) {
+	switch {
+	case len(s.Beneath) > 0:
+		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
+	case len(s.Resting) > 0:
+		return signOffRestingRoot, restingNames(s.Resting), true
+	case len(s.OpenChildren) > 0:
+		return signOffChildOpen, openChildNames(s.OpenChildren), true
+	}
+	return "", "", false
 }
 
 // heldBefore says whether t stands at the place the pass of its last step moves it into, where the
@@ -121,7 +134,8 @@ func heldBefore(t Task) (string, bool) {
 
 // holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
-// same hold tells nothing new.
+// same hold tells nothing new, in the words of the move that entered the hold, which t carries
+// (RetroHeldMovedBack, set by holdsStart from its move and kept by the settle's later tells).
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	t.State = TaskHeldForChildren
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
@@ -133,7 +147,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	st.tellEnded(ended)
 	if tells {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
 	}
 }
 
@@ -161,12 +175,14 @@ func openChildHolds(p Phase) bool {
 // return starts that work again on an entry of its own, so no such run reports its phase. The owner
 // is told the wait in place of the step's end (ended), since no phase starts. The wait's reason
 // names what the held start was for (heldCause), with the move's reason where a review's request
-// for changes made it.
+// for changes made it. The await_children effect carries the move's own reason (Owe.Reason), which
+// the held task names, and that cause (Notice.Why), which names the record's wait, as main's engine
+// did for its own held move (holdForChildren).
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
-	cause := heldCause(from, ended.Role, movedBack, reason)
+	cause := heldCause(from, ended.Role, movedBack, ended.Why, reason)
 	var children []string
 	for _, child := range s.OpenChildren {
 		if !slices.Contains(children, child.Key) {
@@ -185,7 +201,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})

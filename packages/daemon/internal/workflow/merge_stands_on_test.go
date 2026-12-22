@@ -67,6 +67,14 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 					HeadSHA: headOne, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: r.engine.Now()}))
 			}
 			report := mergeRerunCompletion(t, r.pool, r.engine, key, "a", 43, headOne)
+			mustTake(t, "the review App's approval of #43", r.apply("app-approval-43", intake.PullRequestReview{
+				Repo: repo, Number: 43, ID: 1, State: "approved", CommitID: headOne,
+				HeadSHA: headOne, Author: testReviewApp, Submitted: submittedAt(report.Claim, headOne, report.Entry),
+				SubmittedAt: r.engine.Now()}))
+			if undecided := taskOf(t, r.pool, r.engine, key); undecided.MergePull != 43 || len(undecided.Reruns) != 1 {
+				t.Fatalf("after the GitHub approval task a's merge stands on #%d with reruns %v, want #43 with the reviewer still owed",
+					undecided.MergePull, undecided.Reruns)
+			}
 			mustTake(t, "the reviewer's completion on #43", r.apply("review-43", report))
 			issueStandsIn(t, r.pool, key, phase.Merging)
 			approved, pr43 := taskOf(t, r.pool, r.engine, key), msPull(t, r, 43)

@@ -206,7 +206,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-          start.report start.reason default true start.failed))
+          start.report start.reason default true start.failed start.fresh))
     (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
       (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →
@@ -374,8 +374,8 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
 theorem moot_forget_fields (st : Stepping) (m : Owed → Bool) (b : Core.Withdrawal) (id : String) :
     (forgetRunningAgent (mootOwed st m b) id).s.tasks = st.s.tasks ∧
       (forgetRunningAgent (mootOwed st m b) id).s.ownArchitect = st.s.ownArchitect ∧
-      (mootOwed st m b).s.runningAgents = st.s.runningAgents ∧
-      (mootOwed st m b).s.runningAgentsKnown = st.s.runningAgentsKnown := by
+    (mootOwed st m b).s.runningAgents = st.s.runningAgents ∧
+    (mootOwed st m b).s.runningAgentsKnown = st.s.runningAgentsKnown := by
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq (mootOwed st m b) id
   rw [hra, mootOwed_eq]
   exact ⟨rfl, rfl, rfl, rfl⟩
@@ -538,11 +538,67 @@ theorem pullRequestEvent_keeps_of
        exact hK _ (tellPullRequestAtAnotherHead_keeps (h1 (hown ‹_›)) _ _ _))
     | exact hK _ (h1 (hown ‹_›))
 
-/-- **A pull request keeps the invariant within a fact** (`pullRequestStep`, Go's `Step` at a `pull_request` event),
-given what the move on of a task that stands implementing keeps (`hmove`) and what S3's widened event keeps from the
-invariant (`hround`, `roundEvent`: the review or the change, then the round; `ProgressEventsWhole` discharges it with
-`ProgressRoundEvent.roundEvent_keeps`). The implementing gate's own event (no cause) is `pullRequestEvent_keeps_of`. The
-event carries the pull request the fact's write left (`EventOK`), the premise both branches read. -/
+/-- The replacement reset runs before either pull-request handler. Those handlers start with an empty effect list
+and the reset's state; the event returns both batches of effects in order. -/
+theorem eventKeeps_pullRequest_of_reset
+    (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
+      ProgressEntry.Keeps P (moveOn st ti c n w))
+    (hround : ∀ (P : List (String × Int64)) (s : State) (at_ : Core.Time) (p : PullRequestEvent), InvAt P s →
+      (s.ownsPullRequest p.pullRequest = true → p.pullRequest.state = s.pullRequest.state ∧
+        p.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) →
+      ∃ st : Stepping, roundEvent s at_ p = (st.s, st.effects) ∧ ProgressEntry.Keeps P st)
+    (hreset : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat), ProgressEntry.Keeps P st →
+      ProgressEntry.Keeps P (resetForReplacement st ti).2)
+    (hfields : ∀ (st : Stepping) (ti : Nat) (pr : PullRequest),
+      let s' := (resetForReplacement st ti).2.s
+      s'.ownsPullRequest pr = st.s.ownsPullRequest pr ∧ s'.pullRequest.state = st.s.pullRequest.state ∧
+        s'.pullRequest.mergedIntoIssueBase = st.s.pullRequest.mergedIntoIssueBase) :
+    EventKeeps step EventPullRequest := by
+  intro e s P hk h hok hid
+  rw [step_pullRequest hk] at hid ⊢
+  have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
+  rw [hpend]
+  by_cases hreview : (e.pullRequest.cause == CauseReview) = true
+  · simpa only [pullRequestStep, hreview, ↓reduceIte] using h
+  · simp only [pullRequestStep, hreview, ↓reduceIte] at hid ⊢
+    let initial : Stepping := { s, effects := [], «at» := e.«at» }
+    let prepared := match taskIndex s.tasks e.pullRequest.task with
+      | (ti, true) => (resetForReplacement initial ti).2
+      | (_, false) => initial
+    have hK : ProgressEntry.Keeps P prepared := by
+      dsimp only [prepared]
+      split
+      · exact hreset P _ _ (ProgressEntry.Keeps.start h)
+      · exact ProgressEntry.Keeps.start h
+    have hp : IdsPositive prepared.effects := fun f hf => by
+      apply hid f
+      exact List.mem_append_left _ hf
+    have hpr := hok.2.2.2.2 hk
+    have hpr' : prepared.s.ownsPullRequest e.pullRequest.pullRequest = true →
+        e.pullRequest.pullRequest.state = prepared.s.pullRequest.state ∧
+        e.pullRequest.pullRequest.mergedIntoIssueBase = prepared.s.pullRequest.mergedIntoIssueBase := by
+      dsimp only [prepared]
+      split
+      · rename_i ti _
+        obtain ⟨ho, hs, hb⟩ := hfields initial ti e.pullRequest.pullRequest
+        rw [ho, hs, hb]
+        exact hpr
+      · exact hpr
+    let result := if e.pullRequest.cause == "" then pullRequestEvent prepared.s e.«at» e.pullRequest
+      else roundEvent prepared.s e.«at» e.pullRequest
+    change InvAt P result.1
+    have hresult : ∃ st : Stepping, result = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := by
+      dsimp only [result]
+      split
+      · exact pullRequestEvent_keeps_of hmove (hK.invAt hp) hpr'
+      · exact hround P _ _ _ (hK.invAt hp) hpr'
+    obtain ⟨out, hout, hOut⟩ := hresult
+    change IdsPositive (prepared.effects ++ result.2) at hid
+    rw [hout] at hid ⊢
+    exact hOut.invAt fun f hf => hid f (List.mem_append_right _ hf)
+
+
 theorem eventKeeps_pullRequest_of
     (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
@@ -552,20 +608,7 @@ theorem eventKeeps_pullRequest_of
         p.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) →
       ∃ st : Stepping, roundEvent s at_ p = (st.s, st.effects) ∧ ProgressEntry.Keeps P st) :
     EventKeeps step EventPullRequest := by
-  intro e s P hk h hok hid
-  rw [step_pullRequest hk] at hid ⊢
-  have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
-  rw [hpend]
-  have hpr := hok.2.2.2.2 hk
-  obtain ⟨st, heq, hKs⟩ : ∃ st : Stepping, pullRequestStep s e.«at» e.pullRequest = (st.s, st.effects) ∧
-      ProgressEntry.Keeps P st := by
-    unfold pullRequestStep
-    split
-    · exact pullRequestEvent_keeps_of hmove h hpr
-    · exact hround P s e.«at» e.pullRequest h hpr
-  rw [heq] at hid ⊢
-  exact hKs.invAt hid
-
+  apply eventKeeps_pullRequest_of_reset hmove hround
 /-- info: 'Workflow.ProgressEvents.eventKeeps_delivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_delivered
 

@@ -96,14 +96,15 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead    githubreads.Recorder
-	gitHubReadCopy      *githubreads.Copy
-	sweeper             *redeliver.Sweeper
-	ciReconcileInterval time.Duration
-	ciInstance          *registeredInstance
-	reconciler          *cireconcile.Reconciler
-	windowRecords       delivery.CIRecords
-	reconcile           *delivery.Reconcile
+	recordGitHubRead       githubreads.Recorder
+	gitHubReadCopy         *githubreads.Copy
+	sweeper                *redeliver.Sweeper
+	ciReconcileInterval    time.Duration
+	ciInstance             *registeredInstance
+	reconciler             *cireconcile.Reconciler
+	windowRecords          delivery.CIRecords
+	windowReconcileRecords delivery.CIRecords
+	reconcile              *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()

@@ -30,6 +30,7 @@ const (
 	seedApprovalColumns     = 20261221053235
 	seedAttestationPulls    = 20261221103934
 	seedAttestationBlockIDs = 20261221105704
+	seedStartFresh          = 20261222023602
 )
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
@@ -93,7 +94,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp {
 			switch migration.Version {
-			case seedApprovalColumns, seedAttestationPulls, seedAttestationBlockIDs:
+			case seedApprovalColumns, seedAttestationPulls, seedAttestationBlockIDs, seedStartFresh:
 			default:
 				continue
 			}

@@ -177,6 +177,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | rerunReport hr => exact fun hm => (h _ hm).1 hr.1
   | rerunHeld _ hr => exact fun hm => (h _ hm).1 hr.1
   | rerunSettle hr => exact fun hm => (h _ hm).1 hr.1
+  | replacement hi _ _ => exact fun hm => (h _ hm).1 hi
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -215,6 +216,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | rerunReport hr _ => exact hM hr.2.1
   | rerunHeld _ hr _ _ _ _ _ => exact hM hr.2.1
   | rerunSettle hr _ => exact hM hr.2.1
+  | replacement _ hp _ => exact hM hp
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, its own
 pull request is neither open, merged nor closed, and it owes no rerun: M7's merge notices read its own pull request
@@ -262,6 +264,14 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | rerunReport hr _ => exact hnr _ hr
   | rerunHeld _ hr _ _ _ _ _ => exact hnr _ hr
   | rerunSettle hr _ => exact hnr _ hr
+  | replacement _ _ hx =>
+    have hstate : t.pullState = PullRequestOpen ∨ onMainByOwnPullRequest t = true := by
+      simp only [replacedAtMerge, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hx
+      exact hx.2
+    rcases hstate with ho | hm
+    · exact hOp ho
+    · rw [hom] at hm
+      exact absurd hm (by decide)
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
 task (the decidable `WaitsForCases` false of every task) and that no verifying holds, has no next move
@@ -597,10 +607,13 @@ def doneImpl : Task :=
   { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "h1", joinedHead := "h1" }
 
 /-- Task `w` implements nothing; it needs `a` and waits for its attestation at its test, place 1, whose row is not
-written. -/
+written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rejoin before a first join (LEGION
+2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head and no run at its first
+attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
-    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"] }
+    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
@@ -611,11 +624,12 @@ def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 /-- **Stall: a wait for attestation whose work does not stand** (`WorkNotStanding`, its non-implementing, off-main
 part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)";
 after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
-not on main, and waits for its attestation at its test, its input `a` done, while its row there is not completed and
-holds no approval (the engine's review handler writes a decision on a row no report completed). The close changes
-nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-494`). No run of `w` stands, so no
-read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
-settle rejoins it (M5). -/
+not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
+completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
+changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settlePass`) unless it
+waits before its first join (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
+waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
+(M5). -/
 theorem workNotStanding_stalls :
     Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
       Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧

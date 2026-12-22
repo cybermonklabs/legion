@@ -144,12 +144,12 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) {reason : String}
     (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c reason n).1 = true ∧
-        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c reason n).2) ∨
-      ((holdsStart st t mb c reason n).1 = false ∧
-        count (isTold n t.id) (holdsStart st t mb c reason n).2 = count (isTold n t.id) st) := by
+    ((holdsStart st t mb c n reason).1 = true ∧
+        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n reason).2) ∨
+      ((holdsStart st t mb c n reason).1 = false ∧
+        count (isTold n t.id) (holdsStart st t mb c n reason).2 = count (isTold n t.id) st) := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
@@ -165,14 +165,15 @@ set_option maxHeartbeats 2000000 in
 /-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
 theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c reason hn
-  rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
+  have hs := holdsStart_told n (clearSignOff (forgetRunningAgent st t.id) t) t mb c (reason := reason) hn
+  rw [show count (isTold n t.id) (clearSignOff (forgetRunningAgent st t.id) t) = count (isTold n t.id) st from
+    count_enterFirst _ _ _] at hs
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
   have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = p at hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hs ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
@@ -188,8 +189,7 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
            simp only [hmo]
            try simp only [count_ite', count_mk]
            first | omega | (split <;> omega))
-        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm)
-            (Nat.lt_of_lt_of_le (hr _ _ _ _ _ _ _ _ _) (count_afterEntry_ge _ _ _ _))
+        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm) (hr _ _ _ _ _ _ _ _ _)
 
 /-! ## The theorem -/
 
@@ -277,14 +277,13 @@ theorem return_rule : ReturnRule returnWork := by
   rw [hTdef] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 } c reason
-        ended
+      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   have hLt : (leftFrom st T P).s.tasks = st.s.tasks := leftFrom_tasks st T P
   generalize hLdef : leftFrom st T P = L at heq' hLt
   have hLs : ∀ id, count (isStart id) L = count (isStart id) st := fun id => by
     rw [← hLdef]; exact count_leftFrom _ (moot_not_start id) st T P
-  let T2 : Task := { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
