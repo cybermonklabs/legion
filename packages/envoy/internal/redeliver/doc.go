@@ -31,13 +31,15 @@
 // (record.Unanswered) and moves its index entry to the next request's time, and no sweep reads for
 // it until then. Once that request is due, a sweep reads back to the request itself, less
 // listingLookback, before it asks again (answerWindow.reachedBack): GitHub can list an OK answer
-// late, below newer attempts, where the read after the request did not reach it. A record is not
-// asked for again while that read-back is unfinished: what a cap or a limit leaves of the OK
-// attempts is kept (answersProgress), and each sweep reads every stretch still owed, then its
-// newest OK attempts down to the last read's start less listingLookback: the owed stretches end, so
-// a small cap cannot spend every sweep on the newest, and the oldest bound the read-back reached
-// (answersProgress.Low) keeps a stretch left of the newest from being sent back down to the request
-// again. With no request awaiting a read, a sweep reads no OK attempt and deletes that progress.
+// late, below newer attempts, where the read after the request did not reach it. The read-back
+// starts at GitHub's newest page as the first sweep at or after that time finds it, so no page a
+// read passed before the request fell due counts toward it; a request that falls due while another
+// read-back is unfinished waits for that one to end and is read back by the next. A record is not
+// asked for again while its read-back is unfinished: what a cap or a limit leaves of the OK
+// attempts is kept (answersProgress, with the read-back's start and bound), and each sweep reads
+// every stretch still owed, then its newest OK attempts down to the last read's start less
+// listingLookback: the owed stretches end, so a small cap cannot spend every sweep on the newest.
+// With no request awaiting a read, a sweep reads no OK attempt and deletes that progress.
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
 // reset connection), which neither listing returns, so the sweep never redelivers one: in the
 // seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
@@ -58,10 +60,14 @@
 // request at every sweep sent about 4,300 and 7,500; one such request at a time costs about 490
 // listing requests an hour at 700 and 2,930 at 4,500, the page of failed attempts every sweep reads
 // among them. Several awaiting at once cost each its own read-back while those do not overlap, and
-// a read-back that falls due while another is unfinished joins it: with their next requests spread
-// evenly over the hour, 2 cost about 940 an hour at 700 deliveries a minute and 5,790 at 4,500, 10
-// about 4,550 and 8,600, and 30 about 7,240 and 8,440. The cap and the pace hold one sweeper to
-// about 9,000 listing requests an hour however many await.
+// one that falls due while another is unfinished waits for it and is read back by the next, with
+// every other request due by then: with their next requests spread evenly over the hour, 2 cost
+// about 940 an hour at 700 deliveries a minute and 5,790 at 4,500, 3 about 1,380 and 8,540, 10
+// about 4,550 and 8,510, and 30 about 7,240 and 8,470. The cap and the pace hold one sweeper to
+// about 9,000 listing requests an hour however many await; at 4,500 deliveries a minute what more
+// of them cost is time instead, since a read-back of 6 sweeps paced to the cap takes about 22
+// minutes: from 3 awaiting at once, one can be asked for again up to about 45 minutes after its
+// next request's time, against 22 with one alone, and 3 to 6 minutes at 700 to 1,680 a minute.
 //
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
 // answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
@@ -237,11 +243,11 @@
 //     the last of those. A sweep that finishes clear of it deletes it.
 //   - answers (answersKey): how far the reads of the OK attempts for answers have got
 //     (answersProgress): top, the start of the last read of them, which the next read goes back
-//     to less listingLookback; and, when a cap, a rate limit or a failure cut that read short, low,
-//     the oldest bound it read down to, and owed, in the order the sweeps read them, each unread
-//     stretch's next (the link of its first unread page, empty for the newest page) and bound (the
-//     time it ends at). A sweep with no request to read for deletes it; one that reads every
-//     stretch keeps top alone.
+//     to less listingLookback; and, when a cap, a rate limit or a failure cut that read short,
+//     owed, in the order the sweeps read them, each unread stretch's next (the link of its first
+//     unread page, empty for the newest page) and bound (the time it ends at), with back and low,
+//     the start and the bound of the read-back the cut left unfinished, when it was one. A sweep
+//     with no request to read for deletes it; one that reads every stretch keeps top alone.
 //   - since: the progress older builds kept for the operator's sweeps given a window of their own,
 //     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.

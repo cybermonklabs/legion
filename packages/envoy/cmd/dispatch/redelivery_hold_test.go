@@ -41,7 +41,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if carry := newHoldCarry(nil, nil, boot.RedeliveryHook); carry.hook != "app-5341240" {
 			t.Errorf("the carry built from the boot keeps the hold of hook %q, want app-5341240", carry.hook)
 		}
-		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid", "hold"} {
+		for _, value := range []string{"two.tokens", "a b", strings.Repeat("h", 65), "guid", "hold", "gate"} {
 			refusedWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": value}, "DISPATCH_REDELIVERY_HOOK")
 		}
 	},

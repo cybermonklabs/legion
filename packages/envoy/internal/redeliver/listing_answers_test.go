@@ -395,9 +395,9 @@ func TestTheSweepAfterACutReadsTheStretchesTheCutKept(t *testing.T) {
 	h.requireAskedFor("checkpoint asked-once", first, second)
 }
 
-// An answer below every stretch a cut listing of OK attempts still owes is read all the same: the
-// oldest owed stretch is lowered to the oldest request whose next one is due, less listingLookback,
-// when the cut read did not reach it.
+// An answer below every stretch a cut listing of OK attempts still owes is read all the same: a
+// request whose next one is due starts a read-back from GitHub's newest page down to that request,
+// less listingLookback, whatever the owed stretches reach.
 // Such a request was not due when the cut sweep began, as the last request of a record an older
 // build wrote, which the back-fill indexes at its next request's time. Here that request's OK
 // answer lies a minute below a request the cut sweep read for under two minutes of OK traffic, and
@@ -1199,4 +1199,75 @@ func requestNotSent(t *testing.T, stop, resume func(*harness) *redeliver.Sweeper
 	if got := h.requests()[asked:]; len(got) != 0 {
 		t.Errorf("checkpoint unsent-asks-nothing: the sweep at ten minutes asked GitHub to redeliver %v, want nothing", got)
 	}
+}
+
+// A read-back trusts no page a read passed before the request it reads back for fell due: GitHub
+// can list that request's answer late, below newer attempts, on a page such a read already passed.
+// So a delivery that falls due while another's read-back is unfinished waits for the read-back
+// after it, which reads from GitHub's newest page down to its request. Here GitHub logs no answer
+// to any request, and OK traffic runs at 25 a second. The first delivery is asked for at 10:00:00,
+// a sweep at 10:00:40 finds no answer, and its next request is due at 10:01:48; the second is asked
+// for at 10:01:00, a sweep at 10:01:40 finds no answer, and its next request is due at 10:02:48. At
+// 10:02:00 the first delivery's read-back, capped at 21 pages, passes the OK attempt of 10:01:06
+// and stops at about 10:00:40. GitHub then lists the second request's OK answer, of 10:01:05,
+// below that attempt, 56 seconds after it. At 10:04:00 the first read-back ends and the first
+// delivery is asked for again, but not the second, whose next request fell due after that
+// read-back began (checkpoint passed-pages-not-trusted); at 10:06:00 the second delivery's own
+// read-back reads its answer and closes the record (checkpoint late-answer-read), and GitHub is
+// asked for it once in all (checkpoint late-answer-asked-once).
+func TestAReadBackReadsAgainThePagesAReadPassedBeforeItsRequestFellDue(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
+	h.clock.Set(start)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	first := h.fail("guid-read-back-cut", http.StatusBadGateway, time.Second)
+	h.sweep()
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+
+	h.deliverEvenly(1000, "workflow_job", at(0), at(40))
+	h.clock.Set(at(40))
+	if got := outcome(h.sweep(), first.GUID); got != redeliver.Waiting {
+		t.Fatalf("the sweep at 10:00:40, which finds no answer: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	h.deliverEvenly(500, "workflow_job", at(40), at(60))
+	h.clock.Set(at(60))
+	second := h.fail("guid-answer-listed-late", http.StatusBadGateway, time.Second)
+	h.sweep()
+	h.requireAskedFor("the sweep at 10:01:00", first, second)
+	h.deliverEvenly(1000, "workflow_job", at(60), at(100))
+	h.clock.Set(at(100))
+	if got := outcome(h.sweep(), second.GUID); got != redeliver.Waiting {
+		t.Fatalf("the sweep at 10:01:40, which finds no answer: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	h.deliverEvenly(500, "workflow_job", at(100), at(120))
+
+	h.clock.Set(at(120))
+	h.cappedSweep(21)
+	h.requireAskedFor("the read-back the cap cut at 10:02:00", first, second)
+	if owed := h.answersOwed(); len(owed) == 0 || owed[0] == "" {
+		t.Fatalf("the read-back the cap cut at 10:02:00 keeps the stretches %q, want the page it did not reach first", owed)
+	}
+	var newer githubtest.Delivery
+	for _, attempt := range h.webhook.Log() {
+		if attempt.StatusCode == http.StatusOK && !attempt.DeliveredAt.Before(at(66)) {
+			newer = attempt
+			break
+		}
+	}
+	h.clock.Set(at(121))
+	h.webhook.RecordListedBelow(newer, githubtest.Attempt{GUID: second.GUID, Event: second.Event, Payload: []byte(`{}`)},
+		"submitted", 7, http.StatusOK, at(65))
+
+	h.deliverEvenly(3000, "workflow_job", at(120), at(240))
+	h.clock.Set(at(240))
+	h.sweep()
+	h.requireAskedFor("checkpoint passed-pages-not-trusted: the sweep at 10:04:00", first, second, first)
+
+	h.deliverEvenly(3000, "workflow_job", at(240), at(360))
+	h.clock.Set(at(360))
+	h.sweep()
+	h.requireDelivered("checkpoint late-answer-read: the sweep at 10:06:00", second.GUID)
+	h.requireAskedFor("checkpoint late-answer-asked-once: the sweeps up to 10:06:00", first, second, first)
 }

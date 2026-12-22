@@ -32,19 +32,19 @@ const answersKey = "answers"
 
 // answersProgress is how far the sweeps' listing of OK attempts has got. Top is when the last read
 // of them began (answerWindow.at): every OK attempt GitHub logged from Top less listingLookback up
-// to that read's first page is read, and so is everything below, down to Low, but the stretches in
-// Owed, in the order the sweeps read them: what a cap, a rate limit or a failure cut a read short
-// of. The next sweep that reads for an answer reads each stretch in Owed, then its newest OK
-// attempts down to Top less listingLookback, all under the one page cap, and writes what it did not
-// reach, so a read-back behind a gap of any length is read once, over as many sweeps as the cap
-// needs, and an answer GitHub logs meanwhile is read too. Low, the oldest bound the cut read went
-// down to, is what keeps it once: a read-back whose oldest stretch has ended has read that far, and
-// a stretch left of its newest OK attempts ends above it, so the sweep does not lower that stretch
-// to the read-back's bound again, which would read once more every page the read-back read. A
-// progress an older build wrote holds no Low. A sweep that has no request to read for deletes the
-// progress, so a Top is never older than the sweeps that read since.
+// to that read's first page is read, and so is everything below, down to the bound of the oldest
+// stretch, but the stretches in Owed, in the order the sweeps read them: what a cap, a rate limit
+// or a failure cut a read short of. The next sweep that reads for an answer reads each stretch in
+// Owed, then its newest OK attempts down to Top less listingLookback, all under the one page cap,
+// and writes what it did not reach, so a read-back behind a gap of any length is read once, over as
+// many sweeps as the cap needs, and an answer GitHub logs meanwhile is read too. Back and Low name
+// the read-back such a cut left unfinished (answerWindow.back, answerWindow.low): Back is when it
+// began, from GitHub's newest OK attempt, and Low the bound it reads down to; every page of it is
+// read at Back or later. A sweep that has no request to read for deletes the progress, so a Top is
+// never older than the sweeps that read since.
 type answersProgress struct {
 	Top  time.Time        `json:"top"`
+	Back time.Time        `json:"back,omitzero"`
 	Low  time.Time        `json:"low,omitzero"`
 	Owed []answersStretch `json:"owed,omitempty"`
 }
@@ -65,11 +65,14 @@ func (p answersProgress) owes() bool { return len(p.Owed) > 0 }
 
 // answerWindow is what this sweep's listing of OK attempts read for the answers to its requests:
 // newest reports that it read its newest OK attempts to their end, which it reads only after every
-// stretch it owed (readAnswers), at is when it began that read, on the sweeper's clock, and low is
-// the oldest bound it read down to, its oldest stretch's.
+// stretch it owed (readAnswers), and at is when it began that read, on the sweeper's clock. back
+// and low are the read-back the read carries, begun at back from GitHub's newest OK attempt and
+// read down to low, this sweep's or one an earlier sweep began and a cut left unfinished; zero when
+// the read carries none.
 type answerWindow struct {
 	newest bool
 	at     time.Time
+	back   time.Time
 	low    time.Time
 }
 
@@ -87,13 +90,16 @@ func (w answerWindow) covers(requested time.Time) bool {
 	return w.newest && !requested.After(w.at.Add(-listingLookback))
 }
 
-// reachedBack reports whether the read went back to since, a request's time, less listingLookback:
-// the read-back a request awaiting its answer is owed once its next request is due, before that
-// request is made (decide). A read reaches back that far only for the due requests it read for
-// (readAnswers); a delivery whose claim ran out after the sweep read its index awaits from that
-// claim, which the read did not go back to, and the sweep after reads for it.
-func (w answerWindow) reachedBack(since time.Time) bool {
-	return w.newest && !w.low.After(since.Add(-listingLookback))
+// reachedBack reports whether the read finished a read-back, begun at or after due, a request's
+// next request's time, down to since, the request's time, less listingLookback: the read-back a
+// request awaiting its answer is owed once its next request is due, before that request is made
+// (decide). Only pages read at or after due count: GitHub can list an answer late, below newer
+// attempts, after a read that began before due passed those pages, and by due it has listed it. A
+// read-back starts only for the due requests a sweep read for (readAnswers); a delivery whose claim
+// ran out after the sweep read its index awaits from that claim, which the read did not go back
+// to, and one that fell due after an unfinished read-back began waits for the read-back after it.
+func (w answerWindow) reachedBack(since, due time.Time) bool {
+	return w.newest && !w.back.IsZero() && !w.back.Before(due) && !w.low.After(since.Add(-listingLookback))
 }
 
 // awaitedRequest is a request this sweep reads for the answer to: when it was made, and whether its
@@ -126,23 +132,25 @@ func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
 // readAnswers reads GitHub's OK attempts for the answers awaiting holds, and closes each record
 // whose OK attempt it finds (decidePage). Its newest OK attempts it reads down to the last read's
 // start less listingLookback (answersProgress.Top), or, with no last read held, down to the oldest
-// request less listingLookback. A request whose next one is due is read back to its own time less
-// listingLookback: with stretches owed, the oldest of them is lowered to that bound when the cut
-// read did not reach it (answersProgress.Low), and otherwise the newest OK attempts are read down
-// to it. The owed stretches are read first and the newest OK attempts last: the owed stretches are
-// finite, so a cap that cuts every sweep short still reads on in them and they end, where the
-// newest attempts grow with the traffic and, read first, could take every page of a small cap.
-// All of it is under the sweep's page cap. What it does not reach is written as progress with its
-// own start as Top and the oldest bound it read down to as Low, and its start alone when it reaches
-// everything; with no request awaiting, the progress is deleted. An owed stretch whose first page
-// fails for anything but a rate limit or the sweep's own end deletes the progress, so a link GitHub
-// no longer takes does not stop every sweep there: the next sweep reads from the newest OK attempts
-// down to the oldest request instead, and this one counts no answer read. Two stretches that start
-// at the same page are read as one, down to the older bound (keepAnswers). It keeps when it began,
-// before its first page (answerWindow.at), which decide holds each request's claim against
-// (answerWindow.covers), and the oldest bound its read reaches, the cut read's among it
-// (answerWindow.low), which decide holds each due request's read-back against
-// (answerWindow.reachedBack).
+// request less listingLookback. A read-back an earlier sweep began and a cut left unfinished
+// (answersProgress.Back) goes on in the stretches owed, whichever requests are due. With none
+// unfinished, a request whose next one is due starts one: the newest OK attempts are read down to
+// the oldest such request less listingLookback, from GitHub's newest page as this sweep finds it,
+// so every page of the read-back is read at or after the moment that request fell due, however the
+// cap spreads it, and none a read before that passed is trusted (answerWindow.reachedBack). The
+// owed stretches are read first and the newest OK attempts last: the owed stretches are finite, so
+// a cap that cuts every sweep short still reads on in them and they end, where the newest attempts
+// grow with the traffic and, read first, could take every page of a small cap. All of it is under
+// the sweep's page cap. What it does not reach is written as progress with its own start as Top
+// and the read-back it carries as Back and Low, and its start alone when it reaches everything;
+// with no request awaiting, the progress is deleted. An owed stretch whose first page fails for
+// anything but a rate limit or the sweep's own end deletes the progress, so a link GitHub no longer
+// takes does not stop every sweep there: the next sweep reads from the newest OK attempts down to
+// the oldest request instead, and this one counts no answer read. Two stretches that start at the
+// same page are read as one, down to the older bound (keepAnswers). It keeps when it began, before
+// its first page (answerWindow.at), which decide holds each request's claim against
+// (answerWindow.covers), and the read-back it carries (answerWindow.back and low), which decide
+// holds each due request's read-back against (answerWindow.reachedBack).
 func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersProgress) (limited bool, err error) {
 	r.awaiting, r.answersHeld = awaiting, held.held()
 	if len(awaiting) == 0 {
@@ -163,25 +171,15 @@ func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersP
 	if held.held() {
 		newest.Bound = held.Top.Add(-listingLookback)
 	}
-	if !back.IsZero() {
-		bound := back.Add(-listingLookback)
-		if !held.owes() {
-			newest.Bound = earliest(newest.Bound, bound)
-		} else if held.Low.IsZero() || bound.Before(held.Low) {
-			lowest := slices.IndexFunc(owed, func(s answersStretch) bool {
-				return !slices.ContainsFunc(owed, func(o answersStretch) bool { return o.Bound.Before(s.Bound) })
-			})
-			owed[lowest].Bound = earliest(owed[lowest].Bound, bound)
-		}
+	if held.owes() {
+		r.answers.back, r.answers.low = held.Back, held.Low
+	}
+	if r.answers.back.IsZero() && !back.IsZero() {
+		newest.Bound = earliest(newest.Bound, back.Add(-listingLookback))
+		r.answers.back, r.answers.low = r.answers.at, newest.Bound
 	}
 	stretches := append(owed, newest)
 	stretches = keepAnswers(stretches)
-	if held.owes() {
-		r.answers.low = held.Low
-	}
-	for _, stretch := range stretches {
-		r.answers.low = earliest(r.answers.low, stretch.Bound)
-	}
 	for i, stretch := range stretches {
 		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
 		if i == len(stretches)-1 {
@@ -199,7 +197,7 @@ func (r *sweepRun) readAnswers(awaiting map[string]awaitedRequest, held answersP
 			return false, nil
 		}
 		left := append([]answersStretch{{Next: r.answersStop, Bound: stretch.Bound}}, stretches[i+1:]...)
-		r.saveAnswers(answersProgress{Top: r.answers.at, Low: r.answers.low, Owed: left})
+		r.saveAnswers(answersProgress{Top: r.answers.at, Back: r.answers.back, Low: r.answers.low, Owed: left})
 		return limited, err
 	}
 	r.saveAnswers(answersProgress{Top: r.answers.at})
