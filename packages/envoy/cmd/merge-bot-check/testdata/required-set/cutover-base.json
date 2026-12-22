@@ -13,10 +13,6 @@
               "integration_id": 15368
             },
             {
-              "context": "private-names",
-              "integration_id": 15368
-            },
-            {
               "context": "pr-title",
               "integration_id": 15368
             },
@@ -55,10 +51,6 @@
         "required_status_checks": [
           {
             "context": "ci-ok",
-            "integration_id": 15368
-          },
-          {
-            "context": "private-names",
             "integration_id": 15368
           },
           {

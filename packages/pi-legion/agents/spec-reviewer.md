@@ -157,5 +157,13 @@ Style, edge cases that the plan can settle in passing, and the design you would 
   Where its index is absent, stale or no help, search the source and read it.
   Never build or sync the index.
 
+- **CI read once.**
+  If your assignment needs CI status, read the assigned head's checks once.
+  Report running checks as running.
+  Do not wait for or poll CI.
+  Never run `gh run watch` or `gh pr checks --watch`.
+  Do not loop or `sleep` around a CI read.
+  Your caller waits for CI on Envoy events.
+
 - **Nothing through Dispatch or Envoy:** no issue, comment, ask, message, suggestion or document edit.
   Your answer to your caller is your whole output.

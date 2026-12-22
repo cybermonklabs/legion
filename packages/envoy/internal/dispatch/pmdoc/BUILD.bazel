@@ -282,6 +282,7 @@ go_test(
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
         "version_source_test.go",
+        "waiting_openers_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
         "waiting_type_newer_store_test.go",

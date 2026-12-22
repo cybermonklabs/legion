@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` takes `nativeRemovalStep`, an optional boolean, and renders
+  `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs
+  Dispatch: `on` when the input is true, `off` otherwise, right after `DISPATCH_LISTEN_HOST`. The
+  variable is never absent, so the component can reach each stack before a Dispatch build that
+  refuses to start without the setting does; an older image ignores it. `clusterOnly` refuses the
+  input.
+time: 2026-12-21T08:45:00Z
+custom:
+    Issue: pr11651

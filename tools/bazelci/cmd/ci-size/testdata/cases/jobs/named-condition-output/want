@@ -1,0 +1,3 @@
+exit 1
+jobs	merge_group	2
+FAIL	ci.yaml:test-rig	((github.event_name != 'pull_request') && (((inputs.job == '') || (inputs.job == 'test-rig')) && ((needs.targets.outputs.reach-test-rig == 'true') && (needs.gate.outputs.decision == 'check'))))	a rig job's condition reads needs.gate.outputs.decision: it reads no job output but needs.targets.outputs.reach-test-rig
