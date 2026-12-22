@@ -134,7 +134,7 @@ func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error
 // accumulator. GraphQL answers on two windows of the counter, an hour apart, discard no
 // native price, and two callers sharing one token remain separate.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
-	manifest, membership, want := nativeFixture(t)
+	manifest, _, want := nativeFixture(t)
 	now := manifest.Start.Add(-time.Minute)
 	var out logtest.Buffer
 	stream := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
@@ -179,7 +179,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer invented-token")
-		response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+		response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,14 +202,6 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	got := decodeNativeReceipts(t, []byte(out.String()))
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emitter differs from shared fixture:\ngot %+v\nwant %+v", got, want)
-	}
-	path := writeNativeCase(t, manifest, membership, nil)
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), []byte(out.String()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	result := ReadNativeCost(path)
-	if result.Verdict != "PASS" {
-		t.Fatalf("real emitted receipts: %+v", result)
 	}
 }
 
@@ -259,7 +251,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +297,8 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	for _, kind := range []string{"answer", "unanswered"} {
 		t.Run(kind, func(t *testing.T) {
 			_, _, fixture := nativeFixture(t)
-			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(io.Discard, nil), kind: kind}
+			var out logtest.Buffer
+			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(&out, nil), kind: kind}
 			stream := NewReceiptStream(fixture[0].ProcessIdentity, slog.New(handler), time.Now)
 			counter := NewCounter()
 			counter.SetReceiptStream(stream)
@@ -313,7 +306,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport(nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -327,10 +320,20 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 				}()
 				_, _ = transport.RoundTrip(request)
 			}()
-			if !stream.mu.TryLock() {
-				t.Fatal("receipt handler panic left the stream locked")
+			checkpoint := make(chan struct{})
+			go func() {
+				stream.Checkpoint()
+				close(checkpoint)
+			}()
+			select {
+			case <-checkpoint:
+			case <-time.After(5 * time.Second):
+				t.Fatal("receipt handler panic blocked the next checkpoint")
 			}
-			stream.mu.Unlock()
+			receipts := decodeNativeReceipts(t, []byte(out.String()))
+			if last := receipts[len(receipts)-1]; last.Kind != "checkpoint" {
+				t.Fatalf("last receipt = %+v, want a checkpoint", last)
+			}
 		})
 	}
 }

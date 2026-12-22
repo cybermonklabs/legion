@@ -32,7 +32,9 @@
 // is in neither.
 //
 // Beside the reading, a Counter tells a recorder of every call it sees (Counter.SetRecorder),
-// whatever signs it and whatever budget GitHub names, for a program's metrics.
+// whatever signs it and whatever budget GitHub names, for a program's metrics. A call whose
+// context carries no caller kind counts under Other, and the first call of each code path that
+// makes one logs a line naming that path (UntaggedMsg, Counter.SetUntaggedLog).
 //
 // Native cost receipts retain sent attempts, answered REST request units and received GraphQL
 // primary points independently of those legacy counts. ReadNativeCost checks their stream and
@@ -54,6 +56,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,9 +167,9 @@ const tokenLife = 2 * time.Hour
 
 // rateLimitPaths are GitHub's GET /rate_limit at its API root and at a GitHub Enterprise Server's,
 // whose REST root is /api/v3. The endpoint costs nothing (GitHub's rate-limit page: "Calling this
-// endpoint does not count against your REST API rate limit"), so no call to it is counted. Only
-// these two paths are the endpoint: a repository named rate_limit, GET /repos/OWNER/rate_limit, is
-// a charged read like any other.
+// endpoint does not count against your REST API rate limit"). QuotaObserver.ObserveResponse, which
+// sees an upstream path and no client, opens no quota window for them; a counting transport
+// instead knows its own client's root (rateLimitPath).
 var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": true}
 
 // Counter counts the calls a program makes to GitHub. For the installation tokens it registered,
@@ -193,6 +196,8 @@ type Counter struct {
 	recorder atomic.Pointer[func(Call)]
 	quota    atomic.Pointer[QuotaObserver]
 	receipts *ReceiptStream
+	// untagged is the code paths of the calls that carried no caller kind, each logged once.
+	untagged untaggedPaths
 }
 
 // registration names a token's installation or the credential of a token that is no
@@ -280,17 +285,17 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // window (NamedWindow) and either a used count above 0, and is no secondary limit, or is GitHub's
 // primary refusal (ClassifyLimit), is also the window its route last answered on (LastWindow),
 // credited to the route of the call's first request (WithRoute); a redirect's own answer, and an
-// answer whose body was not read whole (Incomplete), names none. Neither
-// GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304
-// Not Modified, which GitHub charges an authenticated request nothing for, is ever counted. It
+// answer whose body was not read whole (Incomplete), names none. Neither GET /rate_limit under
+// the client's API base URL nor a 304 Not Modified is counted: GitHub charges neither for an
+// authenticated request. A repository named rate_limit is still counted. The transport
 // also notes each secondary limit GitHub answers a registered installation token with
 // (SecondaryUntil). An App JWT registered with RegisterApp is no installation token: its calls are
 // counted under the App only where WithApp marks them, and under None otherwise. Nor is a user
 // token RegisterUser registered: its calls are counted under None. When a receipt stream is
 // installed, every attempt is also recorded on it, apart from these counts (SetReceiptStream):
 // Transport is CountingTransport over ReceiptTransport.
-func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
-	return c.CountingTransport(c.ReceiptTransport(base))
+func (c *Counter) Transport(api string, base http.RoundTripper) http.RoundTripper {
+	return c.CountingTransport(api, c.ReceiptTransport(base))
 }
 
 // CountingTransport is Transport without the receipt stream: it counts each call and notes each
@@ -298,12 +303,23 @@ func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 // answer's body under the counter puts ReceiptTransport under that reading and CountingTransport
 // outside it, so each answer receipt keeps the time its headers arrived. The duration it counts
 // runs to the answer's headers where a ReceiptTransport under it marks them (callSpan), and else
-// to the answer of the transport it wraps.
-func (c *Counter) CountingTransport(base http.RoundTripper) http.RoundTripper {
+// to the answer of the transport it wraps. api is the client's API base URL, as Transport takes
+// it.
+func (c *Counter) CountingTransport(api string, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return countingTransport{counter: c, base: base}
+	return countingTransport{counter: c, base: base, rateLimit: rateLimitPath(api)}
+}
+
+// rateLimitPath is the path of GET /rate_limit under the API base URL api: the path of api, with
+// no slash at its end, and /rate_limit after it. An api that is no URL puts it at the root.
+func rateLimitPath(api string) string {
+	parsed, err := url.Parse(api)
+	if err != nil {
+		return "/rate_limit"
+	}
+	return strings.TrimSuffix(parsed.Path, "/") + "/rate_limit"
 }
 
 // ReceiptTransport is base, or http.DefaultTransport when base is nil, recording each attempt and
@@ -321,11 +337,13 @@ func (c *Counter) ReceiptTransport(base http.RoundTripper) http.RoundTripper {
 type countingTransport struct {
 	counter *Counter
 	base    http.RoundTripper
+	// rateLimit is the path of GitHub's GET /rate_limit under the client's API root.
+	rateLimit string
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	counted := Counted(request.Context())
-	span := &callSpan{free: rateLimitPaths[request.URL.Path]}
+	span := &callSpan{free: request.URL.Path == t.rateLimit}
 	if counted {
 		span.quota = t.counter.quota.Load()
 	}
@@ -582,6 +600,12 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if paid {
+		if call.Caller == Other {
+			// An explicit WithCaller(ctx, Other) is tagged.
+			if caller, _ := ctx.Value(callerKey{}).(string); caller == "" {
+				c.reportUntagged(request, call.Installation)
+			}
+		}
 		if record := c.recorder.Load(); record != nil {
 			(*record)(call)
 		}
@@ -751,26 +775,21 @@ type Reading struct {
 	Error                     string            // set on a failed reading, which then carries no Bucket
 }
 
-// Write logs r as one record at info, Msg its message: the program, the process, the project, the
-// App's id and slug, the installation's owner and id, how many installations the App's list held,
-// the installation's permissions as the list named them, whether it is the reading before a reset,
-// then for each counter its used count, limit and reset (RFC 3339) as the reading's own answer
-// named them, its own counts by caller kind summed over every live window, and each live window
-// apart (core_windows, graphql_windows: used, limit, reset and own, ordered by reset, [] where none
-// is live), and where GraphQLPoints is set, graphql_points_own, the GraphQL points those own calls
-// measured, and where GraphQLPointsBound is set, graphql_points_bound, the point bound of those it
-// could not measure, each by caller kind. A failed reading carries its error instead of the
-// counters, their windows and their points, held to ErrorLimit bytes (errorText), so a pass still
-// writes a line for each installation it reads; it names the installation's permissions all the
-// same, since the list named them whatever the reading did after it. A line that names no
-// installation, a failed or empty list's, names no permissions; one that does names them as an
-// object, {} where the list named none. Where AppJWT is set, every line ends with app_jwt_own, the
-// program's calls under the App's JWT by caller kind, a failed one's too, since those calls are the
-// App's and not the installation's.
+// processStartedAt distinguishes processes that log under the same host name, so a reader
+// does not sum the own calls of one run with the next.
+var processStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+// Write logs one rate reading at info (Msg), with its process and start time, project, App,
+// installation, permissions and whether a reset is in its last minute. For each counter it logs
+// the probe's used count, limit and reset, own calls summed by caller kind, and each live window
+// separately. GraphQL points and their bound are optional. A failed reading carries the error
+// instead of the counters, windows and points. A line with an installation includes permissions
+// even on failure. AppJWT, if set, counts the App's calls on both successful and failed readings.
 func Write(log *slog.Logger, r Reading) {
 	attrs := []slog.Attr{
 		slog.String("program", r.Program),
 		slog.String("process", r.Process),
+		slog.String("process_started_at", processStartedAt),
 		slog.String("project", r.Project),
 		slog.String("app_id", r.AppID),
 		slog.String("app_slug", r.AppSlug),

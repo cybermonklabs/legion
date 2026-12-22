@@ -41,7 +41,7 @@ func TestEveryLiveCounterOfAnInstallationCountsItsCalls(t *testing.T) {
 	t.Cleanup(github.Close)
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
 	counter.Register("ghs_one", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	for _, call := range []struct{ caller, path string }{
 		{"ci_reconcile", "/repos/sjawhar/dockerfiles/actions/workflows"},
 		{"api", "/repos/sjawhar/dockerfiles/commits"},
@@ -200,7 +200,7 @@ func TestEachWindowCountsItsCallsUntilItsOwnReset(t *testing.T) {
 	}, map[string]*routedWindow{"X": {used: 198, reset: x}, "Y": {used: 14, reset: y}})
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
 	counter.Register("ghs_one", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	const workflows, commits = "/repos/sjawhar/dockerfiles/actions/workflows", "/repos/sjawhar/dockerfiles/commits"
 	for range 2 {
 		callAs(t, client, server, workflows, "ci_reconcile")
@@ -237,7 +237,7 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 	}, map[string]*routedWindow{"X": {used: 10, reset: x}, "Y": {used: 300, reset: y}, "other": {}})
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
 	counter.Register("ghs_one", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	// With no window live, a non-idle answer that names no reset counts in none and opens none, and
 	// a reading of one is an error, not a window that never resets.
@@ -324,7 +324,7 @@ func TestASnapshotsPointsAreThoseOfTheCallsItsWindowsHold(t *testing.T) {
 	github := &graphQLAnswers{used: 100, reset: time.Now().Add(time.Hour)}
 	counter := githubrate.NewCounter()
 	counter.Register("ghs_one", "77")
-	client := &http.Client{Transport: counter.Transport(github)}
+	client := &http.Client{Transport: counter.Transport("https://api.github.invalid", github)}
 	query := func() {
 		request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), "merge_window"), http.MethodPost, "https://api.github.invalid/graphql", nil)
 		if err != nil {

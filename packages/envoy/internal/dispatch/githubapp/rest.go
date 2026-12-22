@@ -126,7 +126,7 @@ func (c *Client) buildREST() error {
 		return response, err
 	})
 	if c.rate != nil {
-		counted = c.rate.CountingTransport(counted)
+		counted = c.rate.CountingTransport(origin.String(), counted)
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)

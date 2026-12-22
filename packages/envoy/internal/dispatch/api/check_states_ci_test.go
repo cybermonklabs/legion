@@ -108,13 +108,15 @@ func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
+const ciRecordAppID = 98765
+
 // webhook records a run of pull request number of owner/repo at sha as the listener's webhook
 // route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
 		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
+		AppID: strconv.Itoa(ciRecordAppID), Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
 	}
 }
@@ -1314,7 +1316,7 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
 		"started_at": ciRunCompletedAt, "completed_at": completed,
 		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", ciJobRepository, id),
-		"app":      map[string]any{"id": 98765}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
+		"app":      map[string]any{"id": ciRecordAppID}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
 	}
 }
 
@@ -2885,6 +2887,25 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "no", "fail"})
 	})
+}
+
+func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
+	t.Parallel()
+	rig, standIn, reconciler := verifiedYes(t)
+	failed := checkRunAnswer(eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	failed["app"] = nil // GitHub's list check runs endpoint permits a null App.
+	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), failed)
+	reads := standIn.runsRead(eachHeadH1)
+	rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
+	verifyRead(t, reconciler, standIn, eachHeadH1, reads)
+	st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+	if got := st.Checks[checkStatesJob]; got.CheckRunID != 902 || got.AppID != strconv.Itoa(ciRecordAppID) {
+		t.Fatalf("the verify read left check %+v, want run 902 from App %d", got, ciRecordAppID)
+	}
+	rig.awaitSettlement(t, 70, 2)
+	rig.awaitSettled(t, 70, eachHeadH1)
+	wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
+		stateWant{"k3", eachHeadH1, "no", "fail"})
 }
 
 // verifiedYes is the start of TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState:

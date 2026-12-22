@@ -106,7 +106,7 @@ func TestTheCounterRemembersEachRoutesLastWindow(t *testing.T) {
 	counter := githubrate.NewCounter()
 	counter.Register("ghs_77", "77")
 	counter.Register("ghs_88", "88")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	get := func(path, token string, idle bool) int {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, github.URL+path, nil)
@@ -179,7 +179,7 @@ func TestARefusalWithNoUsedCountIsItsRoutesLastWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer ghs_77")
-	response, err := (&http.Client{Transport: counter.Transport(nil)}).Do(request)
+	response, err := (&http.Client{Transport: counter.Transport(github.URL, nil)}).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestAHoldMatchesItsRouteByOneFirstResetNotByPairwiseDrift(t *testing.T) {
 	github := scriptedGitHub(t)
 	counter := githubrate.NewCounter()
 	counter.Register("ghs_77", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	get := func(path, query string) {
 		t.Helper()
 		if status := getAs(t, t.Context(), client, github.URL+path+"?"+query, "ghs_77"); status != http.StatusOK {
@@ -371,7 +371,7 @@ func TestOnlyACallsFinalPrimaryAnswerTeachesItsRoute(t *testing.T) {
 	gone.Close()
 	counter := githubrate.NewCounter()
 	counter.Register("ghs_77", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	route := githubrate.Route(http.MethodGet, "/repos/acme/web/issues/1")
 	asked := githubrate.WithRoute(t.Context(), route)
 	learned := func(what string, want time.Time) {
@@ -437,7 +437,7 @@ func TestAHoldOnAnEndedWindowMatchesNoOtherWindow(t *testing.T) {
 	github := scriptedGitHub(t)
 	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
 	counter.Register("ghs_77", "77")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(github.URL, nil)}
 	get := func(path, query string) {
 		t.Helper()
 		if status := getAs(t, t.Context(), client, github.URL+path+"?"+query, "ghs_77"); status != http.StatusOK {
