@@ -522,8 +522,13 @@ For named checks such as `Dispatch verification`, the publisher records each pos
 `check_run_post_attempts` records their write attempts.
 The installation limit counts attempts from both `check_run_post_attempts` and `merge_window_post_attempts`.
 For those checks, a first run at a pull request head, including a run replacing another App's, uses at most half of either limit; a first run on an active merge group can use the full limit.
+When a named check's conclusion changes, the publisher completes the current App's existing run in place with the new conclusion, title, and summary instead of creating a second run at that commit.
+If only the title or summary changes, it patches the existing run's output.
+The publisher sends new merge-group runs first, then updates to existing runs, then other new runs.
+In each group of new runs, it sends successes before failures.
+
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
-Among the planned new runs of an installation, those that free a pull request (a success) post first, and the holds (a failure) after them; every new run posts before every patch.
+Among the merge window's planned new runs of an installation, those that free a pull request (a success) post first, and the holds (a failure) after them; every new run posts before every patch.
 A hold that revokes a pass, a failure at a head whose posted run passes or is not confirmed, or at a head with a write not yet settled, such as a success create whose answer was lost, posts just before the first freeing run of its own repository, so GitHub never shows passing both a pull request just freed and one that the same change now holds: held by it, waiting for the queue cap's place it takes, or Not judged on a question about it.
 The window judges each repository from its own snapshot, so no hold of one repository stands for another's pull request, and another repository's freeing runs post before such a hold.
 A hold with nothing to revoke, at a head with no posted run and no write not yet settled, waits behind every freeing run of the installation, and so does a revoking hold of a repository with no freeing run in the pass.
