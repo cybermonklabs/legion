@@ -155,6 +155,7 @@ CLI_PROOFS = {
     # pi-envoy plugin's.
     "dispatch-broker.sh": struct(size = "large", tools = ["postgresql"], data = [
         "e2e/dispatch-broker-clients.ts",
+        "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:src/dispatch-session.ts",
     ]),
