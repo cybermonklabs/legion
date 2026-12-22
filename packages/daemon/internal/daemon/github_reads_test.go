@@ -37,7 +37,7 @@ func pullStandIn(t *testing.T, pull string) *httptest.Server {
 
 // pullStandInWith is pullStandIn whose GraphQL endpoint answers with graphQL, given the numbers
 // the query asks for.
-func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string) *httptest.Server {
+func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string, contexts ...headContextAnswer) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer outbox-token" {
@@ -50,7 +50,10 @@ func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string
 		case "/repos/acme/widgets/pulls/86/reviews":
 			_, _ = w.Write([]byte(`[]`))
 		case "/graphql":
-			_, _ = io.WriteString(w, graphQL(readBatchRequest(t, r)))
+			asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+			if !handled {
+				_, _ = io.WriteString(w, graphQL(asked))
+			}
 		default:
 			http.NotFound(w, r)
 		}
