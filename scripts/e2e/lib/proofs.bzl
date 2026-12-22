@@ -139,13 +139,17 @@ DAEMON_PROOFS = {
 CLI_PROOFS = {
     "experiment.sh": struct(legion = True),
     "forward-count-control.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
+    # completion-head.ts and issue-branch-after-merge.ts read the plugin's daemon contract, which an
+    # unpacked plugin takes from the contracts' released list (packages/contracts/src/daemon-contract.ts).
     "handoff-records.sh": struct(data = [
         "e2e/completion-head.ts",
+        "//packages/contracts:daemon_api_fixtures",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:srcs",
     ]),
     "issue-branch-after-merge.sh": struct(data = [
         "e2e/issue-branch-after-merge.ts",
+        "//packages/contracts:daemon_api_fixtures",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:srcs",
     ]),
