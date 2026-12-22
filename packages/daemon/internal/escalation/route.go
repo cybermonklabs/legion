@@ -47,7 +47,8 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 		return false, refusal, err
 	}
 	if a.RequestID == "" && a.Hold != nil && a.Hold.Reason == record.HoldEscalated {
-		return false, nil, nil
+		return false, &intake.Refusal{Status: 409, Code: "HOLD_ALREADY_ESCALATED",
+			Message: a.Issue.Key + " is already escalated. Nothing new was sent. Use escalate for a separate request."}, nil
 	}
 
 	at, text := a.evidence(architectIssue)

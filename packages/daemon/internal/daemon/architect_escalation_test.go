@@ -275,7 +275,7 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	rootGrant := r.architect(root)
 	parent := root
 	parent.Key, parent.Parent, parent.Rank = "LEGION-209", &root.Key, "V"
-	r.architect(parent)
+	parentGrant := r.architect(parent)
 	child := parent
 	child.Key, child.Parent, child.Rank = "LEGION-210", &parent.Key, "W"
 	child.Phase = phase.Held
@@ -285,7 +285,10 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	escalationRefusal(t, r.retry(rootGrant, child.Key, "escalate", "parent", http.StatusBadRequest), "to cannot be parent:")
 
 	r.retry(grant, child.Key, "escalate", "parent", http.StatusOK)
-	r.retry(grant, child.Key, "escalate", "parent", http.StatusOK)
+	repeated := r.retry(grant, child.Key, "escalate", "parent", http.StatusConflict)
+	if failure := escalationRefusal(t, repeated, child.Key+" is already escalated."); failure.Code != "HOLD_ALREADY_ESCALATED" {
+		t.Fatalf("repeat refusal = %+v; want HOLD_ALREADY_ESCALATED", failure)
+	}
 	r.assertHold(child.Key, phase.Held, "escalated")
 	rows := r.rows(record.OutboxKindNotice)
 	if len(rows) != 2 {
@@ -324,7 +327,10 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 		t.Fatalf("deliveries to parent = %d, to child = %d; want one each", toParent, toChild)
 	}
 	r.assertControllerCopy("parent")
-	r.retry(grant, child.Key, "escalate", "parent", http.StatusOK)
+	escalationRefusal(t, r.retry(parentGrant, child.Key, "escalate", "person", http.StatusConflict), child.Key+" is already escalated.")
+	if asks := r.rows(record.OutboxKindPersonAsk); len(asks) != 0 {
+		t.Fatalf("a refused second escalation queued asks: %+v", asks)
+	}
 	if rows := r.rows(record.OutboxKindNotice); len(rows) != 0 {
 		t.Fatalf("architect notices after retrying the delivered escalation = %+v; want none", rows)
 	}
@@ -537,7 +543,7 @@ func TestAPhaseRetryEscalationCarriesItsTarget(t *testing.T) {
 		t.Fatalf("invalid target changed the record: %d rows, faults %+v", rows, faults)
 	}
 	r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
-	r.retry(grant, root.Key, "escalate", "operator", http.StatusOK)
+	escalationRefusal(t, r.retry(grant, root.Key, "escalate", "operator", http.StatusConflict), root.Key+" is already escalated.")
 	rows := r.rows(record.OutboxKindPersonAsk)
 	if len(rows) != 1 || rows[0].Issue != root.Key || len(r.faults()) != 0 {
 		t.Fatalf("first hold: asks %+v, faults %+v; want one ask and no fault", rows, r.faults())
