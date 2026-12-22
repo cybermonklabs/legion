@@ -25,8 +25,8 @@ walk api.server.settleClosure	caller api.server.handleDrops	1
 walk api.server.settleClosure	caller api.server.settleClosure	1
 walk api.server.settleDeferred	caller api.server.handleDrops	1
 walk api.server.settleDeferred	caller api.server.settleDeferred	1
-walk api.server.settleGroup	caller a function literal in api.server.settleGroup	1
 walk api.server.settleGroup	caller api.server.handleDrops	1
+walk api.server.settleGroup	caller the function literal #1 in api.server.settleGroup	1
 walk api.server.settleIsOther	api.server.settleIsOther 409 ISSUE_CLOSED	1
 walk api.server.settleIsOther	caller api.server.handleDrops	1
 walk api.server.settleIsOther	caller api.server.settleIsOther	1

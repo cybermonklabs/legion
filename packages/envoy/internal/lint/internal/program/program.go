@@ -316,6 +316,13 @@ type Function struct {
 	// holds it, which the summary keeps with it; 0 for a literal of a package-level declaration
 	// and for a declared function.
 	Declaring int
+	// Ordinal is, for a literal, its place among every function literal of its declaring
+	// function, at any depth and in source order, counted from 1; for a literal of a
+	// package-level declaration, its place among the package-level literals of its file. The
+	// summary keeps only some literals, so the capability census names a literal by this place
+	// ("the function literal #2 in docs.Service.Join"), which no edit above the literal moves. 0
+	// for a declared function.
+	Ordinal int
 	// At is the declaration's func keyword, or the literal's.
 	At Pos
 	// Calls is each call of the function's own body (not of a literal inside it, a function of

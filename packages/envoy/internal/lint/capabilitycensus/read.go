@@ -1,13 +1,13 @@
 package capabilitycensus
 
 import (
-	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,7 +224,7 @@ func (n *node) readBefore(at token.Pos) bool {
 // of an exported type.
 func (n *node) exported() bool {
 	name := n.name[strings.Index(n.name, ".")+1:]
-	if strings.HasPrefix(n.name, "the function literal at ") {
+	if _, literal := literalIn(n.name); literal {
 		return false
 	}
 	for part := range strings.SplitSeq(name, ".") {
@@ -479,16 +479,22 @@ func (r *reader) add(n *node) {
 func (r *reader) declare(files []*ast.File) {
 	bySite := map[report.Site]*node{}
 	for _, file := range files {
-		literals := func(root ast.Node, declaring *node, where string) {
+		packageLevel := 0
+		literals := func(root ast.Node, declaring *node) {
+			ordinal := 0
 			ast.Inspect(root, func(visited ast.Node) bool {
 				lit, ok := visited.(*ast.FuncLit)
 				if !ok {
 					return true
 				}
 				site, _ := report.SiteOf(r.pass, lit.Pos())
-				n := &node{
-					name: fmt.Sprintf("the function literal at %s:%d in %s", site.Path, site.Line, where),
-					api:  true, lit: lit, body: lit.Body, at: lit.Pos(), declaring: declaring,
+				n := &node{api: true, lit: lit, body: lit.Body, at: lit.Pos(), declaring: declaring}
+				if declaring != nil {
+					ordinal++
+					n.name = literalName(ordinal, declaring.name)
+				} else {
+					packageLevel++
+					n.name = literalName(packageLevel, packageWhere(r.pass.Pkg.Name(), site.Path))
 				}
 				if signature, ok := r.pass.TypesInfo.TypeOf(lit).(*types.Signature); ok {
 					n.params, n.paramTypes = parameters(signature)
@@ -502,7 +508,7 @@ func (r *reader) declare(files []*ast.File) {
 		for _, declared := range file.Decls {
 			switch decl := declared.(type) {
 			case *ast.GenDecl:
-				literals(decl, nil, "package "+r.pass.Pkg.Name())
+				literals(decl, nil)
 			case *ast.FuncDecl:
 				object, ok := r.pass.TypesInfo.Defs[decl.Name].(*types.Func)
 				if !ok || decl.Body == nil {
@@ -514,7 +520,7 @@ func (r *reader) declare(files []*ast.File) {
 				r.byObject[object] = n
 				bySite[site] = n
 				r.add(n)
-				literals(decl.Body, n, n.name)
+				literals(decl.Body, n)
 			}
 		}
 	}
@@ -526,7 +532,7 @@ func (r *reader) declare(files []*ast.File) {
 				continue
 			}
 		}
-		n := &node{name: fn.Name, fn: fn}
+		n := &node{name: censusName(fn), fn: fn}
 		n.renders = fn.Function.Shape&program.Renders != 0
 		n.takesWriter = fn.Function.Shape&program.TakesWriter != 0
 		if fn.Function.Unwraps > 0 {
@@ -535,6 +541,49 @@ func (r *reader) declare(files []*ast.File) {
 		r.nodes[fn] = n
 		r.add(n)
 	}
+}
+
+// literalPrefix begins the census's name of every function literal (literalName).
+const literalPrefix = "the function literal #"
+
+// literalName is the census's name of a function literal, which each entry and pin of the census
+// names it by: its place among the literals of where (program.Function.Ordinal), the function that
+// declares it, or the file of a package-level declaration (packageWhere), as "the function literal
+// #2 in api.server.writeComment". It holds no line, so an edit above the literal leaves each entry
+// that names it standing, while a literal added or removed before it in where moves it to another
+// place, as a rename would.
+func literalName(ordinal int, where string) string {
+	return literalPrefix + strconv.Itoa(ordinal) + " in " + where
+}
+
+// packageWhere is where a literal of a package-level declaration of package pkg in file is
+// numbered, "rows.go of package api": its file, so a literal added to another file of the
+// package moves none of the file's.
+func packageWhere(pkg, file string) string {
+	return path.Base(file) + " of package " + pkg
+}
+
+// literalIn is where of a literal's name (literalName); ok is false for any other name.
+func literalIn(name string) (where string, ok bool) {
+	rest, ok := strings.CutPrefix(name, literalPrefix)
+	if !ok {
+		return "", false
+	}
+	_, where, ok = strings.Cut(rest, " in ")
+	return where, ok
+}
+
+// censusName is fn's name as the census writes it: Func.Name for a declared function, and
+// literalName for a literal, whose Func.Name holds its line.
+func censusName(fn *program.Func) string {
+	if fn.Function.Name != "" {
+		return fn.Name
+	}
+	where := packageWhere(fn.Package.Name, fn.Package.Site(fn.Function.At).Path)
+	if fn.Declaring != nil {
+		where = fn.Declaring.Name
+	}
+	return literalName(fn.Function.Ordinal, where)
 }
 
 func parameters(signature *types.Signature) ([]*types.Var, []types.Type) {

@@ -1,12 +1,12 @@
 walk api.server.answerCommentLate	api.server.answerCommentLate 409 ISSUE_CLOSED	1
 walk api.server.answerCommentLate	caller api.server.handleComments	1
-walk api.server.gateCommentKey	a function literal in api.server.gateCommentKey 409 PRECONDITION_FAILED	1
 walk api.server.gateCommentKey	caller api.server.handleComments	1
+walk api.server.gateCommentKey	the function literal #1 in api.server.gateCommentKey 409 PRECONDITION_FAILED	1
 walk api.server.markCommentsSeen	api.server.markCommentsSeen writes unread	1
 walk api.server.markCommentsSeen	caller api.server.handleComments	1
 walk api.server.runStepHook	caller api.server.judgeSteps	1
-walk api.server.storeCommentTree	a function literal in api.server.storeCommentTree writes comment_trees	1
 walk api.server.storeCommentTree	caller api.server.handleComments	1
+walk api.server.storeCommentTree	the function literal #1 in api.server.storeCommentTree writes comment_trees	1
 walk api.server.storeCommentTreeRows	api.commentTrees.Store writes comment_tree_rows	1
 walk api.server.storeCommentTreeRows	caller api.server.handleComments	1
 walk api.server.storeStepTree	caller api.server.handleSteps	1

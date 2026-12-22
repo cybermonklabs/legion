@@ -134,6 +134,7 @@ type node struct {
 	name      string // a declared function's Function.Name
 	receiver  string
 	declaring *node // a literal's declared function; nil for a literal of a package-level declaration
+	ordinal   int   // a literal's Function.Ordinal
 	// within is a literal's holder, the function whose own body holds it (Function.Within), and
 	// goes whether a go statement of that body holds it; sig is the function's signature.
 	within *node
@@ -331,7 +332,8 @@ func carriedLive(pkg *Package) []bool {
 }
 
 // declare adds a node for every function and method with a body and every function literal of
-// the non-test files, a literal after the declaration that holds it.
+// the non-test files, a literal after the declaration that holds it, and numbers the literals
+// (Function.Ordinal).
 func (b *builder) declare() {
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -351,6 +353,26 @@ func (b *builder) declare() {
 				b.declared[object] = n
 				b.addLiterals(decl.Body, n)
 			}
+		}
+	}
+	b.numberLiterals()
+}
+
+// numberLiterals gives each literal its Function.Ordinal, counting them in the order addLiterals
+// adds them, the source's, an outer literal before those inside it.
+func (b *builder) numberLiterals() {
+	inFunction := map[*node]int{}
+	inFile := map[*token.File]int{}
+	for _, n := range b.nodes {
+		switch {
+		case n.lit == nil:
+		case n.declaring != nil:
+			inFunction[n.declaring]++
+			n.ordinal = inFunction[n.declaring]
+		default:
+			file := b.pass.Fset.File(n.at)
+			inFile[file]++
+			n.ordinal = inFile[file]
 		}
 	}
 }
@@ -1037,7 +1059,7 @@ func (b *builder) record() {
 			continue
 		}
 		fn := n.function
-		fn.Name, fn.Receiver, fn.At = n.name, n.receiver, b.pos(n.at)
+		fn.Name, fn.Receiver, fn.At, fn.Ordinal = n.name, n.receiver, b.pos(n.at), n.ordinal
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1
 		}

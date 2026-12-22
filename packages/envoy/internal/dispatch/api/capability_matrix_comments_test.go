@@ -696,10 +696,10 @@ var _ = capabilityMatrixStates{
 	"api.scanComment": {noFixture: "the path's comment is read first, on the pool before any transaction opens (requireReadCommentV2), " +
 		"which refuses one no row holds (404 COMMENT_NOT_FOUND, or 403 PROJECT_SCOPE to a credential that names a project), and a " +
 		"reply's root is held by reply_to's foreign key; no statement of this server deletes a comment, so each comment it reads exists"},
-	"POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead": {
+	"POST /api/v2/issues/{key}/comments the function literal #1 in api.pooledOwnerRead": {
 		noFixture: "the owner it reads is the path's issue, which the handler reads first, on the pool before it (requireIssueV2), " +
 			"answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, so the issue it reads exists"},
-	"POST /api/v2/artifacts/{id}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead": {
+	"POST /api/v2/artifacts/{id}/comments the function literal #1 in api.pooledOwnerRead": {
 		noFixture: "the owner it reads is the path's project document, which the handler reads first, on the pool before it " +
 			"(documentOwnerOf), answering 404 where no row holds it, and the one statement that deletes a document, its removal, " +
 			"never takes a project document, so the document it reads exists"},

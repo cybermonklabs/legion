@@ -35,7 +35,8 @@ func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 		reported(layerTableFile, 19, "layers", layerTableName, "this row of routeLayerTable names no judge"),
 		reported(layerTableFile, 20, "layers", layerTableName, "this row's judge names no function the census can read"),
 		reported(layerRowsFile, 103, checkUnread, "api.server.wrapDirect", "it calls next, a func value the census cannot follow"),
-		reported(layerRowsFile, 114, "rule", "api.server.wrapUnjudged", "each covered route: the function literal at internal/dispatch/api/rows.go:114 in api.server.wrapUnjudged 409 PARENT_CONTENDED, from routeLayers, is not reached from judgeStep"),
+		reported(layerRowsFile, 114, "rule", "api.server.wrapUnjudged", "each covered route: the function literal #1 in api.server.wrapUnjudged (internal/dispatch/api/rows.go:114) "+
+			"409 PARENT_CONTENDED, from routeLayers, is not reached from judgeStep"),
 		reported(layerRowsFile, 124, "layers", layerTableName, "routeLayerTable is used here, outside the loops of routeLayers and judgeStep"),
 		reported(layerRowsFile, 128, "layers", layerTableName, "a row's wrap is read here but to call it"),
 		reported(layerRowsFile, 81, "layers", "api.server.relay", "it calls next, the parameter each of its callers passes the next layer in, which it assigns at internal/dispatch/api/rows.go:79"),

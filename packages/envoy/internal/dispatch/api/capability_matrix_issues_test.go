@@ -482,7 +482,7 @@ var _ = capabilityMatrixStates{
 		"(dispatch_issue_update/external-links-as-strings)"},
 	"api.validateIssueParent":       {cases: []string{"dispatch_issue_update/under-a-missing-parent"}},
 	"api.server.planStatusChangeOn": {cases: []string{"dispatch_issue_update/status-change-on-a-stale-sequence"}},
-	"the function literal at internal/dispatch/api/status_change.go:552 in api.server.planStatusChangeOn": {
+	"the function literal #2 in api.server.planStatusChangeOn": {
 		cases: []string{"dispatch_issue_update/close-with-its-private-child"}},
 	"api.mergeNeeds": {noInput: "dispatch_issue_update declares no needs_add or needs_remove, so its binding of " +
 		"PATCH /api/v2/issues/{key} never sends the change mergeNeeds refuses"},

@@ -21,7 +21,7 @@ func (r *run) leaves(stop heldStop) map[string]int {
 		for _, body := range append([]*program.Func{n.fn}, r.c.declares[n.fn]...) {
 			for _, site := range body.Function.Census {
 				if site.Kind == program.LeavesError {
-					items[heldName(r.c.nodes[body])+" leaves "+body.Package.Leaving(site)]++
+					items[r.c.nodes[body].name+" leaves "+body.Package.Leaving(site)]++
 				}
 			}
 		}
