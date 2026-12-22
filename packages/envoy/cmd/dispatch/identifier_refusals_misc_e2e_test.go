@@ -2075,7 +2075,7 @@ var famMiscServingProcessTables = map[string]string{
 // and of every row held, to a fixpoint, keyed and matched sites by their constants, a conflict site
 // on every unique index unique names (famMiscConflictPlan). Each round, a value that parses as a
 // uuid joins the values in its canonical spelling too, as B canonicalizes a uuid it reads by
-// (postgresUUID, api/id_prefix.go:186 at B 7e7470c1), and a block's address, owner#block, joins them
+// (postgresUUID, api/id_prefix.go:186 at B da72fb0f), and a block's address, owner#block, joins them
 // as its owner too, as B reads the document of a node's address by split_part(id, '#', 1)
 // (StaleSQL, refs/reasoning_nodes.go:188).
 func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWindow, delta *identifierRequestEffectDelta, sites []famMiscReadSite, requestValues []string, unique famMiscUniqueSchema) famMiscSelection {
@@ -2399,7 +2399,7 @@ type famMiscIdentities struct {
 }
 
 // famMiscEventIDHolders are the columns that hold an events.id with no foreign key saying so, each
-// from its migration (store/migrations at B 7e7470c1). A cursor column holding an events.id, such as
+// from its migration (store/migrations at B da72fb0f). A cursor column holding an events.id, such as
 // word_records_cursor.event_id, names a position in the events' order and no row, and is none.
 var famMiscEventIDHolders = map[string]string{
 	"answer_agreements.answer_event_id":              "20261206012053_answer_agreements.up.sql:38",
@@ -3338,7 +3338,7 @@ func famMiscBetweenWriters(xmin string, writers []famMiscWriterWindow) string {
 // B-shared's rows of that table, in the full prior snapshot, whose xmin committed in an H window,
 // less B-own's. A backlink_counts row of B-shared's is derived where it counts an ask that is a
 // B-shared asks row whose xmin committed in an H window, with count 0 and no keys or deltas: the
-// kept-count worker's row of an ask H wrote (refs/kept_counts.go at B e510ed74).
+// kept-count worker's row of an ask H wrote (refs/kept_counts.go at B da72fb0f).
 func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) {
 	row := func(side int, table, key string) map[string]json.RawMessage {
 		got, _ := famMiscPriorTable(prior[side], table)
@@ -3413,7 +3413,7 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 }
 
 // famMiscBlockIndexOwners is, by block-index table, the table of the row it indexes and the column
-// that holds that row's id: a document's (refs/blocks.go at B e510ed74) and a comment's, message's
+// that holds that row's id: a document's (refs/blocks.go at B da72fb0f) and a comment's, message's
 // or ask's (refs/item_blocks.go:45-49 at B).
 var famMiscBlockIndexOwners = map[string][2]string{
 	"document_block_versions": {"artifacts", "artifact_id"},
