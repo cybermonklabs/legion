@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -220,7 +221,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
 					case "first start":
-						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
+						return engine.ready(ctx, tx, issue, coreworkflow.ReadyPass, TriggerImplementationReady, "", "", "")
 					case "hand-on":
 						// Name the issue for settlement to hand the free reviewer to b.
 						return engine.store.DeleteHandover(ctx, tx, key)

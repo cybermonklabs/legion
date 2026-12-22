@@ -77,10 +77,17 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
 	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// StartReady starts, as the engine's move of a task past its last step does after it, each
-	// task of the issue's plan that waits and whose needs are done, task having passed its last
-	// step, a step of role.
-	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
+	// FirstStepLost says whether the deployment can start no role or model of the first step of
+	// task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
+	// loader's Task.FirstStepAvailability of a task that waits for its needs.
+	FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool
+	// WriteReadyStart writes op, one operation of a ready task's first start the core selected
+	// (workflow.EffectStartReady), on stored, the plan of issue's generation as the carrier read it:
+	// the stop of a lost first step, the task's branch followed by its first start (the core's
+	// ready_first_start, applied in the same transaction), the hold of that start for the issue's
+	// open children, or the task's move to its first step and the start there. It judges nothing
+	// of readiness, the hold or the stop.
+	WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, op workflow.ReadyOp) error
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
 	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
@@ -182,11 +189,10 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 	return withStarts(c.flow.OpenFact(ctx), true)
 }
 
-// SettleFact runs the starts still queued, then starts each task a move past a task's last step
-// made ready (runReady), and then settles the engine's fact where the apply opened it, after its
-// last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that fact. A move
-// runStarts left for the take of a merge that no take claimed fails the apply, naming its task and
-// place: nothing else writes that move.
+// SettleFact runs the starts still queued, and then settles the engine's fact where the apply opened
+// it, after its last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that
+// fact. A move runStarts left for the take of a merge that no take claimed fails the apply, naming
+// its task and place: nothing else writes that move.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	q, err := c.runStarts(ctx, tx)
 	if err != nil {
@@ -197,8 +203,8 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		m := q.moves[task]
 		return fmt.Errorf("settle %s: the step moved task %s into place %d, %s, and no take of a merge claimed that move", m.subject, task, m.at, m.state)
 	}
-	if err := c.runReady(ctx, tx); err != nil || !q.owns {
-		return err
+	if !q.owns {
+		return nil
 	}
 	return c.flow.SettleFact(ctx, tx)
 }
@@ -243,10 +249,13 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
 // one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
 // one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Every other event always spends its key.
+// finds. Nor do the ready events (ready, ready_first_start): their keys name them for tracing
+// alone, a task they started waits no more, so a replay starts nothing again, and a later trigger
+// under the same key selects what the record holds then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff,
+		workflow.EventReady, workflow.EventReadyFirstStart:
 		return false
 	case workflow.EventReport:
 	default:

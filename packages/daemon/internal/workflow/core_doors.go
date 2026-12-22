@@ -377,22 +377,6 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
-// once the workflow core moved task past its last step, a step of role: the start the engine's own
-// move of a task past its last step makes after it (transition), on the trigger a completion of
-// role's would be (coreTrigger), naming task as what made the tasks ready. An issue the move put in
-// done starts nothing, since that move leaves the workflow instead.
-func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error {
-	if issue.Phase == phase.Done {
-		return nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	return e.startReady(ctx, tx, issue, stored, coreTrigger("", record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
-}
-
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or
 // the start of the next step before it (settleStart), writes (nameEnd): result, the step place the
 // work returns to (nil for none), the handoff record of the completion that ended it, and the commit

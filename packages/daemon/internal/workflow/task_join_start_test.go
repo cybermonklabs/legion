@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -156,11 +157,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			return engine.startReady(ctx, tx, issue, stored, "", "")
+			return engine.ready(ctx, tx, issue, coreworkflow.ReadyVersion, "", "", "", "")
 		})
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1"}) {

@@ -138,6 +138,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err != nil {
 			return workflow.State{}, err
 		}
+		if task.WaitingForNeeds && c.flow.FirstStepLost(*issue, stored, task.ID) {
+			task.FirstStepAvailability = workflow.FirstStepLost
+		}
 		s.Tasks = append(s.Tasks, task)
 	}
 	if err := mergeContract(s.Tasks); err != nil {
@@ -221,11 +224,31 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
+	case workflow.EventReadyFirstStart:
+		err = c.firstStartPullRequest(ctx, tx, *issue, stored, e.FirstStart.Task, &s)
 	}
 	if err != nil {
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// firstStartPullRequest reads, as the state's pull request (State.PullRequest), the pull request a
+// first start of task reads once its branch is given: the task's own (record.Store.PullRequestRowOf
+// Task), which a restart selects afresh and a task waiting at no act has no run to name another.
+// Only the hold of that start for the issue's open children reads it (workflow's readyFirstStart):
+// a merge of it to main ends that hold.
+func (c Core) firstStartPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return nil
+	}
+	pr, err := c.store.PullRequestRowOfTask(ctx, tx, row.ID)
+	if err != nil || pr == nil {
+		return err
+	}
+	s.PullRequest = c.pullRequestOf(issue, *pr)
+	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -347,6 +370,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
+	t.WaitingForNeeds, t.RecordLeft = l.task.State == record.TaskWaiting, l.task.State == record.TaskLeft
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.EndedUnmerged = l.task.EndedUnmerged

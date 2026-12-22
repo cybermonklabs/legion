@@ -60,6 +60,20 @@ type CoreEvents interface {
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
 	// nothing, and otherwise what it moved is carried as every core move is.
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
+	// Ready has the core select the tasks of issue r's trigger made ready (the core's ready event),
+	// in the fact's transaction: the gate's opening, a version, the engine's own move of a task past
+	// its last step, or a restart that left its task waiting for its needs. The core's carrier writes
+	// each start it selects through WriteReadyStart, in its order.
+	Ready(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.Ready) error
+	// ReadyFirstStart has the core decide the first start r names, once its task's branch is given
+	// (the core's ready_first_start event), in the fact's transaction: hold it for the issue's open
+	// children, start it, or nothing where the task no longer stands as r says. stopped is the
+	// place a restart's task stood at before the restart moved anything.
+	ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.ReadyFirstStart, stopped record.TaskPlace) error
+	// JudgeRestart is the core's judgement of the explicit restart of task of issue on the record as
+	// tx holds it, read and never written: whether it waits at no act for the ready selection rather
+	// than starting at its first step (workflow.RestartWaits).
+	JudgeRestart(ctx context.Context, tx pgx.Tx, issue, task string) (bool, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,

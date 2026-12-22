@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -43,7 +44,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
+			return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the plan has a waiting task")
 		})
 		joinsEnd(t, pool, engine, key)
 	}

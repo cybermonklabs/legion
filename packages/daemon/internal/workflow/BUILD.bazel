@@ -233,6 +233,7 @@ go_test(
         "conflict_round_rule_test.go",
         "conflict_round_test.go",
         "conflict_running_checks_test.go",
+        "core_entry_carriers_test.go",
         "core_ready_start_test.go",
         "core_settle_test.go",
         "cyber_policy_notice_test.go",

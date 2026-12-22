@@ -222,6 +222,89 @@ func refusalOf(r workflow.Refusal) *intake.Refusal {
 	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}
 }
 
+// ReadyKey is the key a ready event of r on issue is applied under: its source, the issue, the
+// generation and the task that passed, "" for none. It names the event for tracing alone, since the
+// event spends no key (Core.Spent).
+func ReadyKey(issue string, r workflow.Ready) string {
+	return fmt.Sprintf("ready:%s:%s:%d:%s", r.Source, issue, r.Generation, r.CompletedTask)
+}
+
+// ReadyFirstStartKey is the key the first start of r on issue is applied under: the issue, the
+// generation, the task and its place. It names the event for tracing alone (Core.Spent).
+func ReadyFirstStartKey(issue string, r workflow.ReadyFirstStart) string {
+	return fmt.Sprintf("ready-first-start:%s:%d:%s:%d", issue, r.Generation, r.Task, r.Place)
+}
+
+// Ready has the core select the tasks of issue a trigger it does not step itself made ready, in the
+// fact's transaction (workflow.NewReady, at the issue's generation as the record holds it where r
+// names none): each start it selects is written by its carrier (Core.startReady), in the order the
+// core selected them. A record key that is no issue key, and an issue the record does not hold,
+// start nothing. Its source time is the engine's clock (Engine.Now).
+func (e Events) Ready(ctx context.Context, tx pgx.Tx, issue string, r workflow.Ready) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	if r.Generation == 0 {
+		r.Generation = int64(stood.Generation)
+	}
+	result, err := e.runner.ApplyIn(ctx, tx, issue, ReadyKey(issue, r), Event(issue, workflow.NewReady(TimeOf(e.core.flow.Now()), r)))
+	if err != nil {
+		return fmt.Errorf("select the ready tasks of %s: %w", issue, err)
+	}
+	return heldApply(result, "select the ready tasks of "+issue)
+}
+
+// ReadyFirstStart has the core decide the first start r names of its task, once its branch is
+// given, in the fact's transaction (workflow.NewReadyFirstStart, at the issue's generation as the
+// record holds it): its place is the task's first step on the line of the issue's plan in force, and
+// a restart's is stopped, the place the task stood at before the restart moved anything, each mapped
+// to the core's place as the loader maps a run's. The hold or the start it decides is written by its
+// carrier (Core.startReady). Its source time is the engine's clock (Engine.Now).
+func (e Events) ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r workflow.ReadyFirstStart, stopped record.TaskPlace) error {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return err
+	}
+	l, ok := lineOf(linesOf(stored), r.Task)
+	if !ok || !l.planned {
+		return fmt.Errorf("start task %s of %s: its plan holds no such task", r.Task, issue)
+	}
+	r.Generation = int64(stood.Generation)
+	r.Place = l.place(record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+	if r.Origin == workflow.ReadyFromRestart {
+		r.StoppedAt = l.place(stopped)
+	}
+	result, err := e.runner.ApplyIn(ctx, tx, issue, ReadyFirstStartKey(issue, r), Event(issue, workflow.NewReadyFirstStart(TimeOf(e.core.flow.Now()), r)))
+	if err != nil {
+		return fmt.Errorf("start task %s of %s: %w", r.Task, issue, err)
+	}
+	return heldApply(result, fmt.Sprintf("start task %s of %s", r.Task, issue))
+}
+
+// JudgeRestart is the core's judgement of the explicit restart of task, a stopped task of issue, on
+// the state the record holds in tx, read and never written (corerun.Runner.StateIn,
+// workflow.RestartWaits): whether the restart leaves it waiting at no act for the ready selection
+// rather than starting it at its first step.
+func (e Events) JudgeRestart(ctx context.Context, tx pgx.Tx, issue, task string) (bool, error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewReadyFirstStart(TimeOf(e.core.flow.Now()),
+		workflow.ReadyFirstStart{Task: task, Origin: workflow.ReadyFromRestart})))
+	if err != nil {
+		return false, fmt.Errorf("judge the restart of task %s of %s: %w", task, issue, err)
+	}
+	if len(state.Issues) != 1 {
+		return false, fmt.Errorf("judge the restart of task %s of %s: the load holds %d issues, want 1", task, issue, len(state.Issues))
+	}
+	return workflow.RestartWaits(state.Issues[0], task), nil
+}
+
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
 // effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
 // of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,

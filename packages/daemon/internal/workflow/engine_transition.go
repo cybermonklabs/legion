@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -338,8 +339,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
+	// runs, and the issue goes on: the workflow core selects each task whose needs that move made
+	// done and starts it, on the record the move wrote (ready). The merge's move to done, where the close waits for nothing,
 	// is the first: the task that merges is the last task of its plan to be done. A merge already
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
@@ -347,7 +348,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
 	}
 	if w.State.StepsPassed() {
-		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
+		return e.ready(ctx, tx, written, coreworkflow.ReadyPass, trigger, w.Task, handoff.Role, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -396,10 +397,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // that row, so no worker's push is the one that creates the branch. A member whose earlier row a
 // linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
 // is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
-// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
-// whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
+// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, the workflow
+// core selects each task whose needs are done and starts it at its first step (ready), which writes
+// the plan node after the first task's status and tells the architect the gate's opening once,
+// after that task's start (noticeFor). The gate's opening is the move out of admitted (Table's one row of
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
@@ -444,7 +445,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
+	return e.ready(ctx, tx, issue, coreworkflow.ReadyGate, TriggerGateOpened, "", "", "the design gate opened")
 }
 
 // stopLostRole stops s's task, whose step at lost no role may start (Walk.lostAt): its role is one

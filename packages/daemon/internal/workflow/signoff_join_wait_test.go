@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -93,11 +94,7 @@ func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine,
 		planTask{id: "x", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, needs: []string{"a"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return engine.startReady(ctx, tx, issue, stored, "", "")
+		return engine.ready(ctx, tx, issue, coreworkflow.ReadyVersion, "", "", "", "")
 	})
 	return pool, engine, root.Key
 }
