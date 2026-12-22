@@ -63,11 +63,10 @@ func (c *Consumers) openConsumer(ctx context.Context, d *durable, config jetstre
 	if err != nil {
 		return nil, err
 	}
-	if err := c.bindEpoch(ctx, d, fresh, consumer.CachedInfo()); err != nil {
-		return nil, err
-	}
 	c.created = fresh.CachedInfo().Created
-	return consumer, nil
+	// JetStream already took the configuration. Live filter setters must use it even if
+	// recording the new epoch or filter generation fails and must be retried.
+	return consumer, c.bindEpoch(ctx, d, fresh, consumer.CachedInfo())
 }
 
 // checkpointMetadata reads the message at stream sequence seq: the time JetStream stored it and,
@@ -231,7 +230,7 @@ func (c *Consumers) bindEpoch(ctx context.Context, d *durable, stream jetstream.
 	prepared := sameName && epoch.ConsumerCreated.IsZero()
 	filters := consumerFilters(info.Config)
 	if bound {
-		if slices.Equal(epoch.Filters, filters) {
+		if !epoch.OpenedAt.IsZero() && slices.Equal(epoch.Filters, filters) {
 			return nil
 		}
 		return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {

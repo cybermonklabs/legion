@@ -347,6 +347,14 @@ func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFa
 	apply := slices.DeleteFunc(items, func(item repairItem) bool {
 		return item.superseded(applied)
 	})
+	// A hold anywhere in the range blocks replay before an earlier event can apply.
+	for _, item := range apply {
+		if item.kind == issueKind {
+			if err := g.replayHold(item.key); err != nil {
+				return g.failed(ctx, replayed, err)
+			}
+		}
+	}
 	// The record's close comes with the apply of the run's last event that applies something
 	// (replayOne), so an event at the end of the run that applies nothing is given up first.
 	for len(apply) > 0 {

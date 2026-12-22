@@ -625,10 +625,12 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	defer c.mu.Unlock()
 	d := c.durables[dispatchDurable]
 	dispatch, err := c.openConsumer(ctx, d, dispatchConsumerConfig(c.spec, projects))
+	if dispatch != nil {
+		d.consumer, c.rankProjects = dispatch, slices.Clone(projects)
+	}
 	if err != nil {
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
 	}
-	d.consumer, c.rankProjects = dispatch, slices.Clone(projects)
 	return nil
 }
 
@@ -665,10 +667,12 @@ func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.R
 	defer c.mu.Unlock()
 	d := c.durables[githubDurable]
 	github, err := c.openConsumer(ctx, d, githubConsumerConfig(c.spec, repositories))
+	if github != nil {
+		c.repos, d.consumer = slices.Clone(repositories), github
+	}
 	if err != nil {
 		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
 	}
-	c.repos, d.consumer = slices.Clone(repositories), github
 	return nil
 }
 
