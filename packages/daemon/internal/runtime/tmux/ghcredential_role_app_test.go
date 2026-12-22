@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -29,24 +30,30 @@ func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// A pane whose role names no App — the checker, which the deployment no longer defines — is passed
-// over by the refresher without a word, and its gh files keep what they hold until it expires:
-// the pane launched as the checker keeps the lease its launch wrote, and an adopted pane whose
-// stored role is checker gets no gh directory. In the same
-// tick the pane of the critic, a role the deployment defines as the review App's, is refreshed
-// with the review App's lease, its root made again. The runtime's one bundle source is built as the
-// daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
-// fault: the refusal logged for each checker pane at every tick for the pane's life.
+// A pane whose role names no App — the checker, which no plan in force of its issue defines — is
+// passed over by the refresher without a word, and its gh files keep what they hold until it
+// expires: the pane launched as the checker keeps the lease its launch wrote, and an adopted pane
+// whose stored role is checker gets no gh directory. In the same tick the pane of the critic, a
+// role LEGION-52's plan defines of the type review, is refreshed with the review App's lease, its
+// root made again. The runtime's one bundle source is built as the daemon builds it
+// (appauth.GitHubBundles). The fault: the refusal logged for each checker pane at every tick for
+// the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
 	var logs strings.Builder
 	repo := ghrepo.MustParse("sjawhar/widgets")
+	planned := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		if issue == "LEGION-52" && role == critic {
+			return appauth.Planned{Defines: true, Type: plan.TypeReview}, nil
+		}
+		return appauth.Planned{}, nil
+	}
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, slog.Default()),
+			appauth.RoleApps{Plan: planned}, slog.Default()),
 
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },

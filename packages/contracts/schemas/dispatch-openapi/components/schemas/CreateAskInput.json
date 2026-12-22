@@ -46,6 +46,7 @@
       ]
     },
     "question": {
+      "description": "The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
       "type": "string"
     },
     "urgency": {
