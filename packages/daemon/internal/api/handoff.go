@@ -574,8 +574,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
 	if role == claim.RoleSubOwner {
-		eventID = fmt.Sprintf("sub-owner-handoff:%s:%s:%d:%d:%d:%s", grant.Issue, position.task,
-			issue.Generation, completing.Ref.Starts(), completing.Entry.Entry, req.Commit)
+		eventID = subOwnerHandoffKey(grant.Issue, position.task, issue.Generation, completing, req.Commit)
 	}
 	returnTo := 0
 	if req.ReturnTo != nil {
@@ -585,11 +584,29 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if len(req.FailedTasks) > 0 {
 		eventID += failedTasksKey(req.FailedTasks)
 	}
-	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
+	eventIDs := []string{eventID}
+	var subOwnerReplay string
+	if grant.Role == claim.RoleSubOwner && role != claim.RoleSubOwner && req.Report != "" && req.Verdict == "" &&
+		req.ReturnTo == nil && len(req.FailedTasks) == 0 && rating == nil {
+		subOwnerReplay = position.finishedSubOwnerHandoff(grant.Claim, c.Session, req.Commit)
+		if subOwnerReplay != "" {
+			eventIDs = append(eventIDs, subOwnerReplay)
+		}
+	}
+	applied, err := intake.Applied(r.Context(), s.pool, "api", eventIDs)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 		return
+	}
+	if subOwnerReplay != "" && applied[subOwnerReplay] {
+		if refusal := reportInvalid(req.Report); refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
+		eventID, word, recordBacked = subOwnerReplay, string(claim.RoleSubOwner), true
+		role, of = claim.RoleSubOwner, phase.Step
+		received = fmt.Sprintf("with its %s report at commit %s", word, req.Commit)
 	}
 	// A completion already applied that carries a report is written to Dispatch again under its
 	// key: Dispatch replays the record of the same report, which writes no second record, and

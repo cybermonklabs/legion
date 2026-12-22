@@ -48,6 +48,11 @@ func runRegisteredSubOwner(t *testing.T, readGate func(*tasksRig, string, int, b
 	}
 	status, replay := r.finishInlineReport(owner, head)
 	wantWorkflowRefusal(t, status, replay, "HANDOFF_ALREADY_RECORDED")
+	changed := strings.Replace(r.report(owner.session, "step"), "written by ", "corrected by ", 1)
+	status, replay = r.complete(owner, api.HandoffCompleteRequest{Summary: "joined f's parts", Commit: head, Report: changed})
+	wantWorkflowRefusal(t, status, replay, "HANDOFF_RETRY_CHANGED")
+	status, replay = r.complete(owner, api.HandoffCompleteRequest{Summary: "accepted f", Commit: head})
+	wantWorkflowRefusal(t, status, replay, "ACCEPTANCE_IS_SIGN_OFF")
 	owner.endTurn()
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the original report to publish once after a replay", func() bool {
 		return len(r.handoffEvents(r.key)) == priorHandoffs+1
