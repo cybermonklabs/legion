@@ -34,7 +34,8 @@ func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPasse
 			t.Parallel()
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "m", steps: []string{"tester"}, agents: []claim.Agent{"test-m"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "m", steps: []string{"tester"}, agents: []claim.Agent{"test-m"}, needs: []string{"a"}, attests: []string{"a"},
+					state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"m"}, state: record.TaskWaiting})
 			mustTake(t, "M's tester failing A", f.complete("m", claim.RoleTester, "test-m", "fail", "m-fails-a", "a"))
 			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].State != record.TaskRunning ||

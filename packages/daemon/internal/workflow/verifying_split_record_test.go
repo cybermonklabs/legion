@@ -203,7 +203,8 @@ func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, attests: []string{"a"},
+			state: record.TaskPassed, place: stepPlace(1)},
 	}, []string{"r"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
