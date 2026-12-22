@@ -48,7 +48,7 @@ go_test(
         "tools_test.go",
     ],
     # Bound the number of independent fixtures that can start Oh My Pi at once.
-    args = ["-test.parallel=4"],  # keep
+    args = ["-test.parallel=5"],  # keep
     deadline = 900,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
