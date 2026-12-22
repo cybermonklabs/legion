@@ -9492,6 +9492,14 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 		}
 	})
 	waitFrozen(t, frozen, 10*time.Second)
+	// Control: reproduce a hold that remains live after its owner stops renewing.
+	keptLive, err := database.Pool.Exec(t.Context(), `
+		update duty_holds set expires_at = now() + interval '1 hour'
+		where name = 'search-text-versions-fill' and holder::text = $1
+	`, frozenHolder)
+	if err != nil || keptLive.RowsAffected() != 1 {
+		t.Fatalf("plant the frozen holder's unexpired hold: rows=%d err=%v", keptLive.RowsAffected(), err)
+	}
 
 	whileFrozen := writeKeywordFillComments(t, database, 20)
 	standbyHolder := keywordFillHolder(t, standby, keywordFillTakeOverWithin-time.Since(frozenAt))
