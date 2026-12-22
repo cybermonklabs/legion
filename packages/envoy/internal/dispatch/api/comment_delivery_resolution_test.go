@@ -398,7 +398,7 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 // opens its own attempt in the asked mode too. A Retry that completed the pending attempt in the
 // mode it holds, as a comment's Retry did before release 1, fails. The modes the stand-in took are
 // written on its own goroutine - the sends are the relay's, made after each write - so the test
-// reads them under a lock (dispatch://INFRA-7343).
+// reads them under a lock.
 func TestAPendingMentionRetryInAnotherModeSupersedesTheAttempt(t *testing.T) {
 	t.Parallel()
 	var modes sync.Mutex

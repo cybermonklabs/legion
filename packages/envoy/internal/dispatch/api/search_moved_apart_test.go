@@ -21,8 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The shape of INFRA-7302's shallow-walk measure (search_meaning_hidden_measure_test.go at
-// c63a99bc): its seed, its counts of readable and hidden vectors, its 32 queries and its walk.
+// The shape of the shallow-walk measure of readable and hidden vectors that the meaning walk's
+// settings were chosen on: its seed, its counts of readable and hidden vectors, its 32 queries and
+// its walk.
 const (
 	apartSeed     = int64(730243)
 	apartReadable = 1280
@@ -245,7 +246,7 @@ func apartAnswer(answer displaymodel.SearchResponse) string {
 }
 
 // TestTheMovedPostsArmReadsEachProjectApart holds the moved posts' arm to reading each project
-// apart, in the shape of INFRA-7302's shallow-walk measure: the reader's project holds 1,280 moved
+// apart, in the shape of that shallow-walk measure (apartSeed): the reader's project holds 1,280 moved
 // posts of the measure's cone and a body found by meaning alone, and is walked through its own
 // partition's HNSW index under the measure's walk (hnsw.ef_search 32, hnsw.max_scan_tuples 256,
 // enable_seqscan and enable_sort off), with one of the 32 queries the body's own vector. Each

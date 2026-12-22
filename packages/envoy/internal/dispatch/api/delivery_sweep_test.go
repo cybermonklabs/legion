@@ -547,7 +547,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	// The restamp runs at the first read of comment_deliveries the code under test makes, which
 	// holds every attempt, a carried post's among them: this build's sweep's settle passes, which
 	// send nothing, or else the relay's own read of the attempts it adopts (readOwedAttempts in
-	// internal/dispatch/outbox); the send above says the relay has run (dispatch://INFRA-7343).
+	// internal/dispatch/outbox); the send above says the relay has run.
 	at.requireRestamped(t, "the sweep and the relay's intent pass", 3)
 	if !equalStrings(keys, want) {
 		t.Fatalf("the sends were %v, want only the owed %s (live %s, overtaken %s, unclaimed %s, old %s)",
