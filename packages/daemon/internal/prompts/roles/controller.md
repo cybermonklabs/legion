@@ -38,6 +38,29 @@ You are the controller of one Legion project, its one resident session and its p
    - **Stalled work:** a tree does not move, or an agent fails or loops. Find what holds it, and take the first act that moves it. Read each agent's claim token and role in `read_state`; pass the token as `claim` to stop, retry, suspend, resume, compact or start a fresh session when a role has more than one claim. Relaunch a failed root architect with `retry`, which keeps its session. When a step keeps failing, start its agent again in a new session with `fresh_session`, as `legion claims retry --fresh-session` does for an operator. Move a held tree to `todo` when the cause of its hold is gone. A start that you raised waits its turn while the summary's `wakes waiting` count is above 0. A `wakes waiting unknown:` line is no count, and never 0. Before you raise a start again, read its claim in the daemon's log, or ask the operator for its `wakesWaiting` entry.
    - **Neglected or newly ready work:** start it with a board rank or an admission under your intake rule. Or fix what blocks it.
    - **A long wait in a slot** that higher work needs: move that tree to the backlog. A wait that only another change's deploy needs, where the same deployment workflows apply both, is no wait: that tree works on, as `skill://using-dispatch`, "Keep waits visible", says.
+   - **Merger does not report:** Use `dispatch steps --issue <issue>` to read the merge run's start and end.
+     If the run is still open 2 hours after it started, read its merger claim in `read_state`.
+     Read the issue's records to avoid a second retry or ask for this wait.
+     Use these actions for this wait instead of the stalled-work actions above:
+     - If the claim is `failed` or `retired`, use your `retry` operation once for this wait.
+       Pass the issue, role `merger` and the `claim` token. Do not use `legion claims retry`.
+       Record the retry on the issue with the run it was for.
+     - For a `working` claim with no retry, open one Dispatch ask on the issue. Identify the wait.
+       After a retry, open that ask at the next tick only if the merger still has not reported.
+   - **Merge into another issue's branch:** Read the task's phase and branch in `read_state`.
+     Act only while the task still awaits its merge.
+     Use its Dispatch step records for the repository and number of its own pull request.
+     Confirm in GitHub that the pull request merged from the task's branch. Read the merge time and base.
+     The base must belong to another issue in the same repository.
+     A recorded pull request for the other issue counts if its head is the base, even when closed or merged.
+     A Legion issue, task or join branch that names another issue counts without a recorded pull request.
+     Do nothing if the base belongs to no issue, such as an ordinary release branch.
+     Read the issue's records to avoid a second message or ask for this merge.
+     - At least 1 hour after the merge, check GitHub for an open pull request from the task's branch to `main`.
+       If GitHub confirms none is open, send one Envoy message to the issue's architect to open it.
+       Use the architect's session from `read_state`. Record the message on the issue with the merged pull request number.
+     - At the next tick after the message, check the phase and GitHub again.
+       If the wait still stands, open one Dispatch ask on the issue that identifies the wait.
    - **P0 work that does not move:** ask the person whether it stays P0, or whether the P0 bound changes.
    - **Trees that overlap** with no agreed order, or **fractured work** spread across trees: put their architects on one Dispatch thread. Give the facts, and leave the decision to them.
    - **A held issue** is no fault to restart: name what holds it and what ends the hold.
