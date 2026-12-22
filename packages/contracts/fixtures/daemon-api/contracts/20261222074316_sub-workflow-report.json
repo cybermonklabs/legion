@@ -1,0 +1,71 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "subWorkflows",
+        "subWorkflows.*",
+        "subWorkflows.*.block_id",
+        "subWorkflows.*.generation",
+        "subWorkflows.*.work_ready"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.subWorkflows",
+        "issues.*.subWorkflows.*",
+        "issues.*.subWorkflows.*.block_id",
+        "issues.*.subWorkflows.*.generation",
+        "issues.*.subWorkflows.*.work_ready"
+      ]
+    },
+    {
+      "answer": "sub-workflow-report",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "taken",
+        "unchanged"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/sub-workflows/report",
+      "change": "add",
+      "addFieldPaths": [
+        "generation",
+        "grantId",
+        "heads",
+        "heads.*",
+        "heads.*.head",
+        "heads.*.repo",
+        "issue",
+        "nested",
+        "nested.*",
+        "nested.*.child",
+        "nested.*.report_revision",
+        "nested.*.task",
+        "tasks",
+        "tasks.*",
+        "tasks.*.head",
+        "tasks.*.kind",
+        "tasks.*.place",
+        "tasks.*.starts",
+        "tasks.*.task",
+        "version"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "sub-workflow-report",
+      "routes": [
+        "POST /legion/v1/sub-workflows/report"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

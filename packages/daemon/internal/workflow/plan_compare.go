@@ -53,6 +53,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
+		fact.Plan, given.taskDiff = plan.CompareTasks(plan.Plan{}, fact.Plan, nil)
+		if reasons := plan.OwnershipRefusals(plan.Plan{}, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
+			return intake.PlanRefused(reasons), nil
+		}
 		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
 			return intake.PlanRefused(given.unattested), nil
 		}
@@ -73,6 +77,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		task, ok := given.stored.TaskOf(id)
 		return ok && !task.CanRemoveFromPlan()
 	})
+	if reasons := plan.OwnershipRefusals(held, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
+		return intake.PlanRefused(reasons), nil
+	}
 	var running []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
@@ -92,6 +99,12 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.
 		if !state.RunningOrHeld() && state != record.TaskPassed {
+			given.changed = append(given.changed, id)
+			continue
+		}
+		if string(fact.Giver) == id && task.Place.Kind == record.PlaceStep && task.Place.Position == 1 &&
+			len(given.stored.Steps[id]) != 0 && given.stored.Steps[id][0].Role == "sub-owner" && !given.taskDiff.Replaces(id) {
+			// The stand-in remains at place 1; the newly authored steps have not run.
 			given.changed = append(given.changed, id)
 			continue
 		}
@@ -318,12 +331,17 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		}
 		if readBlock, ok := read.TaskOf(task.Task); ok {
 			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
+			block.IssueRef = readBlock.IssueRef
 			if stored.Version.Source == record.PlanSourceOwner && block.BlockID == "" {
 				block.BlockID = readBlock.BlockID
 			}
 		}
 		if !task.StepsByDefault {
-			block.Steps = record.NamedSteps(stored.Steps[task.Task])
+			steps := stored.Steps[task.Task]
+			if len(steps) != 0 && steps[0].Role == "sub-owner" {
+				steps = steps[1:]
+			}
+			block.Steps = record.NamedSteps(steps)
 		}
 		held.Tasks = append(held.Tasks, block)
 	}

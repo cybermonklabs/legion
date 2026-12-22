@@ -4,10 +4,17 @@ import "slices"
 
 // Merging returns tasks that both select a merge and have work for it.
 func Merging(tasks []Task, implements func(Task) bool) []string {
+	return mergingWithWork(tasks, false, implements)
+}
+
+func mergingWithWork(tasks []Task, partsOnly bool, implements func(Task) bool) []string {
 	needed := neededIDs(tasks)
 	parents := parentsWithParts(tasks)
 	var merging []string
 	for _, task := range tasks {
+		if partsOnly && !task.Merges {
+			continue
+		}
 		subWork := task.IssueRef != "" || parents[task.ID] && task.SubOwnerRole() != ""
 		if TaskMerges(task, needed[task.ID], subWork || len(task.Needs) == 0 && implements(task)) {
 			merging = append(merging, task.ID)

@@ -49,6 +49,7 @@ type DispatchIssue struct {
 	Title        string
 	Parent       string
 	Rank         string
+	SubWorkflowView bool
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
@@ -364,7 +365,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, SubWorkflowView: issue.SubWorkflowView}
 }
 
 // DetailLinks is each pull request the external links of issue, Dispatch's row of it
@@ -416,7 +417,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, SubWorkflowView: issue.SubWorkflowView}
 }
 
 // dispatchPriority is level, the priority a Dispatch read serves, as the record keeps it. The
@@ -1780,6 +1781,7 @@ type CloseChecksRead struct {
 	Failure                string
 	Answer                 *record.CheckReadAnswer
 	VerificationArtifactID string
+	ViewStatus             string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -2100,6 +2102,7 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
+	Parts  *PartsRead
 	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
 	// an implementer completing implementing (api's implementationPullRequest: a repository the
 	// record cannot name, a failed token mint or a failed read), so that only the record says where
@@ -2420,12 +2423,14 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
 // change no fact a release before reads.
 type PlanGiven struct {
-	Issue      string
-	Generation uint64
-	Plan       plan.Plan
-	GivenBy    claim.Token
-	Held       HeldPlan
-	Adopting   string
+	Issue            string
+	Generation       uint64
+	Plan             plan.Plan
+	GivenBy          claim.Token
+	Giver            plan.Giver
+	Held             HeldPlan
+	Adopting         string
+	StagingSupported bool
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2447,7 +2452,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, BlockID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner, IssueRef string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2455,7 +2460,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner, IssueRef: task.IssueRef}
 	}
 	return held
 }
@@ -2585,6 +2590,29 @@ type Request struct {
 func (f PlanGiven) Request() (Request, bool) {
 	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
 		Adopting: f.Adopting}, true
+}
+
+// SubOwnerGiver identifies the stand-in step that gives a claim authority to write parts.
+func SubOwnerGiver(issue record.Issue, stored *record.StoredPlan, token claim.Token) plan.Giver {
+	_, agent, ok := token.Cut()
+	if !ok || !claim.IsSubOwnerAgent(agent) || stored == nil {
+		return ""
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return ""
+	}
+	want, err := claim.AgentToken(project, issue.Key, agent)
+	if err != nil || token != want {
+		return ""
+	}
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		if len(steps) != 0 && steps[0].Role == string(claim.RoleSubOwner) && steps[0].Agent == agent {
+			return plan.Giver(task.Task)
+		}
+	}
+	return ""
 }
 
 func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
@@ -3912,6 +3940,9 @@ func LookIDLine(id string) string {
 // with that pull request's key (ErrPullRequestKeyNotHeld), and a recorder whose transaction found
 // a review kept after its reads runs again (keptReviewAttempts).
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	if issue, ok := fact.(DispatchIssue); ok && issue.SubWorkflowView {
+		return Result{}, nil
+	}
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := hooksFor(fact)
 	if hooks != nil && hooks.BeforeTransaction != nil {

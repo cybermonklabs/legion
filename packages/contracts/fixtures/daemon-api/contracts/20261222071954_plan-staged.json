@@ -1,0 +1,34 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "staged",
+        "staged.code",
+        "staged.message",
+        "staged.operation",
+        "staged.state"
+      ],
+      "addValues": {
+        "staged.state": [
+          "pending",
+          "refused",
+          "taken"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "plan-register",
+      "keyPath": "staged.state",
+      "values": [
+        "pending",
+        "refused",
+        "taken"
+      ]
+    }
+  ]
+}

@@ -677,12 +677,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			// WriteID is on the issue of the event of a marked status write alone
 			// (DispatchIssue.WriteID), and absent from every other event.
 			WriteID string `json:"write_id"`
+			SubWorkflowView bool `json:"sub_workflow_view"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
 		}
 		if issue.Key != event.IssueKey {
 			return nil, fmt.Errorf("Dispatch issue event payload key disagrees with event issue_key")
+		}
+		if issue.SubWorkflowView {
+			return nil, nil
 		}
 		// A Dispatch that resolves an issue's repository sends resolved_repo on every issue event,
 		// null for none. An event JetStream retained from an older Dispatch has no such field: it

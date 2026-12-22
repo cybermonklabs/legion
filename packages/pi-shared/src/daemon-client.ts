@@ -66,6 +66,8 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
+  LegionSubWorkflowReportRequest,
+  LegionSubWorkflowReportResponse,
   LegionTakeInRequest,
   LegionTakeInResponse,
   LegionTaskStopRequest,
@@ -473,6 +475,9 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
+  readonly subWorkflowReport: (
+    input: z.input<typeof LegionSubWorkflowReportRequest>
+  ) => Promise<z.output<typeof LegionSubWorkflowReportResponse>>;
   /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
    * and the issue is held `task-stopped` until a later version of the plan changes that task or,
    * on a root, a person sets the root `todo`. A message explains when no task was stopped. */
@@ -1281,6 +1286,13 @@ export function createLegionDaemonClient(
         "/legion/v1/plans/register",
         LegionPlanRegisterRequest,
         LegionPlanRegisterResponse,
+        input
+      ),
+    subWorkflowReport: (input) =>
+      post(
+        "/legion/v1/sub-workflows/report",
+        LegionSubWorkflowReportRequest,
+        LegionSubWorkflowReportResponse,
         input
       ),
     taskStop: (input) =>

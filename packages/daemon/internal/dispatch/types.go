@@ -351,6 +351,10 @@ type PlanDocument struct {
 type PlanTask struct {
 	ID        string          `json:"id"`
 	BlockID   string          `json:"block_id,omitempty"`
+	Owner     string          `json:"owner,omitempty"`
+	PartOf    string          `json:"part_of,omitempty"`
+	Issue     string          `json:"issue,omitempty"`
+	View      string          `json:"view,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
@@ -420,6 +424,7 @@ func CarriesLegionLabel(labels []string) bool {
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
 	Key        string
+	SubWorkflowView bool
 	Title      string
 	Status     string
 	Parent     *string
@@ -462,7 +467,8 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread,
+		SubWorkflowView: s.SubWorkflowView}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -470,6 +476,7 @@ func (s IssueSummary) Issue() Issue {
 // adds LegionLabel through Dispatch's additive labels_add update rather than rewriting them.
 type Issue struct {
 	Key               string
+	SubWorkflowView   bool
 	Project           string
 	Title             string
 	Status            string
