@@ -6,6 +6,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1262,44 +1264,11 @@ func siteRules(stmts []statement, columns map[string]map[string]bool) []string {
 // common table expression binds a key only where each arm copies it from a read the closure keys,
 // a recursive arm's own step included, and a scalar subquery only where its own read is keyed. A
 // copy from a read the census holds whole, a computed column, and a subquery over an unkeyed read
-// bind nothing, and leave the site whole.
+// bind nothing, and leave the site whole. A schema-qualified name inside a common table expression
+// of the table's own name is the table, and a text of B's code keys no read by a filter on a
+// column of a common table expression, since it can be a fragment of its statement.
 func TestClassifyBindsOnlyValuesTheClosureSelects(t *testing.T) {
-	columns := map[string]map[string]bool{
-		"issues":   {"key": true, "parent_key": true, "title": true},
-		"asks":     {"id": true, "issue_key": true},
-		"comments": {"id": true, "ask_id": true},
-	}
-	rules := func(t *testing.T, sql, table string) []string {
-		t.Helper()
-		tree := parseText(sql)
-		if tree == nil {
-			t.Fatalf("%q does not parse", sql)
-		}
-		var out []string
-		for _, s := range classifyTree("t.go:1", tree, columns) {
-			if s.Table == table {
-				out = append(out, s.Rule)
-			}
-		}
-		if len(out) == 0 {
-			t.Fatalf("no site of %s in %q", table, sql)
-		}
-		return out
-	}
-	keyed := func(t *testing.T, what, sql, table string) {
-		t.Helper()
-		if got := rules(t, sql, table); slices.Contains(got, "whole") || !slices.Contains(got, "keyed") {
-			t.Errorf("%s must read %s keyed: %v", what, table, got)
-		}
-	}
-	whole := func(t *testing.T, what, sql, table string) {
-		t.Helper()
-		if got := rules(t, sql, table); slices.Contains(got, "keyed") {
-			t.Errorf("%s must leave %s whole: %v", what, table, got)
-		} else {
-			t.Logf("must-fail control %s: %s read %v", what, table, got)
-		}
-	}
+	keyed, whole := cteRules(false)
 	keyed(t, "a CTE arm that copies from a keyed read",
 		`with c as (select id from asks where issue_key = $1) select m.id from comments m join c on m.ask_id = c.id`, "comments")
 	whole(t, "a CTE arm that copies from a whole read",
@@ -1312,6 +1281,93 @@ func TestClassifyBindsOnlyValuesTheClosureSelects(t *testing.T) {
 		`select i.title from issues i where i.key = (select parent_key from issues where key = $1)`, "issues")
 	whole(t, "a scalar subquery over an unkeyed read",
 		`select i.title from issues i where i.key = (select parent_key from issues order by key limit 1)`, "issues")
+	whole(t, "a schema-qualified read inside a CTE that takes the table's own name, in a text of B's code",
+		`with issues as not materialized (select * from public.issues where title <> '') select title from issues where key = $1`, "issues")
+	whole(t, "a filter on a CTE column that copies a column row for row, in a text of B's code",
+		`with c as (select a.id as ask, a.issue_key from asks a) select c.ask from c where c.issue_key = $1`, "asks")
+}
+
+// TestAWholeStatementsFilterKeysTheReadACTECopies holds the classifier, in a statement the census
+// writes whole (classifyRead), to keying the read a column of a common table expression copies
+// row for row where the statement reads the expression once and its own filter sets that column:
+// so a read of a table through its shadow, which takes the table's own name, keys the shadow's
+// read of public.<table>. As the controls, an arm that limits or numbers its rows, a computed
+// column, a left join's condition, a second read of the expression, a correlated subquery's
+// filter and a recursive walk key nothing.
+func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
+	keyed, whole := cteRules(true)
+	keyed(t, "a schema-qualified read inside a CTE that takes the table's own name, as a shadow does",
+		`with issues as not materialized (select * from public.issues where title <> '') select title from issues where key = $1`, "issues")
+	keyed(t, "a schema-qualified read inside a CTE that takes the table's own name, its columns named",
+		`with issues as not materialized (select i.key, i.title from public.issues i) select title from issues where key = $1`, "issues")
+	whole(t, "a CTE that takes the table's own name, read unkeyed",
+		`with issues as not materialized (select * from public.issues where title <> '') select title from issues`, "issues")
+	keyed(t, "a filter on a CTE column that copies a column row for row",
+		`with c as (select a.id as ask, a.issue_key from asks a) select c.ask from c where c.issue_key = $1`, "asks")
+	keyed(t, "a filter on a JSON member of a CTE column that copies a column",
+		`with c as (select * from public.asks) select c.id from c where c.issue_key->>'x' = $1`, "asks")
+	keyed(t, "a filter on a CTE column each arm of a union copies at its place",
+		`with c as (select a.id, a.issue_key from asks a union all select b.id, b.issue_key from asks b) select c.id from c where c.issue_key = $1`, "asks")
+	tree := parseText(`with c as (select a.id, a.issue_key from asks a union all select m.id as issue_key, m.ask_id as id from comments m) select c.id from c where c.issue_key = $1`)
+	if got := classifyRead("t.go:1", tree, map[string]map[string]bool{"asks": {"id": true, "issue_key": true}, "comments": {"id": true, "ask_id": true}}, true); !slices.ContainsFunc(got, func(s site) bool { return s.Table == "comments" && slices.Equal(s.Keys, []string{"ask_id"}) }) {
+		t.Errorf("a filter on a CTE column must key each arm's column at that column's place, not its name: %+v", got)
+	}
+	whole(t, "a filter on a CTE column of an arm that limits its rows",
+		`with c as (select a.id, a.issue_key from asks a order by a.id limit 5) select c.id from c where c.issue_key = $1`, "asks")
+	whole(t, "a filter on a CTE column of an arm that numbers its rows",
+		`with c as (select a.id, a.issue_key, row_number() over (order by a.id) as n from asks a) select c.id from c where c.issue_key = $1`, "asks")
+	whole(t, "a filter on a computed CTE column",
+		`with c as (select a.id, a.issue_key || '' as issue_key from asks a) select c.id from c where c.issue_key = $1`, "asks")
+	whole(t, "a filter on a CTE column under a left join's condition",
+		`with c as (select a.id, a.issue_key from asks a) select i.key from issues i left join c on c.issue_key = $1`, "asks")
+	whole(t, "a filter on a column of a CTE the statement reads twice",
+		`with c as (select a.id, a.issue_key from asks a) select c.id from c where c.issue_key = $1 union all select d.id from c d`, "asks")
+	whole(t, "a correlated subquery's filter on a column of an outer CTE",
+		`with c as (select a.id, a.issue_key from asks a) select c.id from c where exists (select 1 from issues i where c.issue_key = $1)`, "asks")
+	whole(t, "a filter on a column of a recursive CTE",
+		`with recursive c as (select a.id, a.issue_key from asks a union all select a.id, a.issue_key from asks a join c on a.id = c.id) select c.id from c where c.issue_key = $1`, "asks")
+}
+
+// cteRules is a check that a statement reads a table keyed and one that it leaves it whole, read
+// by classifyRead with whole as given.
+func cteRules(wholeStatement bool) (keyed, whole func(t *testing.T, what, sql, table string)) {
+	columns := map[string]map[string]bool{
+		"issues":   {"key": true, "parent_key": true, "title": true},
+		"asks":     {"id": true, "issue_key": true},
+		"comments": {"id": true, "ask_id": true},
+	}
+	rules := func(t *testing.T, sql, table string) []string {
+		t.Helper()
+		tree := parseText(sql)
+		if tree == nil {
+			t.Fatalf("%q does not parse", sql)
+		}
+		var out []string
+		for _, s := range classifyRead("t.go:1", tree, columns, wholeStatement) {
+			if s.Table == table {
+				out = append(out, s.Rule)
+			}
+		}
+		if len(out) == 0 {
+			t.Fatalf("no site of %s in %q", table, sql)
+		}
+		return out
+	}
+	keyed = func(t *testing.T, what, sql, table string) {
+		t.Helper()
+		if got := rules(t, sql, table); slices.Contains(got, "whole") || !slices.Contains(got, "keyed") {
+			t.Errorf("%s must read %s keyed: %v", what, table, got)
+		}
+	}
+	whole = func(t *testing.T, what, sql, table string) {
+		t.Helper()
+		if got := rules(t, sql, table); slices.Contains(got, "keyed") {
+			t.Errorf("%s must leave %s whole: %v", what, table, got)
+		} else {
+			t.Logf("must-fail control %s: %s read %v", what, table, got)
+		}
+	}
+	return keyed, whole
 }
 
 // TestUnreadPartsStandWhereTheyStand holds unreadParts to standing each unread part in for what
@@ -1444,5 +1500,167 @@ func twice(other bool) string {
 		t.Errorf("a local given two function literals must stay unread: %q", got)
 	} else {
 		t.Logf("must-fail control a local given two function literals: %q", got)
+	}
+}
+
+// routePackage is src type-checked as one route file of a package p, as routesAtCut reads api.
+func routePackage(t *testing.T, src string) *packages.Package {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "route_p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	pkg, err := (&types.Config{}).Check("p", fset, []*ast.File{file}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &packages.Package{PkgPath: "p", Types: pkg, TypesInfo: info, Syntax: []*ast.File{file}, CompiledGoFiles: []string{"route_p.go"}, Fset: fset}
+}
+
+// TestARouteReadsAtACutWhereItsReadClassAnswersAsOf holds routesAtCut to the as_of gate: a route
+// reads at a cut, at each path it is mounted at, where its read class can hold asOfAnswers, and a
+// /api/v2 row whose class v2AsOf takes from a /api/v1 route that answers reads at none, nor does a
+// class a variable or a function gives asOfNoHistory. As the must-fail controls, that row reads at
+// a cut where v2AsOf keeps asOfAnswers, and a class the census cannot read fails naming its route.
+func TestARouteReadsAtACutWhereItsReadClassAnswersAsOf(t *testing.T) {
+	const src = `package p
+
+type asOfKind int
+
+const (
+	asOfNoHistory asOfKind = iota + 1
+	asOfAnswers
+	asOfCaller
+	asOfMemberReads
+)
+
+type readEntry struct {
+	AsOf   asOfKind
+	AtACut string
+}
+
+type versions int
+
+const (
+	both versions = iota
+	onlyV2
+)
+
+type routeDecl struct {
+	Method, Pattern string
+	Read            readEntry
+}
+
+type routeRow struct {
+	Method, Pattern string
+	Versions        versions
+	Read            readEntry
+}
+
+var readNoHistory = readEntry{AsOf: asOfNoHistory}
+
+func readNoHistoryNoted(note string) readEntry { return readEntry{AsOf: asOfNoHistory, AtACut: note} }
+
+var declarations = map[string]routeDecl{}
+
+func declaredRoute(name string) (routeDecl, bool) {
+	route, ok := declarations[name]
+	return route, ok
+}
+
+func declaredRead(name string) readEntry {
+	route, declared := declaredRoute(name)
+	if !declared {
+		return readEntry{}
+	}
+	return v2AsOf(route.Read)
+}
+
+func v2AsOf(entry readEntry) readEntry {
+	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
+		entry.AsOf, entry.AtACut = asOfNoHistory, ""
+	}
+	return entry
+}
+
+var routes = []any{
+	routeDecl{Method: "GET", Pattern: "/api/v1/answers", Read: readEntry{AsOf: asOfAnswers}},
+	routeDecl{Method: "GET", Pattern: "/api/v1/present", Read: readNoHistory},
+	routeDecl{Method: "GET", Pattern: "/api/v1/noted", Read: readNoHistoryNoted("x")},
+	routeDecl{Method: "POST", Pattern: "/api/v1/write"},
+	routeRow{Method: "GET", Pattern: "/answers", Versions: onlyV2, Read: declaredRead("GET /api/v1/answers")},
+	routeRow{Method: "GET", Pattern: "/both", Read: readEntry{AsOf: asOfAnswers}},
+}
+`
+	got, err := routesAtCut(routePackage(t, src))
+	if want := []string{"GET /api/v1/answers", "GET /api/v1/both", "GET /api/v2/both"}; err != nil || !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
+		t.Errorf("the routes that read at a cut must be those whose class can hold asOfAnswers: %v %q, want %q", err, slices.Sorted(maps.Keys(got)), want)
+	}
+	kept := strings.Replace(src, "entry.AsOf != asOfCaller && ", "entry.AsOf != asOfAnswers && entry.AsOf != asOfCaller && ", 1)
+	if got, err := routesAtCut(routePackage(t, kept)); err != nil || !got["GET /api/v2/answers"] {
+		t.Errorf("a /api/v2 row whose class v2AsOf keeps asOfAnswers must read at a cut: %v %v", err, got)
+	} else {
+		t.Logf("must-fail control v2AsOf keeps asOfAnswers: GET /api/v2/answers reads at a cut")
+	}
+	unread := strings.Replace(src, `Read: readNoHistory}`, `Read: pick()}`, 1) + "\nfunc pick() readEntry {\n\tfor range 2 {\n\t}\n\treturn readNoHistory\n}\n"
+	if _, err := routesAtCut(routePackage(t, unread)); err == nil || !strings.Contains(err.Error(), "GET /api/v1/present") {
+		t.Errorf("a read class the census cannot read must fail naming its route: %v", err)
+	} else {
+		t.Logf("must-fail control a read class it cannot read: %v", err)
+	}
+}
+
+// TestAReadAtACutReadsItsTablesShadow holds the shadow rule to the statement the store sends at a
+// cut: a keyed read of issues reads the issues shadow, so it holds issues by its key and each table
+// the shadow reads, the issue's events by its key among them; a prefix column stays a prefix, and a
+// constant a constant. As the must-fail control, a shadow that reads a table no migration creates
+// fails naming that table and the read's position.
+func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
+	columns, err := schemaColumns(filepath.Join("..", "..", migrationsAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := func(t *testing.T, st site) []string {
+		t.Helper()
+		sites, bound, err := shadowSites(st, columns, "schema_migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(bound, "with "+st.Table+" as not materialized (") {
+			t.Errorf("the read of %s must be bound to its shadow: %q", st.Table, bound)
+		}
+		var out []string
+		for _, s := range sites {
+			out = append(out, fmt.Sprintf("%s %s %v %v %v", s.Table, s.Rule, s.Keys, s.Prefix, s.Match))
+		}
+		return out
+	}
+	got := rules(t, site{Table: "issues", Pos: "p.go:1", Rule: "keyed", Keys: []string{"key"}})
+	for _, want := range []string{"issues keyed [key] [] map[]", "events keyed [issue_key] [] map[]", "artifact_versions keyed [artifact_id] [] map[]"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("a keyed read of issues at a cut must hold %q: %q", want, got)
+		}
+	}
+	if got := rules(t, site{Table: "issues", Pos: "p.go:1", Rule: "whole"}); !slices.Contains(got, "issues whole [] [] map[]") || !slices.Contains(got, "events keyed [issue_key] [] map[]") {
+		t.Errorf("a whole read of issues at a cut must hold issues whole and the events of each: %q", got)
+	}
+	if got := rules(t, site{Table: "asks", Pos: "p.go:1", Rule: "keyed", Prefix: []string{"id"}}); !slices.Contains(got, "asks keyed [] [id] map[]") {
+		t.Errorf("a prefix read of asks at a cut must hold asks by the prefix: %q", got)
+	}
+	if got := rules(t, site{Table: "events", Pos: "p.go:1", Rule: "matched", Match: map[string][]string{"type": {"ask.opened"}}}); !slices.Equal(got, []string{"events matched [] [] map[type:[ask.opened]]"}) {
+		t.Errorf("a matched read of events at a cut must hold events by its constants: %q", got)
+	}
+	dropped := map[string]map[string]bool{}
+	for table, cols := range columns {
+		if table != "post_body_history" {
+			dropped[table] = cols
+		}
+	}
+	if _, _, err := shadowSites(site{Table: "comments", Pos: "p.go:1", Rule: "whole"}, dropped, "schema_migrations"); err == nil || !strings.Contains(err.Error(), "post_body_history") || !strings.Contains(err.Error(), "p.go:1") {
+		t.Errorf("a shadow that reads a table no migration creates must fail naming it and the position: %v", err)
+	} else {
+		t.Logf("must-fail control a shadow table dropped: %v", err)
 	}
 }
