@@ -587,17 +587,27 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// A waiver lets a project-wide read pass both the fence and its trace. C2 expects no production
-// references to it: the cache refresh only gains one when it publishes with a generation fence.
-// The same scan must find the existing guards so a walk that misses the source cannot pass.
+// The cache refresh gains a waiver only once it publishes with a generation fence.
+var projectReadAllowed = map[string]string{}
+
+// A waiver skips both the read fence and its trace. The observed references must match the
+// allowlist, and the scan must see the ordinary guards so an empty walk cannot pass.
 func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
 	t.Parallel()
 	references := treelockReferences(t)
 	if guards := len(references["ProjectRead"]); guards < 50 {
 		t.Fatalf("the scan finds treelock.ProjectRead in %d functions, fewer than 50: it cannot see treelock's references", guards)
 	}
-	if sites := references["AllowProjectRead"]; len(sites) != 0 {
-		t.Errorf("production references treelock.AllowProjectRead at %s; C2 expects none", strings.Join(sites, ", "))
+	sites := references["AllowProjectRead"]
+	for _, site := range sites {
+		if _, allowed := projectReadAllowed[site]; !allowed {
+			t.Errorf("%s names treelock.AllowProjectRead but is not in the allowlist", site)
+		}
+	}
+	for _, site := range slices.Sorted(maps.Keys(projectReadAllowed)) {
+		if !slices.Contains(sites, site) {
+			t.Errorf("the allowlist names %s but the declaration does not reference treelock.AllowProjectRead", site)
+		}
 	}
 }
 

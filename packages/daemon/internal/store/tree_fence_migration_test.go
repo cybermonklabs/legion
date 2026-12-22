@@ -18,7 +18,7 @@ import (
 const (
 	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 84
+	treeFenceTriggers   = 2 * 84 // one row and one statement trigger per fenced table
 )
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
@@ -75,7 +75,7 @@ func fenceTriggers(t *testing.T, st *Store) int {
 	t.Helper()
 	var count int
 	if err := st.Pool().QueryRow(context.Background(),
-		`select count(*) from pg_trigger where tgname like '%\_tree\_fence'`).Scan(&count); err != nil {
+		`select count(*) from pg_trigger where tgname like '%\_tree\_fence' or tgname like '%\_truncate\_fence'`).Scan(&count); err != nil {
 		t.Fatalf("count the fence triggers: %v", err)
 	}
 	return count
@@ -111,6 +111,10 @@ func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	t.Logf("the fence migration created its triggers %s after it began, beside a writer that held listener_reports for %s", elapsed, held)
 	if got := fenceTriggers(t, st); got != treeFenceTriggers {
 		t.Errorf("the fence migration created %d fence triggers, want %d", got, treeFenceTriggers)
+	}
+	execAll(t, st, wayBackOf(t, treeFenceVersion, "tree fence"))
+	if got := fenceTriggers(t, st); got != 0 {
+		t.Errorf("the way back left %d fence triggers, want none", got)
 	}
 }
 
