@@ -81,8 +81,8 @@ type AppContext struct {
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
 	InsecureCookie bool
 	apiDeps        api.Deps
-	// outliving is the question a sign-out under a rule that holds people asks before it keeps or
-	// forgets the person's refresh token (api.OutlivingAsk); nil, with no Store, asks nothing.
+	// Sign-in and sign-out share this question so both use the same definition of
+	// access that outlives the browser.
 	outliving auth.OutlivingAsk
 	// lifetime is AppContextOptions.Lifetime, which New passes to api.Register.
 	lifetime context.Context
@@ -774,14 +774,13 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 // its issuer and subject) in the same transaction (SignInRule's WriteVerifiedSignIn), answering
 // the binding's run for the principal cookie. It answers no run where People keeps none, and for a
 // token naming no issuer or subject, so such a sign-in issues a session cookie alone, and the
-// person has no GitHub principal. It asks no question of another account's sign-in, so such a
-// sign-in records no hold.
+// person has no GitHub principal.
 func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
-		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil)
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.outliving)
 	}
-	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil, principal)
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.outliving, principal)
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
