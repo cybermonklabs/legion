@@ -261,7 +261,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err != nil {
 		if errors.Is(err, ErrNoSettings) {
 			// PR head writes and retractions do not require delivery settings.
-			replayErr = r.replayOwedDeliveries(ctx, nil, now, false)
+			_, replayErr = r.replayOwedDeliveries(ctx, nil, now, false, nil)
 		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
@@ -271,9 +271,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	replayErr = r.replayOwedDeliveries(ctx, &settings, now, false)
+	kept, replayErr := r.replayOwedDeliveries(ctx, &settings, now, false, nil)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
+		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
 		logEarlyFailures()
 		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
 		r.fail(ctx, err)
@@ -286,6 +287,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// slice's acceptance bar (LEGION-567) requires surfacing loudly and by name, not folding into
 	// a generic fetch failure.
 	if _, err := r.github.DeliveryPermissions(ctx, owner, repo); err != nil {
+		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
 		logEarlyFailures()
 		slog.Error("dispatch delivery: GitHub App permission check", "error", err)
 		// The App not installed on the deploy repository, or lacking a grant, is an answer the
@@ -330,7 +332,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	recordRead("replay owed deliveries", errors.Join(replayErr, r.replayOwedDeliveries(ctx, &settings, now, true)))
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, now, true, kept)
+	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
@@ -729,7 +732,7 @@ func completedRunIDs(runs []FetchedRun) []int64 {
 // Reads which completed runs have a jobs-unfetchable mark in one query per window.
 func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
 	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
-	if workflowPath == settings.DeployWorkflowPath {
+	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
 		return nil
 	}
 	production := settings.Production()

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -617,12 +616,49 @@ func TestASavedDeployRunIsKeptWhileTheAppIsNotInstalled(t *testing.T) {
 	}
 }
 
-// A population author can merge in a repository no installation covers, so a merge keeps the
-// missing installation as a final answer, at intake and on replay. A saved merge of the deploy
-// repository itself waits for its permission check instead
-// (TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow), so the replay here reads a merge
-// of another repository while the deploy repository's check passes.
+// A population author can merge in a repository no installation covers, so a merge there keeps
+// the missing installation as a final answer, at intake and on replay.
 func TestAMergeOfARepositoryTheAppIsNotInstalledOnIsNotSaved(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	fake.answerInstallation("other/repo", http.StatusNotFound)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	merge := map[string]string{
+		"kind": "pr", "action": "closed", "repo": "other/repo", "number": "7", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
+		"head_repo": "other/repo", "head_sha": sha("b"), "base_ref": "main",
+	}
+	publishPullRequestEnvelope(t, natsClient, "other", "repo", 7, merge)
+	awaitAcknowledged(t, natsClient)
+	if saved := owedCount(t, ctx, pool); saved != 0 {
+		t.Errorf("intake saved %d merges of a repository the App is not installed on, want none", saved)
+	}
+	raw, err := json.Marshal(merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.other.repo.pr.7", string(raw), "")
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
+	if saved := owedCount(t, ctx, pool); saved != 0 {
+		t.Errorf("replay kept %d merges of a repository the App is not installed on, want none", saved)
+	}
+	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil {
+		t.Errorf("the pass that replayed the merge did not pass the deploy repository's check: %+v, %v", settings, err)
+	}
+}
+
+// A merge into the deploy repository has no other source once its delivery is acknowledged, so
+// while the App is not installed there it is saved at once and replayed once the App is back.
+func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -637,31 +673,19 @@ func TestAMergeOfARepositoryTheAppIsNotInstalledOnIsNotSaved(t *testing.T) {
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	merge := map[string]string{
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
 		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
 		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
-	}
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, merge)
+	})
 	awaitAcknowledged(t, natsClient)
-	if saved := owedCount(t, ctx, pool); saved != 0 {
-		t.Errorf("intake saved %d merges of a repository the App is not installed on, want none", saved)
+	if saved := owedCount(t, ctx, pool); saved != 1 {
+		t.Fatalf("intake saved %d merges of the deploy repository while the App was not installed, want 1", saved)
 	}
 	fake.answerInstallation("acme/widgets", 0)
-	fake.answerInstallation("other/repo", http.StatusNotFound)
-	foreign := maps.Clone(merge)
-	foreign["repo"], foreign["number"], foreign["head_repo"] = "other/repo", "7", "other/repo"
-	raw, err := json.Marshal(foreign)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.other.repo.pr.7", string(raw), "")
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
-	if saved := owedCount(t, ctx, pool); saved != 0 {
-		t.Errorf("replay kept %d merges of a repository the App is not installed on, want none", saved)
-	}
-	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil {
-		t.Errorf("the pass that replayed the merge did not pass the deploy repository's check: %+v, %v", settings, err)
+	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("after the App was installed again: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
 }
 
@@ -1002,6 +1026,32 @@ func owedCount(t *testing.T, ctx context.Context, pool *store.Pool) int {
 		t.Fatal(err)
 	}
 	return saved
+}
+
+// A PR-checks workflow setting stored as the file name of the deploy workflow names the deploy
+// workflow, whose runs come from webhooks: neither the checks reconcile nor its backfill lists them.
+func TestAPRChecksSettingThatNamesTheDeployWorkflowListsNoRuns(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	settings.PRChecksWorkflowPath = "deploy.yml"
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var listings atomic.Int32
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/actions/workflows/") {
+			listings.Add(1)
+		}
+		fake.mux.ServeHTTP(w, r)
+	}})
+	r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	if err := r.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.backfillChecksRuns(ctx, "acme", "widgets", settings, time.Now())
+	if got := listings.Load(); got != 0 {
+		t.Errorf("the checks reconcile and backfill sent %d workflow listings for %q, the deploy workflow %q by its file name; want none", got, settings.PRChecksWorkflowPath, settings.DeployWorkflowPath)
+	}
 }
 
 // countInstallationLookups is a client of fake that counts the installation lookups of

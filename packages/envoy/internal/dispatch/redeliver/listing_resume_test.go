@@ -198,6 +198,187 @@ func TestAPriorityDeliveryBeyondTheDiscoveryCapIsRedeliveredOnTheThirdSweep(t *t
 	}
 }
 
+func TestAFullListingHeadDoesNotStarveAnOlderWorkflowRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now()
+	old := h.deliverAt("guid-old-workflow", "workflow_run", http.StatusServiceUnavailable, now.Add(-70*time.Hour))
+	for i := range 300 {
+		h.deliverAt(fmt.Sprintf("guid-backlog-%04d", i), "check_suite", http.StatusServiceUnavailable, now.Add(-69*time.Hour+time.Duration(i)*time.Second))
+	}
+	for sweep := range 60 {
+		at := h.clock.Now()
+		for i := range 150 {
+			h.deliverAt(fmt.Sprintf("guid-fresh-%03d-%03d", sweep, i), "check_suite", http.StatusServiceUnavailable, at.Add(-time.Minute+time.Duration(i)*100*time.Millisecond))
+		}
+		s := h.sweeper()
+		s.MaxDecisions = 100
+		s.MaxRequests = 5
+		runSweep(t, s)
+		if slices.Contains(h.requests(), old.ID) {
+			t.Logf("sweep %d asked for the workflow_run at age %s, before GitHub's 72 hours", sweep+1, h.clock.Now().Sub(now)+70*time.Hour)
+			return
+		}
+		h.clock.Advance(redeliver.Interval)
+	}
+	t.Fatalf("after 60 sweeps (%s) the 70-hour-old workflow_run was never asked for", h.clock.Now().Sub(now))
+}
+
+func TestTheOlderListingStretchKeepsItsPlaceBetweenTurns(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := h.clock.Now()
+	for i := range 400 {
+		h.deliverAt(fmt.Sprintf("guid-backlog-%03d", i), "check_suite", http.StatusServiceUnavailable, start.Add(-time.Hour+time.Duration(i)*time.Second))
+	}
+	type stretch struct {
+		Next  string    `json:"next"`
+		Bound time.Time `json:"bound"`
+	}
+	readOwed := func() []stretch {
+		t.Helper()
+		entry, err := h.state.Get("listing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var progress struct {
+			Owed []stretch `json:"owed"`
+		}
+		if err := json.Unmarshal(entry.Value(), &progress); err != nil {
+			t.Fatal(err)
+		}
+		return progress.Owed
+	}
+	sweep := func() []string {
+		t.Helper()
+		s := h.sweeper()
+		s.MaxDecisions = 100
+		s.MaxRequests = 5
+		before := h.webhook.Listings()
+		runSweep(t, s)
+		return h.webhook.ListingCursors()[before:]
+	}
+	addHead := func(batch int) {
+		t.Helper()
+		h.clock.Advance(redeliver.Interval)
+		for i := range 150 {
+			h.deliverAt(fmt.Sprintf("guid-head-%d-%03d", batch, i), "check_suite", http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute+time.Duration(i)*100*time.Millisecond))
+		}
+	}
+	sweep()
+	owed := readOwed()
+	if len(owed) != 1 || owed[0].Next == "" {
+		t.Fatalf("the first sweep left %+v, want one unfinished stretch with a page link", owed)
+	}
+	older := owed[0]
+	addHead(1)
+	if got := sweep(); !slices.Equal(got, []string{""}) {
+		t.Fatalf("the first sweep with saved work read cursors %q, want only the head", got)
+	}
+	owed = readOwed()
+	if len(owed) != 2 || owed[1] != older {
+		t.Errorf("the head left %+v, want the older stretch kept at %+v", owed, older)
+	}
+
+	link, err := url.Parse(older.Next)
+	if err != nil || link.Query().Get("cursor") == "" {
+		t.Fatalf("parse the older stretch's page link %q: %v", older.Next, err)
+	}
+	addHead(2)
+	if got, want := sweep(), []string{link.Query().Get("cursor")}; !slices.Equal(got, want) {
+		t.Fatalf("the next sweep read cursors %q, want only the older stretch at %q", got, want)
+	}
+	owed = readOwed()
+	if len(owed) != 2 || owed[1].Next == older.Next || !owed[1].Bound.Equal(older.Bound) {
+		t.Fatalf("reading the older stretch left %+v, want its next page at the same bound %s", owed, older.Bound)
+	}
+	older = owed[1]
+
+	addHead(3)
+	if got := sweep(); !slices.Equal(got, []string{""}) {
+		t.Fatalf("the next sweep read cursors %q, want only the head", got)
+	}
+	owed = readOwed()
+	if len(owed) != 2 || owed[1] != older {
+		t.Fatalf("the head left %+v, want the older stretch kept at %+v", owed, older)
+	}
+}
+
+func TestPriorityRetryBackoffLeavesTimeBeforeGitHubExpiresTheDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		event   string
+		retryAt time.Duration
+		dueAt   time.Duration
+	}{
+		{"workflow_run", 71*time.Hour + 40*time.Minute, 71*time.Hour + 58*time.Minute},
+		{"pull_request", 71*time.Hour + 59*time.Minute, 71*time.Hour + 59*time.Minute},
+		{"check_suite", 71*time.Hour + 40*time.Minute, 72*time.Hour + 34*time.Minute},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			first := h.clock.Now().Add(-time.Minute)
+			delivery := h.deliverAt("guid-retry", tc.event, http.StatusServiceUnavailable, first)
+			h.webhook.Refuse(delivery.ID, http.StatusUnprocessableEntity)
+			h.toTheLongestBackoff()
+			h.clock.Set(first.Add(tc.retryAt))
+			if got := outcome(h.sweep(redeliver.Options{}), delivery.GUID); got != redeliver.RequestRefused {
+				t.Fatalf("retry at age %s: %q, want a refused request", tc.retryAt, got)
+			}
+			want := first.Add(tc.dueAt)
+			if got := h.record("", delivery.GUID)["next_attempt_at"]; got != want.Format(time.RFC3339) {
+				t.Fatalf("retry at age %s wrote next_attempt_at %v, want %s (age %s)", tc.retryAt, got, want.Format(time.RFC3339), tc.dueAt)
+			}
+			if tc.dueAt < 72*time.Hour {
+				h.webhook.Refuse(delivery.ID, 0)
+				h.clock.Set(want)
+				report := h.sweep(redeliver.Options{})
+				if got := outcome(report, delivery.GUID); got != redeliver.Redelivered || report.Listed != 0 {
+					t.Fatalf("sweep at age %s listed %d failures and decided %q, want the due index to bring back the successful retry", tc.dueAt, report.Listed, got)
+				}
+			}
+		})
+	}
+}
+
+func TestAnOlderFirstSweepRequestsTheNewestAttemptOfADelivery(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now()
+	old := h.deliverAt("guid-repeat", "workflow_run", http.StatusServiceUnavailable, now.Add(-time.Hour))
+	h.deliverEvenly(100, "check_suite", now.Add(-50*time.Minute), now.Add(-40*time.Minute))
+	page, err := h.client.DeliveryPage(t.Context(), "")
+	if err != nil || page.Next == "" {
+		t.Fatalf("read a link to the older attempts: %q (%v)", page.Next, err)
+	}
+	progress, err := json.Marshal(map[string]any{
+		"at": now.Add(-time.Minute), "older_first": true,
+		"owed": []map[string]any{{"next": page.Next, "bound": now.Add(-2 * time.Hour)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put("listing", progress); err != nil {
+		t.Fatal(err)
+	}
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
+	if err := h.client.Redeliver(t.Context(), old.ID); err != nil {
+		t.Fatalf("record a newer failed attempt: %v", err)
+	}
+	log := h.webhook.Log()
+	newest := log[len(log)-1]
+	h.webhook.SetRedeliver(nil)
+	before := h.webhook.Listings()
+	h.sweep(redeliver.Options{})
+	if got := h.webhook.ListingCursors()[before:]; len(got) < 2 || got[0] == "" || got[1] != "" {
+		t.Errorf("the sweep read cursors %q, want the older stretch before the head", got)
+	}
+	if got, want := h.requests(), []int64{old.ID, newest.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: the sweep should only request the newest failed attempt", got, want)
+	}
+}
+
 func TestNewBulkFailuresAndDueRetriesUseTheBudgetBeforeQueuedBulkFailures(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

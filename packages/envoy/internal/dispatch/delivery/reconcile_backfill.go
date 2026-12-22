@@ -29,7 +29,7 @@ const checksBackfillStep = "backfill/runs/pr_checks"
 // not make look failed.
 func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, settings DeliverySettings, now time.Time) {
 	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
-	if workflowPath == settings.DeployWorkflowPath {
+	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
 		return
 	}
 	production := settings.Production()

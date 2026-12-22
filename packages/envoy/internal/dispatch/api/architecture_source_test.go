@@ -121,6 +121,9 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
 		}
 		if f.workflowStatus != 0 {
+			if f.workflowStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
 			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
 			return
 		}

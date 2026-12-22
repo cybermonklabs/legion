@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -23,7 +25,7 @@ import (
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
 
-// Out-of-package readers can use this fixture with the rules in doc.go.
+// The package comment (doc.go) carries the rules the fixture's bytes do not.
 const bucketGolden = "testdata/bucket-golden.json"
 
 const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
@@ -64,8 +66,14 @@ var goldenStates = []goldenState{
 	},
 }
 
-// Compare JSON by field and keys byte-for-byte so the test catches a format
-// change without requiring the writer to preserve object member order.
+// TestTheRedeliveryBucketKeepsItsFormat compares keys byte-for-byte and JSON values without
+// regard to member order. The sweep reaches every record state on the harness's GitHub and
+// the fixed clock: a stopped sweeper leaves a claim; a later rate limit restores the open
+// record after that claim expires. Accepted requests also leave a retry waiting out backoff
+// and an OK delivery that a later listing closes. A 404 expires another delivery. A rate
+// limit on a first request restores the open record discovery wrote, with the claim's index
+// entry and no request counted. A separate hook leaves two unfinished listing stretches
+// without changing those records or their cursor.
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -103,7 +111,8 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.fail(goldenClaimedGUID, http.StatusServiceUnavailable, 5*time.Second)
 	h.sweepAndDie(false)
 
-	// The pass that died during its POST already closed the delivered record.
+	// 10:01:00. Both claims still stand. The pass that died during its POST already closed the
+	// delivered record from GitHub's OK attempt. A complete sweep writes the cursor.
 	h.clock.Set(goldenStart.Add(30 * time.Second))
 	report := h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:00", report, map[string]redeliver.Outcome{
@@ -147,9 +156,28 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the closed delivery and the undone claim: %+v", len(report.Decisions), report.Decisions)
 	}
 
+	ratelimittest.PassLimits(t, h.database)
+	for range 2 {
+		h.clock.Advance(redeliver.Interval)
+		now := h.clock.Now()
+		h.deliverEvenly(101, "check_suite", now.Add(-time.Minute), now)
+		h.webhook.FailListingAfter(1, http.StatusBadGateway)
+		sweeper := h.sweeper()
+		sweeper.Hook = "backlog"
+		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		var status *githubapp.StatusError
+		if !errors.As(err, &status) || status.Status != http.StatusBadGateway || report.ListingRequests != 2 {
+			t.Fatalf("the backlog sweep must stop at its second page: %+v, %v", report, err)
+		}
+	}
+
 	held := h.bucketValues()
 	got := make(map[string]any, len(held))
 	for key, value := range held {
+		if key == "backlog.listing" {
+			// Only the fake GitHub server's origin varies across runs.
+			value = bytes.ReplaceAll(value, []byte(h.webhook.URL()), []byte("https://api.github.com"))
+		}
 		got[key] = goldenValue(value)
 	}
 	h.requireGoldenStates(got)
@@ -222,6 +250,11 @@ func (h *harness) bucketValues() map[string][]byte {
 // Check the references before allowing the fixture to be regenerated.
 func (h *harness) requireGoldenStates(got map[string]any) {
 	h.t.Helper()
+	listing, _ := got["backlog.listing"].(map[string]any)
+	owed, _ := listing["owed"].([]any)
+	if len(owed) != 2 || listing["older_first"] != true {
+		h.t.Errorf("the backlog listing %s should hold two unfinished stretches and give the older one the next turn", shownGolden(listing))
+	}
 	named := map[string]bool{}
 	for _, state := range goldenStates {
 		key := "guid." + state.guid

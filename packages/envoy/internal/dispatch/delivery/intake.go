@@ -446,17 +446,25 @@ func workflowPathIs(path, setting string) bool {
 	return path == setting || (!strings.Contains(setting, "/") && path == ".github/workflows/"+setting)
 }
 
+// sameWorkflow reports whether two workflow settings name one workflow, each by its path or its
+// file name.
+func sameWorkflow(a, b string) bool {
+	return workflowPathIs(a, b) || workflowPathIs(b, a)
+}
+
 var (
 	errTimelineNotStored = errors.New("delivery timeline row not stored")
 	errWorkflowRunID     = errors.New("workflow envelope: malformed run_id")
-	// A deploy run has no other source once its delivery is acknowledged, and the App can be off
-	// the deploy repository for a while, as when Dispatch moves to another App.
+	// The deploy repository's merges and deploy runs have no other source once their delivery is
+	// acknowledged, and the App can be off the deploy repository for a while, as when Dispatch
+	// moves to another App.
 	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
 )
 
 // timelineFinal reports whether err is an answer about the envelope that no retry changes. A
-// merge in a repository no installation covers stays final: a population author can merge
-// there, and its saved envelope would be read again for 28 days.
+// merge in a repository other than the deploy repository that no installation covers stays final
+// (deployTimelineRetry): a population author can merge there, and its saved envelope would be read
+// again for 28 days.
 func timelineFinal(err error) bool {
 	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
 		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
@@ -473,10 +481,17 @@ func timelineRetry(err error) error {
 
 func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
 	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
-	if errors.Is(err, githubapp.ErrNoInstallation) {
-		return wrote, fmt.Errorf("%w: %w", errDeployNotInstalled, err)
+	return wrote, deployTimelineRetry(err, settings.DeployRepo, settings)
+}
+
+// deployTimelineRetry is timelineRetry for a timeline write of repoFull, which saves the delivery
+// of the deploy repository while the App is not installed there; the permission check holds its
+// replay until the App is back.
+func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) error {
+	if errors.Is(err, githubapp.ErrNoInstallation) && strings.EqualFold(repoFull, settings.DeployRepo) {
+		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
 	}
-	return wrote, timelineRetry(err)
+	return timelineRetry(err)
 }
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
@@ -1126,7 +1141,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	if storesMerge {
 		var err error
 		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
-		timelineErr = timelineRetry(err)
+		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	// The keep reads the head row the head write stores, so it waits for that write.
 	if payload["action"] == "closed" && headStored {
@@ -1164,7 +1179,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 	}
 
 	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, settings, liveIntakeWindow())
+	isPopulation, err := IsPopulationPR(raw, settings)
 	if err != nil {
 		// The classifier may label the pull request after its closed delivery.
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
@@ -1232,11 +1247,6 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
 	}, mergeEventAt)
-}
-
-// The intake does not restrict a redelivered merge to the window the Delivery page shows.
-func liveIntakeWindow() TimeWindow {
-	return TimeWindow{Start: time.Unix(0, 0), End: time.Now().Add(time.Hour)}
 }
 
 // storeWorkflowDelivery stores the run a `kind:"workflow"` envelope names, as kind, and its jobs

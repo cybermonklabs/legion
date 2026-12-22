@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -395,18 +396,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			t.Cleanup(client.Close)
 			fake := newFakeGitHub(t)
 			answerGitHub(t, fake, nil)
-			fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, map[string]any{
-					"number": number, "title": "feat: a tool", "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
-					"user": map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
-					"created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-				})
-			})
-			fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
-					"message": "feat: a tool", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
-				}}})
-			})
+			answerToolsMerge(t, fake, number)
 			github := fake.newTestClient()
 			tuning := tuningFor(t)
 			tuning.headWriteMaxDeliveries = 1
@@ -461,6 +451,77 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			wantKept(t, "after replay", keptRuns(t, rig.ctx, rig.pool, head), rig.settlerRecord(number, head), number, "merge")
 		})
 	}
+}
+
+// A saved merge whose head write, or whose final head's CI keep, fails on every replay still gets
+// its timeline row from one pass whose permission check passes, and keeps its saved row for the
+// write that failed. A pass whose permission check fails writes no timeline row and backs the
+// saved row off once.
+func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		table  string
+		denied bool
+	}{{"pull_request_heads", false}, {"ci_merged_head_runs", false}, {"pull_request_heads", true}} {
+		t.Run(fmt.Sprintf("%s denied=%t", tc.table, tc.denied), func(t *testing.T) {
+			rig := newRecordWatchRig(t, testnats.URL(t))
+			rig.openBucket()
+			seedDeliverySettings(t, rig.ctx, rig.pool)
+			const number = 107
+			head := sha("f")
+			rig.recordRun("acme", "tools", number, head, "unit", 1302, "completed", "success")
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
+				t.Fatal(err)
+			}
+			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			answerToolsMerge(t, fake, number)
+			if tc.denied {
+				fake.permissions["actions"] = "none"
+			}
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
+			raw, err := json.Marshal(merge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guid := testID(t)
+			oweEnvelope(t, rig.ctx, rig.pool, guid, fmt.Sprintf("notifications.github.acme.tools.pr.%d", number), string(raw), "")
+			NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client)).runOnce(rig.ctx)
+			var stored bool
+			var attempts int64
+			if err := rig.pool.QueryRow(rig.ctx, `select
+				exists (select from delivery_pull_requests where repo = 'acme/tools' and number = $1),
+				coalesce((select attempts from delivery_owed_envelopes where delivery_guid = $2), -1)`, number, guid).Scan(&stored, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if stored == tc.denied || attempts != 1 {
+				t.Errorf("after one pass while the %s write fails: timeline row stored %t, saved row's failed replays %d (-1: no row); want stored %t and 1", tc.table, stored, attempts, !tc.denied)
+			}
+		})
+	}
+}
+
+// answerToolsMerge answers acme/tools' pull request number as merged by octocat, with one commit.
+func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
+	t.Helper()
+	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": number, "title": "feat: a tool", "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", number),
+			"user": map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
+			"created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+		})
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+			"message": "feat: a tool", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+		}}})
+	})
 }
 
 // TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's

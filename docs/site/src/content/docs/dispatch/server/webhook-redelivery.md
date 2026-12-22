@@ -15,7 +15,8 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 
 - The sweep lists and saves failed deliveries before asking GitHub to send any again.
   It stops discovery at a page boundary after about 10,000 deliveries in a running sweep, or earlier to leave room in the App's rate budget for the deliveries it found and the retries its index says are due.
-  The next sweep resumes from the saved page link.
+  It saves up to two unfinished stretches of pages, adding newly unfinished pages only to the newer stretch.
+  While pages are owed, running sweeps alternate between reading the newest attempts first and resuming the oldest stretch first, so neither can take the whole discovery budget sweep after sweep.
   Of the deliveries due for a request, including retries, it asks for `pull_request` and `workflow_run` first, oldest first by the first failed attempt it knows about.
   Other events use the rest of the same 300-request budget, and a delivery already past GitHub's 72 hours is settled last, since it costs no request.
   A listing page GitHub fails leaves the listing to the next sweep, and the sweep still asks for the deliveries it already knows of.
@@ -24,6 +25,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   If no attempt is `OK`, the time before the next request grows from 2 to 4, 8, 16 and 32 minutes, then stays at 60 minutes.
   The retry becomes due nine tenths of that interval after the previous request went out.
   A refused request or an accepted request with no recorded attempt follows the same schedule.
+  For `pull_request` and `workflow_run`, the sweep makes the retry due no later than two minutes before expiry, or immediately if it is already inside those last two minutes.
 
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
   It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
@@ -40,7 +42,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   It logs `level=WARN msg="webhook redelivery rate-limited by GitHub"`.
   Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
 
-- A delivery GitHub has recorded an `OK` attempt for is never asked for again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
+- Once the sweep has seen an `OK` attempt for a delivery, it does not ask for that delivery again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
   When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
 
 - A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.

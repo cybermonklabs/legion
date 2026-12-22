@@ -204,14 +204,18 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 	withoutActions.workflowStatus = http.StatusForbidden
 	unavailable := deliverySettingsGitHub()
 	unavailable.workflowStatus = http.StatusServiceUnavailable
+	limited := deliverySettingsGitHub()
+	limited.workflowStatus = http.StatusTooManyRequests
 	for name, tc := range map[string]struct {
-		fake   *fakeGitHubApp
-		status int
-		code   string
+		fake       *fakeGitHubApp
+		status     int
+		code       string
+		retryAfter string
 	}{
-		"no installation":    {&fakeGitHubApp{installations: map[string]string{}}, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS"},
-		"no Actions read":    {withoutActions, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS"},
-		"GitHub unavailable": {unavailable, http.StatusBadGateway, "GITHUB_UNREADABLE"},
+		"no installation":    {&fakeGitHubApp{installations: map[string]string{}}, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", ""},
+		"no Actions read":    {withoutActions, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", ""},
+		"GitHub unavailable": {unavailable, http.StatusBadGateway, "GITHUB_UNREADABLE", ""},
+		"GitHub rate limit":  {limited, http.StatusBadGateway, "GITHUB_UNREADABLE", "30"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			handler, _ := newArchitectureSourceServer(t, tc.fake)
@@ -222,8 +226,8 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 				"population_authors":      []string{"octocat"},
 			}, "alice")
-			if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) {
-				t.Fatalf("status = %d, body = %s, want %d %s", response.Code, response.Body.String(), tc.status, tc.code)
+			if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.code) || response.Header().Get("Retry-After") != tc.retryAfter {
+				t.Fatalf("status = %d, Retry-After = %q, body = %s, want %d %s with Retry-After %q", response.Code, response.Header().Get("Retry-After"), response.Body.String(), tc.status, tc.code, tc.retryAfter)
 			}
 		})
 	}

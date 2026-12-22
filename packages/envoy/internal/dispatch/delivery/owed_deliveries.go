@@ -142,6 +142,12 @@ type owedDelivery struct {
 	ReceivedAt time.Time
 }
 
+// owedFailure is a saved delivery whose replay failed, with the error that failed it.
+type owedFailure struct {
+	delivery owedDelivery
+	err      error
+}
+
 // replayOwedDeliveries replays the saved deliveries that are due. A delivery that still fails is
 // logged and waits out its own backoff (owedBackoff) without failing the pass: one merge GitHub
 // refuses in a repository outside the deploy repository's installation would otherwise fail every
@@ -152,24 +158,33 @@ type owedDelivery struct {
 // writes a pull request's head and its final head's CI runs whatever the settings say: before it,
 // with timeline false, a saved pull request's head write and CI keep alone; after it, with
 // timeline true, every saved delivery whole. With no settings saved there is no timeline to
-// write, so the first step finishes a saved pull request.
+// write, so the first step finishes a saved pull request. With settings, a pull request that fails
+// the first step is returned, not backed off, and the second step replays it whole (kept): its
+// timeline row does not wait on its head write or CI keep. A pass that ends before the second step
+// backs the kept rows off itself (oweAgain).
 //
 // Due rows are taken in the order they fell due, so rows that keep failing, each pushed out by its
 // backoff, leave room for newer ones.
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool) error {
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
+	keptGUIDs := make([]string, 0, len(kept))
+	for _, failure := range kept {
+		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
+	}
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
-		where owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')
+		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch, timeline && settings != nil)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Release the query connection before a replay tries to write through the pool.
 	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedDelivery])
 	if err != nil || len(owed) == 0 {
-		return err
+		return nil, err
 	}
+	keepForTimeline := !timeline && settings != nil
+	var failed []owedFailure
 	// Do not start another row after the batch budget, but give each row its full read deadline.
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
@@ -180,13 +195,13 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery.Payload, timeline)
 		cancel()
 		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
-		if err == nil && !timeline && settings != nil {
+		if err == nil && keepForTimeline {
 			// The timeline step after the permission check finishes it.
 			continue
 		}
 		if err == nil || (!retry && timelineFinal(err)) {
 			if _, err := r.pool.Exec(ctx, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
-				return fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
 			if err == nil {
 				slog.Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
@@ -195,25 +210,39 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			}
 			continue
 		}
-		// A rate limit is no failure of the delivery: it waits two passes, uncounted, and the pass
-		// starts no other row against the limit.
 		_, limited := githubapp.AsRateLimit(err)
-		attempts, wait := delivery.Attempts, 2*r.tickInterval()
+		if keepForTimeline {
+			failed = append(failed, owedFailure{delivery: delivery, err: err})
+		} else if writeErr := r.oweAgain(ctx, owedFailure{delivery: delivery, err: err}); writeErr != nil {
+			return failed, writeErr
+		}
+		// A rate limit is no failure of the delivery, and the pass starts no other row against it.
+		if limited {
+			break
+		}
+	}
+	return failed, nil
+}
+
+// oweAgain records a failed replay on its saved row: its error and its next attempt. A rate limit
+// is no failure of the delivery: it waits two passes, uncounted.
+func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
+	for _, failure := range failures {
+		_, limited := githubapp.AsRateLimit(failure.err)
+		attempts, wait := failure.delivery.Attempts, 2*r.tickInterval()
 		if !limited {
 			attempts++
 			wait = r.owedBackoff(attempts)
 		}
 		next := r.clock.Now().Add(wait)
-		if _, writeErr := r.pool.Exec(ctx, `
+		shown := githubapp.ShownErr(failure.err)
+		if _, err := r.pool.Exec(ctx, `
 			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			delivery.GUID, githubapp.ShownErr(err).Error(), next, attempts); writeErr != nil {
-			return fmt.Errorf("retain owed delivery %s: %w", delivery.GUID, writeErr)
+			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
+			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
 		}
-		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", delivery.GUID,
-			"attempts", attempts, "next_attempt_at", next, "error", githubapp.ShownErr(err))
-		if limited {
-			return nil
-		}
+		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
+			"attempts", attempts, "next_attempt_at", next, "error", shown)
 	}
 	return nil
 }

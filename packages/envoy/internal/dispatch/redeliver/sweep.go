@@ -362,7 +362,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	// marker says (backfillIndex). A bucket with no cursor at all is a first sweep and not a
 	// rollback.
 	olderBuild := false
-	head := segment{bound: opts.Since, head: true}
+	var head segment
 	if run.continuous {
 		cursor, revision, err := s.readCursor()
 		if err != nil {
@@ -403,10 +403,6 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		}
 		head = run.resume(held, opts.Since)
 	}
-	run.report.Since = head.bound
-	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
-		run.report.Since = run.backlog.bound
-	}
 	read, recorded, err := s.readBackoff(ctx)
 	if err != nil {
 		return Report{}, err
@@ -441,10 +437,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	// A listing page GitHub fails leaves the sweep incomplete, but the deliveries it already knows
 	// of are still asked for: a merge that waits in the index must not wait on a later page too.
-	limited, listErr := run.read(head)
-	if !limited && listErr == nil && run.backlog != nil {
-		limited, listErr = run.read(*run.backlog)
-	}
+	limited, listErr := run.readListing(head)
 	if limited {
 		run.keepProgress()
 		return run.report, listErr
@@ -467,7 +460,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	case run.continuous && run.report.Complete && !opts.DryRun:
 		s.writeCursor(now, cursorRevision)
 		run.dropProgress()
-	case !run.continuous && run.headAdvanced && len(run.progress.Owed) == 0:
+	case !run.continuous && run.headAdvanced && !run.owesPages():
 		run.dropProgress()
 	default:
 		run.keepProgress()
@@ -661,6 +654,13 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 	// waits came to less than the backoff, which they nearly always do: the first retry about four
 	// minutes on rather than two.
 	answered.NextAttemptAt = claim.ClaimedAt.Add(duty.LeasePeriod(backoff(requests + 1)))
+	if delivery.priority() {
+		// Leave a sweep interval for the last retry while GitHub still has the delivery.
+		deadline := first.Add(retention - Interval)
+		if deadline.Before(answered.NextAttemptAt) {
+			answered.NextAttemptAt = later(deadline, s.now())
+		}
+	}
 	answered.FirstDeliveredAt = first
 	answered.Delivery = newest
 	// The claim's write moved the delivery's index entry to the claim's own key, so that entry,
