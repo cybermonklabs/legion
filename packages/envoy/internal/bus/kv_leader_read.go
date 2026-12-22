@@ -439,9 +439,9 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 // leaderMessage sends one stream message get of the bucket's stream, which its leader alone
 // answers, through get, and answers the message: the read's bound (ctx, or RequestTimeout where
 // ctx carries no deadline, WithBucketReadTimeout's bound where the owning client set one), its
-// refusal (refusedByContext) and its errors are the same for every read from the leader. An error
-// names key, and the revision read where revision is not 0, which reads the key's newest message;
-// the name is formatted only on that path. A stream that holds no such message is
+// refusal (leaderGet) and its errors are the same for every read from the leader. An error names
+// key, and the revision read where revision is not 0, which reads the key's newest message; the
+// name is formatted only on that path. A stream that holds no such message is
 // nats.ErrKeyNotFound.
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
 	named := func(err error) error {
@@ -449,11 +449,6 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 			return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
 		}
 		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
-	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
-		defer cancel()
 	}
 	stream := "KV_" + kv.Bucket()
 	// The legacy JetStream context of the connection this handle reads the bucket's stream
@@ -464,11 +459,8 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, named(err)
 	}
-	// A read the grant refuses draws no answer; the client's record of the refusal cancels the
-	// read's context, so the read ends naming the refusal as it arrives (refusedByContext), not at
-	// its bound, RequestTimeout under the ctx with no deadline that kvwatch's settleFor passes.
-	message, err := refusedByContext(kv.owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-		return get(js, stream, nats.Context(ctx))
+	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return get(js, stream, opt)
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nats.ErrKeyNotFound
@@ -477,6 +469,26 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		return nil, named(err)
 	}
 	return message, nil
+}
+
+// leaderGet is get, one stream message get of a bucket's stream, which its leader alone answers,
+// sent with the option that hands it its context: ctx, bounded by wait on the clock of owner, the
+// client that owns the connection, where ctx carries no deadline, and cancelled when owner records
+// the server's refusal of a publish (refusedByContext). A get the grant refuses draws no answer,
+// so it ends as its refusal arrives, with an error that names it, rather than at that bound. Every
+// read the bus makes from a stream's leader goes through it: leaderMessage's, the reads of a handle
+// that reads by stream message gets (streamMessageReads.read), and the marker read of GetLatest on
+// a client that reads so (newestMarker). owner nil bounds the get on the real clock and sends it
+// as get does.
+func leaderGet(owner *Client, ctx context.Context, wait time.Duration, stream string, get func(opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
+		defer cancel()
+	}
+	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+		return get(nats.Context(ctx))
+	})
 }
 
 // entryOf is message, a message of key on the bucket's stream, as the entry a read from the leader

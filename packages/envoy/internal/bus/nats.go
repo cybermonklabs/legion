@@ -588,10 +588,11 @@ func WithReconnectWait(d time.Duration) DialOption {
 // client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
-// (ensureConnWithContext), the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), and the
-// MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
-// (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also sets
+// (ensureConnWithContext), and the MaxWait of the direct get of the marker a KV handle's
+// GetLatest reads on a key Get found none of (newestMarker). On a client that reads by stream
+// message gets (WithStreamMessageReads), d also bounds, on the client's clock, each read from a
+// stream's leader that replaces those gets: a KV handle's reads (streamMessageReads) and that
+// marker read (leaderGet). All take d through jetStreamWait. Outside jetStreamWait it also sets
 // limits of the client's own code, in place of their constants: each core flush the client
 // makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
 // SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
@@ -1984,9 +1985,11 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
-// jetStreamWait is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
-// or RequestTimeout, the bus's own, for a client that set none, a zero-value Client, and a nil one
-// (clientOwning's for a connection no client owns).
+// jetStreamWait is the wait of a JetStream request nats.go runs for the client, and the bound the
+// bus arms on the client's clock for the reads from a stream's leader of a handle that reads by
+// stream message gets (streamMessageReads) and for GetLatest's marker read on a client that reads
+// so (leaderGet): WithRequestWait's, or RequestTimeout, the bus's own, for a client that set none,
+// a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
 func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout

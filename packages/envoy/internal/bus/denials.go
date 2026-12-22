@@ -398,9 +398,12 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
 // Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
 // and writes of a key made on every request the bus serves take refusedAfter, and the reads from a
-// stream's leader, which hand nats.go a context, take refusedByContext. The signal and
-// time are read before send so deniedPublish can find only violations recorded at or after this
-// caller began sending.
+// stream's leader, which hand nats.go a context, take refusedByContext, which adds no goroutine.
+// Such a read runs on a goroutine all the same: namedRequests sends a read whose options carry a
+// context that can end through Bounded, which runs it on one. So every read from the leader pays
+// one goroutine, an edge listener's key reads included, since a handle that reads by stream
+// message gets reads each key from the leader. The signal and time are read before send so
+// deniedPublish can find only violations recorded at or after this caller began sending.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
 // KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
@@ -472,59 +475,107 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 // subjects in place of its answer when the server left it unanswered and owner's record holds that
 // refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
 // serves (KeyValue's Get, Put and the rest). A refused one waits out its own wait and names the
-// refusal where it named only the silence. An answered send builds no subject unless a bucket
-// refusal has been logged. owner nil sends as send does.
+// refusal where it named only the silence; a read from a stream's leader inside it, as a Get of a
+// handle that reads by stream message gets makes, ends at its refusal itself (leaderGet), and runs
+// on a goroutine of its own for that, as every read from the leader does (refusedByContext). An
+// answered send builds no subject unless a bucket refusal has been logged. owner nil sends as send
+// does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
 	}
 	sentAt := time.Now()
 	value, err := send()
-	if unanswered(err) {
-		if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
-			return value, denial
-		}
-	} else if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
-		owner.clearBucketRefusals(subjects())
-	}
-	return value, err
+	return value, owner.sentAnswer(subjects, sentAt, err)
 }
 
 // refusedByContext is send under ctx, made on the caller's goroutine as refusedAfter makes it, with
-// ctx cancelled for send when owner records the server's refusal of a publish (refusalContext), so
-// a refused send ends as its refusal arrives rather than at the end of its own wait: the reads
-// from a stream's leader (leaderMessage), which kvwatch makes at the end of every scan under a ctx
-// with no deadline, whose wait is then RequestTimeout. A send that the refusal of another
-// subject cancelled is sent again under ctx, until an answer, its own refusal or ctx's end; a send
-// that ends unanswered reads the record as refusedAfter does. Tying ctx to the refusal costs an
-// answered send one cancellable context and its registration on refusalContext, with no goroutine,
-// and an answered send builds no subject unless a bucket refusal has been logged. owner nil sends
-// as send does.
+// ctx cancelled for send when owner records the server's refusal of one of the subjects
+// (refusalWatch), so a refused send ends as its refusal arrives rather than at the end of its own
+// wait: every read from a stream's leader (leaderGet), which kvwatch makes at the end of every
+// scan under a ctx with no deadline and an edge listener makes for every key it reads, each with a
+// wait of RequestTimeout by default. A refusal of another subject leaves the send waiting, as it
+// leaves a send that waits on refusalSignal; a send that ends unanswered reads the record as
+// refusedAfter does. Tying ctx to the refusal costs an answered send one cancellable context and a
+// watch registered on refusalContext, and no goroutine of its own: the goroutine a read from the
+// leader runs on is namedRequests' (refusedBy). An answered send builds no subject unless a bucket
+// refusal has been logged. owner nil sends as send does.
 func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
 	if owner == nil {
 		return send(ctx)
 	}
 	sentAt := time.Now()
-	for {
-		sendCtx, cancel := context.WithCancel(ctx)
-		stop := context.AfterFunc(owner.refusalContext(), cancel)
-		value, err := send(sendCtx)
-		stop()
-		woken := ctx.Err() == nil && sendCtx.Err() != nil && errors.Is(err, context.Canceled)
-		cancel()
-		if woken {
-			if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
-				return value, denial
-			}
-			continue
+	sendCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watch := &refusalWatch{owner: owner, subjects: subjects, sentAt: sentAt, cancel: cancel}
+	watch.arm()
+	value, err := send(sendCtx)
+	watch.stop()
+	if err != nil && ctx.Err() == nil {
+		if denial := context.Cause(sendCtx); errors.Is(denial, ErrPublishDenied) {
+			return value, denial
 		}
-		if unanswered(err) {
-			if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
-				return value, denial
-			}
-		} else if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
-			owner.clearBucketRefusals(subjects())
-		}
-		return value, err
 	}
+	return value, owner.sentAnswer(subjects, sentAt, err)
+}
+
+// refusalWatch cancels a send's context, with the refusal as its cause, once owner records the
+// server's refusal of one of the send's subjects at or after sentAt (deniedPublishOf). It is
+// registered on owner's refusalContext, so each refusal owner records wakes it in a goroutine of
+// its own (context.AfterFunc). A woken watch registers again on the context that refusal put in
+// place before it reads the record, so a refusal recorded between the two is in the record it
+// reads and one recorded after wakes it again. A refusal of another subject leaves the send to
+// wait on.
+type refusalWatch struct {
+	owner    *Client
+	subjects func() []string
+	sentAt   time.Time
+	cancel   context.CancelCauseFunc
+	mu       sync.Mutex
+	stopped  bool
+	stopWake func() bool
+}
+
+func (w *refusalWatch) arm() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
+}
+
+func (w *refusalWatch) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
+	if denial := w.owner.deniedPublishOf(w.subjects(), w.sentAt); denial != nil {
+		w.stopWake()
+		w.stopped = true
+		w.cancel(denial)
+	}
+}
+
+// stop ends the watch: no refusal recorded after it cancels the send.
+func (w *refusalWatch) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	w.stopWake()
+}
+
+// sentAnswer is what a send through refusedAfter or refusedByContext answers once it ended with
+// err: where err is unanswered and c's record holds a refusal of one of the subjects recorded at
+// or after sentAt (deniedPublishOf), that refusal, and err otherwise. An answer the server gave
+// clears a logged bucket refusal of the subjects (clearBucketRefusals), and builds no subject
+// unless one has been logged.
+func (c *Client) sentAnswer(subjects func() []string, sentAt time.Time, err error) error {
+	if unanswered(err) {
+		if denial := c.deniedPublishOf(subjects(), sentAt); denial != nil {
+			return denial
+		}
+	} else if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
+		c.clearBucketRefusals(subjects())
+	}
+	return err
 }

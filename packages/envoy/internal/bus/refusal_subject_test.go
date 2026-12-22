@@ -197,21 +197,24 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // gets too (streamMessageReads). So a read whose own request lost its answer, while the connection
 // earned the refusal of the request the other kind of handle sends, reports its own silence and
 // leaves that refusal in the record; and a read whose own request the grant refuses names that
-// refusal, ErrPublishDenied with the server's text, once its request has waited out its own wait
-// (RequestTimeout, 10 s, in a program): nats-server drops a refused request unanswered and
-// reports the refusal only on the connection, so the read does not fail at once. What the handle's kind decides is
-// which refusal the read names after that wait, its own or none (a deadline).
+// refusal, ErrPublishDenied with the server's text. A direct get, and a get from the leader
+// through nats.go's handle, name it once the request has waited out its own wait (RequestTimeout,
+// 10 s, in a program): nats-server drops a refused request unanswered and reports the refusal only
+// on the connection, so such a read does not fail at once. A stream message read ends as that
+// report arrives (leaderGet). What the handle's kind decides is which refusal the read names, its
+// own or none (a deadline).
 //
 // Each row starts a server of its own, whose user may publish to anything but the one subject the
 // row refuses, and the server's admin makes the bucket there. The handle under test is the user's,
 // through a relay that drops the one send of the handle's own request that a lost row drops; the
 // relay's count of that request is the row's proof of which request the handle sent. A read the
-// relay drops or the grant refuses ends at the end of its own wait, which nats.go gives it from the
-// handle's JetStream context, or from the client's request wait for stream message reads, and which
-// takes no context of the read's own: that wait is refusedWait here. A read the row needs answered,
-// the one the relay lets through, is made again until it is answered, and a read whose refusal, or
-// the refusals beside it, the record holds only after its wait is made again until it holds them
-// within it (requireUnansweredBesideInTime, refusedInTime).
+// relay drops ends at the end of its own wait, and so does a read the grant refuses but a stream
+// message read: nats.go gives a read that wait from the handle's JetStream context, and the bus
+// gives a stream message read the client's request wait, and neither takes a context of the read's
+// own: that wait is refusedWait here. A read the row needs answered, the one the relay lets
+// through, is made again until it is answered, and a read whose refusal, or the refusals beside it,
+// the record holds only after its wait is made again until it holds them within it
+// (requireUnansweredBesideInTime, refusedInTime).
 func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 	t.Parallel()
 	const bucket, key = "envoy_read_mode", "key"
