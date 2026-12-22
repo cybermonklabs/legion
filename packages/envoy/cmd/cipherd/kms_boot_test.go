@@ -163,8 +163,9 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 // the deployment's import instructions read the line by that literal text. Named revert: log no
 // binding line, under another message, or the fingerprint in another form, and the line is missing
 // or differs.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bindingLine = `msg="github app kms binding"`
 	logged := captureLog(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
