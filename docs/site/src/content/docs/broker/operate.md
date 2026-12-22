@@ -816,6 +816,22 @@ Unset, the broker starts and the route admits no registration: it refuses every 
 `403 POD_REGISTRAR_NOT_LISTED`, the one `403` of this route that the Legion daemon retries. So
 a deployment sets `BROKER_POD_REGISTRARS` before its first daemon sets `exchange_audience`.
 
+`BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register
+tmux pane sessions at `POST /v1/oauth/exchange/pane-sessions`, whitespace-separated accounts, each
+as `BROKER_API_ACCOUNTS` names one, for example
+`BROKER_PANE_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion`. A tmux pane has no
+identity of its own, and the box's machine identity has an entry that fixes the daemon's session,
+so the token exchange refuses every pane trade of it under another session. The daemon presents
+the box's machine subject token as its bearer, with its type in `X-Subject-Token-Type`, and
+registers `{"session", "thumbprint", "generation"}` for each role pane it starts. After that, the
+exchange admits a trade of that identity under the session, proved with that key, as the role's
+own session: the entry's person and project, and no `legion-status`. It refuses every other trade
+as before. A machine the list does not name is refused `403 PANE_REGISTRAR_NOT_LISTED`, the one
+`403` a registrar retries. A name belongs to the first machine that registered it
+(`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`). A registration is kept 24 hours past its last
+write. `POST /v1/oauth/exchange/pane-sessions/release` with `{"session", "generation"}` ends it.
+Unset, the route admits no registration.
+
 `BROKER_POD_REGISTRATION_AUDIENCE` (optional) is an audience the route accepts for the pod token in
 the body, beside the audiences `BROKER_K8S_OIDC_AUDIENCE` lists, one of which the pod token a
 daemon sends today carries. The broker verifies a token of any of these audiences against the
