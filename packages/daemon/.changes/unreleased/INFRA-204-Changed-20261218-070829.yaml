@@ -9,7 +9,7 @@ body: |-
     Before this, such an architect was marked for the message and stayed suspended, and its
     notices waited until an operator or the controller resumed it by hand. A rollback to the
     release before deletes the queued exit wakes first, as "Rolling back the release that wakes a
-    root architect its own exit stopped" in `docs/kubernetes.md` says.
+    root architect its own exit stopped" in `docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md` says.
 time: 2026-12-18T07:08:29Z
 custom:
     Issue: INFRA-204

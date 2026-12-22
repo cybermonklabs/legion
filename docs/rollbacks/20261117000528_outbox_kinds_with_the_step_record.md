@@ -23,7 +23,7 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Run the way back in the header of `20261117064152_step_starts_roll_forward.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+Run the way back in the header of `20261117064152_step_starts_roll_forward.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 It runs after each newer migration's way back, including the phase step key's, which folds each role's phases rows to one before the witness reads them.
 The tree run's way back restores the witness function this release reads.
 A wrong order fails loudly and keeps no witness; run the preceding way back, then this one again.
@@ -45,7 +45,7 @@ A step running at the rollback that the earlier release did not end is still the
 What the rollback costs is the record of each step that both starts and ends under the earlier release, and the true end and result of each step running at the rollback that ends under it.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `step_starts`, `step_starts_rollback` and `schema_version` are one table each for all of them.
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `step_starts`, `step_starts_rollback` and `schema_version` are one table each for all of them.
 The way back in the header of `20261117064152_step_starts_roll_forward.up.sql` witnesses every project's issues with a row in `step_starts`, and its `delete` re-arms that migration for the whole database, so the next daemon of that database to boot on this release applies the roll forward to every project's rows and then deletes every witness.
 A daemon left on this release while another rolls back would read the other project's witnesses as its own: it would end a run of its own that started after the rollback at the moment of that rollback, before its own start, and a later end would land on an earlier record's id.
 No statement can scope the roll forward to one project, since the database records each migration once.

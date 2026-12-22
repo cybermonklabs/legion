@@ -240,13 +240,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Running: record.RunningOf(record.PhaseCopy{Phase: phase.Implementing}, false, nil),
 	}
 	drawnAt := projectedAt.Add(-36 * time.Hour)
-	// The assignment record with every field set, recorded against the root for the unit `tree`,
-	// which is the shape of the one experiment every deployment runs: the child below is shown
-	// its tree's answer (assignmentViews), and the arm `memory` with an instant beside it is
-	// what the issue's three memory fields are read off (memoryOf).
+	// The child sees both its tree's memory arm and its own planning draw.
 	drawn := record.Assignment{
 		Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random",
-		DrawnAt: &drawnAt, Carried: true, Plan: "default",
+		DrawnAt: &drawnAt, Carried: true,
+	}
+	planning := record.Assignment{
+		Experiment: "planning", Unit: "issue", Variant: "baseline", Mode: "random",
+		DrawnAt: &drawnAt, Plan: "default", OwnerPlanSelected: true,
 	}
 
 	token := claim.Token("legion-legion-legion-500-implementer")
@@ -363,7 +364,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 
 	store := projectionStore{
 		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
-		assignments: map[string][]record.Assignment{root: {drawn}},
+		assignments: map[string][]record.Assignment{root: {drawn}, held: {planning}},
 		planTasks: []record.PlanTask{
 			{Issue: issue.Key, Task: "a", State: record.TaskRunning, Place: issue.Running[0].Place},
 		},
@@ -492,7 +493,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			}},
 			"assignments": []map[string]any{{
 				"experiment": drawn.Experiment, "variant": drawn.Variant,
-				"mode": drawn.Mode, "drawnAt": drawn.DrawnAt, "plan": drawn.Plan,
+				"mode": drawn.Mode, "drawnAt": drawn.DrawnAt,
+			}, {
+				"experiment": planning.Experiment, "variant": planning.Variant,
+				"mode": planning.Mode, "drawnAt": planning.DrawnAt, "plan": planning.Plan, "ownerPlanSelected": true,
 			}},
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
@@ -505,16 +509,16 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		if !carried {
 			t.Fatalf("the state carries no issue %s", held)
 		}
-		if len(view.Assignments) != 1 {
-			t.Fatalf("%s runs under %+v, want the one answer its tree was drawn for", held, view.Assignments)
+		if len(view.Assignments) != 2 {
+			t.Fatalf("%s runs under %+v, want the memory and planning draws", held, view.Assignments)
 		}
-		document := wire(t, view.Assignments[0])
+		document := wire(t, view.Assignments[1])
 		// Every key of an assignment is the record's own: nothing else is built into the view.
 		servedKeys(t, "record.Assignment", document, api.AssignmentRecordFields, nil)
 
 		want := wire(t, map[string]any{
-			"experiment": drawn.Experiment, "variant": drawn.Variant,
-			"mode": drawn.Mode, "drawnAt": drawn.DrawnAt, "plan": drawn.Plan,
+			"experiment": planning.Experiment, "variant": planning.Variant,
+			"mode": planning.Mode, "drawnAt": planning.DrawnAt, "plan": planning.Plan, "ownerPlanSelected": true,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the assignment view is %s, want the record's own values, %s", got, wanted)
