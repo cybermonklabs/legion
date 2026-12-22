@@ -267,14 +267,9 @@ func TestAStoppedChildsOwnMergeEndsItsNextChangeAndStartsVerification(t *testing
 		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: "earlier-head", Failing: []string{}})
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: earlier, HeadSHA: "earlier-head", MergeSHA: "earlier-merge", MergedAt: waitMergedAt.Add(-time.Hour)})
 	staysHeld(rig, phase.Admitted, "todo", "replay of the merge its change follows")
-	if pr := storedPullRequest(t, rig.pool, waitRepo, earlier); pr != nil {
-		t.Fatalf("the replay of the earlier merge left a current pull request row: %+v", pr)
+	if pr := storedPullRequest(t, rig.pool, waitRepo, earlier); pr == nil || pr.State != record.PullRequestMerged || pr.MergedAsOwn {
+		t.Fatalf("the replay of the earlier merge left %+v, want merged history without the own-merge mark", pr)
 	}
-
-	// A daemon that recorded the replay before this fix may have marked it as the own merge.
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, MergedAsOwn: true, Issue: waitChild, Repo: waitRepo, Number: earlier,
-		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: "earlier-head", MergeSHA: "earlier-merge",
-		MergedAt: waitMergedAt.Add(-time.Hour), Failing: []string{}})
 
 	rig.mergeChild()
 	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "todo")
@@ -288,6 +283,9 @@ func TestAStoppedChildsOwnMergeEndsItsNextChangeAndStartsVerification(t *testing
 	}
 	if ended := rig.stored(waitChild).Ended; ended == nil || ended.Generation != waitGeneration || ended.PullRequest != waitChildNumber {
 		t.Fatalf("the stored wait's end = %+v, want change %d ended at #%d", ended, waitGeneration, waitChildNumber)
+	}
+	if pr := storedPullRequest(t, rig.pool, waitRepo, earlier); pr == nil || pr.State != record.PullRequestMerged || pr.MergedAsOwn {
+		t.Fatalf("after the child's own merge, its predecessor is %+v, want unchanged merged history", pr)
 	}
 }
 

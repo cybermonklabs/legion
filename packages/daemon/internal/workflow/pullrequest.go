@@ -1034,25 +1034,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	followed := e.followedChangeMerge(*issue, pr)
-	if followed && stoppedChild(*issue) {
-		return intake.Result{}, e.clearEarlierPullRequest(ctx, tx, *issue, *pr, "the merge its next change follows")
-	}
-	if followed {
-		pr.MergedAsOwn = false
-	}
-	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
-	if err != nil {
+	if history, err := e.recordMergeArrival(ctx, tx, issue, pr); err != nil || history {
 		return intake.Result{}, err
-	}
-	pr.MergedIntoIssueBase = base != nil
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	}
-	if followed {
-		// Keep ordinary history, but do not let its replay move the current task
-		// or close the pull requests of this change's other tasks.
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
 		return intake.Result{}, err
@@ -1218,6 +1201,23 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// recordMergeArrival saves the pull request's merge. A replay of the merge this change
+// follows is history only: it cannot move a current task or close another task's pull request.
+func (e *Engine) recordMergeArrival(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) (history bool, err error) {
+	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+	if err != nil {
+		return false, err
+	}
+	pr.MergedIntoIssueBase = base != nil
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return false, err
+	}
+	if e.followedChangeMerge(*issue, pr) {
+		return true, e.openStackedChecks(ctx, tx, issue.Project, pr)
+	}
+	return false, nil
 }
 
 // markMerged is the only write that makes a record merged. It discards the record's conflict
@@ -2134,7 +2134,6 @@ func stoppedChild(issue record.Issue) bool {
 // That decision belongs here whether the trigger is its merge, boot, the end of another task
 // or the end of a pull-request hold.
 func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (mergeTakeOutcome, error) {
-	stopped := stoppedChild(issue)
 	if !record.InWorkflow(issue) {
 		return mergeTakeOutcome{}, nil
 	}
@@ -2143,25 +2142,13 @@ func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.
 		return mergeTakeOutcome{}, err
 	}
 	if e.followedChangeMerge(issue, pr) {
-		if !stopped {
-			// Keep the predecessor as history, but never take it as this change's merge.
-			return mergeTakeOutcome{}, nil
-		}
-		// An old release could retain a replay as the current own merge. Remove that
-		// row so it cannot outrank this change's own pull request.
-		if err := e.dropEarlierPullRequest(ctx, tx, issue.Key, *pr); err != nil {
-			return mergeTakeOutcome{}, err
-		}
-		pr, err = e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-		if err != nil || !record.IssueMerged(pr) || e.followedChangeMerge(issue, pr) {
-			return mergeTakeOutcome{}, err
-		}
+		return mergeTakeOutcome{}, nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
 	if err != nil {
 		return mergeTakeOutcome{}, err
 	}
-	if stopped {
+	if stoppedChild(issue) {
 		return e.takeStoppedMerge(ctx, tx, s, pr, applied)
 	}
 	if !s.awaitsMerge() {
@@ -2640,19 +2627,14 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 // clearEarlierPullRequest clears a row that cannot be evidence of the issue's current run.
 // A link to it holds the current merge no longer, which can release a merge already recorded.
 func (e *Engine) clearEarlierPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, reason string) error {
-	if err := e.dropEarlierPullRequest(ctx, tx, issue.Key, pr); err != nil || !pr.Linked {
+	if err := e.store.ClearEarlierRunPullRequest(ctx, tx, issue.Key, pr.Repo, pr.Number); err != nil || !pr.Linked {
+		return err
+	}
+	if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return err
 	}
 	_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, reason)
 	return err
-}
-
-// dropEarlierPullRequest clears both the earlier row and any hold its link still has.
-func (e *Engine) dropEarlierPullRequest(ctx context.Context, tx pgx.Tx, issue string, pr record.PullRequest) error {
-	if err := e.store.ClearEarlierRunPullRequest(ctx, tx, issue, pr.Repo, pr.Number); err != nil || !pr.Linked {
-		return err
-	}
-	return e.store.MarkPullRequestLinkClearedRead(ctx, tx, pr.Repo, pr.Number)
 }
 
 // tellOthersOpen tells the architect of s's issue that the pull request named closed, of its set,
