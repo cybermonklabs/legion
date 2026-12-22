@@ -398,6 +398,7 @@ var probeWildcard = regexp.MustCompile(`\{([a-z_]+)(?:\.\.\.)?\}`)
 var stateProbeBodies = map[string]string{
 	"PUT /api/v2/asks/{id}/state":                          `{"state":"resolved"}`,
 	"PUT /api/v2/comments/{id}/state":                      `{"state":"open"}`,
+	"PUT /api/v2/going-runs/{id}/state":                    `{"state":"stopped"}`,
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
 	"PUT /api/v2/results/{id}/state":                       `{"state":"retracted","reason":"a probe"}`,
 }
