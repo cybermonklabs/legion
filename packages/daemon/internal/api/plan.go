@@ -31,7 +31,7 @@ type PlanRegisterRequest struct {
 // PlanRegisterResponse is the plan register_plan took: the version given, the tasks it added and
 // each of its tasks.
 type PlanRegisterResponse struct {
-	Plan   RegisteredPlan     `json:"plan,omitzero"`
+	Plan   RegisteredPlan      `json:"plan,omitzero"`
 	Staged *StagedPlanResponse `json:"staged,omitempty"`
 }
 

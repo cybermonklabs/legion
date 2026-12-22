@@ -676,8 +676,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ExternalLinks json.RawMessage `json:"external_links"`
 			// WriteID is on the issue of the event of a marked status write alone
 			// (DispatchIssue.WriteID), and absent from every other event.
-			WriteID string `json:"write_id"`
-			SubWorkflowView bool `json:"sub_workflow_view"`
+			WriteID         string `json:"write_id"`
+			SubWorkflowView bool   `json:"sub_workflow_view"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)

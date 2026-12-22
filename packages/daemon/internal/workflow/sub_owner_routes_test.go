@@ -24,10 +24,10 @@ func TestHeldSubOwnerPlanComparesTheDocumentNotItsSyntheticSteps(t *testing.T) {
 	}}
 	stored := &record.StoredPlan{
 		Version: record.PlanVersion{ArtifactID: previous.ArtifactID, Version: previous.Version, Source: record.PlanSourceOwner},
-		Tasks: []record.PlanTask{{Task: "group", Owner: "architect"}, {Task: "part", PartOf: "group"}, {Task: "reference", Owner: "architect"}},
+		Tasks:   []record.PlanTask{{Task: "group", Owner: "architect"}, {Task: "part", PartOf: "group"}, {Task: "reference", Owner: "architect"}},
 		Steps: map[string][]record.PlanStep{
 			"group": {{Role: "sub-owner"}, {Role: "acceptance", AgentKey: "owner"}},
-			"part": {{Role: "tester"}},
+			"part":  {{Role: "tester"}},
 		},
 	}
 	next := previous
