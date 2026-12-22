@@ -34,11 +34,14 @@ def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (p
       to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
       why := pullRequestAtAnotherHeadWords st.s.issue commit pr st.s.implementer } }).2
 
+def stepPullRequestAtAnotherHeadWords (task : String) (row : Row) (pr : PullRequest) : String :=
+  s!"Task {task} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. The task moves on when that pull request reaches {row.commit}."
+
 def tellImplementationAtAnotherHead (st : Stepping) (t : Task) (phase : Phase) (row : Row)
     (pr : PullRequest) : Stepping :=
   if phase == Implementing then tellPullRequestAtAnotherHead st t row.commit pr
   else
-    let why := s!"Task {t.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. The task moves on when that pull request reaches {row.commit}."
+    let why := stepPullRequestAtAnotherHeadWords t.id row pr
     (emit st { (default : Effect) with
       kind := EffectNotice
       notice := { (default : Notice) with

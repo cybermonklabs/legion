@@ -20,8 +20,10 @@ namespace Workflow
 namespace DoneOnly
 
 /-- The fields of a task that say what it attests and what attests it, but for a carried mark (`endedUnmerged`), which
-`attestedAs` reads apart: its id, needs and line. -/
-def shape (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
+`attestedAs` reads apart: its id, needs, line and named attestation targets. -/
+abbrev TaskShape := String × List String × List LineStep × Option (List String)
+
+def shape (t : Task) : TaskShape := (t.id, t.needs, t.line, t.attestationTargets)
 
 /-- Every attester of `s` that reads `id` at a place of its line, as the gate reads them (`attesterCovered`), holds a
 pass for it there in `s`'s evidence, at `id`'s passed head (the head of the attested task, not the attester's) and read
@@ -63,7 +65,12 @@ theorem getD_taskIndex_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : 
 /-! ## What an attester reads depends on the shapes alone -/
 
 theorem shape_eq {u v : Task} (h : shape u = shape v) : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line := by
-  simpa [shape] using h
+  have h' : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧
+      u.attestationTargets = v.attestationTargets := by simpa [shape] using h
+  exact ⟨h'.1, h'.2.1, h'.2.2.1⟩
+
+theorem shape_targets {u v : Task} (h : shape u = shape v) : u.attestationTargets = v.attestationTargets :=
+  congrArg (fun k : TaskShape => k.2.2.2) h
 
 theorem ids_of_shape {a b : List Task} (h : a.map shape = b.map shape) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -115,7 +122,7 @@ theorem visitInputs_shape {a b : List Task} (h : a.map shape = b.map shape) :
 theorem implementationInputs_shape {a b : List Task} (h : a.map shape = b.map shape) {t u : Task}
     (htu : shape t = shape u) : implementationInputs a t = implementationInputs b u := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep => v.2.1.length)) h
+    have := congrArg (List.map (fun v : TaskShape => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, shape] using this
   have hn := (shape_eq htu).2.1
   have hfuel : needsFuel a t = needsFuel b u := by unfold needsFuel; rw [hneeds, hn]

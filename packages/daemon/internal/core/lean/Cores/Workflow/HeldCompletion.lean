@@ -458,23 +458,30 @@ theorem refused_entry (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : N
   rw [show ∀ (E : Stepping) (f : Effect), (emit E f).2 = emitAll E [f] from fun _ _ => rfl, emitAll_stamped]
   exact h
 
-/-- A task the merge's refusal enters has a next move in implementing: its start at its place, whose step is of the
-implementing phase, is owed or held for its agent, and the refusal's words, naming the merged head, are that start's
-reason. -/
-theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+private theorem phase_of_standing_custom {T : Task} (h : standing T = StepPhase) :
+    (stepAt T T.«at»).1.phase = StepPhase := by
+  unfold standing at h
+  rcases hs : stepAt T T.«at» with ⟨part, ok⟩
+  rw [hs] at h
+  simp only [] at h ⊢
+  split at h
+  · split at h
+    · exact h
+    · exact absurd h (by decide)
+  · repeat' (first | exact absurd h (by decide) | split at h)
+
+private theorem refused_next_move_for_phase (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hn : PullRequestRules.namedTask s p = some ti)
-    (hI : standing (s.tasks.getD ti default) = Implementing) :
-    (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∧
+    (hPhase : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∨
+      (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = StepPhase) :
       HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).1
         (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» ∧
       ∃ g ∈ (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).2,
         StartOf (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
           (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit
             p.pullRequest) g := by
-  have hp : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing :=
-    phase_of_standing hI
   have hp' : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase =
-      Implementing := hp
+      (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase := rfl
   have hT : taskIndex s.tasks p.task = (ti, true) := by
     rw [PullRequestRules.taskIndex_eq]
     unfold PullRequestRules.namedTask at hn
@@ -484,13 +491,15 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
   have hhb : (heldBefore (reentered (s.tasks.getD ti default))).2 = false := by
     unfold heldBefore
     rw [hp']
-    simp [Implementing, Retro, Merging]
+    rcases hPhase with ha | ha <;> simp [ha, Implementing, StepPhase, Retro, Merging]
   have hacc : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase ≠
       Accepting := by
-    rw [hp']; decide
+    rw [hp']
+    rcases hPhase with ha | ha <;> rw [ha] <;> decide
   have hmerge : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase ≠
       Merging := by
-    rw [hp']; decide
+    rw [hp']
+    rcases hPhase with ha | ha <;> rw [ha] <;> decide
   have hti : (taskIndex (s.tasks.set ti (reentered (s.tasks.getD ti default)))
       (reentered (s.tasks.getD ti default)).id).1 = ti := by
     rw [taskIndex_set (l := s.tasks) (i := ti) (x := reentered (s.tasks.getD ti default)) rfl]
@@ -503,10 +512,22 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
       effects := [], «at» := t } ti (reentered (s.tasks.getD ti default)) true default
     (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit p.pullRequest)
     hti hget hhb hacc hmerge
-  refine ⟨hp, ?_⟩
   unfold PullRequestRules.refused endHold
   dsimp only [Id.run, pure, bind]
   exact nextMove_emit hE
+
+/-- A refused built-in implementation has an owed or waiting restart carrying the refusal words. -/
+theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) = Implementing) :
+    (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∧
+      HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).1
+        (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» ∧
+      ∃ g ∈ (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).2,
+        StartOf (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
+          (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit
+            p.pullRequest) g :=
+  ⟨phase_of_standing hI, refused_next_move_for_phase s t p ti hn (Or.inl (phase_of_standing hI))⟩
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z over a step function: a held task whose hold a merge or a close ends
 as a refusal has a next move. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it
@@ -531,9 +552,13 @@ theorem ended_hold_next_move : NextMoveAfterEnd step := by
     · exact Or.inr h
     · exact Or.inl h
   rw [hold_ends_rule s t p ti ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
-  have hI : standing (s.tasks.getD ti default) = Implementing := by
-    rw [CaseRules.standing_rule]; exact hJ.1
-  exact (refused_next_move s t p ti hn hI).2.1
+  have h := hJ.1
+  rw [← CaseRules.standing_rule] at h
+  unfold implementationCompletion at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+  rcases h with hb | ⟨⟨hc, -⟩, -⟩
+  · exact (refused_next_move_for_phase s t p ti hn (Or.inl (phase_of_standing hb))).1
+  · exact (refused_next_move_for_phase s t p ti hn (Or.inr (phase_of_standing_custom hc))).1
 
 /-- LEGION's ruling of 2026-12-18 20:12Z: where the hold of a task whose work is on main ends as work on main, the
 task's passed head is the head on main (`mainHead`: the merged head where its own pull request merged to main). -/
@@ -544,7 +569,7 @@ theorem onMainApplied_passedHead (s : State) (t : Core.Time) (p : PullRequestEve
   unfold PullRequestRules.onMainApplied applyOnMain
   have hids := (SettleFrame.moveOn_frame
     { s := { PullRequestRules.recorded s p with movedAt := t }, effects := [], «at» := t } ti
-    (PullRequestRules.carried row) (PullRequestRules.phaseFinished s T row)
+    (PullRequestRules.carried row (CaseRules.phaseOf T)) (PullRequestRules.phaseFinished s T row (CaseRules.phaseOf T))
     (PullRequestRules.rowRun s T row) hti hN).1.1.2.2.1
   have hlen := congrArg List.length hids
   simp only [List.length_map] at hlen
