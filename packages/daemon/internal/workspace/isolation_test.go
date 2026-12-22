@@ -110,8 +110,9 @@ func requireAbsent(t *testing.T, sink, what string) {
 // runs: not in the credentialed fetch (reference-transaction), not in the workspace add
 // (post-index-change), not in any other step. Nor does one that provisioning's own environment
 // names through GIT_CONFIG_PARAMETERS (git's `-c`), which git reads after the pins.
+//
+//nolint:paralleltest // one row plants GIT_CONFIG_PARAMETERS with t.Setenv.
 func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
-	// Not parallel: one row plants GIT_CONFIG_PARAMETERS with t.Setenv.
 	for _, tc := range []struct {
 		name  string
 		plant func(t *testing.T, clone, sink string)
@@ -150,8 +151,9 @@ func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
 // the pin overrules. git's trace2 event target records every git process the second provision
 // starts and every child each of them starts; it is set after advanceRemote, so it holds that
 // provision's fetch and nothing the fixture ran.
+//
+//nolint:paralleltest // records git's trace through the process GIT_TRACE2_EVENT environment variable.
 func TestProvisionStartsNoGitMaintenance(t *testing.T) {
-	// Not parallel: records git's trace through the process GIT_TRACE2_EVENT environment variable.
 	trace := filepath.Join(t.TempDir(), "trace2.json")
 	err := provisionTwiceThen(t, func(t *testing.T, _ *recordingRunner, clone string) {
 		for _, pair := range [][2]string{{"gc.auto", "1"}, {"gc.autoPackLimit", "1"}, {"maintenance.auto", "true"}} {
@@ -330,12 +332,14 @@ func TestProvisionSendsTheTokenOnlyToGitHub(t *testing.T) {
 	}
 }
 
-// The one-shot credential is git's own URL match: a helper for https://github.com, after a reset
-// of every helper configured before it — the operator's, and the tree's own in the shared clone.
-// git asks it for every repository on github.com, whatever credential.useHttpPath says (an
-// operator's global configuration can set it), and never for another scheme, host, or port.
 func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 	t.Parallel()
+	noHelperCall := func(path, scope string) {
+		t.Helper()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the %s credential helper was called: %v", scope, err)
+		}
+	}
 	credential, err := newProvisioningCredential(t.TempDir(), "test-installation-token")
 	if err != nil {
 		t.Fatal(err)
@@ -343,12 +347,15 @@ func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 	defer func() { _ = credential.remove() }()
 	repository := t.TempDir()
 	runSetup(t, repository, fixturegit.InitWorkTree("", "")...)
-	treeHelper := "!f() { echo username=tree; echo password=tree-planted; }; f"
+	treeCalls := filepath.Join(t.TempDir(), "local-helper")
+	treeHelper := "!" + shellprefix.Literal(recordingScript(t, "local", treeCalls, "exit 0"))
 	runSetup(t, repository, "git", "config", "credential.helper", treeHelper)
 	runSetup(t, repository, "git", "config", "credential.https://github.com.helper", treeHelper)
 	for _, useHTTPPath := range []bool{false, true} {
 		global := filepath.Join(t.TempDir(), "gitconfig")
-		if err := os.WriteFile(global, []byte(fmt.Sprintf("[credential]\n\tuseHttpPath = %t\n", useHTTPPath)), 0o600); err != nil {
+		globalCalls := filepath.Join(t.TempDir(), "global-helper")
+		globalHelper := "!" + shellprefix.Literal(recordingScript(t, "global", globalCalls, "exit 0"))
+		if err := os.WriteFile(global, []byte(fmt.Sprintf("[credential]\n\tuseHttpPath = %t\n\thelper = %s\n", useHTTPPath, globalHelper)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -383,7 +390,9 @@ func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 				t.Errorf("useHttpPath %t, %s: password %q (%v), want no credential", useHTTPPath, tc.url, got, err)
 			}
 		}
+		noHelperCall(globalCalls, "global")
 	}
+	noHelperCall(treeCalls, "local")
 }
 
 // The repository's legacy configuration file, planted with its config-id gone (the one case jj
@@ -873,6 +882,7 @@ func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		runSetup(t, ws.Dir, "jj", "status")
+		runSetup(t, ws.Dir, "jj", "bookmark", "create", ws.Bookmark, "-r", "@")
 		runSetup(t, ws.Clone, "jj", "git", "push", "--remote", "origin", "--bookmark", ws.Bookmark, "--allow-empty-description")
 		symlink := filepath.Dir(ws.Dir)
 		copied := moveBehindASymlink(t, symlink)
@@ -938,7 +948,7 @@ func TestTheRunnerRefusesAWorkspaceWhoseRepoIsNotARegularFile(t *testing.T) {
 // naming the bound, rather than read whole: a tree agent can write the file, and the runner reads
 // it before each jj command, under whatever its caller holds (the tmux daemon's store lock among
 // them). The file is gitdirLimit bytes, one more than the bound readGitdir answers, and the read's
-// answer is waited for with no span of its own (testwait.Receive).
+// answer is waited for with testwait.Receive.
 func TestWorkspaceRepositoryRefusesAPointerLargerThanAnyPath(t *testing.T) {
 	t.Parallel()
 	jjDir := filepath.Join(t.TempDir(), ".jj")
