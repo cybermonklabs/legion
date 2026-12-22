@@ -185,6 +185,10 @@ func (r *treesRig) boot(tune func(*overrides)) {
 	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	r.awaitApplied("daemon", "boot:%")
+	// The boot marks its census before this repair. If the repair starts after a
+	// test holds the database barrier, it can queue the test's own shared fact in
+	// the daemon's gate before the shared transaction reaches PostgreSQL.
+	r.awaitApplied("daemon", "owners-acceptance-repair:"+r.cfg.Project)
 }
 
 // publish puts one Envoy envelope on the stream the daemon consumes, under a Nats-Msg-Id of its
