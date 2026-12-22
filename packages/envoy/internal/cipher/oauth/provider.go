@@ -741,12 +741,19 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 // before a decision on the trade of one of the broker's own access tokens, that token's, which the
 // library read into the session from its row; else the one the trade's form names. The subject is
 // the session's subject: the principal the exchange decided on, or the refresh or device grant's
-// own. Each is "" where the request names none.
+// own. Each is "" where the request names none. The holder is the principal a refused claim of the
+// session name read as holding it (oauthstore.SessionHeldError), which the answer names by its kind
+// alone, and by its person only to that person (heldNameHint): it is the broker's own record, not a
+// value the caller chose, and it is the one thing an operator cannot read off the request.
 func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {
 	note := answer.RefusalNote{Reason: libraryGrantRefusal}
 	var refused *grantRefusal
 	if errors.As(err, &refused) {
 		note.Reason = refused.cause
+	}
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		note.Holder = held.Holder
 	}
 	if request != nil {
 		if session := request.GetSession(); session != nil {

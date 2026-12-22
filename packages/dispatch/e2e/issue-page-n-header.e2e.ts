@@ -34,7 +34,7 @@ import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-he
 import { seedLargestScaleCopy } from "./scale-seed";
 import { settledValue } from "./settled";
 import { type Browser, type BrowserContext, test as dispatchTest, expect, type Page } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -90,8 +90,8 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 // reads it: the load lists its 66 documents beyond the spec, the plan and the Verification
 // document by the issue read and reads the blocks of none of them, so they are written small,
 // and its 113 comments go through the API, which indexes each in its own request, so the block
-// index owes the copy nothing. The sum is read at network idle (`expectLoadSettled`) and one
-// second more, and printed; then the line, at rest, holds no chip past its first line or its end,
+// index owes the copy nothing. The sum is read once the load is done (`expectQueriesSettled`) and
+// one second more, and printed; then the line, at rest, holds no chip past its first line or its end,
 // and its count names every chip it leaves out.
 // The row slows Chromium's CPU four times (`Emulation.setCPUThrottlingRate`) from before the
 // cold load until it has read the sum. It uses the same rate as Lighthouse's mobile run, as
@@ -125,9 +125,8 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     try {
       const traffic = watchApiRequests(page);
       await gotoIssue(page, `/issues/${copy.key}/conversation`);
-      await expectHeaderDrawn(page);
-      await expectLoadSettled(traffic);
-      // The second past network idle that c-header-labels names: a reading the load's last answers
+      await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
+      // The second past the load's end that c-header-labels names: a reading the load's last answers
       // set off, by a width they changed or a typeface that finished loading, is taken and
       // measured in the frames of that second.
       await page.waitForTimeout(1_000);
