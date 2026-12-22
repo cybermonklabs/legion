@@ -16,7 +16,7 @@ import (
 )
 
 // A stuck review's wait is due once its reviewer's completion is 30 minutes old: the upgrade to
-// technical-read points (migration 20261221055529) gives it a work point at its completion plus 30
+// technical-read points (migration 20261222124907) gives it a work point at its completion plus 30
 // minutes. Before the backfill a completion a daemon older than 0026 wrote holds the zero time, so
 // its wait is due at once. The backfill keeps that: the reviewer's row is no implementer's row at a
 // step, so it gets 1970-01-01T00:00:00.001Z. A time at the row's raise, ten minutes before the

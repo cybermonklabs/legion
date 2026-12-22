@@ -22,7 +22,7 @@
 -- where t.core = 'workflow';
 -- update phases set decision = decision #- '{deferredStuck,episode}'
 --   where decision->'deferredStuck' ? 'episode';
--- delete from schema_version where version = 20261221055529;
+-- delete from schema_version where version = 20261222124907;
 -- commit;
 
 do $$
