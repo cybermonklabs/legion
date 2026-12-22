@@ -677,7 +677,7 @@ func wtobWB26Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // wtobWB27RankOrder is the rank order B's project_rank_orders column defaults to once its startup
 // agreement has made the delivery-rank cutover (api/delivery_rank_cutover.go:144 at B), where W's
-// column has no default and its create stores null (api/projects.go:220-222 at W, :223 at B).
+// column has no default and its create stores null (api/projects.go:220-222 at W, :224 at B).
 const wtobWB27RankOrder = "one_board_order"
 
 // wtobFxRankSide is what one side's rows say of each project's delivery rank: its windows' deltas,
@@ -1743,7 +1743,7 @@ func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetr
 // wtobWB40Callers are the caller kinds B tags its calls to GitHub with (githubrate.WithCaller), and
 // "other" for a call no kind tagged: api and proxy (api/server.go:1555,1560 at B), results
 // (api/results_ci.go:121), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
-// (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:67), the four leased reads
+// (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:68), the four leased reads
 // (githubreads/githubreads.go:38-41), merge_bot (mergebot/bot.go:119), merge_window
 // (mergewindow/model.go:49) and merge_group_cancel (mergewindow/cancel/worker.go:75).
 var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_verify", "webhook_intake",
@@ -2193,8 +2193,8 @@ var identifierWB44Routes = []identifierWToBRouteKey{
 
 // wtobWB44Cut is both plan records with each task's attesters taken out of B's, where W's tasks
 // lack the member and B's hold it null, as B records a plan whose write named no attester
-// (model.PlanTask.Attesters, model/model.go:4810 at B, fd27d708 #11138), and each path it cut. A
-// task that names an attester, a task count of its own, or the member on W is outside the entry.
+// (model.PlanTask.Attesters, model/model.go:4874 at B, from fd27d708 #11138), and each path it cut.
+// A task that names an attester, a task count of its own, or the member on W is outside the entry.
 func wtobWB44Cut(left, right any) (map[string]any, map[string]any, []string, error) {
 	w, wOK := left.(map[string]any)
 	b, bOK := right.(map[string]any)
@@ -2359,8 +2359,8 @@ func wtobWB45Refused(body []byte) (field, value string, ok bool) {
 // input" (workflowstore.go:155 at W, :175 at B).
 const wtobWB45StepInput = "step input: "
 
-// wtobWB45Text is the refusal of field's value, quoted, under a side's rule words, as each build
-// writes it (refusal(ErrStepInput, "%s %q is not a commit: %s"), write.go:441 at W, :591 at B).
+// wtobWB45Text is the refusal of field's value, quoted, under a side's rule words, as each build writes
+// it (refusal(ErrStepInput, "%s %q is not a commit: %s"), workflowstore/write.go:441 at W, :591 at B).
 func wtobWB45Text(field, quoted, words string) string {
 	return wtobWB45StepInput + field + " " + quoted + " is not a commit: " + words
 }

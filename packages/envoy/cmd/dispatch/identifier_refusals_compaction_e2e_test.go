@@ -436,8 +436,8 @@ var identifierWindowSweeps = map[string]string{
 // after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
 // duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, :164 at B and H). The
 // compaction sweep's only caller is the goroutine each process starts with its store loops
-// (startup_store_loops.go:149 at W, :193 at B and H), a tick at its start and one each hour
-// (compaction_sweep.go:47-50); the maintenance sweep's is startup_late_background.go:51 at W, :60 at
+// (startup_store_loops.go:149 at W, :200 at B and H), a tick at its start and one each hour
+// (compaction_sweep.go:47-50); the maintenance sweep's is startup_late_background.go:51 at W, :63 at
 // B and H.
 type identifierSweepPass struct {
 	Lease       string
