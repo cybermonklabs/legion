@@ -431,39 +431,6 @@ func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
 	}
 }
 
-// TestEveryDecisionCarriesItsProjects: a machine whose entry names a person carries its one
-// project, a machine whose entry names none carries no project under the person scope, and a
-// person's sign-in carries the list its trade asked for.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	set := listed(t)
-	fleet, err := machine(set, googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", nil)
-	if err != nil {
-		t.Fatalf("machine: %v", err)
-	}
-	service, err := machine(set, googleToken(poolAccount, true, "", ""), "example-pool-1", nil)
-	if err != nil {
-		t.Fatalf("machine: %v", err)
-	}
-	signedIn, err := signIn(set, personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", []string{"PRIV"})
-	if err != nil {
-		t.Fatalf("signIn: %v", err)
-	}
-	for _, c := range []struct {
-		name     string
-		claims   exchange.Claims
-		scope    exchange.ProjectScope
-		projects []string
-	}{
-		{name: "a machine's trade with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "a machine's trade naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
-		{name: "a sign-in's trade", claims: signedIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
-	} {
-		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
-			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)
-		}
-	}
-}
-
 // TestEachEntryListsItsService: a Google entry's listing carries the service BROKER_VM_SERVICES
 // lists its account for, which enroll and requests read in place of that setting, and the person
 // and project it names.

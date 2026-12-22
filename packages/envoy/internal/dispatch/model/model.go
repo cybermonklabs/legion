@@ -39,9 +39,9 @@ const (
 	// credential that holds it and not ScopePerson and names one project creates in that project
 	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
-	// request names it. Of the secrets broker's other tokens, it grants it to a project
-	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
-	// from the broker's answer (brokerTokenActor).
+	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
+	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
+	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -1230,9 +1230,13 @@ type SearchIssue struct {
 // wrote none. A caller showing a person what was done with their words reads it rather than
 // parsing them again. Mirrors contracts' SearchQueryReading.
 //
-// Broadened is false in every answer: search runs no second, broadened statement. The answer
-// still carries it because a client that requires it can still be running when the server deploys
-// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
+// Broadened is whether the answer came from the query's words read with no condition: a search of
+// the present whose query writes an operator (a phrase, an OR, an exclusion), and whose conditions
+// no item the search keeps meets, drops those conditions and reads the query's words as plain
+// words, ranked as a query of those words ranks them, where any item holds one (api.readBM25). Its
+// keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
+// for every other answer: one whose words no item holds either, one whose second read ran out of
+// its bound, and a search at a past time's, which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -1505,6 +1509,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1514,7 +1519,15 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
+}
+
+// IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
+type IssueBlocker struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
@@ -2309,11 +2322,16 @@ type CheckStateChangedEventPayload struct {
 	// Quiet marks an event that tells a follower of no change it can act on: a state a release
 	// that withheld check.state_changed stored before this process's settler started, unchanged
 	// since, the backlog the first start of a release that appends the event publishes (api's
-	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
-	// that held no state, such as each check of a push's new head, or after a state of no result
-	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
-	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
-	// as every other. Any other change of state never sets it.
+	// checkStatesBacklog); a state of no result before any CI run of its check ended, where the
+	// check held no state at the head, such as each check of a push's new head or a check a version
+	// of the Verification document adds, or after a state of no result there (api's noResultYet);
+	// the yes of a check new at a head that already holds states, as a check a version adds is,
+	// since a check added alone makes no head ready; or the set form of a head whose set lost
+	// checks, unless the loss made the head ready, every state it still holds yes and a check it
+	// lost not yes there (api's readyByRemoval); at a head a removal made ready no event is quiet,
+	// an added check's yes included. events.Quiet reads it, so the event wakes nobody and no
+	// follower of the issue is shown it as a card; the stream, the event log and the Legion daemon
+	// read it as every other. Any other change never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 
@@ -3263,6 +3281,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
+}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
@@ -3510,11 +3552,33 @@ type SessionAnswer struct {
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
 // then by ID. Total counts every item in the window, also when max_chars stopped Items early.
+// Cursor is where a later read takes up from (SessionAnswersChanges): set on a read of the present
+// that names no max_chars, whose Items hold every item of the window, and omitted on every other.
 type SessionAnswersResponse struct {
 	SessionID string          `json:"session_id"`
 	Since     time.Time       `json:"since"`
 	Total     int             `json:"total"`
 	Items     []SessionAnswer `json:"items"`
+	Cursor    string          `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other."`
+}
+
+// SessionAnswersChanges is what changed in one session's answers since the read that returned
+// the cursor the request named (?after=): each item a write since touched that the session's list
+// renders now, at its current words (Changed, in the order of the list), and each item a write
+// since touched that the session reached and its list no longer renders (Removed). Cursor is
+// where the next read takes up from.
+type SessionAnswersChanges struct {
+	SessionID string             `json:"session_id"`
+	Cursor    string             `json:"cursor"`
+	Changed   []SessionAnswer    `json:"changed"`
+	Removed   []SessionAnswerRef `json:"removed"`
+}
+
+// SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
+// carries them.
+type SessionAnswerRef struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // AskResolution records why a question no longer needs a human answer. Reason holds the
@@ -4679,36 +4743,41 @@ type HandoffRecordedEventPayload struct {
 // worked on, its repository as owner/name and its number, both null where the record holds none:
 // a run of a Legion daemon before the field, or one that named no pull request (PUT
 // /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
+// On a steps read PlanDocument is the document and version of the run's plan in force at its
+// start; null when its generation has no plan version made at or before its start, or that
+// version has no document. A run with no start takes the newest plan of its generation. A write
+// answers null because it does not read the plan.
 type StepRecord struct {
-	ID           string       `json:"id"`
-	Issue        string       `json:"issue"`
-	Task         string       `json:"task"`
-	Step         int          `json:"step"`
-	Kind         string       `json:"kind" enum:"step,retro,merge"`
-	Role         string       `json:"role"`
-	Type         string       `json:"type"`
-	Agent        string       `json:"agent"`
-	Session      string       `json:"session"`
-	Model        string       `json:"model"`
-	SetModel     string       `json:"set_model"`
-	Answers      []StepAnswer `json:"answers"`
-	Profile      *string      `json:"profile"`
-	Generation   int64        `json:"generation"`
-	Attempt      int          `json:"attempt"`
-	StartedAt    *time.Time   `json:"started_at"`
-	EndedAt      *time.Time   `json:"ended_at"`
-	Result       string       `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int         `json:"returned_to"`
-	Report       *string      `json:"report"`
-	Rating       *int         `json:"rating"`
-	RatingReason *string      `json:"rating_reason"`
-	Experiment   *string      `json:"experiment"`
-	Variant      *string      `json:"variant"`
-	StartCommit  *string      `json:"start_commit"`
-	EndCommit    *string      `json:"end_commit"`
-	FixCheck     *string      `json:"fix_check"`
-	Repo         *string      `json:"repo"`
-	PullRequest  *int         `json:"pull_request"`
+	PlanDocument *StepPlanDocument `json:"plan_document"`
+	ID           string            `json:"id"`
+	Issue        string            `json:"issue"`
+	Task         string            `json:"task"`
+	Step         int               `json:"step"`
+	Kind         string            `json:"kind" enum:"step,retro,merge"`
+	Role         string            `json:"role"`
+	Type         string            `json:"type"`
+	Agent        string            `json:"agent"`
+	Session      string            `json:"session"`
+	Model        string            `json:"model"`
+	SetModel     string            `json:"set_model"`
+	Answers      []StepAnswer      `json:"answers"`
+	Profile      *string           `json:"profile"`
+	Generation   int64             `json:"generation"`
+	Attempt      int               `json:"attempt"`
+	StartedAt    *time.Time        `json:"started_at"`
+	EndedAt      *time.Time        `json:"ended_at"`
+	Result       string            `json:"result" enum:",passed,failed,stopped"`
+	ReturnedTo   *int              `json:"returned_to"`
+	Report       *string           `json:"report"`
+	Rating       *int              `json:"rating"`
+	RatingReason *string           `json:"rating_reason"`
+	Experiment   *string           `json:"experiment"`
+	Variant      *string           `json:"variant"`
+	StartCommit  *string           `json:"start_commit"`
+	EndCommit    *string           `json:"end_commit"`
+	FixCheck     *string           `json:"fix_check"`
+	Repo         *string           `json:"repo"`
+	PullRequest  *int              `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4716,6 +4785,46 @@ type StepRecord struct {
 type StepAnswer struct {
 	Model string `json:"model"`
 	Calls int64  `json:"calls"`
+}
+
+// StepPlanDocument identifies the document and version a workflow plan was made from.
+type StepPlanDocument struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+}
+
+// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
+// or review step of the Legion daemon gave on the work of one task (PUT
+// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
+// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
+// the attested task, the attesting task and the place of the attesting step in that task. Step is
+// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
+// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
+// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+type AttestationRecord struct {
+	Issue      string    `json:"issue"`
+	Generation int64     `json:"generation"`
+	Task       string    `json:"task"`
+	Attester   string    `json:"attester"`
+	Place      int       `json:"place"`
+	Step       string    `json:"step"`
+	Entry      int64     `json:"entry"`
+	Attempt    int64     `json:"attempt"`
+	SourceHead string    `json:"source_head"`
+	ReadHead   string    `json:"read_head"`
+	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
+	Report     *string   `json:"report"`
+	Writer     Actor     `json:"writer"`
+	WrittenAt  time.Time `json:"written_at"`
+}
+
+// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
+// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
+// and place; [] for an issue no daemon attested.
+type IssueAttestations struct {
+	Issue        string              `json:"issue"`
+	Attestations []AttestationRecord `json:"attestations"`
 }
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
@@ -4727,11 +4836,14 @@ type StepAnswer struct {
 // Planned are the steps that plan gives the task, in order, each with where it stands; absent for
 // a task the plan does not hold, which only its runs show. Steps are [] for a task of the plan
 // none of whose steps ran.
+// Document is the document and version of the newest workflow plan for a task it holds, and null
+// for a task only runs name or a plan with no document.
 type StepTask struct {
-	Task    string        `json:"task"`
-	Needs   *[]string     `json:"needs"`
-	Planned []PlannedStep `json:"planned,omitempty"`
-	Steps   []StepRecord  `json:"steps"`
+	Document *StepPlanDocument `json:"document"`
+	Task     string            `json:"task"`
+	Needs    *[]string         `json:"needs"`
+	Planned  []PlannedStep     `json:"planned,omitempty"`
+	Steps    []StepRecord      `json:"steps"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
@@ -4764,12 +4876,24 @@ type IssueSteps struct {
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
 // steps in order, each a role or `role:key` or such steps joined by `+`, which run together
 // (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs. It
-// has the fields of workflowstore.PlanTask, which the route converts it from.
+// for a task that needs none and null where the write that recorded the plan carried no needs.
+// Attesters are the steps of the plan that attest this task's work, each its task and its place in
+// that task: [] where the plan requires no attestation of it, and null where the write that recorded
+// the plan carried none, which no check reads as none required. It has the fields of
+// workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs"`
+	Attesters *[]PlanAttester `json:"attesters"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
+// and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
+// store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
 }
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that

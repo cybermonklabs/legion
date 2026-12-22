@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -580,17 +579,11 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 // and says neither that it passed nor that it skipped.
 //
 // It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
-// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
-// and without psql the script exits with "psql is required" before the check runs.
+// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
+// psql, and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
-			t.Fatal(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	storetest.SkipWithoutDatabase(t)
 	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
 	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
 	t.Logf("unreachable database:\n%s", out)

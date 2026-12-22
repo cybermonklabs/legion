@@ -81,6 +81,7 @@ go_library(
         "node_exchange.go",
         "panic.go",
         "parse.go",
+        "parts_headline.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -233,6 +234,7 @@ go_test(
         "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
+        "parts_headline_test.go",
         "plain_tree_test.go",
         "pointers_test.go",
         "position_test.go",
@@ -282,6 +284,7 @@ go_test(
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
         "version_source_test.go",
+        "waiting_openers_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
         "waiting_type_newer_store_test.go",
@@ -307,6 +310,11 @@ go_test(
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
+    # resources:memory: its processes held 1,368 MB at once (run 50592398535's test-arm64 (8), its
+    # leg's `ci-leg: machine` line at 06:53:15Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
+    # The differential of gen/ builds these tests with the host go (its go_srcs, pmdoc_go_srcs).
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",

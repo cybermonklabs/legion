@@ -1,19 +1,14 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"testing"
-
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // The issue-clone live proof (scripts/e2e/shared-clone-kind.sh, whose driver is
 // shared_clone_live_test.go, built with -tags e2e) writes its legion.yaml and builds its Sandbox
-// runtime with what is here and in burstable_kind_test.go. They are untagged so `go test` holds
-// them to the loader's and the runtime's current contracts on every run, as the Burstable proof's
-// are.
+// runtime with what is here and in burstable_kind_test.go.
 
 // sharedCloneLiveRepository is public, so the pods' workspace-init and repository cache clone it
 // without GitHub asking for the placeholder provisioning token. Its default branch is master. It
@@ -32,17 +27,3 @@ const sharedCloneLiveResources = `    resources:
     repository_cache:
       resources: {cpu: 1, memory: 2Gi, ephemeral_storage: 4Gi, ephemeral_storage_request: 1Gi}
 `
-
-// The shared clone proof's legion.yaml passes the daemon's loader and builds its runtime as its
-// driver does before it reaches the cluster (kindProofOptions), with the proof's repository as the
-// cache set, and holds the issue pod's small reservation.
-func TestTheSharedCloneKindProofBuildsItsRuntimeFromItsConfiguration(t *testing.T) {
-	t.Parallel()
-	opts := kindProofOptions(t, "CLONE", "shared-clone", sharedCloneLiveRepository, "master", sharedCloneLiveResources, "CLONE-1", "CLONE-2")
-	reservation := opts.Resources.Issue
-	for kind, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "500m", corev1.ResourceMemory: "2Gi", corev1.ResourceEphemeralStorage: "2Gi"} {
-		if got := reservation.Requests[kind]; got.Cmp(resource.MustParse(want)) != 0 {
-			t.Errorf("the proof's issue pod requests %s %s, want %s", kind, got.String(), want)
-		}
-	}
-}

@@ -1,10 +1,14 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
-# --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
-# is a target of its own (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the
-# worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
+# --parallel=4 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
+# is a target of its own (bun_test_worker_tar). Four workers, one for each CPU of a test leg's
+# runner, so the target asks for those four (cpu:4; Bazel 8.9.0 counts a CPU request at 0.6 to
+# admit it, so cpu:4 starts beside at most one running one-CPU action, where cpu:8 waited until
+# the leg ran nothing else, INFRA-6469). tar-pin-verdict.test.ts parses the worker image's
+# Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
 # target stays outside the sandbox. source-scan.ts fetches its parser, the shfmt release
 # .github/ci-tools.yaml pins, with .github/scripts/fetch-ci-tool.sh, which holds it to the row's
 # sha256, so source-scan.test.ts and start-settings.test.ts need GitHub's release assets or the
@@ -26,12 +30,16 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
-        "//:reads_scripts_e2e_lib",
+        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
+        "//:.omp-pin",
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
-        # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
+        # daemon-go-job.test.ts reads the Postgres service's max_connections and settings from its
+        # command.
         "//.github/scripts:postgres-service-settings.sh",
+        # daemon-go-job.test.ts holds the Job's preload to the pg_stat server's (BUILD.bazel there).
+        "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -55,7 +63,7 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:e2e-lib",
     tags = [
-        "cpu:8",
+        "cpu:4",
         "no-sandbox",
         "requires-network",
         "requires-userns",
@@ -132,24 +140,26 @@ harness_test(
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
-# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+# sources process-tree.sh, run-server.sh holds its port through held-port.py, and lib-baseline.sh
+# runs held-port.py on the python3 host-tools.sh names).
 filegroup(
     name = "reads_dispatch",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader that
-# packages/envoy/scripts/card-questions.sh sources beside it, which its harness holds
-# (//packages/envoy/scripts:card_questions_test).
+# These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
+# card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
+# and card-questions.sh sources port-file.sh.
 filegroup(
     name = "reads_envoy_scripts",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "port-file.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
@@ -166,10 +176,19 @@ filegroup(
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
+# The port holder the copy runner's Job starts each Dispatch build under
+# (scripts/search-measure/copy_run_job.py's boot), which copy_run_job_test's stub servers run.
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["held-port.py"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "dispatch-read.sh",
+        "host-tools.sh",
         "pack-plugin.sh",
         "step-models-check.ts",
     ],
@@ -179,12 +198,13 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+exports_files(
+    ["daemon-go-job-run.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The port holder the browser legs of //packages/dispatch and the docs site's build
 # (//docs/site:build) start.
