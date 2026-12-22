@@ -47,6 +47,8 @@ go_library(
         "writes.go",
         "writes_calls.go",
         "writes_handed.go",
+        "writes_runs.go",
+        "writes_runs_resolve.go",
         "writes_sql.go",
         "writes_walk.go",
     ],
