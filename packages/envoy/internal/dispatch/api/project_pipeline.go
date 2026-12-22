@@ -25,7 +25,16 @@ const (
 type projectPipelineQuery struct {
 	// At fixes the day the seven shown days end on and the end of the 24 hours the failing jobs
 	// are read over, RFC3339; absent it is now.
-	At string `query:"at"`
+	At *string `query:"at"`
+}
+
+// atOr is the query's at, or now where the request names none, read as parseOptionalRFC3339 reads
+// a time: an at it gave empty is refused, not read as absent.
+func (query projectPipelineQuery) atOr(now time.Time) (time.Time, error) {
+	if query.At == nil {
+		return now, nil
+	}
+	return parseRFC3339("at", *query.At)
 }
 
 // projectPipelineResponse is GET /api/v2/projects/{key}/pipeline: the project's Pipeline tab over
@@ -63,7 +72,7 @@ func (s *server) getProjectPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.clock().Now().UTC()
-	at, err := parseOptionalRFC3339(r.URL.Query(), "at", now)
+	at, err := v2Query[projectPipelineQuery](r).atOr(now)
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
