@@ -92,3 +92,11 @@ func AppendEvent() error { return appendEvent() }
 type Pender struct{}
 
 func (Pender) Pend() error { return markSettlementPending() }
+
+// restoreDecidedWording restores one ask's wording in a transaction of its own.
+func (s *Service) restoreDecidedWording() error {
+	if err := lockProjectCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}
