@@ -20,7 +20,8 @@ type githubClient struct {
 	// token is the token each request carries; token.get answers its value now, for a git that
 	// reaches GitHub too (gitEnvironment).
 	token githubToken
-	// reserve holds each read back while the rate limit has too few calls left (rateReserve).
+	// reserve holds each read back while the rate limit has too few calls left (rateReserve), and
+	// its sleeper is the one every wait for the rate limit goes through (doWaiting too).
 	reserve *rateReserve
 	client  *http.Client
 }
@@ -323,7 +324,7 @@ func (g githubClient) send(ctx context.Context, address string) (*http.Response,
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		resp, err := g.client.Do(req)
+		resp, err := g.doWaiting(ctx, req)
 		if err != nil {
 			return nil, "", err
 		}

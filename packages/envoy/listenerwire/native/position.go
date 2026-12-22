@@ -30,11 +30,11 @@ type NativePosition struct {
 	MailboxSubject string
 	// MailboxSeq is the stream sequence of the last copy the context handled from its own subject.
 	MailboxSeq uint64
-	// RegistrationSeq is the record sequence of the registration in force, which ReadSeq is valid for.
-	RegistrationSeq uint64
-	// RegistrationStream is the SHA-256 of the identity of ENVOY_NOTIFICATIONS under which the
-	// registration's commit record landed, as 64 lowercase hexadecimal characters: ReadSeq is valid
-	// only for the registration at RegistrationSeq under it.
+	// RegistrationSeq and RegistrationStream are the registration in force by the pair
+	// ResolveRegistration returns for it: RegistrationSeq a sequence of ENVOY_NOTIFICATIONS, and
+	// RegistrationStream the SHA-256 of the identity of ENVOY_NOTIFICATIONS that sequence is of, as
+	// 64 lowercase hexadecimal characters. ReadSeq is valid only for that resolved pair.
+	RegistrationSeq    uint64
 	RegistrationStream string
 	// ReadSeq is the context's merged-view cursor.
 	ReadSeq uint64
@@ -125,11 +125,12 @@ func checkContext(sid, ctx string) error {
 }
 
 // RegistrationStream is the registration_stream a native position names for identity, the
-// identity of ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256
-// of the identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length
-// prefix (plainDigest), so catch-up and both native libraries name one stream by one digest. An
-// identity that ValidStreamID refuses is refused. The TypeScript twin is registrationStream in
-// packages/contracts' src/envoy-native-records.ts.
+// identity of ENVOY_NOTIFICATIONS of the registration in force's resolved pair, the pair
+// ResolveRegistration returns for it: the SHA-256 of the identity's bytes as 64 lowercase
+// hexadecimal characters, with no domain tag and no length prefix (plainDigest), so catch-up and
+// both native libraries name one stream by one digest. An identity that ValidStreamID refuses is
+// refused. The TypeScript twin is registrationStream in packages/contracts'
+// src/envoy-native-records.ts.
 func RegistrationStream(identity string) (string, error) {
 	if !ValidStreamID(identity) {
 		return "", fmt.Errorf("native: %q is not a stream identity", identity)

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -287,8 +288,9 @@ func requireTerms(t *testing.T, report map[string]string, output string, names .
 
 // stagedGeneration is a generation the stage started, with the status its role-init reports, read
 // on a goroutine of its own, and ended, closed once that pipe has ended: role-init has reported
-// the shim's status and closed it, or is gone.
+// the shim's status and closed it, or is gone. t is the stage's, whose goroutine finish runs on.
 type stagedGeneration struct {
+	t       *testing.T
 	who     string
 	process *roleProcess
 	raw     []byte
@@ -296,17 +298,17 @@ type stagedGeneration struct {
 }
 
 // running reads process's status pipe from now on, whose stage lines are who.
-func running(who string, process *roleProcess) *stagedGeneration {
-	role := &stagedGeneration{who: who, process: process, ended: make(chan struct{})}
+func running(t *testing.T, who string, process *roleProcess) *stagedGeneration {
+	role := &stagedGeneration{t: t, who: who, process: process, ended: make(chan struct{})}
 	go func() { role.raw, _ = io.ReadAll(process.status); close(role.ended) }()
 	return role
 }
 
 // finish waits for role-init's end and prints its status (finishGeneration).
 func (r *stagedGeneration) finish() {
-	<-r.ended
+	testwait.Receive(r.t, r.who+"'s role-init to report its shim's status", r.ended)
 	_ = r.process.status.Close()
-	finishGeneration(r.who, r.process, r.raw)
+	finishGeneration(r.t, r.who, r.process, r.raw)
 }
 
 // pidfdWatch is a pidfd on each process a row watches, by its name: the process is gone once its
@@ -633,7 +635,7 @@ func (s *microVMStage) state() error {
 	if err != nil {
 		return err
 	}
-	b := running("stage-b", bProcess)
+	b := running(s.t, "stage-b", bProcess)
 	bReady, err := s.awaitReady("b", b.ended)
 	if err != nil {
 		return err
@@ -647,7 +649,7 @@ func (s *microVMStage) state() error {
 	if err != nil {
 		return err
 	}
-	a := running("stage", aProcess)
+	a := running(s.t, "stage", aProcess)
 	aReady, err := s.awaitReady("a", a.ended)
 	if err != nil {
 		return err

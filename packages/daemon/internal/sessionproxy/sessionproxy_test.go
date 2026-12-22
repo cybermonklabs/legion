@@ -838,7 +838,9 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 		}
 		defer func() {
 			_ = hold.Close()
-			if err := child.Wait(); err != nil {
+			var err error
+			testwait.Returns(t, "the peer helper child to exit once its stdin is closed", func() { err = child.Wait() })
+			if err != nil {
 				t.Errorf("the child: %v", err)
 			}
 		}()
