@@ -10,20 +10,26 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
+import {
+  filterPicker,
+  listOf,
+  listTrigger,
+  openFilterPanel,
+  pickFilterOption,
+  pickFromList,
+} from "./filters";
 import { nextFrames } from "./frames";
+import { ISSUE_SIDEBAR_SELECTOR, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  ISSUE_PAGE_PICKERS,
   lastEventSeq,
   logReads,
   pagePicker,
   readAnsweredSince,
   refuseIssuePatches,
-  revealPagePicker,
   savesEnded,
   stopTrying,
   storedValues,
@@ -369,14 +375,11 @@ test("picker keeps a pick on screen: the repository on the issue page, over a re
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shown = await watchShown(page, `Repository of ${issue.key}`, ISSUE_PAGE_PICKERS);
+    const shown = await watchShown(page, `Repository of ${issue.key}`, ISSUE_SIDEBAR_SELECTOR);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, detailRead(issue.key));
-    const picker = pagePicker(page, `Repository of ${issue.key}`);
     await page.goto(`/issues/${issue.key}`);
-    // The repository is in `main` on the issue page with the sidebar, and in Details on that of
-    // dispatch://INFRA-1196, which the reader opens to reach it.
-    await revealPagePicker(page, `Repository of ${issue.key}`);
+    const picker = listTrigger(await openIssueDetails(page), `Repository of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
 
     // The list suggests Inherit, the project's default and the issue's own repository alone, so

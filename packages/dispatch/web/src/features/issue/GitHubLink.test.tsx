@@ -2,6 +2,7 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
@@ -57,6 +58,53 @@ for (const { value, address } of GITHUB_ADDRESSES) {
     }
   });
 }
+
+test("a deferred pull request keeps its address and known state, then reads its details on request and reuses the result", async () => {
+  const path = "repos/owner/repository";
+  const reference = `${path}/pulls/7`;
+  const checks = `${path}/commits/abc123/check-runs?per_page=100&page=1`;
+  const workflows = `${path}/actions/runs?head_sha=abc123&per_page=100&page=1`;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (key) => {
+    if (key === reference) {
+      return json({ head: { sha: "abc123" }, merged: true, state: "closed", title: "Ship it" });
+    }
+    if (key === checks) return json({ check_runs: [] });
+    if (key === workflows) return json({ workflow_runs: [] });
+    throw new Error(`Unexpected GitHub read: ${key}`);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const link: ExternalLink = { kind: "github_pr", url: "https://github.com/owner/repository/pull/7" };
+  const draw = (key: string) => (
+    <QueryClientProvider client={client}>
+      <GitHubLink deferDetails inline key={key} knownState="open" link={link} />
+    </QueryClientProvider>
+  );
+  const view = render(draw("cold"));
+  const card = within(view.container);
+  try {
+    const address = card.getByRole("link");
+    expect(address).toHaveAttribute("href", link.url);
+    expect(address).toHaveTextContent("owner/repository#7");
+    expect(card.getByText("open", { exact: true })).toBeVisible();
+    expect(githubRest).not.toHaveBeenCalled();
+    await userEvent.setup().click(card.getByRole("button", { name: /^Show GitHub details/ }));
+    expect(await card.findByText("checks: success")).toBeVisible();
+    expect(card.getByText("merged", { exact: true })).toBeVisible();
+    expect(card.getByRole("link")).toHaveTextContent("Ship it");
+    expect(githubRest.mock.calls).toEqual([[reference], [checks], [workflows]]);
+
+    view.rerender(draw("warm"));
+    expect(card.getByRole("link")).toHaveTextContent("Ship it");
+    expect(card.getByText("checks: success")).toBeVisible();
+    expect(card.getByText("merged", { exact: true })).toBeVisible();
+    expect(card.queryByRole("button", { name: /^Show GitHub details/ })).toBeNull();
+    expect(githubRest.mock.calls).toEqual([[reference], [checks], [workflows]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+  }
+});
 
 // A checks read that failed is said where its result would stand, so a reader tells it from one
 // that has not answered yet; the title and the state already read stay (dispatch://INFRA-5200,

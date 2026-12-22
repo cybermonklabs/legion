@@ -5,8 +5,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { issueAskThreadsQuery } from "../../api/queries";
-import type { IssueAskRow, IssueAskThreadRow, IssueDetails } from "../../api/types";
+import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -49,38 +48,15 @@ function FocusedProbe(): ReactNode {
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
 const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
 
-function holdThreads(client: QueryClient, items: readonly WaitingItem[]): void {
-  const rows: IssueAskThreadRow[] = items.flatMap((item) =>
-    item.kind === "question" || item.kind === "approval"
-      ? [
-          {
-            ...item.ask,
-            mark: { id: item.id, kind: "ask", snoozed_until: null },
-            thread: {
-              answers: [],
-              claimant: null,
-              edits: [],
-              followers: [],
-              replies: [],
-              route: null,
-              route_holder: null,
-              route_status: null,
-              route_status_reason: null,
-            },
-          },
-        ]
-      : []
-  );
-  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, rows);
-}
-
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
 function PagedList({
+  issue,
   items,
   names,
   page,
 }: {
+  issue: IssueDetails;
   items: readonly WaitingItem[];
   names: DashboardNames;
   page: DashboardPage;
@@ -89,7 +65,7 @@ function PagedList({
   return (
     <WaitingList
       drawn={drawn}
-      issue={ISSUE}
+      issue={issue}
       items={items}
       names={names}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
@@ -106,15 +82,15 @@ function PagedList({
 function drawList(
   items: readonly WaitingItem[],
   page: DashboardPage,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  issue = ISSUE
 ) {
-  holdThreads(client, items);
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
         <FocusedNodeProvider>
           <NoTooltips>
-            <PagedList items={shown} names={names} page={page} />
+            <PagedList issue={issue} items={shown} names={names} page={page} />
           </NoTooltips>
           <FocusedProbe />
           <button type="button">a control elsewhere</button>
@@ -269,7 +245,7 @@ test("a waiting ask draws its issue and priority in one card head on both pages"
   }
 });
 
-test("an approval on either Dashboard names its requested document and version in the card", () => {
+test("an approval on either Dashboard uses the issue's document without seeding its detail query", async () => {
   const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
   if (ask.approval === undefined) throw new Error("the fixture has no approval request");
   const artifact = ISSUE.artifacts?.find((document) => document.id === ask.approval?.artifact_id);
@@ -285,7 +261,6 @@ test("an approval on either Dashboard names its requested document and version i
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
-    client.setQueryData(["artifact", artifact.id], artifact);
     const view = drawList([item], page, client);
     try {
       const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
@@ -293,10 +268,64 @@ test("an approval on either Dashboard names its requested document and version i
       expect(state).not.toBeNull();
       expect(state?.textContent).toContain("spec.md");
       expect(state?.textContent).toContain("v2");
+      expect(await within(row).findByRole("radio", { name: /^Approve/ })).toBeInTheDocument();
+      expect(
+        await within(row).findByRole("radio", { name: /^Request changes/ })
+      ).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Show diff" })).toBeInTheDocument();
+      expect(client.getQueryData(["artifact", artifact.id])).toBeUndefined();
     } finally {
       view.unmount();
       client.clear();
     }
+  }
+});
+
+test("a retired document with an open approval keeps its Dashboard card and actions without a stale chip", async () => {
+  const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
+  const approval = ask.approval;
+  if (approval === undefined) throw new Error("the fixture has no approval request");
+  const documents = ISSUE.artifacts ?? [];
+  const cached = documents.find((document) => document.id === approval.artifact_id);
+  if (cached === undefined) throw new Error("the fixture has no matching live document");
+  // The issue read stops listing a retired document without closing its request.
+  const issue = {
+    ...ISSUE,
+    artifacts: documents.filter((document) => document.id !== approval.artifact_id),
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const view = drawList(
+    [
+      {
+        ask,
+        at: ask.created_at,
+        documents: approval.documents ?? [],
+        id: ask.id,
+        kind: "approval",
+      },
+    ],
+    "new",
+    client,
+    issue
+  );
+  try {
+    const card = within(screen.getByTestId(`dashboard-item-approval-${ask.id}`));
+    expect(await card.findByText(ask.question, { exact: true })).toBeInTheDocument();
+    expect(card.getByRole("link", { name: /spec\.md/ })).toBeVisible();
+    expect(card.getByRole("button", { name: "Show diff" })).toBeVisible();
+    expect(card.getByRole("radio", { name: /^Approve/ })).toBeVisible();
+    expect(card.getByRole("radio", { name: /^Request changes/ })).toBeVisible();
+    const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
+    expect(row.querySelector("[data-request-state]")).toBeEmptyDOMElement();
+    expect(client.getQueryData(["artifact", approval.artifact_id])).toBeUndefined();
+    // Even a detail read cached before retirement must not put the stale chip back.
+    await act(async () => client.setQueryData(["artifact", cached.id], cached));
+    expect(row.querySelector("[data-request-state]")).toBeEmptyDOMElement();
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
 
@@ -312,7 +341,6 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  holdThreads(client, [item]);
   const page = (items: readonly WaitingItem[]) => (
     <MemoryRouter>
       <AppProviders client={client}>

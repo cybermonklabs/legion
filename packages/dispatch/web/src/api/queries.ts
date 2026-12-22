@@ -168,6 +168,13 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+/** The issue's open asks and the viewer's snooze marks, without their threads. */
+export const issueOpenAsksQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "open"],
+    queryFn: () => api.listIssueAsks(key, "open"),
+  });
+
 /** The same issue owner's asks, with threads for hosts that draw the shared card. */
 export const issueAskThreadsQuery = (key: string) =>
   queryOptions({

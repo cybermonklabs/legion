@@ -5,8 +5,8 @@ import { useLocation } from "react-router-dom";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueOpenAsksQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
@@ -68,7 +68,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no

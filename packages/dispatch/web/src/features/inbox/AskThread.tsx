@@ -1,7 +1,16 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { memo, type ReactNode, useContext, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  memo,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
@@ -79,6 +88,15 @@ import { UnsentText } from "./UnsentText";
 
 export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
 
+/** A reply placed by an opened Threads record, with the row attributes that place it there. */
+export interface PlacedAskReply {
+  readonly comment: CommentWithTrees;
+  readonly depth: number;
+  readonly className: string;
+  readonly style: CSSProperties;
+  readonly focusRef?: RefObject<HTMLLIElement | null>;
+}
+
 /** One reply of the thread, drawn again only when its own props change: the card around an open
  *  ask holds the answer the reader is typing and draws again at each keystroke, which must not draw
  *  every reply of its thread again. */
@@ -87,6 +105,7 @@ const AskReply = memo(function AskReply({
   current = false,
   markRef,
   owner,
+  placed,
   replyBody,
   threadOn,
 }: {
@@ -96,6 +115,7 @@ const AskReply = memo(function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  placed?: PlacedAskReply;
   replyBody?: AskReplyBody;
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
@@ -114,9 +134,13 @@ const AskReply = memo(function AskReply({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}${placed === undefined ? "" : ` ${placed.className}`}`}
+      data-depth={placed?.depth}
       data-reply=""
-      ref={markRef}
+      data-thread-entry={placed === undefined ? undefined : comment.id}
+      ref={placed?.focusRef ?? markRef}
+      style={placed?.style}
+      tabIndex={placed?.focusRef === undefined ? undefined : -1}
     >
       <div className={textPrimaryOnSurfaceMuted}>
         {replyBody === undefined ? words : replyBody(comment, words)}
@@ -348,6 +372,7 @@ export function replyRefusal(reply: {
 export function AskReplyComposer({
   ask,
   quoteKey,
+  recordFoot,
   takeQuoteFocus,
   uploadOwner,
 }: {
@@ -356,6 +381,8 @@ export function AskReplyComposer({
    *  (`quoteInto` in `threads/quote-reply.ts`): the card's own, so the box beside the words takes
    *  them where the page draws the ask twice. */
   quoteKey?: MutationKey;
+  /** The settled Threads record uses this same box as its foot. */
+  recordFoot?: boolean;
   /** The collapsed disclosure's live quote landing, separate from the words it always takes. */
   takeQuoteFocus?: () => boolean;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
@@ -508,6 +535,7 @@ export function AskReplyComposer({
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
       className="flex flex-col gap-2"
+      data-thread-box={recordFoot ? "foot" : undefined}
       // Ctrl/Cmd+Enter submits the form without passing through the button that would have
       // swallowed a refused press, so the form owes the same refusal (`RefusableButton`).
       onSubmit={(event) => {
@@ -611,9 +639,11 @@ export interface AskThreadProps {
    *  typed here while the ask is open is one the reader is still writing, which no other thread
    *  for the ask reads as unsent (`useUnsentReply`). */
   repliesWhileOpen?: boolean;
-  /** The Threads host adds its reply and edit controls around each reply's words. */
+  /** A host's placed replies display as supplied, without the usual order or fold. */
+  placedReplies?: readonly PlacedAskReply[];
+  /** Hosts can add controls around each reply or supply its body. */
   replyBody?: AskReplyBody;
-  /** The replies belonging to this record, when a host divides a thread into records. */
+  /** A host can show only some replies, still using the reader's order and fold. */
   replyIds?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
@@ -623,7 +653,9 @@ export interface AskThreadProps {
  * The reply thread under a question: every comment that replies directly to the ask
  * (Comment.ask_id) plus their own reply chains, in the reader's thread order, with the replies
  * outside the newest two folded behind **Show N earlier replies** (`threads/thread-layout.ts`,
- * drawn by `threads/EarlierReplies.tsx`, the fold control the Inbox's thread body shares).
+ * drawn by `threads/EarlierReplies.tsx`). An opened Threads record supplies its own placed,
+ * fully visible replies, with the reply box at the foot.
+ *
  * An answered or resolved ask keeps a plain reply composer, next to the newest message
  * (`composerFirst`), and `takesReply` says which asks do; an open ask reserves its single
  * composer for answering or asking back, and draws a reply the reader typed while it was settled
@@ -646,40 +678,56 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
+  placedReplies,
   replyBody,
   replyIds,
 }: AskThreadProps): ReactNode {
   const tooltips = useTooltips();
-  const replies = (thread.data?.replies ?? []).filter(
-    (reply) => replyIds === undefined || replyIds.has(reply.id)
-  );
+  const readReplies = thread.data?.replies;
+  const replies =
+    replyIds === undefined
+      ? (readReplies ?? [])
+      : (readReplies ?? []).filter((reply) => replyIds.has(reply.id));
+  const hasPlacement = placedReplies !== undefined;
+  // The record supplies the positions. Keep any updated bodies and marks the card has read.
+  const repliesById = useMemo(() => {
+    if (!hasPlacement || readReplies == null) return undefined;
+    const byId = new Map<string, CommentWithTrees>();
+    for (const reply of readReplies) byId.set(reply.id, reply);
+    return byId;
+  }, [hasPlacement, readReplies]);
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = threadLayout({
-    collapse: true,
-    order,
-    replies,
-    unread,
-  });
+  const { composerFirst, folded, shown } =
+    placedReplies === undefined
+      ? threadLayout({ collapse: true, order, replies, unread })
+      : { composerFirst: false, folded: [], shown: [] };
   const newestReply = replies.at(-1);
   // A link to a reply the fold holds seeds the control open, so the reply it names is on screen
   // rather than behind a control the reader must find. Seeding, not overriding: once the reader
   // uses the control, their choice wins.
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
 
+  const renderReply = (comment: CommentWithTrees, placed?: PlacedAskReply) => (
+    <AskReply
+      comment={comment}
+      current={comment.id === currentReplyId || placed?.focusRef !== undefined}
+      key={comment.id}
+      markRef={comment === newestReply ? markNewest : undefined}
+      owner={owner}
+      placed={placed}
+      replyBody={replyBody}
+      threadOn={threadOn}
+    />
+  );
+  const replyCount = placedReplies?.length ?? replies.length;
   const replyList =
-    shown.length === 0 ? null : (
+    (placedReplies?.length ?? shown.length) === 0 ? null : (
       <ul className="space-y-2">
-        {shown.map((comment) => (
-          <AskReply
-            comment={comment}
-            current={comment.id === currentReplyId}
-            key={comment.id}
-            markRef={comment === newestReply ? markNewest : undefined}
-            owner={owner}
-            replyBody={replyBody}
-            threadOn={threadOn}
-          />
-        ))}
+        {placedReplies === undefined
+          ? shown.map((comment) => renderReply(comment))
+          : placedReplies.map((placed) =>
+              renderReply(repliesById?.get(placed.comment.id) ?? placed.comment, placed)
+            )}
       </ul>
     );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
@@ -691,23 +739,19 @@ export function AskThread({
       open={showAll}
       replies={(id) => (
         <ul className="space-y-2" id={id}>
-          {folded.map((comment) => (
-            <AskReply
-              comment={comment}
-              current={comment.id === currentReplyId}
-              key={comment.id}
-              owner={owner}
-              replyBody={replyBody}
-              threadOn={threadOn}
-            />
-          ))}
+          {folded.map((comment) => renderReply(comment))}
         </ul>
       )}
     />
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
-    <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
+    <AskReplyComposer
+      ask={ask}
+      quoteKey={quote?.key}
+      recordFoot={placedReplies !== undefined}
+      uploadOwner={uploadOwner}
+    />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
@@ -721,12 +765,12 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {replies.length === 0 ? null : (
+      {replyCount === 0 ? null : (
         <p
           className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
           data-quote-skip=""
         >
-          {replies.length} {replies.length === 1 ? "reply" : "replies"}
+          {replyCount} {replyCount === 1 ? "reply" : "replies"}
         </p>
       )}
       {/* Three conversation slots, so a change of order moves the ends and leaves the replies where they

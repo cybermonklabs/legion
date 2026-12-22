@@ -8,7 +8,14 @@ import {
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  AskApproval,
+  AskApprovalDocument,
+  InboxRow,
+  IssueDetails,
+} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -85,6 +92,7 @@ interface RequestDocument {
  * Each requested document's approval state and read failure. Reads use the document page's
  * own key (`artifactQueryOptions`), which the column's lead document shares. `enabled` holds
  * these reads until the column has read the lead document.
+ * An issue projection, when supplied, is authoritative even for missing documents.
  *
  * A request's first document alone does not say whether the request still waits on the reader:
  * a request of a spec and its Verification document, whose spec was approved before the request
@@ -92,7 +100,8 @@ interface RequestDocument {
  */
 export function useRequestDocuments(
   approval: AskApproval | undefined,
-  enabled: boolean
+  enabled: boolean,
+  artifacts?: readonly Artifact[]
 ): readonly RequestDocument[] {
   const documents = approvalDocuments(approval);
   const reads = useQueries({
@@ -102,10 +111,11 @@ export function useRequestDocuments(
     })),
   });
   return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
+    const read = artifacts === undefined ? reads[index] : undefined;
     if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
+    const available = artifacts?.find(({ id }) => id === document.artifact_id) ?? read?.data;
+    if (available === undefined) return { document, state: "pending" };
+    const approval = available.approval;
     return {
       document,
       state:
@@ -249,15 +259,33 @@ function ApprovalState({
   );
 }
 
-/** Reads the request's documents once under their shared artifact keys for a card host. */
-export function useApprovalCardState(ask: Pick<Ask, "approval" | "kind" | "state"> | undefined): {
+/** Use the issue's full projections on Dashboard. Missing documents stay unread here:
+ *  the existing document link opens the document and Show diff reads its two versions.
+ *  Other hosts keep their own artifact reads. */
+export function useApprovalCardState(
+  ask: Pick<Ask, "approval" | "kind" | "state"> | undefined,
+  issue?: Pick<IssueDetails, "artifacts">
+): {
   approvalAwaits: boolean;
   approvalState: ReactNode;
 } {
   const approval = ask?.kind === "approval" ? ask.approval : undefined;
   const id = approvalDocuments(approval)[0]?.artifact_id;
-  const artifact = useQuery({ ...artifactQueryOptions(id ?? ""), enabled: id !== undefined }).data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const lead = useQuery({
+    ...artifactQueryOptions(id ?? ""),
+    enabled: id !== undefined && issue === undefined,
+  });
+  const artifact =
+    id === undefined
+      ? undefined
+      : issue === undefined
+        ? lead.data
+        : issue.artifacts?.find((document) => document.id === id);
+  const documents = useRequestDocuments(
+    approval,
+    issue === undefined && artifact !== undefined,
+    issue === undefined ? undefined : (issue.artifacts ?? [])
+  );
   return {
     approvalAwaits: !requestDocumentsApproved(documents),
     approvalState:
@@ -366,7 +394,7 @@ export function ApprovalRequestReview({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("request");
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);

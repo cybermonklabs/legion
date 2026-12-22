@@ -4733,7 +4733,19 @@ function InboxBody({
           id={id}
           key={id}
           onRelease={onRelease}
-          onSelect={() => setOpenInDrawer(undefined)}
+          onSelect={(_, event) => {
+            // Releasing a text drag can also dispatch a click. Keep the words selected.
+            const selection = window.getSelection();
+            const target = event?.target;
+            if (
+              selection?.isCollapsed === false &&
+              target instanceof Node &&
+              selection.containsNode(target, true)
+            ) {
+              return;
+            }
+            setOpenInDrawer(undefined);
+          }}
           section={section}
         >
           {row.kind === "ask" ? (

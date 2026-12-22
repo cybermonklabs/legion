@@ -3,8 +3,8 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
-  issueAsksQuery,
   issueCoverageQuery,
+  issueOpenAsksQuery,
   issueQuery,
   myRepliesKey,
   whoAmIQuery,
@@ -82,7 +82,7 @@ export interface WaitingReads {
    *  resolved. */
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
-  /** The shared issue ask list (`asks?state=all`); the waiting rule selects open asks from it. */
+  /** The issue's open asks (`asks?state=open`). */
   readonly asks: readonly IssueAskRow[] | undefined;
   readonly decisions: IssueDecisions | undefined;
   /** The comments of each document a decision a Change can be asked of stands in
@@ -318,12 +318,12 @@ export interface WaitingView {
  * its key, never by its age (`EVENT_FRESH`), so a part that mounts again sends none of them a
  * second time.
  */
-export function useWaitingItems(issueKey: string): WaitingView {
+export function useWaitingItems(issueKey: string, fetch = true): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH, enabled: fetch }).data;
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, fetch), ...EVENT_FRESH }).data;
   // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
   const changeDocuments = useMemo(
     () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
@@ -334,15 +334,17 @@ export function useWaitingItems(issueKey: string): WaitingView {
     queries: changeDocuments.map((artifact) => ({
       ...decisionChangesQuery(issueKey, artifact),
       ...EVENT_FRESH,
+      enabled: fetch,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
-  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH, enabled: fetch }).data;
+  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH, enabled: fetch }).data;
   const loaded =
     whoAmI !== undefined &&
     issue !== undefined &&
     asks !== undefined &&
     decisions !== undefined &&
+    (fetch || changes !== undefined) &&
     coverage !== undefined &&
     replies !== undefined;
   return useMemo(
@@ -366,11 +368,7 @@ export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;
  */
 export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const asks = useQuery({
-    ...EVENT_FRESH,
-    queryKey: ["asks", issueKey, "open"],
-    queryFn: () => api.listIssueAsks(issueKey, "open"),
-  }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   return useMemo(
     () =>
       waitingItems({

@@ -484,9 +484,20 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			rows[i].LastReply = &reply
 		}
 	}
-	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader, snoozeLogin); err != nil {
-			return nil, err
+	if withThread || snoozeLogin != "" {
+		ids := make([]string, len(asks))
+		for i := range asks {
+			ids[i] = asks[i].ID
+		}
+		if withThread {
+			if err := s.attachIssueAskThreads(ctx, who, rows, ids, reader); err != nil {
+				return nil, err
+			}
+		}
+		if snoozeLogin != "" {
+			if err := s.attachIssueAskMarks(ctx, snoozeLogin, rows, ids); err != nil {
+				return nil, err
+			}
 		}
 	}
 	reader.resolve()

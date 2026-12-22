@@ -114,12 +114,12 @@ const SURFACE_SIZES: readonly Size[] = [
   { width: 1920, height: 1080 },
 ];
 
-/** The sizes the sticky step reads at: from 1280 px, where the issue page's Review margin is a
- *  column stuck at the screen's height beside the page. */
+/** The sticky step uses desktop widths and enough height for Review's properties and contents.
+ *  The separate surface sweep still reads the ordinary shorter desktop sizes. */
 const STICKY_SIZES: readonly Size[] = [
-  { width: 1280, height: 720 },
-  { width: 1600, height: 1000 },
-  { width: 1920, height: 1080 },
+  { width: 1280, height: 1800 },
+  { width: 1600, height: 1900 },
+  { width: 1920, height: 2000 },
 ];
 
 /** The size the sideways step reads at: the update banner, centred at the foot, lies over the
