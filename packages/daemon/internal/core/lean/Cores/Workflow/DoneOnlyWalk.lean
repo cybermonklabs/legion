@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.SignOffRest
 import Cores.Workflow.SettleRepeat
 
 /-!
@@ -228,6 +229,10 @@ theorem KeepsDone.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsDone.mk h rfl rfl rfl
 
+theorem KeepsDone.clearSignOff {a x : Stepping} {t : Task} (h : KeepsDone a x) : KeepsDone a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsDone a x) : KeepsDone a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -264,6 +269,12 @@ theorem KeepsDone.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {wh
 theorem KeepsDone.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsDone a x) : KeepsDone a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsDone.mk h rfl rfl rfl
+
+theorem KeepsDone.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsDone a x) :
+    KeepsDone a (acceptedMove p t n x) := by
+  rcases acceptedMove_cases p t n x with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsDone.mk h rfl rfl rfl
 
 /-! ### Through the copy's `do` blocks: the combinators `keeps_step` takes (`C5Starts.lean`), for `KeepsDone` -/
 
@@ -678,7 +689,7 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kd_step
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)
-    | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
+    | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.clearSignOff (KeepsDone.forgetRunningAgent h)) ht) t.id
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
@@ -760,7 +771,7 @@ theorem passRecorded_shape (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): it writes only its task, of
@@ -1027,19 +1038,35 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
+/-- The sign-off pass moves tasks on through `moveOn` and writes nothing else a task's done reads (INFRA-6532 S4).
+Each moves a task signed off, which runs, so the gate of the walk did not make it done. -/
+theorem KeepsDone.settleSignOffs {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_signed (KeepsDone a)
+    (fun b ti t hb _ _ hcur hs => by
+      have hr : t.state = TaskRunning := by
+        unfold signedOff at hs
+        generalize stepAt t t.«at» = p at hs
+        obtain ⟨step, ok⟩ := p
+        simp only [Bool.and_eq_true, beq_iff_eq] at hs
+        exact hs.1.1.1.2
+      exact KeepsDone.acceptedMove (KeepsDone.moveOn hb fun hd =>
+        absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide)))
+    x h.nodup h
+
 /-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
-task that runs. -/
+task that runs, the sign-off's move marking the effects from the pass's own on (`acceptedMove`, INFRA-6532 S4). -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
-        t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+        t.state = TaskRunning ∧
+          ∃ p c e w, y = acceptedMove p t st.effects.length (moveOn st (taskIndex st.s.tasks t.id).1 c e w)) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, _, rfl⟩)⟩; simp_all)
 
 /-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
 moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
@@ -1086,21 +1113,23 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hr, p, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)
-      exact ⟨KeepsDone.moveOn hy hd, hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1⟩
+      exact ⟨KeepsDone.acceptedMove (KeepsDone.moveOn hy hd), hother _
+        (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)⟩
   exact hP.1
 
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the
-gate, as each pass does. -/
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
+changes nothing, makes a task done only through the gate, as each pass does. -/
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx) x h
+  SettleRepeat.settle_inv_of (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx)
+    (fun _ hx => KeepsDone.settleSignOffs hx) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by

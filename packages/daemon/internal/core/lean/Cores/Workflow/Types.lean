@@ -350,6 +350,9 @@ structure FailedInput where
   unread : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
+sign-off's move enters (`markAccepted`, `Step.lean`), 0 on every other owe (INFRA-6532 S4; LEGION, 2026-12-18 00:59Z):
+the start effect names the sign-off, where the engine inferred it from the state's shape. -/
 structure Owe where
   claim : String
   role : String
@@ -363,6 +366,7 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  accepted : Int64 := 0
   /-- Go's `Fresh`: the start this owe makes retries its claim in a fresh session, as a retry a person or the
   controller asks for says. A start held for a busy agent keeps it, its release owes it so,
   and the sessions core reads it when it starts the agent. -/
@@ -475,6 +479,12 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
+  issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
+  awaitingPerson : Bool := false
+  /-- The issue's own state (`record.Issue.OwnState`: "", "verifying" or "done"), which the issue's standing reads over
+  its tasks' (`derivedStanding`). -/
+  ownState : String := ""
   /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
   move back is fenced on. -/
   openStep : StepEntry := default
@@ -494,6 +504,8 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+/-- The owner's sign-off of the task the call names, "" for none (INFRA-6532 S4, the engine's `signOff`). -/
+def EventSignOff : EventKind := "sign_off"
 def EventBackward : EventKind := "backward"
 def EventRetry : EventKind := "retry"
 def EventWorkerLost : EventKind := "worker_lost"
@@ -613,6 +625,7 @@ structure Event where
   agentGeneration : Int64 := 0
   agentStart : Owe := default
   starting : StartPlace := default
+  signOffTask : String := ""
   backward : Backward := default
   retry : Retry := default
   workerLost : WorkerLost := default
@@ -663,6 +676,11 @@ def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
 def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
+
+/-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none. -/
+def NewSignOff (at_ : Core.Time) (task : String) : Event :=
+  { kind := EventSignOff, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, signOffTask := task }
 
 /-- `workflow.NewBackward`. -/
 def NewBackward (at_ : Core.Time) (b : Backward) : Event :=

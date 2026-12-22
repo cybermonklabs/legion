@@ -3920,7 +3920,11 @@ export const LegionStallStoppedRequest = z.strictObject({
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
  * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
- * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. Since entry 20261219113849
+ * (signoff-joined-head) a task at `accepting` that still waits for the join of its needs is refused
+ * `409 SIGNOFF_JOIN_WAITING`, changing nothing: the architect signs it off once that join lands; and
+ * a task that implements nothing, where neither the step before the acceptance nor its pull
+ * request names a head, is signed off on the head it joined. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The

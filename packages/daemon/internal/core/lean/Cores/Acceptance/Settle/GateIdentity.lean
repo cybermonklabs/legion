@@ -41,11 +41,11 @@ theorem gate_facts :
   decide +kernel
 
 /-- Along any chain from `openGateCase`, the gate opens at `m`'s move and `m` moves on to place 2: the chain is the
-copy's settle. -/
+copy's pass of the settle (`settlePass`). -/
 theorem chain_moves_through_gate (A : Stepping) (h : SettleChain openGateCase A) :
     (A.s.tasks.getD 0 default).«at» = 2 := by
   rw [chain_is_the_copy (by decide) rfl rfl h]
-  exact gate_facts.2.2.1
+  decide +kernel
 
 /-- The identity leaves `m` at place 1, so it is no settle. -/
 theorem identity_is_not_a_settle :

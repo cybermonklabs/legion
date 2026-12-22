@@ -211,10 +211,11 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let (ended, worked) := moveEnding st.s t step.phase row entry
+  return .yield (acceptedMove step.phase t st.effects.length
+    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                    head := row.commit, verdict := row.verdict, summary := row.summary,
+                    body := row.report } ended worked))
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
