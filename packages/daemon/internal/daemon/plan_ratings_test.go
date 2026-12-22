@@ -75,7 +75,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 	generation := r.d.state().Issues[r.key].Generation
 
 	rating := record.PlanRating{Rating: 4, Reason: "The tasks could merge independently."}
-	want := make(map[string]twoMergeRecordWant, len(plan.order))
+	want := make(map[string]vRecordsWalk, len(plan.order))
 	for _, task := range plan.order {
 		take := func(at phase.Phase) (*stepClaimant, taskStep) {
 			return r.stepWhere(fmt.Sprintf("task %s at %s", task, at), func(s taskStep) bool {
@@ -100,7 +100,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		tester.endTurn()
 
 		r.waitSteps("the start of owner acceptance for task "+task, func(read stepRecordsRead) error {
-			row := mergeTaskRecords(read, task).find("step", 3, 1)
+			row := recordsForTask(read, task).find("step", 3, 1)
 			if row.ID != "" && row.StartedAt != nil && row.EndedAt == nil {
 				return nil
 			}
@@ -132,23 +132,29 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 			t.Fatalf("task %s merged pull request %d, want %d, which its implementer opened", task, merged, number)
 		}
 		merger.endTurn()
-		want[task] = twoMergeRecordWant{pull: number, rating: retroRating, steps: withOwners(t, []stepWant{
-			{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
-			{kind: "step", step: 2, attempt: 1, role: "tester", typ: "testing", result: "passed"},
-			{kind: "step", step: 3, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
-			{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
-			{kind: "merge", attempt: 1, role: "merger", result: "passed"},
-		}, recordsOwner(implementer), recordsOwner(tester), recordsOwner(owner), recordsOwner(agent), recordsOwner(merger))}
+		want[task] = vRecordsWalk{
+			vRecordsRow: vRecordsRow{retro: retroRating},
+			walkIssue:   walkIssue{key: r.key, number: number},
+			task:        task,
+			generation:  generation,
+			records: withOwners(t, []stepWant{
+				{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
+				{kind: "step", step: 2, attempt: 1, role: "tester", typ: "testing", result: "passed"},
+				{kind: "step", step: 3, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
+				{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
+				{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+			}, recordsOwner(implementer), recordsOwner(tester), recordsOwner(owner), recordsOwner(agent), recordsOwner(merger)),
+		}
 	}
-	if want["a"].pull == want["b"].pull {
-		t.Fatalf("both scripted merges used pull request %d", want["a"].pull)
+	if want["a"].number == want["b"].number {
+		t.Fatalf("both scripted merges used pull request %d", want["a"].number)
 	}
 	r.waitClosed()
 
 	var steps stepRecordsRead
 	r.waitSteps("the records of both merged tasks", func(read stepRecordsRead) error {
 		steps = read
-		return twoMergeStepsHold(read, generation, want)
+		return twoMergeStepsHold(read, want)
 	})
 	finished := []ratedWant{{walkIssue: r.issues[0], steps: steps, rating: &rating, ratedTask: "b"}}
 	r.waitPlansRead("the finished two-merge owner plan", func(read projectPlansRead) error {
@@ -171,7 +177,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 	})
 
 	t.Run("missing step record", func(t *testing.T) {
-		deleted := mergeTaskRecords(steps, "b").find("step", 2, 1).ID
+		deleted := recordsForTask(steps, "b").find("step", 2, 1).ID
 		if deleted == "" {
 			t.Fatal("cannot delete task b's tester record: the issue read did not list it")
 		}
@@ -180,24 +186,18 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := twoMergeStepsHold(read, generation, want); err == nil ||
-			!strings.Contains(err.Error(), "b: the read holds no record of step 2 attempt 1") {
+		if err := twoMergeStepsHold(read, want); err == nil ||
+			!strings.Contains(err.Error(), "b: "+r.key+": the read holds no record of step 2 attempt 1") {
 			t.Fatalf("the issue check after deleting task b's tester record = %v, want the missing step error", err)
 		}
 	})
-}
-
-type twoMergeRecordWant struct {
-	pull   int
-	rating *record.PlanRating
-	steps  []stepWant
 }
 
 func recordsOwner(c *stepClaimant) *stepOwner {
 	return &stepOwner{agent: string(c.token), session: c.session, model: c.model}
 }
 
-func mergeTaskRecords(read stepRecordsRead, task string) stepRecordsRead {
+func recordsForTask(read stepRecordsRead, task string) stepRecordsRead {
 	for i, group := range read.Tasks {
 		if group.Task == task {
 			return stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}
@@ -206,7 +206,7 @@ func mergeTaskRecords(read stepRecordsRead, task string) stepRecordsRead {
 	return stepRecordsRead{Issue: read.Issue}
 }
 
-func twoMergeStepsHold(read stepRecordsRead, generation uint64, want map[string]twoMergeRecordWant) error {
+func twoMergeStepsHold(read stepRecordsRead, want map[string]vRecordsWalk) error {
 	if len(read.Tasks) != len(want) {
 		return fmt.Errorf("the issue read lists %d tasks, want %d", len(read.Tasks), len(want))
 	}
@@ -217,22 +217,8 @@ func twoMergeStepsHold(read stepRecordsRead, generation uint64, want map[string]
 			return fmt.Errorf("the issue read lists an unknown or repeated task %q", task.Task)
 		}
 		seen[task.Task] = true
-		if err := taskStepsHold(stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}, task.Task, w.steps); err != nil {
+		if err := w.recordsHold(stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}); err != nil {
 			return fmt.Errorf("%s: %w", task.Task, err)
-		}
-		for _, row := range task.Steps {
-			if row.Generation != generation || row.EndedAt.Before(*row.StartedAt) ||
-				row.Repo == nil || !strings.EqualFold(*row.Repo, liveRepo) || row.PullRequest == nil || *row.PullRequest != w.pull {
-				return fmt.Errorf("%s: %s step %d does not name generation %d, ordered times and pull request %s#%d: %+v",
-					task.Task, row.Kind, row.Step, generation, liveRepo, w.pull, row)
-			}
-			if row.Kind == "retro" && w.rating != nil {
-				if row.Rating == nil || row.RatingReason == nil || *row.Rating != w.rating.Rating || *row.RatingReason != w.rating.Reason {
-					return fmt.Errorf("%s: retro does not hold rating %d with reason %q: %+v", task.Task, w.rating.Rating, w.rating.Reason, row)
-				}
-			} else if row.Rating != nil || row.RatingReason != nil {
-				return fmt.Errorf("%s: %s step %d unexpectedly holds a rating or reason: %+v", task.Task, row.Kind, row.Step, row)
-			}
 		}
 	}
 	return nil
@@ -447,7 +433,7 @@ func finishedHold(read projectPlansRead, want []ratedWant) error {
 		}
 		retro := w.steps.find("retro", 0, 1)
 		if w.ratedTask != "" {
-			retro = mergeTaskRecords(w.steps, w.ratedTask).find("retro", 0, 1)
+			retro = recordsForTask(w.steps, w.ratedTask).find("retro", 0, 1)
 		}
 		switch {
 		case got.ClosedAt.IsZero():
