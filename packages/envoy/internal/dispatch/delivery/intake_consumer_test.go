@@ -29,11 +29,12 @@ import (
 
 // TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft holds what bind does to the
 // durable production already has. An earlier release left it with a filter-subject set that
-// withholds every workflow run on a hub below v2.15 (githubIntakeSubject), and with the
-// server's own flow control, 1,000 messages outstanding against a 30-second ack wait, which
-// redelivers faster than a handler doing its GitHub calls inline can acknowledge. Neither can be
-// set once and forgotten, since the durable already exists: bind has to correct both without an
-// operator noticing a log line, which is what this holds.
+// withheld every workflow run on a hub below v2.15, and with the server's own flow control, 1,000
+// messages outstanding against a 30-second ack wait, which redelivers faster than a handler doing
+// its GitHub calls inline can acknowledge. Neither can be set once and forgotten, since the
+// durable already exists: bind has to correct both, to this release's filter subjects
+// (githubIntakeSubjects) and flow control, without an operator noticing a log line, which is what
+// this holds.
 func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -85,8 +86,8 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 		return fmt.Sprintf("durable ack_wait/max_ack_pending = %s/%d, want %s/%d (bind must correct an earlier release's flow control)",
 			info.Config.AckWait, info.Config.MaxAckPending, tuningFor(t).ackWait(), intakeMaxAckPending)
 	})
-	if info.Config.FilterSubject != githubIntakeSubject || len(info.Config.FilterSubjects) > 0 {
-		t.Fatalf("durable filter = %q / %v, want %q", info.Config.FilterSubject, info.Config.FilterSubjects, githubIntakeSubject)
+	if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, githubIntakeSubjects) {
+		t.Fatalf("durable filter = %q / %v, want %v", info.Config.FilterSubject, info.Config.FilterSubjects, githubIntakeSubjects)
 	}
 	// The bound this release holds: what NATS may have outstanding has to be acknowledgeable
 	// inside the ack wait, handled one at a time under intakeMessageTimeout.
@@ -126,9 +127,8 @@ func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
 // shape claims all of them. On nats-server v2.15.1 every shape hands all of them over too, the old
 // filter set -- the wildcard pull-request subject beside the workflow subject -- included; below
 // v2.15 that set handed over none of the runs while handing over every pull request, which is why
-// the durable an earlier release left never recorded a workflow run and why githubIntakeSubject is
-// one subject. The table below is this measurement, and githubIntakeSubject's comment carries the
-// older servers' one.
+// the durable an earlier release left never recorded a workflow run. The table below is this
+// measurement.
 func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	t.Parallel()
 	natsClient := intakeTestClient(t)
@@ -171,8 +171,8 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 		natsgo.ConsumerConfig{DeliverSubject: natsgo.NewInbox(), FilterSubjects: []string{oldSet[1]}})
 	pushPluralAll := probe("push, FilterSubjects = the whole old set",
 		natsgo.ConsumerConfig{DeliverSubject: natsgo.NewInbox(), FilterSubjects: oldSet})
-	pushWide := probe("push, FilterSubject = "+githubIntakeSubject,
-		natsgo.ConsumerConfig{DeliverSubject: natsgo.NewInbox(), FilterSubject: githubIntakeSubject})
+	pushWide := probe("push, FilterSubjects = githubIntakeSubjects",
+		natsgo.ConsumerConfig{DeliverSubject: natsgo.NewInbox(), FilterSubjects: githubIntakeSubjects})
 
 	// NumPending is what the server reports; what it hands over is a separate question. Fetch
 	// from a fresh pull durable of each shape by name, through the jetstream package, which binds
@@ -245,7 +245,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if runs, _ := fetch(t, row.name, row.plural, stored, row.filters...); runs != row.runs {
-				t.Errorf("delivered %d of %d workflow runs, want %d; githubIntakeSubject's comment gives this table, so revisit both",
+				t.Errorf("delivered %d of %d workflow runs, want %d; revisit this table",
 					runs, stored, row.runs)
 			}
 		})
@@ -291,19 +291,19 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	}
 	deleteOnCleanup("probe-plural-delivering")
 	pushed("bound to [workflow, PR-checks workflow] with an empty subject", "probe-plural-delivering", "", stored)
-	single, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	set, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable:        "probe-new-config",
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        tuningFor(t).ackWait(),
 		MaxAckPending:  intakeMaxAckPending,
 	})
 	if err != nil {
-		t.Fatalf("create the single-filter durable: %v", err)
+		t.Fatalf("create the durable of this release's filter subjects: %v", err)
 	}
-	deleteOnCleanup(single.Name)
-	pushed("bound to the new config on its own filter subject", single.Name, githubIntakeSubject, stored)
+	deleteOnCleanup(set.Name)
+	pushed("bound to the new config with an empty subject", set.Name, "", stored)
 
 	if pushWide != stored {
 		t.Fatalf("the push consumer this release creates matched %d of %d stored messages", pushWide, stored)
@@ -334,7 +334,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	}
 	gotRuns, gotPRs := fetch(t, "plural, the whole old set, with pull requests stored too", true, stored+prs, oldSet...)
 	if gotPRs != prs || gotRuns != stored {
-		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table and githubIntakeSubject's comment say it delivers both kinds on this server, so revisit both",
+		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table says it delivers both kinds on this server, so revisit it",
 			gotPRs, prs, gotRuns, stored)
 	}
 }
@@ -401,11 +401,10 @@ func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 
 	// A plural-filter durable part way through its stream, which is what bind replaces. Its filter
 	// set is the two workflow subjects alone rather than the whole set an earlier release carried:
-	// on the hubs that set ran against, below v2.15, it never handed a workflow run over
-	// (githubIntakeSubject), so it could not acknowledge one, and the replacement keys on the
-	// stream sequence of the ack floor whichever plural set the durable carries. The first messages
-	// are acknowledged through a pull fetch, which reaches them in stream order, so the ack floor
-	// sits at the last of them.
+	// on the hubs that set ran against, below v2.15, it never handed a workflow run over, so it
+	// could not acknowledge one, and the replacement keys on the stream sequence of the ack floor
+	// whichever plural set the durable carries. The first messages are acknowledged through a pull
+	// fetch, which reaches them in stream order, so the ack floor sits at the last of them.
 	if _, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: bus.DispatchDeliveryDurable,
 		FilterSubjects: []string{
@@ -473,8 +472,8 @@ func TestBindReplacesAPluralFilterDurableAtItsOwnAckFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the replacement durable: %v", err)
 	}
-	if after.Config.FilterSubject != githubIntakeSubject || len(after.Config.FilterSubjects) > 0 {
-		t.Fatalf("replacement filter = %q / %v, want %q", after.Config.FilterSubject, after.Config.FilterSubjects, githubIntakeSubject)
+	if after.Config.FilterSubject != "" || !slices.Equal(after.Config.FilterSubjects, githubIntakeSubjects) {
+		t.Fatalf("replacement filter = %q / %v, want %v", after.Config.FilterSubject, after.Config.FilterSubjects, githubIntakeSubjects)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -787,12 +786,12 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	leases := deliveryTestLeases(t, pool)
 	natsClient := intakeTestClient(t, bus.WithLogger(logger))
 
-	// A durable this release would recreate: the right filter subject, the server's own flow
+	// A durable this release would recreate: the right filter subjects, the server's own flow
 	// control rather than this package's, and no subscriber.
 	before, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 	})
 	if err != nil {
@@ -878,22 +877,22 @@ func awaitPushBound(t *testing.T, client *bus.Client, notOn, failure string) *na
 	return info
 }
 
-// consumerGenerationRow is one durable's config as a generation ships it.
+// consumerGenerationRow is one durable's config as a generation ships it: its one filter subject,
+// or its filter subjects joined by commas.
 type consumerGenerationRow struct {
-	filterSubject string
-	deliverPolicy natsgo.DeliverPolicy
-	ackPolicy     natsgo.AckPolicy
-	ackWait       time.Duration
-	maxAckPending int
+	filterSubject  string
+	filterSubjects string
+	deliverPolicy  natsgo.DeliverPolicy
+	ackPolicy      natsgo.AckPolicy
+	ackWait        time.Duration
+	maxAckPending  int
 }
 
 // consumerGenerations pins the config of each intake durable in every consumer generation a build
 // has shipped. A row is never edited once a build carries it: a build that changes a durable's
 // config ships a new generation (consumerConfigGeneration) and a new row, so a running older
 // build, whose take-over keeps a durable of a higher generation as it is deployed, never reverts
-// the change. Generation 1's filter subjects, ack waits and max ack pendings are the ones the
-// build before generations compares and updates in place, so they stay until no process of that
-// build runs.
+// the change.
 var consumerGenerations = map[int]map[string]consumerGenerationRow{
 	1: {
 		bus.DispatchDeliveryDurable: {
@@ -930,6 +929,40 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
+	// The events durable excludes raw CI copies and cipher's Event Streams, which Dispatch
+	// does not handle. A change to its filter list takes a new generation.
+	3: {
+		bus.DispatchDeliveryDurable: {
+			filterSubjects: strings.Join([]string{
+				"notifications.github.*.*.comment", "notifications.github.*.*.comment.>",
+				"notifications.github.*.*.default_branch", "notifications.github.*.*.default_branch.>",
+				"notifications.github.*.*.github_app_authorization", "notifications.github.*.*.github_app_authorization.>",
+				"notifications.github.*.*.installation", "notifications.github.*.*.installation.>",
+				"notifications.github.*.*.installation_repositories", "notifications.github.*.*.installation_repositories.>",
+				"notifications.github.*.*.issue", "notifications.github.*.*.issue.>",
+				"notifications.github.*.*.job", "notifications.github.*.*.job.>",
+				"notifications.github.*.*.mention", "notifications.github.*.*.mention.>",
+				"notifications.github.*.*.merge_group", "notifications.github.*.*.merge_group.>",
+				"notifications.github.*.*.pr", "notifications.github.*.*.pr.>",
+				"notifications.github.*.*.push", "notifications.github.*.*.push.>",
+				"notifications.github.*.*.repository", "notifications.github.*.*.repository.>",
+				"notifications.github.*.*.review", "notifications.github.*.*.review.>",
+				"notifications.github.*.*.sub_issue", "notifications.github.*.*.sub_issue.>",
+				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
+			}, ","),
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       5 * time.Minute,
+			maxAckPending: 4,
+		},
+		bus.DispatchJobDurable: {
+			filterSubject: "notifications.github.*.*.job.>",
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       30 * time.Second,
+			maxAckPending: 64,
+		},
+	},
 }
 
 // Each durable this build creates has exactly the config pinned for its generation, and carries
@@ -953,18 +986,44 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 			continue
 		}
 		got := consumerGenerationRow{
-			filterSubject: config.FilterSubject,
-			deliverPolicy: config.DeliverPolicy,
-			ackPolicy:     config.AckPolicy,
-			ackWait:       config.AckWait,
-			maxAckPending: config.MaxAckPending,
+			filterSubject:  config.FilterSubject,
+			filterSubjects: strings.Join(config.FilterSubjects, ","),
+			deliverPolicy:  config.DeliverPolicy,
+			ackPolicy:      config.AckPolicy,
+			ackWait:        config.AckWait,
+			maxAckPending:  config.MaxAckPending,
 		}
-		if got != row || len(config.FilterSubjects) > 0 {
-			t.Errorf("generation %d ships %s as %+v (filter subjects %v), but its pinned row is %+v; a changed config takes a new generation",
-				consumerConfigGeneration, config.Durable, got, config.FilterSubjects, row)
+		if got != row {
+			t.Errorf("generation %d ships %s as %+v, but its pinned row is %+v; a changed config takes a new generation",
+				consumerConfigGeneration, config.Durable, got, row)
 		}
 		if stamped := config.Metadata[generationKey]; stamped != strconv.Itoa(consumerConfigGeneration) {
 			t.Errorf("%s is created stamped with generation %q, want %d", config.Durable, stamped, consumerConfigGeneration)
 		}
+	}
+}
+
+// The delivery durable's fallback config (deliveryFallbackConfig), made from the config this build
+// creates it with, is exactly generation 2's pinned row and is stamped generation 2: a build of
+// generation 2 keeps the durable a fallback made as its own, and the fallback delivers what
+// generation 2 delivered.
+func TestTheDeliveryFallbackConfigIsGenerationTwosPinnedRow(t *testing.T) {
+	t.Parallel()
+	tuning := newIntakeTuning()
+	config := deliveryFallbackConfig(deliveryConsumerConfig(tuning))
+	row := consumerGenerations[deliveryFallbackGeneration][bus.DispatchDeliveryDurable]
+	got := consumerGenerationRow{
+		filterSubject:  config.FilterSubject,
+		filterSubjects: strings.Join(config.FilterSubjects, ","),
+		deliverPolicy:  config.DeliverPolicy,
+		ackPolicy:      config.AckPolicy,
+		ackWait:        config.AckWait,
+		maxAckPending:  config.MaxAckPending,
+	}
+	if got != row {
+		t.Errorf("the fallback config is %+v, but generation %d's pinned row is %+v", got, deliveryFallbackGeneration, row)
+	}
+	if stamped := config.Metadata[generationKey]; stamped != strconv.Itoa(deliveryFallbackGeneration) {
+		t.Errorf("the fallback config is stamped with generation %q, want %d", stamped, deliveryFallbackGeneration)
 	}
 }
