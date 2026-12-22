@@ -202,35 +202,38 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
   let row := stepRow s t
-  if row.commit == "" && row.record == "" then
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMainGate gate st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                                 body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
                                     body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-- `report` (`Step.lean:601-767`) over the gate `gate`. -/
@@ -368,9 +371,9 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOnGate gate st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOnGate gate st ti carried ended worked
   else if stands == Testing || stands == StepPhase then

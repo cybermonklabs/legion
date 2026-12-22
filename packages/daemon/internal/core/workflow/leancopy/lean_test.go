@@ -97,6 +97,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
 	"Workflow.valid_report_advances_coverage_11", "Workflow.valid_report_advances_coverage_12",
 	"Workflow.valid_report_advances_coverage_13", "Workflow.valid_report_advances_coverage_14",
+	"Workflow.custom_implementation_completion_witnesses",
 	"Workflow.valid_report_advances_coverage_15", "Workflow.valid_report_advances_coverage_16",
 	"Workflow.valid_report_advances_coverage_17", "Workflow.valid_report_advances_coverage_19",
 	"Workflow.valid_report_advances_coverage_21", "Workflow.valid_report_advances_coverage_22",
@@ -420,6 +421,10 @@ func TestLean_valid_report_advances_coverage_13(t *testing.T) {
 }
 func TestLean_valid_report_advances_coverage_14(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_14")
+}
+
+func TestLean_custom_implementation_completion_witnesses(t *testing.T) {
+	proofs.Check(t, "Workflow.custom_implementation_completion_witnesses")
 }
 func TestLean_valid_report_advances_coverage_15(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_15")

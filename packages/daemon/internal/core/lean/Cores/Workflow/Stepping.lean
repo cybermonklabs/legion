@@ -147,6 +147,13 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
+/-- The report, settled-pull-request refusal and pull-request event use the same completion decision
+(`step.go`, `attest.go`, `held.go`): a built-in implementation, or a pass of an implementation-type custom step. -/
+def implementationCompletion (t : Task) (stands : Phase) (verdict : String) : Bool :=
+  let step := stepAt t t.«at»
+  stands == Implementing ||
+    (stands == StepPhase && verdict == VerdictPass && step.2 && step.1.implements)
+
 /-- The row of `t`'s step where it stands: its own row at its place, or the zero row `rowAt` answers where none is kept.
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role

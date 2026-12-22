@@ -335,9 +335,9 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -484,9 +484,35 @@ def closes (s : State) (r : Report) : List Effect :=
 /-- The owed tasks once those waits closed. -/
 def owedLeft (s : State) (r : Report) : List Owed := s.owed.filter (fun o => !runMatch s r o)
 
+abbrev reportImplements (s : State) (r : Report) : Bool :=
+  implementationCompletion (Case.task s r) (Case.stands s r) r.verdict
+
+/-- A custom implementation pass takes the implementation branch, not the branch that records a read. -/
+def reviewsReportStep (s : State) (r : Report) : Bool :=
+  (Case.stands s r == StepPhase) && !reportImplements s r
+
+theorem reportImplements_phases {s : State} {r : Report} (h : reportImplements s r = true) :
+    Case.stands s r = Implementing ∨ Case.stands s r = StepPhase := by
+  simp only [reportImplements, implementationCompletion, Bool.or_eq_true, Bool.and_eq_true,
+    beq_iff_eq, and_assoc] at h
+  exact h.elim Or.inl (fun h => Or.inr h.1)
+
+theorem reportImplements_other {s : State} {r : Report} (hi : (Case.stands s r == Implementing) = false)
+    (hs : (Case.stands s r == StepPhase) = false) : reportImplements s r = false := by
+  simp [reportImplements, implementationCompletion, hi, hs]
+
+theorem reportImplements_reviewing {s : State} {r : Report}
+    (hv : (Case.stands s r == Reviewing) = true) : reportImplements s r = false := by
+  rw [beq_iff_eq] at hv
+  exact reportImplements_other (by rw [hv]; decide) (by rw [hv]; decide)
+
+theorem reportImplements_failed {s : State} {r : Report} (hi : (Case.stands s r == Implementing) = false)
+    (hp : (r.verdict == VerdictPass) = false) : reportImplements s r = false := by
+  simp [reportImplements, implementationCompletion, hi, hp]
+
 /-- The rows once rule 17 took `r`: the completed row, and, current at a step, the head it read. -/
 def takenRows (s : State) (t : Core.Time) (r : Report) : List Row :=
-  if Case.current s r = true ∧ Case.stands s r = StepPhase then
+  if Case.current s r = true ∧ reviewsReportStep s r = true then
     putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r)
   else putRow s.rows (completedRow s t r)
 
@@ -1113,9 +1139,10 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- Clause 7: the report passes its phase. -/
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
-  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
+  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
+    reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
 
 /-- Clause 8: the report fails its phase. A review round rejected for a task whose own pull request merged to main is
@@ -1201,7 +1228,7 @@ variable (s : State) (t : Core.Time) (r : Report)
 
 /-- Group 5: an implementer's completion the route read no pull request for, open at another head. -/
 def HeldImplementation : Prop :=
-  Case.stands s r = Implementing ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
+  reportImplements s r = true ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
     s.pullRequest.head ≠ r.commit
 
 /-- Group 2: the round of the reviewer's completion is stuck. -/
@@ -1222,7 +1249,16 @@ end Cases
 def missingNotice (s : State) (r : Report) : Effect :=
   noticeOf { (default : Notice) with
     to := s.owner, kind := NoticePullRequestMissing, task := (Case.task s r).id, place := (Case.task s r).«at»,
-    why := pullRequestAtAnotherHeadWords s.issue r.commit s.pullRequest s.implementer }
+    why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } s.pullRequest }
+
+theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr : PullRequest) :
+    heldHeadWords x (Case.task s r) (completedRow s t r) pr =
+      heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr := by
+  have fields : (completedRow s t r).commit = r.commit ∧ (completedRow s t r).claim = r.claim ∧
+      (completedRow s t r).role = (Case.row s r).role := by
+    unfold completedRow
+    split <;> unfold ratedRow <;> split <;> exact ⟨rfl, rfl, rfl⟩
+  simp only [heldHeadWords, fields.1, fields.2.1, fields.2.2]
 
 /-- The report_step effect of a report of a run a move already ended. -/
 def reportStepEffect (s : State) (t : Core.Time) (r : Report) : Effect :=
@@ -1685,7 +1721,7 @@ def readStep (s : State) (t : Core.Time) (r : Report) (st : Stepping) : Stepping
 def stepTaken (s : State) (t : Core.Time) (r : Report) : Stepping :=
   let st := takenSt s t r
   let row := reviewedHead (completedRow s t r) (Case.entry s r) r
-  if (Case.stands s r == StepPhase) = true then { st with s.rows := putRow st.s.rows row } else st
+  if reviewsReportStep s r = true then { st with s.rows := putRow st.s.rows row } else st
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
@@ -1702,10 +1738,10 @@ theorem afterTaken_planning (hc : Case.current s r = true)
 theorem afterTaken_implementing (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false)
-    (hi : (Case.stands s r == Implementing) = true) :
+    (hi : reportImplements s r = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (if (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
-        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) r.commit s.pullRequest
+        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) (completedRow s t r) s.pullRequest
       else if appliesImplementation s.pullRequest = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
@@ -1717,7 +1753,7 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
 theorem afterTaken_testing (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false)
-    (hi : (Case.stands s r == Implementing) = false)
+    (hi : reportImplements s r = false)
     (ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (if (r.verdict == VerdictPass) = true then
@@ -1727,8 +1763,8 @@ theorem afterTaken_testing (hc : Case.current s r = true)
       else stepTaken s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep, stepTaken]
-  simp only [hc, hl, hp, hi, ht, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
-    Bool.and_false]
+  simp only [reviewsReportStep, hi, Bool.not_false, Bool.and_true, hc, hl, hp, ht, Bool.not_true,
+    Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure, Bool.and_false]
 
 theorem afterTaken_reviewing (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
@@ -1741,8 +1777,8 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
         (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep]
-  simp only [hc, hl, hp, hi, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
-    Bool.and_false]
+  simp only [hc, hl, hp, reportImplements_reviewing hv, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    Bool.true_and, Id.run_pure, Bool.and_false]
 
 end
 
@@ -2599,32 +2635,31 @@ theorem taskIndex_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i defaul
     taskIndex (l.set i x) x.id = taskIndex l x.id :=
   taskIndex_map (map_id_set h) x.id
 
-theorem takenSt_off (ha : s.attests = false) (hst : (Case.stands s r == StepPhase) = false) :
+theorem takenSt_off_unreviewed (ha : s.attests = false) (hst : reviewsReportStep s r = false) :
     takenSt s t r = taken0 s t r := by
-  have hr : takenRows s t r = putRow s.rows (completedRow s t r) := by
-    have hn : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-      rintro ⟨-, h⟩
-      simp [h] at hst
-    simp only [takenRows, hn, ↓reduceIte]
+  have hr : takenRows s t r = putRow s.rows (completedRow s t r) := by simp [takenRows, hst]
   unfold takenSt taken0
   simp only [ha, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend, hr]
   rfl
 
+theorem takenSt_off (ha : s.attests = false) (hst : (Case.stands s r == StepPhase) = false) :
+    takenSt s t r = taken0 s t r :=
+  takenSt_off_unreviewed ha (by simp [reviewsReportStep, hst])
+
 theorem stepTaken_off (ha : s.attests = false) (hc : Case.current s r = true) :
     stepTaken s t r = taken0 s t r := by
   unfold stepTaken
-  by_cases hst : (Case.stands s r == StepPhase) = true
+  by_cases hst : reviewsReportStep s r = true
   · have hr : takenRows s t r =
         putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r) := by
-      have hp : Case.current s r = true ∧ Case.stands s r = StepPhase := ⟨hc, by simpa using hst⟩
-      simp only [takenRows, hp, and_self, ↓reduceIte]
+      simp only [takenRows, hc, hst, and_self, ↓reduceIte]
     simp only [hst, ↓reduceIte]
     unfold takenSt taken0
     simp only [ha, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend, hr]
     rfl
-  · have hst' : (Case.stands s r == StepPhase) = false := by simpa using hst
+  · have hst' : reviewsReportStep s r = false := Bool.eq_false_iff.mpr hst
     simp only [hst', Bool.false_eq_true, ↓reduceIte]
-    exact takenSt_off ha hst'
+    exact takenSt_off_unreviewed ha hst'
 
 theorem emit_unId (st : Stepping) (e : Effect) :
     (emit st e).2.effects.map unId = st.effects.map unId ++ [unId e] ∧
@@ -2816,9 +2851,9 @@ section
 variable {s : State} {t : Core.Time} {r : Report}
 
 theorem heldRow_mem (hc : Case.current s r = true) :
-    (if Case.stands s r = StepPhase then reviewedHead (completedRow s t r) (Case.entry s r) r
+    (if reviewsReportStep s r = true then reviewedHead (completedRow s t r) (Case.entry s r) r
      else completedRow s t r) ∈ takenRows s t r := by
-  by_cases h : Case.stands s r = StepPhase
+  by_cases h : reviewsReportStep s r = true
   · simp only [takenRows, hc, h, and_self, ↓reduceIte]
     exact mem_putRow_self _ _
   · simp only [takenRows, hc, h, true_and, ↓reduceIte]
@@ -3320,13 +3355,14 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
       (moveOn (taken0 s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
-  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨h, hpass⟩ | ⟨h, hround⟩
+  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨h, hpass, hi⟩ | ⟨h, hround⟩
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide),
       takenSt_off ha (by rw [stands_beq h]; decide)]
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide),
       takenSt_off ha (by rw [stands_beq h]; decide)]
-  · rw [afterTaken_implementing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      takenSt_off ha (by rw [stands_beq h]; decide)]
+  · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
+      rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
+    rw [afterTaken_implementing hc hl hpl h, takenSt_off_unreviewed ha (by simp [reviewsReportStep, h])]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
@@ -3334,8 +3370,6 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
       rcases h with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases h with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
-    have hi : (Case.stands s r == Implementing) = false := by
-      rcases h with h | h <;> rw [stands_beq h] <;> decide
     rw [afterTaken_testing hc hl hpl hi ht, stepTaken_off ha hc]
     simp only [hpass, beq_self_eq_true, ↓reduceIte]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
@@ -3403,7 +3437,8 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
       rcases h with h | h <;> rw [stands_beq h] <;> decide
     have hnr : Case.stands s r ≠ Reviewing := by
       rcases h with h | h <;> rw [h] <;> decide
-    rw [show failRt s r = r.returnTo by simp [failRt, hnr], afterTaken_testing hc hl hpl hi ht, stepTaken_off ha hc]
+    have hi' := reportImplements_failed hi (by rw [hfail]; decide)
+    rw [show failRt s r = r.returnTo by simp [failRt, hnr], afterTaken_testing hc hl hpl hi' ht, stepTaken_off ha hc]
     have hfp : (VerdictFail == VerdictPass) = false := by decide
     simp only [hfail, hfp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, returnReason, hnr]
   · rw [show failRt s r = 0 by simp [failRt, h],
@@ -3557,8 +3592,10 @@ theorem afterTaken_other (hc : Case.current s r = true)
     afterTaken s t r = readStep s t r (rateStep s t r (takenSt s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep]
-  simp only [hc, hl, hp, hi, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
-    Bool.and_false]
+  have hs : (Case.stands s r == StepPhase) = false := by
+    cases h : (Case.stands s r == StepPhase) <;> simp_all only [Bool.or_true, Bool.false_eq_true]
+  simp only [hc, hl, hp, reportImplements_other hi hs, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    Bool.true_and, Id.run_pure, Bool.and_false]
 
 /-- The outcome of a report whose step leaves `taken0` as it is but for `notices`, emitted in order. -/
 theorem stays_of {notices : List Effect} (hv : Valid s r) (ha : s.attests = false)
@@ -3583,10 +3620,12 @@ theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hh : HeldImplemen
   have hc : Case.current s r = true := hv.2
   have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
     simp [hg, ho, hd]
-  refine stays_of hv ha (by rw [stands_beq h]; decide) ?_
-  rw [afterTaken_implementing hc (lateReview_off ha) (by rw [stands_beq h, stands_beq h]; decide)
-    (by rw [stands_beq h]; decide), takenSt_off ha (by rw [stands_beq h]; decide)]
-  simp only [hg', ↓reduceIte]
+  have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
+    rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
+  refine stays_of hv ha (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide) ?_
+  rw [afterTaken_implementing hc (lateReview_off ha) hpr h,
+    takenSt_off_unreviewed ha (by simp [reviewsReportStep, h])]
+  simp only [hg', ↓reduceIte, tellPullRequestAtAnotherHead, heldHeadWords_completed]
   rfl
 
 /-- A valid report that neither passes, fails, is held nor is stuck moves nothing (rule 17, "any other
@@ -3604,8 +3643,8 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by simp [hP, hR]
   have hret : (Case.stands s r == Retro) = false := by simp [hR]
   refine stays_of hv ha hret ?_
-  by_cases hI : Case.stands s r = Implementing
-  · rw [roundOf_nil (by rw [hI]; decide)]
+  by_cases hI : reportImplements s r = true
+  · rw [roundOf_nil (by rcases reportImplements_phases hI with h' | h' <;> rw [h'] <;> decide)]
     have hlm : appliesImplementation s.pullRequest = false := by
       cases h : appliesImplementation s.pullRequest
       · rfl
@@ -3615,23 +3654,26 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
       · rfl
       · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
         exact absurd ⟨hI, h.1.1, h.1.2, h.2⟩ hnh
-    rw [afterTaken_implementing hc hl hpr (by rw [stands_beq hI]; decide),
-      takenSt_off ha (by rw [stands_beq hI]; decide)]
+    rw [afterTaken_implementing hc hl hpr hI, takenSt_off_unreviewed ha (by simp [reviewsReportStep, hI])]
     simp only [hg, hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
   · rw [roundOf_nil (by rcases hT with h | h <;> rw [h] <;> decide)]
     have hpass : (r.verdict == VerdictPass) = false := by
-      simpa using fun h => hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h⟩))))
+      simpa using fun h => hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h, Bool.eq_false_iff.mpr hI⟩))))
     have hfail : (r.verdict == VerdictFail) = false := by
       simpa using fun h => hnf (Or.inl ⟨hT, h⟩)
     have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases hT with h | h <;> simp [h]
-    rw [afterTaken_testing hc hl hpr (by simpa using hI) ht, stepTaken_off ha hc]
+    rw [afterTaken_testing hc hl hpr (Bool.eq_false_iff.mpr hI) ht, stepTaken_off ha hc]
     simp only [hpass, hfail, Bool.false_eq_true, ↓reduceIte]
     rfl
   have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false := by
     simp only [not_or] at hT; simp [hT.1, hT.2]
+  have hnot : (Case.stands s r == Implementing) = false := by
+    apply beq_eq_false_iff_ne.mpr
+    intro h
+    exact hI (by simp [reportImplements, implementationCompletion, h])
   by_cases hV : Case.stands s r = Reviewing
   · have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
@@ -3641,10 +3683,10 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
         · exact absurd (Or.inr ⟨hV, h, hm⟩) hnf
         · exact absurd ⟨hV, h, hm⟩ hnm
       · exact absurd ⟨hV, h⟩ hns
-    rw [afterTaken_reviewing hc hl hpr (by simpa using hI) ht (by simp [hV]),
+    rw [afterTaken_reviewing hc hl hpr hnot ht (by simp [hV]),
       takenSt_off ha (by rw [stands_beq hV]; decide), settleRound_open (by exact RoundRules.copy_outcome hopen),
       openRound_emitAll, roundList_of_tasks (s := s) (t := t) (r := r) (X := taken0 s t r) rfl rfl hV]
-  rw [afterTaken_other hc hl hpr (by simpa using hI) ht (by simpa using hV),
+  rw [afterTaken_other hc hl hpr hnot ht (by simpa using hV),
     takenSt_off ha (by simp only [beq_eq_false_iff_ne]; exact fun h => hT (Or.inr h)), roundOf_nil hV]
   rfl
 
@@ -3690,9 +3732,7 @@ theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hm : Me
 /-- The step once rule 17 took a report that is not current. -/
 theorem takenSt_left (hc : Case.current s r = false) : takenSt s t r = taken0 s t r := by
   have hr : takenRows s t r = putRow s.rows (completedRow s t r) := by
-    have hn : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-      rintro ⟨h, -⟩; simp [hc] at h
-    simp only [takenRows, hn, ↓reduceIte]
+    simp [takenRows, hc]
   unfold takenSt taken0
   simp only [hc, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, closeOwed_eq, spend, hr]
   rfl
@@ -4457,35 +4497,36 @@ theorem AttestTaken.evidence {x : Stepping} {p : Stepping} (h : AttestTaken s t 
   refine ⟨L0, p.s.evidence, ?_⟩
   rw [hp.2, hx]
 
-theorem takenSt_attestTaken (hc : Case.current s r = true) (ha : s.attests = true)
-    (hst : (Case.stands s r == StepPhase) = false) : AttestTaken s t r (takenSt s t r).s := by
+theorem takenSt_attestTaken_unreviewed (hc : Case.current s r = true) (ha : s.attests = true)
+    (hst : reviewsReportStep s r = false) : AttestTaken s t r (takenSt s t r).s := by
   obtain ⟨ev, h⟩ := takenSt_state (t := t) hc ha
   have hr : takenRows s t r = putRow s.rows (completedRow s t r) := by
-    have hn : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-      rintro ⟨-, h'⟩; simp [h'] at hst
-    simp only [takenRows, hn, ↓reduceIte]
+    simp [takenRows, hst]
   refine ⟨(taken1 s t r).s.lastEffect, ev, ?_⟩
   rw [h]
   simp only [TakenState, hr]
   rfl
 
+theorem takenSt_attestTaken (hc : Case.current s r = true) (ha : s.attests = true)
+    (hst : (Case.stands s r == StepPhase) = false) : AttestTaken s t r (takenSt s t r).s :=
+  takenSt_attestTaken_unreviewed hc ha (by simp [reviewsReportStep, hst])
+
 theorem stepTaken_attestTaken (hc : Case.current s r = true) (ha : s.attests = true) :
     AttestTaken s t r (stepTaken s t r).s := by
   obtain ⟨ev, h⟩ := takenSt_state (t := t) hc ha
   unfold stepTaken
-  by_cases hst : (Case.stands s r == StepPhase) = true
+  by_cases hst : reviewsReportStep s r = true
   · simp only [hst, ↓reduceIte]
     have hr : takenRows s t r =
         putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r) := by
-      have hn : Case.current s r = true ∧ Case.stands s r = StepPhase := ⟨hc, by simpa using hst⟩
-      simp only [takenRows, hn, and_self, ↓reduceIte]
+      simp only [takenRows, hc, hst, and_self, ↓reduceIte]
     refine ⟨(taken1 s t r).s.lastEffect, ev, ?_⟩
     rw [h]
     simp only [TakenState, hr]
     rfl
-  · have hst' : (Case.stands s r == StepPhase) = false := by simpa using hst
+  · have hst' : reviewsReportStep s r = false := Bool.eq_false_iff.mpr hst
     simp only [hst', Bool.false_eq_true, ↓reduceIte]
-    exact takenSt_attestTaken hc ha hst'
+    exact takenSt_attestTaken_unreviewed hc ha hst'
 
 /-- The late review's words change only the last effect id of the state. -/
 theorem tellLateReview_state (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff) (row : Row) :
@@ -4631,12 +4672,13 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hd : DeferredRou
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (taken0 s t r) (roundOf s t r)
   obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) (roundOf s t r)
   obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact ha)
-  have hst : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-    rintro ⟨-, h'⟩; rw [h] at h'; exact absurd h' (by decide)
+  have hst : reviewsReportStep s r = false := by
+    have hs : (Case.stands s r == StepPhase) = false := by rw [h]; decide
+    simp only [reviewsReportStep, hs, Bool.false_and]
   rw [hL, h1]
   refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, ?_, hdef, ?_, L, rfl⟩
   · show completedRow s t r ∈ takenRows s t r
-    simp only [takenRows, hst, ↓reduceIte]
+    simp only [takenRows, hst, Bool.false_eq_true, and_false, ↓reduceIte]
     exact mem_putRow_self _ _
   · have hrd : readMerge s t r = [readMergeOf s] := by simp only [readMerge, hdr, ↓reduceIte]; rfl
     simp only [Same, e2, e1, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), hrd,
@@ -5895,9 +5937,11 @@ theorem gateShut_iff (st : Stepping) (ti : Nat) : GateShut st ti ↔ (passAttest
       exact absurd hlt (hg ⟨⟨ha, hmg⟩, hs1, hs2⟩)
     · split <;> simp
 
-/-- Group 4, doc.go "To record a pass": on an attesting plan the merge's gate holds the pass of `r`'s step, read on the
-step rule 17 took (`GateShut`). -/
+/-- The merge gate holds a pass only after its implementation completion, if any, may move.
+`stepTaken` is the snapshot from which the pass would move. -/
 def GateHolds (s : State) (t : Core.Time) (r : Report) : Prop :=
+  (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
+    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
   GateShut (stepTaken s t r) (Case.index s r)
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) := by
@@ -5905,8 +5949,12 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) 
 
 /-- `GateHolds` as the copy reads it: its `passAttested` holds the pass. -/
 theorem gateHolds_copy {s : State} {t : Core.Time} {r : Report} :
-    GateHolds s t r ↔ (passAttested (stepTaken s t r) (Case.index s r)).1 = true :=
-  gateShut_iff _ _
+    GateHolds s t r ↔
+      (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
+        ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
+      (passAttested (stepTaken s t r) (Case.index s r)).1 = true := by
+  unfold GateHolds
+  rw [gateShut_iff]
 
 theorem ids_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) : b.map (·.id) = a.map (·.id) := by
   have := congrArg (List.map (fun p : String × Int64 × String × String × Int64 => p.1)) h
@@ -6007,7 +6055,7 @@ theorem map_at_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) : b.map (�
 theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase) (hp : r.verdict = VerdictPass)
     (hg : GateHolds s t r) : GateHoldOutcome s t r (report s t r) := by
-  replace hg := gateHolds_copy.mp hg
+  obtain ⟨hmay, hg⟩ := gateHolds_copy.mp hg
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
@@ -6017,8 +6065,6 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
     rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
   have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
-  have hi : (Case.stands s r == Implementing) = false := by
-    rcases hT with h | h <;> rw [stands_beq h] <;> decide
   have hret : (Case.stands s r == Retro) = false := by
     rcases hT with h | h <;> rw [stands_beq h] <;> decide
   have hdr : deferredRead s t r = false := by
@@ -6034,10 +6080,20 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
   obtain ⟨M, hF, hP, hlM, hidM, hatM⟩ := passAttested_held hlen hg
   have hW := passAttested_held_wait hlen hg
   have hwait := getD_wait_of_noTaskMoves s6 (Case.index s r)
-  rw [report_afterTaken hv.1, afterTaken_testing hc hl hpl hi ht]
-  have hpass : (r.verdict == VerdictPass) = true := by rw [hp]; rfl
-  simp only [hpass, ↓reduceIte, moveOn_held hg, workedEnd_worked, hwait, readStep, rateStep, hdr, hret, Bool.false_and,
-    Bool.false_eq_true]
+  have hmove : afterTaken s t r = readStep s t r (rateStep s t r
+      (moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
+    by_cases hi : reportImplements s r = true
+    · obtain ⟨hm, hn⟩ := hmay hi
+      have hnone : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) =
+          false := by simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hn
+      rw [afterTaken_implementing hc hl hpl hi]
+      simp only [hm, hnone, Bool.false_eq_true, ↓reduceIte, stepTaken, reviewsReportStep, hi, Bool.not_true,
+        Bool.and_false]
+    · rw [afterTaken_testing hc hl hpl (Bool.eq_false_iff.mpr hi) ht]
+      simp only [hp, beq_self_eq_true, ↓reduceIte]
+  rw [report_afterTaken hv.1, hmove]
+  simp only [moveOn_held hg, workedEnd_worked, hwait, readStep, rateStep, hdr, hret, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte]
   obtain ⟨f1, f2, f3, f4, f5, l, hl1, hall⟩ := hF
   obtain ⟨moots, hme, hwd, ⟨tasks, ra, L, O, hs⟩, htk, -⟩ := waitAttestation_withdraws M (Case.index s r)
   have hmov : (passAttested (stepTaken s t r) (Case.index s r)).2.s.movedAt = t := by
@@ -6429,7 +6485,7 @@ theorem Al.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h :
 
 theorem Al.spend {st : Stepping} {r : Report} (h : Al L st) : Al L (spend st r) := h
 
-theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Al L st) :
+theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : Row} {pr : PullRequest} (h : Al L st) :
     Al L (tellPullRequestAtAnotherHead st t c pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' al_step
@@ -6838,9 +6894,10 @@ theorem gateLets_copy {s : State} {t : Core.Time} {r : Report} :
 reviewer approves whose attestation of its inputs holds. -/
 def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
-  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
+  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
+    reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
     (reviewApproves s t r).1 = true
@@ -6939,22 +6996,27 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false) (hp : PassingStep s t r) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (moveOn (passBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
-  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨hT, hpass⟩ | ⟨h, hround, hap⟩
+  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨hT, hpass, hi⟩ | ⟨h, hround, hap⟩
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide)]
     simp only [passBase, stands_beq h]; rfl
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide)]
     simp only [passBase, stands_beq h]; rfl
-  · rw [afterTaken_implementing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
+  · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
+      rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
+    rw [afterTaken_implementing hc hl hpl h]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
-    simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte, passBase, stands_beq h]
-    rfl
+    have hb : passBase s t r = takenSt s t r := by
+      rcases reportImplements_phases h with h' | h'
+      · simp only [passBase, stands_beq h']; rfl
+      · have hs : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by rw [h']; decide
+        simp only [passBase, hs, ↓reduceIte, stepTaken, reviewsReportStep, h, Bool.not_true,
+          Bool.and_false, Bool.false_eq_true]
+    simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte, hb]
   · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
-    have hi : (Case.stands s r == Implementing) = false := by
-      rcases hT with h | h <;> rw [stands_beq h] <;> decide
     rw [afterTaken_testing hc hl hpl hi ht]
     have hps : (r.verdict == VerdictPass) = true := by rw [hpass]; rfl
     simp only [hps, ↓reduceIte, passBase, ht]
@@ -7247,12 +7309,18 @@ theorem stays_attest_from {notices : List Effect} {X : Stepping} (hv : Valid s r
     rw [h, hl1, e1, k5, List.map_append, List.map_append, m1, hl2, rated_nil (t := t) hret]
     simp only [List.map_append, List.nil_append, List.append_assoc]
 
-theorem stays_attest {notices : List Effect} (hv : Valid s r) (ha : s.attests = true)
-    (hret : (Case.stands s r == Retro) = false) (hst : (Case.stands s r == StepPhase) = false)
+theorem stays_attest_unreviewed {notices : List Effect} (hv : Valid s r) (ha : s.attests = true)
+    (hret : (Case.stands s r == Retro) = false) (hst : reviewsReportStep s r = false)
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll (takenSt s t r) notices))) :
     StaysAttest s t r (report s t r) notices := by
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hv.2 ha
-  exact stays_attest_from hv hret k1 k2 (takenSt_attestTaken hv.2 ha hst) k4 k5 k6 h
+  exact stays_attest_from hv hret k1 k2 (takenSt_attestTaken_unreviewed hv.2 ha hst) k4 k5 k6 h
+
+theorem stays_attest {notices : List Effect} (hv : Valid s r) (ha : s.attests = true)
+    (hret : (Case.stands s r == Retro) = false) (hst : (Case.stands s r == StepPhase) = false)
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (emitAll (takenSt s t r) notices))) :
+    StaysAttest s t r (report s t r) notices :=
+  stays_attest_unreviewed hv ha hret (by simp [reviewsReportStep, hst]) h
 
 /-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame, then
 tells only the reviewer (`TellsOnly`), then opens the round (`roundOf`, LEGION 2026-12-17 23:07Z). -/
@@ -7296,17 +7364,22 @@ theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
     simp [hg, ho, hd]
   obtain ⟨fo, fi, fm, -⟩ := takenSt_fields (t := t) hc ha
-  refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
-  rw [afterTaken_implementing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
-  simp only [hg', ↓reduceIte]
-  unfold tellPullRequestAtAnotherHead
+  have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
+    rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
+  refine stays_attest_unreviewed hv ha
+    (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide)
+    (by simp [reviewsReportStep, h]) ?_
+  rw [afterTaken_implementing hc hl hpr h]
+  simp only [hg', ↓reduceIte, tellPullRequestAtAnotherHead]
+  rw [heldHeadWords_completed]
+  unfold heldHeadWords
   rw [fo, fi, fm]
   rfl
 
 /-- A valid report on an attesting plan that moves nothing: an implementation held while its pull request can still
 change, a test or step with neither verdict, a review round still open, or a phase with no move. -/
 def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
-  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = false ∧
+  reportImplements s r = true ∧ appliesImplementation s.pullRequest = false ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
@@ -7327,9 +7400,12 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     · rfl
     · exact absurd ⟨hv.2, h'⟩ hnl
   rcases hs with ⟨h, hlm, hg⟩ | ⟨hT, hnp, hnf⟩ | ⟨h, hopen⟩ | ⟨hP, hR, hI, hTe, hSt, hV⟩
-  · rw [roundOf_nil (by rw [h]; decide)]
-    refine stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) ?_
-    rw [afterTaken_implementing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
+  · rw [roundOf_nil (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide)]
+    refine stays_attest_unreviewed hv ha
+      (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide)
+      (by simp [reviewsReportStep, h]) ?_
+    rw [afterTaken_implementing hc hl
+      (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide) h]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
@@ -7345,8 +7421,8 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
       rcases hT with h | h <;> rw [stands_beq h] <;> decide
     obtain ⟨k1, k2, -, k4, k5, k6⟩ := stepTaken_attests (t := t) hc ha
     refine stays_attest_from hv hret k1 k2 (stepTaken_attestTaken hc ha) k4 k5 k6 ?_
-    rw [afterTaken_testing hc hl hpl hi ht]
     have hp' : (r.verdict == VerdictPass) = false := by simpa using hnp
+    rw [afterTaken_testing hc hl hpl (reportImplements_failed hi hp') ht]
     have hf' : (r.verdict == VerdictFail) = false := by simpa using hnf
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -7457,9 +7533,9 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
   have hR' : (takenSt s t r).s.rows = takenRows s t r := by
     rw [hE]
-    have hn : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
-      rintro ⟨-, h'⟩; rw [hR] at h'; exact absurd h' (by decide)
-    simp only [takenRows, hn, ↓reduceIte]
+    have hs : (Case.stands s r == StepPhase) = false := by rw [hR]; decide
+    have hn : reviewsReportStep s r = false := by simp only [reviewsReportStep, hs, Bool.false_and]
+    simp only [takenRows, hn, Bool.false_eq_true, and_false, ↓reduceIte]
     rfl
   have hlk : (takenSt s t r).s.linked = s.linked := by rw [hE]; rfl
   rw [hR'] at hrows
@@ -7947,8 +8023,8 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hi : (Case.stands s r == Implementing) = false := by
       rcases hT with h | h <;> rw [stands_beq h] <;> decide
-    rw [afterTaken_testing hc hl hpl hi ht]
     have hp' : (r.verdict == VerdictPass) = false := by rw [hfail]; decide
+    rw [afterTaken_testing hc hl hpl (reportImplements_failed hi hp') ht]
     have hf' : (r.verdict == VerdictFail) = true := by rw [hfail]; rfl
     simp only [hp', hf', Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, hnr]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
@@ -8654,14 +8730,15 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
   · exact absurd (Or.inl hP) hnp
   by_cases hR : Case.stands s r = Retro
   · exact absurd (Or.inr (Or.inl hR)) hnp
-  by_cases hI : Case.stands s r = Implementing
+  by_cases hI : reportImplements s r = true
   · have hlm : appliesImplementation s.pullRequest = false := by
       cases h : appliesImplementation s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
     exact Or.inl ⟨hI, hlm, fun hh => hnh ⟨hI, hh⟩⟩
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
-  · have hpass : r.verdict ≠ VerdictPass := fun h => hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h⟩))))
+  · have hpass : r.verdict ≠ VerdictPass := fun h =>
+      hnp (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, h, Bool.eq_false_iff.mpr hI⟩))))
     have hfail : r.verdict ≠ VerdictFail := fun h => hnf (Or.inl ⟨hT, h⟩)
     exact Or.inr (Or.inl ⟨hT, hpass, hfail⟩)
   by_cases hV : Case.stands s r = Reviewing
@@ -8675,7 +8752,9 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
       · exact absurd ⟨hV, h⟩ hns
     exact Or.inr (Or.inr (Or.inl ⟨hV, by rw [roundRule_taken hv ha]; exact hopen⟩))
   · obtain ⟨hTe, hSt⟩ := not_or.mp hT
-    exact Or.inr (Or.inr (Or.inr ⟨hP, hR, hI, hTe, hSt, hV⟩))
+    have hi : Case.stands s r ≠ Implementing := fun h =>
+      hI (by simp [reportImplements, implementationCompletion, h])
+    exact Or.inr (Or.inr (Or.inr ⟨hP, hR, hi, hTe, hSt, hV⟩))
 theorem clauseHeld_any (hv : Valid s r) (hh : HeldImplementation s r) :
     PlanCases s (TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [missingNotice s r])
       (LateReviewOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) [missingNotice s r]) := by
@@ -9255,6 +9334,49 @@ theorem valid_report_advances_coverage_14 :
     Valid gated (tester VerdictPass) ∧ gated.attests = true ∧ ¬ LateReviewed gated (tester VerdictPass) ∧
     Case.stands gated (tester VerdictPass) = Testing ∧ GateHolds gated 200 (tester VerdictPass) := by
   decide
+
+private def coderAtGate (implementation : Bool) : State :=
+  { gated with
+    pullRequest := default
+    tasks := [{ task with
+      «at» := 2
+      line := [stepOf Implementing Implementer "i" true,
+               stepOf StepPhase "coder" "c" implementation, stepOf Merging Merger "m"] },
+      gated.tasks.getD 1 default]
+    runs := [run 1 Implementer "i" 1,
+             { run 2 "coder" "c" 1 with reviewType := true, reviewed := "old-head" }] }
+
+private def coderPass : Report :=
+  { by_ "coder" "c" 1 "" with verdict := VerdictPass, commit := String.ofList (List.replicate 40 'a') }
+
+/-- A custom implementation must first clear its own pull-request hold. Even a row that could
+record a reviewed head can only do so in the ordinary step branch. -/
+theorem custom_implementation_completion_witnesses :
+    let s := coderAtGate true
+    let ordinary := coderAtGate false
+    let r := coderPass
+    let held := (report s 200 r).1
+    let base := takenSt s 200 r
+    let reviewed := reviewedHead (completedRow s 200 r) (Case.entry s r) r
+    let oldBase := { base with s.rows := putRow base.s.rows reviewed }
+    let closed := { s with pullRequest := { (default : PullRequest) with state := PullRequestClosed } }
+    let own := { (default : PullRequest) with state := PullRequestOpen, head := r.commit, repo := "o/r", number := 7 }
+    let loaded := { held with pullRequest := own, attests := false }
+    let resumed := pullRequestEvent loaded 300 { (default : PullRequestEvent) with task := "a", pullRequest := own }
+    Valid s r ∧ Case.stands s r = StepPhase ∧ ¬ Passing s 200 r ∧ ¬ PassingStep s 200 r ∧
+      GateShut oldBase (Case.index s r) ∧ ¬ GateHolds s 200 r ∧
+      (held.tasks.getD 0 default).«at» = 2 ∧ (held.tasks.getD 0 default).wait = "" ∧
+      (rowAt held.rows "a" 2 "coder").commit = r.commit ∧
+      (rowAt held.rows "a" 2 "coder").reviewedHead = "" ∧
+      reviewsReportStep s { r with verdict := VerdictFail } = true ∧
+      (rowAt oldBase.s.rows "a" 2 "coder").reviewedHead = r.commit ∧
+      (report closed 200 r).2.map (·.refuse.code) = ["HANDOFF_NO_PULL_REQUEST"] ∧
+      (resumed.1.tasks.getD 0 default).«at» = 3 ∧
+      (resumed.2.any fun e => e.kind == EffectEndStep && e.step.role == "coder") = true ∧
+      GateHolds ordinary 200 r ∧
+      (rowAt (report ordinary 200 r).1.rows "a" 2 "coder").reviewedHead = r.commit ∧
+      (Case.stands (at_ 2) implementer = Implementing ∧ reportImplements (at_ 2) implementer = true) := by
+  decide +kernel
 
 /-- Clause 15: a taken report's effects (the planner's pass: the owed task, its open, the phase-finished notice, the
 run's end) numbered from the allocator on, and a refusal's numbered after an allocator that is not 0. -/
@@ -10505,9 +10627,10 @@ theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
 def Passing : Prop :=
   stands s r = Planning ∨ stands s r = Retro ∨
-  stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  implementationCompletion (task s r) (stands s r) r.verdict = true ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
-  (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
+  (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
+    implementationCompletion (task s r) (stands s r) r.verdict = false ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved
 
 /-- Rule 17, the phases that return at fail (doc.go:539-540), and the review round rejected (doc.go:744-745) for a task
@@ -10540,7 +10663,8 @@ def AttestRefused : Prop :=
 
 /-- Rule 17 (doc.go:536-538): implementing, GitHubUnread, and the pull request open at another head. -/
 def HeldImplementation : Prop :=
-  stands s r = Implementing ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
+  implementationCompletion (task s r) (stands s r) r.verdict = true ∧
+    r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
     s.pullRequest.head ≠ r.commit
 
 /-- The review round stuck (doc.go:746-755). -/
@@ -10604,7 +10728,7 @@ theorem attestRefused_iff : AttestRefused s r ↔ Workflow.AttestRefused s r := 
   simp only [AttestRefused, Workflow.AttestRefused, judged_iff, current_iff, left_iff, returnRefused_iff,
     forwardFenced_iff, attestationRefused_iff]
 theorem heldImplementation_iff : HeldImplementation s r ↔ Workflow.HeldImplementation s r := by
-  simp only [HeldImplementation, Workflow.HeldImplementation, stands_eq]
+  simp only [HeldImplementation, Workflow.HeldImplementation, stands_eq, task_eq]
 theorem stuck_iff : Stuck s t r ↔ Workflow.Stuck s t r := by
   simp only [Stuck, Workflow.Stuck, stands_eq, task_eq]
 theorem still_iff : Still s t r ↔ Workflow.Still s t r := by

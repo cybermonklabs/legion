@@ -53,14 +53,14 @@ theorem lw_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Lw W a) (hb : Lw 
 theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
     Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, x.s.lostWorkers⟩,
       effects, at'⟩ :=
@@ -337,8 +337,8 @@ theorem Lw.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Lw.spend {st : Stepping} {r : Report} (h : Lw W st) : Lw W (spend st r) := h
 
-theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Lw W st) :
-    Lw W (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Lw W st) :
+    Lw W (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' lw_step
 
@@ -654,7 +654,7 @@ set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_lwKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     LwKept s (pullRequestEvent s t p) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
-  unfold pullRequestEvent
+  ok_unfold [Workflow.pullRequestEvent]
   simp only [id_pure, id_run]
   repeat' split
   all_goals first

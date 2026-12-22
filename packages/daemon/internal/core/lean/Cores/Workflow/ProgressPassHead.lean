@@ -732,8 +732,8 @@ theorem Ph.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Ph.spend {st : Stepping} {r : Report} (h : Ph st) : Ph (spend st r) := h
 
-theorem Ph.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Ph st) :
-    Ph (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Ph.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Ph st) :
+    Ph (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ph_step
 
