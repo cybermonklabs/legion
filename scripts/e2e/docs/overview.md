@@ -11,6 +11,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)
 
+- [`lib/copy-checkout.sh`](./lib/copy-checkout.md#libcopy-checkoutsh)
+
 - [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh)
 
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)

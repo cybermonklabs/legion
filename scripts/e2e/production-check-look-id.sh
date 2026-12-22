@@ -126,12 +126,11 @@
 # lib/live-daemon-proof.sh's.
 #
 # --control <name> makes one of the proof's two negative controls, and an empty or unknown name is
-# refused with exit 2. This checkout is copied, without .git, .jj, .codegraph and node_modules,
-# into a directory of the run's own under TMPDIR (removed on any exit), the control's patch,
-# scripts/e2e/controls/production-check-look-id/<name>.patch, is applied to the copy with
-# `patch --batch --forward --fuzz=0 -p1`, and the same run is made there, the driver built from
-# the copy. Each patch changes one rule and nothing else, and has a test in the build graph that
-# applies it to a copy of the package it mutates and compiles it
+# refused with exit 2. The checkout's working files are copied under TMPDIR (removed on any exit)
+# and `patch --batch --forward --fuzz=0 -p1` applies the control in
+# scripts/e2e/controls/production-check-look-id/<name>.patch there. The same proof then runs with
+# the driver built from the copy. Each patch changes one rule and nothing else, and has a build
+# test that applies it to a copy of the package it mutates and compiles it
 # (scripts/e2e/docs/control-patches.md). The control passes when that run fails, reaches the last
 # step, and each step its list names fails at the assertion named there, with the words named
 # there in that assertion's own line:
@@ -201,6 +200,8 @@ if [ "$control_given" = true ]; then
 fi
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
+. "$root/scripts/e2e/lib/copy-checkout.sh"
 
 test_name=TestProductionCheckLookIDLive
 
@@ -333,7 +334,7 @@ negative_control() {
   # would refuse is refused here first, with the same guard and the same exit 2.
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
     refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-  for tool in tar patch sha256sum python3; do
+  for tool in git tar patch sha256sum python3; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
@@ -345,7 +346,7 @@ negative_control() {
   patch_file=$root/scripts/e2e/controls/production-check-look-id/$control.patch
   [ -f "$patch_file" ] || fail "the control patch $patch_file is missing from this checkout"
   control_work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-production-check-look-id-control.XXXXXXXX")
-  (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules -cf - . | tar -x -C "$control_work") ||
+  copy_checkout "$root" "$control_work" ||
     fail "could not copy this checkout into $control_work"
   patch --batch --forward --fuzz=0 -p1 -d "$control_work" <"$patch_file" ||
     fail "the control patch $control does not apply to this checkout"

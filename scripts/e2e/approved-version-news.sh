@@ -292,6 +292,8 @@ gateway_mint_seconds=30
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
+. "$root/scripts/e2e/lib/copy-checkout.sh"
 
 # The run's own state, which finish reads from the EXIT trap.
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
@@ -400,21 +402,6 @@ news_base() {
   base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
     refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part two's base arm: $remedy"
   note "the base: $base_sha, the parent of $news_change, the change this proof measures"
-}
-
-# copy_checkout TREE copies this checkout's files as they stand into TREE: every tracked file that
-# is still there, with its edits, and every untracked file git does not ignore, so the negative
-# control builds what a run of part one builds here but for the fault it plants.
-copy_checkout() {
-  local tree=$1
-  git -C "$root" ls-files -z --cached --others --exclude-standard |
-    while IFS= read -r -d '' path; do
-      if [ -e "$root/$path" ] || [ -L "$root/$path" ]; then
-        printf '%s\0' "$path"
-      fi
-    done |
-    tar -C "$root" --null --no-recursion -T - -cf - |
-    tar -xf - -C "$tree"
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
@@ -870,7 +857,7 @@ fi
 if [ -n "$control" ]; then
   begin control-tree
   control_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-control.XXXXXXXX")
-  copy_checkout "$control_tree" || fail "could not copy this checkout into $control_tree"
+  copy_checkout "$root" "$control_tree" || fail "could not copy this checkout into $control_tree"
   # The ceiling keeps git from taking a repository above the scratch tree for the tree's own.
   (cd "$control_tree" && GIT_CEILING_DIRECTORIES=$(dirname "$control_tree") git apply --verbose "$root/$control_patch") ||
     fail "$control_patch does not apply to the copy of this checkout in $control_tree"

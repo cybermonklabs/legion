@@ -42,7 +42,9 @@ Read the named steps in `proof.log`:
 
 On the main-based control branch, the daemon starts the first, idle task with a worker-stream prompt. The driver accepts that carrier for the first task: the store must confirm the task and the pane must start its tool. When the claim is working, main [queues the newer task without sending it](https://github.com/cybermonklabs/legion/blob/4c1f1df4943965bf9f7744cef03b2b0f69e225e1/packages/daemon/internal/supervise/table.go#L1872-L1875). The control branch adds the driver and its fixtures but does not change the daemon.
 
-For a local control on the Envoy branch, give the same command `--control`. It copies the checkout and applies `controls/mid-turn-task/hold-while-working.patch` to restore the working-state hold in `sendPending`, without changing either carrier. Both controls must pass `tool-running` and fail with this exact line:
+For a local control on the Envoy branch, give the same command `--control`.
+It uses [`copy_checkout`](./lib/copy-checkout.md) to copy the working files and applies `controls/mid-turn-task/hold-while-working.patch` to restore the working-state hold in `sendPending`, without changing either carrier.
+Both controls must pass `tool-running` and fail with this exact line:
 
 ```text
 FAIL published-during-tool: the newer task was queued but not published while the tool was running

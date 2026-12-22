@@ -63,11 +63,10 @@
 # kube context and no tmux — the panes are child process groups of the driver — so it runs in a
 # Legion pod and on a devbox alike. The run around the driver is lib/live-daemon-proof.sh's.
 #
-# --control is the negative control. This checkout is copied, without .git, .jj, .codegraph and
-# node_modules, into a directory of the run's own under TMPDIR (removed on any exit), `bun install
-# --frozen-lockfile --ignore-scripts` gives the copy node_modules of its own, and each planted patch
-# of scripts/e2e/controls/busy-relaunch-delivery/ is applied to the copy with `patch --batch
-# --forward --fuzz=0 -p1`, each breaking the one rule a step proves:
+# --control copies the checkout's working files under TMPDIR (removed on any exit), applies the
+# patches in scripts/e2e/controls/busy-relaunch-delivery/ using `patch --batch --forward --fuzz=0
+# -p1`, and gives the copy its own node_modules with `bun install --frozen-lockfile --ignore-scripts`.
+# Each patch breaks the one rule a step proves:
 #   newer-waits     the daemon holds a newer task behind a task a turn took, so newer-task fails at
 #                   accepted (`a delivery is already pending`)
 #   no-kind-words   the relaunch sentence names no kind of background work, so
@@ -107,6 +106,8 @@ fi
 export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
+. "$root/scripts/e2e/lib/copy-checkout.sh"
 
 test_name=TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive
 
@@ -152,7 +153,7 @@ negative_control() {
   # below; a DSN it would refuse is refused here first, with the same guard and the same exit 2.
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
     refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-  for tool in tar bun patch sha256sum python3; do
+  for tool in git tar bun patch sha256sum python3; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
@@ -162,7 +163,7 @@ negative_control() {
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
   control_work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-busy-relaunch-delivery-control.XXXXXXXX")
-  (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules -cf - . | tar -x -C "$control_work") ||
+  copy_checkout "$root" "$control_work" ||
     fail "could not copy this checkout into $control_work"
   : >"$control_evidence/control-source.sha256"
   for name in "${control_patches[@]}"; do

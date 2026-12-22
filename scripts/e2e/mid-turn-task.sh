@@ -12,6 +12,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
+. "$root/scripts/e2e/lib/copy-checkout.sh"
 
 test_name=TestANewerTaskIsTakenAndSettledInTheRunningPaneLive
 control_patch=scripts/e2e/controls/mid-turn-task/hold-while-working.patch
@@ -35,8 +37,7 @@ negative_control() {
   mkdir -p "$evidence_dir"
   evidence_dir=$(mktemp -d "$evidence_dir/hold-while-working.XXXXXXXX")
   check='control tree'
-  git -C "$root" ls-files --cached --others --exclude-standard -z |
-    tar -C "$root" --null -T - -cf - | tar -x -C "$control_tree"
+  copy_checkout "$root" "$control_tree"
   patch --batch --forward --fuzz=0 -p1 -d "$control_tree" < "$root/$control_patch"
   cp "$root/$control_patch" "$evidence_dir/"
   (cd "$control_tree" && bun install --frozen-lockfile --ignore-scripts) > "$evidence_dir/bun-install.log" 2>&1 ||

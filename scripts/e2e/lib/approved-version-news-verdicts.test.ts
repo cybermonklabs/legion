@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   a4,
   answers,
@@ -606,60 +604,6 @@ describe("the key-leak check's count", () => {
     ["holds nothing", ""],
   ])("fails with no count where the key file %s", (_, held) => {
     expect(keyLeaks(held, `${key}\n`)).toEqual({ code: 1, out: "" });
-  });
-});
-
-const gitHost = hostGate({ programs: ["git", "tar"] });
-const gitProgram = hostTool("git");
-
-// The negative control builds this checkout's files as they stand, with only its fault planted:
-// copy_checkout copies every tracked file still there, with its edits, and every untracked file
-// git does not ignore, and leaves out an ignored file and a tracked file that was deleted.
-gitHost.describe("the control's copy of the checkout", () => {
-  test("holds the files a build here reads, as they stand", () => {
-    const root = scratch();
-    const tree = scratch();
-    const result = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -euo pipefail
-${helperGuard}
-cd ${JSON.stringify(root)}
-git init -q .
-printf 'ignored.txt\\n' >.gitignore
-printf 'kept\\n' >kept.txt
-printf 'before\\n' >edited.txt
-printf 'gone\\n' >deleted.txt
-git add .
-git -c user.name=proof -c user.email=proof@example.invalid commit -q -m base
-printf 'after\\n' >edited.txt
-rm deleted.txt
-printf 'new\\n' >untracked.txt
-printf 'skip\\n' >ignored.txt
-${note}
-${fail}
-root=${JSON.stringify(root)}
-${fn("copy_checkout")}
-copy_checkout ${JSON.stringify(tree)}`,
-      ],
-      {
-        env: {
-          PATH: `${dirname(gitProgram ?? "git")}:${process.env.PATH ?? ""}`,
-          ...versionControlEnvironment(join(scratch(), "home")),
-        },
-      }
-    );
-    const out = result.stdout.toString();
-    const err = result.stderr.toString();
-    expectNoMissingHelpers(out, err);
-    expect({ code: result.exitCode, err }).toEqual({ code: 0, err: "" });
-    expect(readFileSync(join(tree, "kept.txt"), "utf8")).toBe("kept\n");
-    expect(readFileSync(join(tree, "edited.txt"), "utf8")).toBe("after\n");
-    expect(readFileSync(join(tree, "untracked.txt"), "utf8")).toBe("new\n");
-    expect(existsSync(join(tree, ".gitignore"))).toBe(true);
-    expect(existsSync(join(tree, "deleted.txt"))).toBe(false);
-    expect(existsSync(join(tree, "ignored.txt"))).toBe(false);
   });
 });
 

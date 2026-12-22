@@ -56,7 +56,9 @@ A late turn's model request is held 20 s, past the daemon's bound for the take o
 
 ## The negative control
 
-`--control` copies this checkout, without `.git`, `.jj`, `.codegraph` and `node_modules`, into a directory of the run's own under `TMPDIR`, gives the copy node_modules of its own with `bun install --frozen-lockfile --ignore-scripts`, and applies each planted patch of [`scripts/e2e/controls/busy-relaunch-delivery/`](../controls/busy-relaunch-delivery/) with `patch --batch --forward --fuzz=0 -p1`, each breaking the one rule a step proves:
+`--control` uses [`copy_checkout`](./lib/copy-checkout.md) to copy the working files into a scratch directory under `TMPDIR`.
+It applies each patch from [`scripts/e2e/controls/busy-relaunch-delivery/`](../controls/busy-relaunch-delivery/) with `patch --batch --forward --fuzz=0 -p1`, then installs the copy's own dependencies with `bun install --frozen-lockfile --ignore-scripts`.
+Each patch breaks one rule:
 
 | patch | what it breaks | the step and assertion that must fail |
 | :--- | :--- | :--- |
