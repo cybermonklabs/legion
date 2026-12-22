@@ -47,6 +47,7 @@ type connectOpts struct {
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
+	streamMessageTTL            bool
 	interestRetention           bool
 	retentionDurable            bool
 	keepInterval                time.Duration
@@ -188,12 +189,12 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
-// streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
-// count and byte limit.
+// streamConfig is the stream ConnectOwningStream ensures with the deployment's settings.
 func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
+	cfg.AllowMsgTTL = o.streamMessageTTL
 	return cfg
 }
 
@@ -204,6 +205,12 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 // supports interest retention (packages/envoy/deploy/README.md, ENVOY_NOTIFICATIONS_RETENTION).
 func WithInterestRetention(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
+}
+
+// WithStreamMessageTTL lets a stream owner enable per-message TTL on ENVOY_NOTIFICATIONS.
+// False preserves the deployed capability because NATS cannot disable it in place.
+func WithStreamMessageTTL(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMessageTTL = enabled })
 }
 
 // withRetentionDurable makes the owning client's retention steps from its first connect
@@ -284,11 +291,8 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // keeper after it (keepStream). Neither ever lowers a deployed limit, so an operator's raise of a
 // full stream stands and programs with different limits leave the largest; lowering one is an
 // operator step once every program's setting is lowered. A full stream refuses a new publish
-// (ErrStreamFull) and drops no stored message to make room: under limits retention a message
-// leaves only by age, and under interest retention a GitHub CI copy can also leave once every
-// consumer that covers it acknowledged it, so the limit must sit above what the stream keeps in its
-// age. 0, the default, sets none: the stream is created with no byte limit, and a deployed stream
-// keeps the limit it has.
+// (ErrStreamFull) and drops no stored message to make room. Size the limit above the peak
+// retained bytes. 0, the default, creates a stream with no byte limit and keeps a deployed limit.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
 }
@@ -297,7 +301,9 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // replica count, which the keeper of a ConnectOwningStream client raises back to WithReplicas'
 // count each period (keep). Each name must be a bucket the program's NATS grant covers: the
 // keeper reads and updates each one's stream. A named bucket that does not exist yet is skipped
-// until the program creates it.
+// until the program creates it. A Connect client runs no keeper: a bucket it names only shares
+// the reading of a refused request of the bucket (bucket_grant.go), as ConnectPrivateProjects'
+// does.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
@@ -589,10 +595,11 @@ func WithReconnectWait(d time.Duration) DialOption {
 // client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
-// (ensureConnWithContext), the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), and the
-// MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
-// (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also sets
+// (ensureConnWithContext), and the MaxWait of the direct get of the marker a KV handle's
+// GetLatest reads on a key Get found none of (newestMarker). On a client that reads by stream
+// message gets (WithStreamMessageReads), d also bounds, on the client's clock, each read from a
+// stream's leader that replaces those gets: a KV handle's reads (streamMessageReads) and that
+// marker read (leaderGet). All take d through jetStreamWait. Outside jetStreamWait it also sets
 // limits of the client's own code, in place of their constants: each core flush the client
 // makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
 // SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
@@ -881,21 +888,23 @@ type Client struct {
 	bucketRefusalLogged map[bucketRequestKey]struct{}
 	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
 	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
-	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
-	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
-	// it is set. A scheduled request's answer clears its own mark without reading it
-	// (refusedByRecord). It is written under bucketGrantMu and read without it.
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter,
+	// refusedByContext) and an answered watch create (watchRefused) read it, and build subjects to
+	// clear only while it is set. A scheduled request's answer clears its own mark without reading
+	// it (refusedByRecord). It is written under bucketGrantMu and read without it.
 	hasBucketRefusalLog        atomic.Bool
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	keptBuckets                []string // immutable after construction
 	copiedBucketNoGrantBackoff time.Duration
-	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
-	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
-	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
-	// at the end of its own wait. It is atomic, apart from c.mu, since a send takes it with one load.
-	refusal atomic.Pointer[chan struct{}]
+	// refusal is the context cancelled when the next refusal of a publish is recorded, whose Done
+	// channel every send waiting on an answer selects on beside it (refusalSignal), and to which a
+	// send that hands its request a context ties that context (refusalContext, refusedByContext):
+	// recordPublishDenial cancels it and puts a new one in its place, so a refused send is answered
+	// as the refusal arrives rather than at the end of its own wait. It is atomic, apart from c.mu,
+	// since a send takes it with one load.
+	refusal atomic.Pointer[refusalWake]
 	// streamNamesRefusalLogged records that this client has logged the server's refusal of
 	// $JS.API.STREAM.NAMES when classifying a write no stream took (streamAssigned), so one client
 	// logs a missing grant at most once.
@@ -1983,9 +1992,11 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
-// jetStreamWait is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
-// or RequestTimeout, the bus's own, for a client that set none, a zero-value Client, and a nil one
-// (clientOwning's for a connection no client owns).
+// jetStreamWait is the wait of a JetStream request nats.go runs for the client, and the bound the
+// bus arms on the client's clock for the reads from a stream's leader of a handle that reads by
+// stream message gets (streamMessageReads) and for GetLatest's marker read on a client that reads
+// so (leaderGet): WithRequestWait's, or RequestTimeout, the bus's own, for a client that set none,
+// a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
 func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
@@ -3914,6 +3925,28 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
+// PublishStoredEachWithin retains the envelope only on the notification stream. A nonzero TTL
+// shortens its broker lifetime; a refusal of that TTL fails the publish.
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {Stream}}
+	if ttl != 0 {
+		header.Set("Nats-TTL", ttl.String())
+	}
+	msgID := ""
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		// A GitHub delivery GUID is global, and only its canonical subject gets a receipt.
+		msgID = item.DedupeKey
+	}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+	if err != nil {
+		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, ack.Duplicate, ack.Resent)
+	}
+	return ack.Sequence, nil
+}
+
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
 // with the same refusal and acknowledgement for writes with or without a header.
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
@@ -4243,6 +4276,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			return StoredAck{}, denied
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+	}
+	if msg.Header.Get(nats.ExpectedStreamHdr) == Stream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
