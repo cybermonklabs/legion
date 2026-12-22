@@ -14,8 +14,9 @@ import (
 // such tag, so the secret belongs to no project as before. The broker's answer to the reread
 // that follows reaches the person at once: a broker that cannot check projects refuses the
 // secret project-unchecked, which the create prints and exits 1 for.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestCreateWritesTheProjectTag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "stored-value")
 		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV"); code != 0 {
@@ -51,8 +52,9 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 // TestRetagNoneRemovesTheProjectTag: retag --project writes the tag and keeps every other tag,
 // --project none removes it as every other none removes its own, and a removal beside another
 // change is refused before anything is written, since it is a retag of its own.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestRetagNoneRemovesTheProjectTag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project", "PRIV"); code != 0 {
@@ -86,8 +88,9 @@ func TestRetagNoneRemovesTheProjectTag(t *testing.T) {
 // for a secret carrying none; list prints it in a PROJECT column. Each form's --json carries the
 // tag as the store holds it under project, and null for a secret carrying none, so a census of
 // the store's tagged secrets counts the rows whose project is not null.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestShowPrintsTheProject(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		taggedTags := ownerTier("ada@example.com", policy.TierAgent)
 		taggedTags[policy.TagProject] = "PRIV"
@@ -179,8 +182,9 @@ func TestShowPrintsTheProject(t *testing.T) {
 // on create, the word none are each a usage error naming --project and the reason the broker
 // would refuse the secret for, refused before the sign-in is read or the store is called at all.
 // The refusal does not print the value it refused (valueNotPrinted), as no tag flag's refusal does.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestAMalformedProjectIsRefusedBeforeAnyWrite(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", ownerTier("ada@example.com", policy.TierAgent), "v1")
 		for _, args := range [][]string{
