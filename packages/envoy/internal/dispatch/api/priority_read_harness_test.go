@@ -152,16 +152,64 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 // warm makes one read of target, which reads every description's display tree into the process
 // (displayTreeReader.resolve), as a deployment's first read after it starts does, then the
 // counted read and the reads after it, prioritiesReadWarmReads in all, and answers the counted
-// read's response, the statements it sent, named (prioritiesReadStatements), and the round trips
-// it sent them in.
-func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, []prioritiesReadStatement, int) {
+// read's response and what it sent (prioritiesRequest).
+func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
 	t.Helper()
 	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
 	}
-	return response, prioritiesReadStatements(sent), roundTrips
+	return response, newPrioritiesRequest(t, sent, roundTrips)
+}
+
+// prioritiesRequest is what one counted request of a form sent: every statement, named, in the
+// order sent (prioritiesReadStatements); the read's own among them, which the readings time, plan
+// and EXPLAIN; the sight gate's resolve beside them, held to exactly one (withoutViewerResolve);
+// and the round trips the whole request went in.
+type prioritiesRequest struct {
+	sent       []prioritiesReadStatement
+	own        []prioritiesReadStatement
+	resolve    prioritiesReadStatement
+	roundTrips int
+}
+
+// newPrioritiesRequest names what a counted request sent and parts the read's own statements
+// from the gate's resolve, stopping t unless the request sent exactly one resolve.
+func newPrioritiesRequest(t *testing.T, sent []speedStatement, roundTrips int) prioritiesRequest {
+	t.Helper()
+	texts := make([]string, len(sent))
+	for index, statement := range sent {
+		texts[index] = statement.sql
+	}
+	withoutViewerResolve(t, texts)
+	request := prioritiesRequest{sent: prioritiesReadStatements(sent), roundTrips: roundTrips}
+	for _, statement := range request.sent {
+		if isViewerResolve(statement.sql) {
+			request.resolve = statement
+			continue
+		}
+		request.own = append(request.own, statement)
+	}
+	return request
+}
+
+// requireShape stops t unless the request was the read's own wantOwn statements in wantOwnTrips
+// round trips and the gate's one resolve beside them, the whole request held at once so its count
+// is every statement it sent; the failure names each statement and which is the resolve.
+func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wantOwnTrips int) {
+	t.Helper()
+	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, wantOwnTrips+viewerResolveRoundTrips
+	if len(r.sent) == wantStatements && r.roundTrips == wantRoundTrips {
+		return
+	}
+	named := make([]string, len(r.sent))
+	for index, statement := range r.sent {
+		named[index] = fmt.Sprintf("%d. %s (%.60s…)", index+1, statement.name, strings.Join(strings.Fields(statement.sql), " "))
+	}
+	t.Fatalf("%s sends %d statements in %d round trips, want %d in %d, the read's own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
+		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, wantOwnTrips, viewerResolveRoundTrips,
+		strings.Join(named, "; "))
 }
 
 // prioritiesReadStatement is one statement a read sent, with the name a line gives it.
@@ -170,19 +218,26 @@ type prioritiesReadStatement struct {
 	speedStatement
 }
 
-// prioritiesReadStatements names each statement a read sent by the package's own text of it, so
-// a reading says which statement it is of; a text that is none of these is named by its place.
+// prioritiesReadStatements names each statement a request sent: the gate's resolve by what sends
+// it, and the read's own by the package's own text of each, so a reading says which statement it
+// is of; a text that is none of these is named by its place.
 func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 	named := make([]prioritiesReadStatement, 0, len(sent))
+	own := 0
 	for place, statement := range sent {
 		name := fmt.Sprintf("statement %d", place+1)
 		switch {
+		case isViewerResolve(statement.sql):
+			name = "the sight gate's resolve of what the caller sees (access.Resolve)"
 		case statement.sql == priorityReadQuery:
 			name = "the full statement"
 		case statement.sql == prioritySummaryQuery:
 			name = "the summary statement"
-		case place == 0 && strings.Contains(statement.sql, "from priority_nodes"):
+		case own == 0 && strings.Contains(statement.sql, "from priority_nodes"):
 			name = "the live priorities"
+		}
+		if !isViewerResolve(statement.sql) {
+			own++
 		}
 		named = append(named, prioritiesReadStatement{name: name, speedStatement: statement})
 	}

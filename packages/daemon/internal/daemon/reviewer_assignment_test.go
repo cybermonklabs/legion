@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The second assignment of the machine-level case: pull request 43 of acme/widgets at its head,
@@ -135,7 +136,7 @@ func (rig *assignedReviewerRig) handle(events ...supervise.Event) {
 	for _, ev := range events {
 		_ = rig.machine.Handle(context.Background(), ev)
 	}
-	rig.machine.Wait()
+	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
 }
 
 // retry fires the retry of a launch that waits (assignedReviewerProbe) and waits for its work to
@@ -145,7 +146,7 @@ func (rig *assignedReviewerRig) retry() {
 	if fired := rig.clock.fire(assignedReviewerProbe); fired != 1 {
 		rig.t.Fatalf("fired %d retries of the reviewer's launch, want the one it waits on", fired)
 	}
-	rig.machine.Wait()
+	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
 }
 
 // ready registers the reviewer's process at the claim's generation and reports it ready.
