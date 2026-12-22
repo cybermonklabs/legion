@@ -43,7 +43,7 @@ import (
 //     for more than githubapp.RequestTimeout and five seconds more (redeliver.Sweeper.Gate).
 //   - A hand-back closes the gate, waits until every request the listener can have sent under
 //     it, whenever its read of the gate returned, has ended and struck the listener's hold (the
-//     gate's LastSendEnd and gateDrainMargin), carries that hold into the GitHub rate limits the
+//     gate's LastStrikeBy and gateDrainMargin), carries that hold into the GitHub rate limits the
 //     earlier build reads before each of its requests, lowers the fence to the end of that hold (or
 //     to now), and only then gives the lock back.
 //
@@ -82,24 +82,32 @@ const (
 	// gateRenewEvery is how often the holder checks its lock, raises the fence and opens the gate.
 	gateRenewEvery = 2 * time.Second
 	// gateOpenFor is how long past each write the gate stays open. The listener sends while it has
-	// more than 25 seconds left (redeliver's gateSendBound), so for 5 seconds after a write, two
-	// renewals and a half. It is kept short because a hand-back waits on it (gateDrainMargin).
-	gateOpenFor = 30 * time.Second
+	// more than 25 seconds left (redeliver's gateSendBound), so for 4 seconds after a write, two
+	// renewals. It is kept short because a hand-back waits on it (gateDrainMargin).
+	gateOpenFor = 29 * time.Second
 	// gateStatementTimeout bounds each statement and each bucket call of the gate.
 	gateStatementTimeout = 5 * time.Second
-	// gateDrainMargin is what a hand-back waits past the gate's LastSendEnd, the moment by which
-	// every request the listener can have started under the gate has ended, its answer read: the
-	// strike the listener writes to its hold after a limited answer, a read and a compare-and-set
-	// write of one key, and the offset between the listener's clock, which judged the gate, and
-	// this process's, which wrote it. Two seconds for the strike and one for the offset, which NTP
-	// keeps far smaller.
+	// gateDrainMargin is what a hand-back waits past the gate's LastStrikeBy, the moment by which
+	// every request the listener can have started under the gate has ended and the strike its
+	// answer called for has landed or been given up: the offset between the listener's clock,
+	// which judged the gate, and this process's, which wrote it, with the moment between the
+	// listener's check and its request and a write's flight; NTP keeps the offset far smaller.
 	//
 	// So a hand-back that closes the gate a write opened for gateOpenFor waits until that write
-	// plus 30 s - 25 s + 20 s + 3 s, 28 s. The holder writes no gate once SIGTERM has come (hold),
-	// so the hand-back after SIGTERM ends 28 s after it and a write still in flight, with the carry
-	// and the fence's two statements after: within stopGrace's 30 s, which
+	// plus 29 s - 25 s + 20 s + 3 s + 1 s, 28 s. The holder writes no gate once SIGTERM has come
+	// (hold), so the hand-back after SIGTERM ends 28 s after it and a write still in flight, with
+	// the carry and the fence's two statements after: within stopGrace's 30 s, which
 	// TestAHandBackEndsWithinTheStopGrace holds.
-	gateDrainMargin = 3 * time.Second
+	gateDrainMargin = time.Second
+	// gateGiveUpAfter is how many renewals in a row may write no gate before the holder gives the
+	// lease up, its fence left standing: a process that cannot open the bucket, carry the earlier
+	// sweep's limits or write the gate keeps the listener's sweep shut while it holds the lease,
+	// and another process may be able to. Five renewals are 10 s.
+	gateGiveUpAfter = 5
+	// gateGiveUpWait is how long a holder that gave the lease up waits before it tries again, three
+	// of another process's tries (gateTakeRetry), so one that can open the gate takes the lease
+	// first.
+	gateGiveUpWait = 3 * gateTakeRetry
 )
 
 const (
@@ -251,7 +259,8 @@ func newRedeliveryGate(leases duty.Leases, carry *holdCarry) *redeliveryGate {
 }
 
 // run takes the lease once start has closed and holds it until ctx ends, then hands it back, and
-// takes it again whenever it lost it. It closes stopped when it returns.
+// takes it again whenever it lost it or gave it up (gateGiveUpWait after a give-up, gateTakeRetry
+// after a loss). It closes stopped when it returns.
 func (g *redeliveryGate) run(ctx context.Context) {
 	defer close(g.stopped)
 	if g.start != nil {
@@ -266,16 +275,30 @@ func (g *redeliveryGate) run(ctx context.Context) {
 		if session == nil {
 			return
 		}
-		if g.hold(ctx, session) {
+		again := gateTakeRetry
+		switch g.hold(ctx, session) {
+		case holdHandedBack:
 			return
+		case holdGaveUp:
+			again = gateGiveUpWait
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(gateTakeRetry):
+		case <-time.After(again):
 		}
 	}
 }
+
+// holdEnd is how hold ended: it handed the lease back at ctx's end, a check found the lease lost,
+// or it gave the lease up after gateGiveUpAfter renewals in a row wrote no gate.
+type holdEnd int
+
+const (
+	holdHandedBack holdEnd = iota
+	holdLost
+	holdGaveUp
+)
 
 // take tries for the lock every gateTakeRetry until it gets it, and answers the connection it
 // holds it on, or nil once ctx ends. It logs the first try that finds the lock held elsewhere.
@@ -313,65 +336,80 @@ func (g *redeliveryGate) take(ctx context.Context) *pooledSession {
 	}
 }
 
-// hold keeps the lock session holds until ctx ends, when it hands it back and answers true, or
-// until a check finds it lost, when it closes the gate if it can and answers false. Each pass
-// fences the earlier sweep, carries its limits into the listener's hold once the bucket exists,
-// and then opens the gate for gateOpenFor; the first carry must succeed before any gate opens, and
-// no pass opens it once ctx has ended, so the hand-back waits on no gate written after SIGTERM.
-// The statements run on a context ctx's end does not cancel, each pass bounded by
-// gateRenewEvery: a shutdown that cut a fence statement short would read as a lost lease and skip
-// the hand-back.
-func (g *redeliveryGate) hold(ctx context.Context, session *pooledSession) bool {
+// hold keeps the lock session holds until ctx ends, when it hands it back; until a check finds it
+// lost, when it closes the gate if it can; or until gateGiveUpAfter renewals in a row have written
+// no gate, when it gives the lease up the same way, its fence left standing, so a process that can
+// open the gate may take it. A renewal that finds no bucket, since no listener has swept yet, owes
+// no gate and counts as none of those. Each pass fences the earlier sweep, carries its limits into
+// the listener's hold once the bucket exists, and then opens the gate for gateOpenFor; the first
+// carry must succeed before any gate opens, and no pass opens it once ctx has ended, so the
+// hand-back waits on no gate written after SIGTERM. The statements run on a context ctx's end does
+// not cancel, each pass bounded by gateRenewEvery: a shutdown that cut a fence statement short
+// would read as a lost lease and skip the hand-back.
+func (g *redeliveryGate) hold(ctx context.Context, session *pooledSession) holdEnd {
 	work := context.WithoutCancel(ctx)
 	epoch, err := fence(work, session.conn, gateFenceBoundary)
 	if err != nil {
 		g.lost(session, 0, err)
-		return false
+		return holdLost
 	}
 	g.logger.Info("dispatch: webhook redelivery gate: holding the earlier sweep's lease; its passes are fenced",
 		"lease", earlierSweepLease, "epoch", epoch, "holder", g.holder, "hook", g.carry.hook)
-	carried, opened := false, false
+	carried, opened, unwritten := false, false, 0
 	for {
 		passCtx, cancelPass := context.WithTimeout(work, gateRenewEvery)
 		kv, err := g.carry.open(passCtx)
 		switch {
 		case bus.BucketMissing(err):
 			// No listener has swept yet, so no gate is open and none is owed.
+			unwritten = 0
 		case err != nil:
-			g.logger.Warn("dispatch: webhook redelivery gate: open the listener's bucket", "error", err)
+			unwritten++
+			g.logger.Warn("dispatch: webhook redelivery gate: open the listener's bucket", "error", err, "renewals_without_gate", unwritten)
 		default:
 			if !carried {
 				if _, err := g.carry.carryWith(passCtx, kv); err != nil {
-					g.logger.Warn("dispatch: webhook redelivery gate: carry the earlier sweep's limits before the gate opens", "error", err)
+					g.logger.Warn("dispatch: webhook redelivery gate: carry the earlier sweep's limits before the gate opens", "error", err, "renewals_without_gate", unwritten+1)
 				} else {
 					carried = true
 				}
 			}
-			if carried && ctx.Err() == nil {
+			if !carried {
+				unwritten++
+			} else if ctx.Err() == nil {
 				_, err := writeGate(passCtx, kv, g.carry.hook, redeliver.GateState{Until: time.Now().Add(gateOpenFor), Holder: g.holder, Epoch: epoch})
 				switch {
 				case errors.Is(err, errGateSuperseded):
 					cancelPass()
 					g.lost(session, epoch, err)
-					return false
+					return holdLost
 				case err != nil:
-					g.logger.Warn("dispatch: webhook redelivery gate: open the gate", "error", err)
-				case !opened:
-					opened = true
-					g.logger.Info("dispatch: webhook redelivery gate open", "epoch", epoch, "holder", g.holder, "open_for", gateOpenFor, "renewed_every", gateRenewEvery)
+					unwritten++
+					g.logger.Warn("dispatch: webhook redelivery gate: open the gate", "error", err, "renewals_without_gate", unwritten)
+				default:
+					unwritten = 0
+					if !opened {
+						opened = true
+						g.logger.Info("dispatch: webhook redelivery gate open", "epoch", epoch, "holder", g.holder, "open_for", gateOpenFor, "renewed_every", gateRenewEvery)
+					}
 				}
 			}
 		}
 		cancelPass()
+		if unwritten >= gateGiveUpAfter && ctx.Err() == nil {
+			g.release(session, epoch, fmt.Errorf("%d renewals in a row wrote no gate", unwritten),
+				"dispatch: webhook redelivery gate: gave up the earlier sweep's lease, since this process cannot open the gate; the fence stays, and another process may take the lease")
+			return holdGaveUp
+		}
 		select {
 		case <-ctx.Done():
 			g.handBack(session, epoch)
-			return true
+			return holdHandedBack
 		case <-time.After(gateRenewEvery):
 		}
 		if _, err := fence(work, session.conn, gateFenceBoundary); err != nil {
 			g.lost(session, epoch, err)
-			return false
+			return holdLost
 		}
 		if g.afterCheck != nil {
 			g.afterCheck()
@@ -379,12 +417,16 @@ func (g *redeliveryGate) hold(ctx context.Context, session *pooledSession) bool 
 	}
 }
 
-// lost ends a hold whose lock a check found lost, or whose gate a later take wrote: the fence
-// stays, the gate is closed unless a later take wrote it, and the connection is closed, so its
-// session holds no lock this process thinks it gave up.
+// lost ends a hold whose lock a check found lost, or whose gate a later take wrote (release).
 func (g *redeliveryGate) lost(session *pooledSession, epoch int64, cause error) {
-	g.logger.Warn("dispatch: webhook redelivery gate: lost the earlier sweep's lease; the fence stays, and this process tries to take the lease again",
-		"error", cause, "epoch", epoch, "every", gateTakeRetry)
+	g.release(session, epoch, cause, "dispatch: webhook redelivery gate: lost the earlier sweep's lease; the fence stays, and this process tries to take the lease again")
+}
+
+// release ends a hold, logging why at WARN: the fence stays, the gate is closed unless a later take
+// wrote it, and the connection is closed, so its session holds no lock this process thinks it gave
+// up.
+func (g *redeliveryGate) release(session *pooledSession, epoch int64, cause error, why string) {
+	g.logger.Warn(why, "error", cause, "epoch", epoch)
 	if epoch != 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), gateStatementTimeout)
 		if kv, err := g.carry.open(ctx); err == nil {
@@ -427,7 +469,7 @@ type handedBack struct {
 
 // handBackEarlierSweep is the hand-back of a session that holds the lease under epoch (handBack,
 // and `envoy-dispatch redelivery-handoff`): it closes the gate where the bucket exists, waits
-// through wait until the closed gate's LastSendEnd and gateDrainMargin past it, carries the hold
+// through wait until the closed gate's LastStrikeBy and gateDrainMargin past it, carries the hold
 // both ways, and lowers the fence to the later of now and the carried hold's end. It does not give
 // the lock back.
 //
@@ -453,7 +495,7 @@ func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *hold
 			return report, fmt.Errorf("close the gate: %w", err)
 		}
 		report.closed = true
-		if last := closed.LastSendEnd(); !last.IsZero() {
+		if last := closed.LastStrikeBy(); !last.IsZero() {
 			report.drainedUntil = last.Add(gateDrainMargin)
 			if d := time.Until(report.drainedUntil); d > 0 {
 				wait(d)
@@ -503,8 +545,8 @@ const redeliveryHandoffUsage = `usage: envoy-dispatch redelivery-handoff [--read
 Hands the webhook redelivery sweep back to a Dispatch before the release that moved it to the
 Envoy listener, when no Dispatch of this release did so at its SIGTERM (a killed pod, a lost node):
 it takes the earlier sweep's lease (webhook-redelivery), closes the listener's gate, waits until
-every request the listener can have sent under it has ended (the latest until the gate was opened
-to, less 2 s; at most 28 s), carries the listener's hold into the GitHub rate limits,
+every request the listener can have sent under it has ended and its strike has landed (the latest
+until the gate was opened to, less 1 s; at most 28 s), carries the listener's hold into the GitHub rate limits,
 lowers the fence on the earlier sweep's passes to the end of that hold (or to now), and gives the
 lease back. It refuses while another session holds the lease past --wait: a running Dispatch of
 this release hands the sweep back itself at its SIGTERM.

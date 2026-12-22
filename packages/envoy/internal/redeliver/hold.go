@@ -68,17 +68,26 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
-// limitHeld reads the gate, for a sweeper that waits for it (Sweeper.Gate), and the hold right
-// before every request to GitHub, since Dispatch may have closed the gate, or another sweep struck
-// the hold, after this sweep started. It reads both from the leader of the bucket's stream
-// (readLeaderState): a direct get may be answered by a copy a write behind, which would answer a
-// gate Dispatch closed as open, or a hold another sweep struck as none. It is a *heldLimit while
-// the gate does not stay open for more than gateSendBound, or while the hold is in force, by the
-// sweeper's clock. A request already sent when the gate closes or another sweep strikes is not
-// recalled.
+// limitHeld reads the hold and then, for a sweeper that waits for it (Sweeper.Gate), the gate right
+// before every request to GitHub, since another sweep may have struck the hold, or Dispatch closed
+// the gate, after this sweep started. The gate is read last, so nothing but the request's own start
+// comes between its check and the request: the moment a hand-back waits from (GateState.
+// LastStrikeBy) holds however long the hold's read took. It reads both from the leader of the
+// bucket's stream (readLeaderState): a direct get may be answered by a copy a write behind, which
+// would answer a hold another sweep struck as none, or a gate Dispatch closed as open. It is a
+// *heldLimit while the hold is in force, or while the gate does not stay open for more than
+// gateSendBound, by the sweeper's clock. A request already sent when another sweep strikes or the
+// gate closes is not recalled.
 func (s *Sweeper) limitHeld(ctx context.Context) error {
+	current, _, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
+	if err != nil {
+		return err
+	}
+	if s.now().Before(current.Until) {
+		return &heldLimit{until: current.Until}
+	}
 	if s.Gate {
-		gate, err := readLeaderState[GateState](ctx, s.state, s.key(gateKey), "gate")
+		gate, _, err := readLeaderState[GateState](ctx, s.state, s.key(gateKey), "gate")
 		if err != nil {
 			return err
 		}
@@ -88,33 +97,38 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 			return &heldLimit{gateClosed: true}
 		}
 	}
-	current, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
-	if err != nil {
-		return err
-	}
-	if s.now().Before(current.Until) {
-		return &heldLimit{until: current.Until}
-	}
 	return nil
 }
 
-// readLeaderState is readState's value of key read from the leader of the bucket's stream
-// (bus.KeyValue.GetFromLeader), which holds every write the bucket took; an absent key is the zero
-// value. what names the value in an error.
-func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, error) {
+// readLeaderState is readState's value of key and the revision a write over it names, read from
+// the leader of the bucket's stream (bus.KeyValue.NewestFromLeader), which holds every write the
+// bucket took: an absent key is the zero value at revision zero, and a key whose newest message is
+// a delete or purge marker the zero value at the marker's revision. what names the value in an
+// error.
+func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, uint64, error) {
 	var value T
-	entry, err := kv.GetFromLeader(ctx, key)
+	entry, err := kv.NewestFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return value, nil
+		return value, 0, nil
 	}
 	if err != nil {
-		return value, fmt.Errorf("read the redelivery %s from its stream's leader: %w", what, bucketErr(err))
+		return value, 0, fmt.Errorf("read the redelivery %s from its stream's leader: %w", what, bucketErr(err))
+	}
+	if entry.Operation() != nats.KeyValuePut {
+		return value, entry.Revision(), nil
 	}
 	if err := json.Unmarshal(entry.Value(), &value); err != nil {
-		return value, fmt.Errorf("decode the redelivery %s: %w", what, err)
+		return value, 0, fmt.Errorf("decode the redelivery %s: %w", what, err)
 	}
-	return value, nil
+	return value, entry.Revision(), nil
 }
+
+// strikeWriteBound is how long after GitHub's limited answer a sweep may take to write the strike
+// into the hold: every read and write of the strike (strikeHold) runs under a context that ends
+// then, so the strike lands within it or is given up, logged as not recorded, and never lands
+// after it. A hand-back waits past it (GateState.LastStrikeBy), so it reads the hold after every
+// strike a request under the gate called for.
+const strikeWriteBound = 3 * time.Second
 
 // gateKey keeps the hook's gate (GateState), beside its hold. A Dispatch of the release that moved
 // the sweep from Dispatch to the listener writes it (cmd/dispatch, redelivery_gate.go) while it
@@ -134,11 +148,11 @@ func GateKey(hook string) string {
 // GateState is the hook's gate as Dispatch writes it: Until is when the gate closes, the zero time
 // for a gate Dispatch closed; LastUntil is the latest Until any write of this gate opened it to,
 // which every write keeps, a close too, so a hand-back after any close still knows how long a
-// request sent under the gate can run (LastSendEnd); Holder names the Dispatch process that wrote
-// it; and Epoch is the database's clock, in microseconds, when that process took the lease, which
-// grows with every take, a take after a restore or a move of the database too, so a writer that
-// finds a later Epoch knows another process took the lease after it and writes nothing. A sweep
-// reads Until alone.
+// request sent under the gate and its strike can run (LastStrikeBy); Holder names the Dispatch
+// process that wrote it; and Epoch is the database's clock, in microseconds, when that process took
+// the lease, which grows with every take, a take after a restore or a move of the database too, so
+// a writer that finds a later Epoch knows another process took the lease after it and writes
+// nothing. A sweep reads Until alone.
 type GateState struct {
 	Until     time.Time `json:"until"`
 	LastUntil time.Time `json:"last_until"`
@@ -146,15 +160,17 @@ type GateState struct {
 	Epoch     int64     `json:"epoch"`
 }
 
-// LastSendEnd is the moment by which every request a sweep that waits for the gate started under
-// any Until this gate was opened to has ended, its answer read, on the clock of the writers that
-// wrote those Untils; the zero time for a gate never opened. A sweep starts a request at s only
-// while s + gateSendBound < Until for an Until it read (limitHeld), however long that read took,
-// and githubapp.RequestTimeout bounds the request and the read of its answer, so the request ends
-// by Until - gateSendBound + RequestTimeout, five seconds before that Until. The latest Until is
-// LastUntil once a close has written the gate, else Until. It leaves out the strike that answer
-// writes after it and the offset between the sweep's clock and the writer's: the caller adds them.
-func (g GateState) LastSendEnd() time.Time {
+// LastStrikeBy is the moment by which every request a sweep that waits for the gate started under
+// any Until this gate was opened to has ended and the strike its answer called for has landed or
+// been given up, on the clock of the writers that wrote those Untils; the zero time for a gate
+// never opened. A sweep starts a request at s only while s + gateSendBound < Until for an Until it
+// read, the last thing it does before the request (limitHeld), however long that read took;
+// githubapp.RequestTimeout bounds the request and the read of its answer; and the strike lands
+// within strikeWriteBound of the answer or not at all. So it is Until - gateSendBound +
+// RequestTimeout + strikeWriteBound, two seconds before that Until, for the latest Until: LastUntil
+// once a close has written the gate, else Until. It leaves out the offset between the sweep's clock
+// and the writer's: the caller adds it.
+func (g GateState) LastStrikeBy() time.Time {
 	latest := g.Until
 	if g.LastUntil.After(latest) {
 		latest = g.LastUntil
@@ -162,7 +178,7 @@ func (g GateState) LastSendEnd() time.Time {
 	if latest.IsZero() {
 		return time.Time{}
 	}
-	return latest.Add(githubapp.RequestTimeout - gateSendBound())
+	return latest.Add(githubapp.RequestTimeout + strikeWriteBound - gateSendBound())
 }
 
 // gateSendBound is how far ahead of the gate's Until a sweep that waits for the gate stops
@@ -197,10 +213,15 @@ func WriteGate(kv bus.KeyValue, hook string, gate GateState, revision uint64) (u
 }
 
 // rateLimited ends a sweep at a rate-limited answer and strikes the hold (hold.struck), keeping a
-// later hold another sweep wrote meanwhile (updateHold).
-func (s *Sweeper) rateLimited(_ context.Context, report *Report, limited *githubapp.RateLimitError) {
+// later hold another sweep wrote meanwhile, within strikeWriteBound of the answer or not at all
+// (strikeHold): a strike the bound cut short is logged at ERROR as not recorded, as one the bucket
+// refused is. The bound runs on a context the sweep's end does not cancel, so a shutdown does not
+// cut a strike short.
+func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *githubapp.RateLimitError) {
 	now := s.now()
-	next, err := s.updateHold(func(current hold) (hold, bool) { return current.struck(now, limited.Wait), true })
+	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
+	defer cancel()
+	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) { return current.struck(now, limited.Wait), true })
 	if err != nil {
 		next = hold{}.struck(now, limited.Wait)
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
@@ -208,6 +229,38 @@ func (s *Sweeper) rateLimited(_ context.Context, report *Report, limited *github
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
 	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
+}
+
+// strikeHold is updateHold under ctx: each read of the hold from the leader of the bucket's stream
+// (readLeaderState) and each compare-and-set write of it under ctx, read again at a conflict, so
+// the strike lands before ctx ends or not at all.
+func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)) (hold, error) {
+	key := s.key(holdKey)
+	var err error
+	for range stateWriteTries {
+		var current hold
+		var revision uint64
+		if current, revision, err = readLeaderState[hold](ctx, s.state, key, "hold"); err != nil {
+			return hold{}, err
+		}
+		next, write := revise(current)
+		if !write {
+			return current, nil
+		}
+		data, marshalErr := json.Marshal(next)
+		if marshalErr != nil {
+			return hold{}, marshalErr
+		}
+		if revision == 0 {
+			_, err = s.state.CreateWithin(ctx, key, data)
+		} else {
+			_, err = s.state.UpdateWithin(ctx, key, data, revision)
+		}
+		if !bus.IsCASConflict(err) {
+			return next, err
+		}
+	}
+	return hold{}, err
 }
 
 // stateWriteTries is how many times updateState reads a key again after another sweep wrote over

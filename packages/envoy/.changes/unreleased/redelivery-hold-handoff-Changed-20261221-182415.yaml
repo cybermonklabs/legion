@@ -33,16 +33,21 @@ body: |-
   bucket's `hold` and opens the bucket's `gate` (`<hook>.gate` for a named hook: `until`,
   `last_until`, the latest `until` it was ever opened to, which a close keeps, `holder` and `epoch`,
   the database's clock at the take in microseconds, which goes on growing after a restore or a
-  move of the database) for 30 seconds, again every 2 seconds after it has checked that its session
-  still holds the lease. The listener's sweep sends GitHub nothing unless the gate, read from the
-  bucket stream's leader, stays open more than 25 seconds (`githubapp.RequestTimeout` and five
-  more), and logs `webhook redelivery gate closed: ...` at INFO for each sweep it holds. A gate
+  move of the database) for 29 seconds, again every 2 seconds after it has checked that its session
+  still holds the lease. A holder whose 5 renewals in a row write no gate (it cannot open the
+  bucket, carry the limits or write the gate) gives the lease up, logged at WARN, its fence left
+  standing, and tries again 15 seconds later, so a process that can open the gate takes it. The
+  listener's sweep reads its `hold` and then the gate, both from the bucket stream's leader, right
+  before each request, and sends GitHub nothing unless the gate stays open more than 25 seconds
+  (`githubapp.RequestTimeout` and five more); it logs `webhook redelivery gate closed: ...` at
+  INFO for each sweep it holds, and writes the strike a limited answer calls for within 3 seconds
+  of the answer or gives it up (`webhook redelivery rate limit not recorded`, at ERROR). A gate
   write that finds a later `epoch` writes nothing, so a holder that lost the lease cannot open a
   gate its successor wrote. At SIGTERM the holder writes no more gates and hands the lease back: it
   closes the gate,
   waits until every request the listener can have sent under it has ended, however long the
-  listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request and
-  3 for its strike and the clocks' offset: at most 28 seconds after SIGTERM), carries the
+  listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request, 3
+  for its strike and 1 for the clocks' offset: at most 28 seconds after SIGTERM), carries the
   listener's `hold` into the backoff's scope, lowers the fence to the end of that hold or to now,
   and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep
   back its lease`, with `drained_until`). A holder that is killed leaves the fence up: no earlier
