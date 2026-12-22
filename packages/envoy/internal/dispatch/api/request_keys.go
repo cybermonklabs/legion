@@ -1731,17 +1731,16 @@ func storedStatus(status int, keepsFailure bool) bool {
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	switch status {
 	case http.StatusForbidden:
-		return refusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
 		if !keepsFailure {
-			return refusalCode(body) == contracts.CheckStatesUnsettled
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 		}
 	}
 	return storedStatus(status, keepsFailure)
 }
 
-// refusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
-func refusalCode(body []byte) string {
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
 	if json.Unmarshal(body, &refusal) != nil {
 		return ""

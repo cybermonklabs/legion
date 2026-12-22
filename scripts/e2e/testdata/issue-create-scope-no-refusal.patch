@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -114,8 +114,3 @@
+ 		return
+ 	}
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+-		outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+-		s.writeHandlerError(w, r, err)
+-		return
+-	}
+ 	actor := caller.actor

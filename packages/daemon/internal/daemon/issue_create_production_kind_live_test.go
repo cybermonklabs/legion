@@ -1,22 +1,5 @@
 //go:build e2e
 
-// The driver of scripts/e2e/issue-create-production-kind.sh: whether, with
-// DISPATCH_ISSUE_CREATE_SCOPE on, a project's architect is refused an issue create that its
-// controller makes, each session on the credential the real secrets broker gives it in its own
-// pod. The daemon is this checkout's, on its Kubernetes runtime under `controller: daemon`, in a
-// kind cluster with Agent Sandbox and gVisor; the broker is packages/envoy's cmd/cipherd, which
-// the script runs in that cluster (lib/kind-broker.sh's kind_broker_start_cipherd), with the
-// controller pod named in BROKER_EXCHANGE_ISSUE_CREATE_PODS and the controller and issue pods on
-// one account; Dispatch is a scratch server that reads every broker token back at that broker.
-// Each session runs the real `dispatch` command with its bash tool, on the call a model stand-in
-// of this file scripts: the stand-in decides what the session runs, and every credential, trade,
-// registration and refusal is the real one.
-//
-// The test runs two arms, the negative control first. The control's Dispatch is a build from
-// before the scope (LEGION_E2E_ISSUE_CREATE_CONTROL_DISPATCH): its architect's create succeeds, the
-// check reads that as a fail, and the arm closes that probe issue with `dispatch issue-update
-// --status done` and a reason that names the probe. The candidate's Dispatch is this checkout's,
-// and every part of the check must pass.
 package daemon
 
 import (
@@ -119,6 +102,12 @@ func readIssueCreateInputs(t *testing.T) issueCreateInputs {
 type issueCreateArm struct {
 	name, dispatch, namespace string
 	control                   bool
+	setting                   string
+	bundle                    string
+	board                     *scratchDispatch
+	front                     *issueCreateDispatchFront
+	controllerOnly            bool
+	selectionOnly             bool
 }
 
 // TestIssueCreateProductionKind runs the control, then the candidate. A control that does not fail
@@ -139,6 +128,21 @@ func TestIssueCreateProductionKind(t *testing.T) {
 }
 
 func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
+	runIssueCreate(t, in, arm, func(f *issueCreateLive) {
+		f.runProduction(t, arm)
+	})
+}
+
+type issueCreateLive struct {
+	r                                  *rig
+	issue, evidence                    string
+	architect, implementer, controller claim.Token
+	front                              *issueCreateDispatchFront
+	standin                            *issueCreateStandin
+	client                             *kubernetes.Clientset
+}
+
+func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use func(*issueCreateLive)) {
 	evidence := t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		evidence = filepath.Join(filepath.Dir(daemonLog), arm.name)
@@ -147,19 +151,28 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 		}
 		t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 	}
-	r := startFirstMessageRig(t, issueCreateProductionScript, "Issue-create production proof", func(o *rigOptions) {
+	if arm.setting == "" {
+		arm.setting = "on"
+	}
+	options := func(o *rigOptions) {
 		o.project, o.dispatchBinary = in.project, arm.dispatch
 		o.dispatchEnv = []string{
 			"DISPATCH_AGENT_SECRETS_URL=" + in.broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + in.dispatchTokenFile,
-			"DISPATCH_ISSUE_CREATE_SCOPE=on",
+			"DISPATCH_ISSUE_CREATE_SCOPE=" + arm.setting,
 		}
-	})
+	}
+	var r *rig
+	if arm.board == nil {
+		r = startFirstMessageRig(t, issueCreateProductionScript, "Issue creation proof", options)
+	} else {
+		r = startRig(t, rigOptions{script: issueCreateProductionScript, model: rigModelStandin, project: in.project, headListener: true})
+		r.scratch = arm.board
+	}
 	controller := claim.ControllerToken(r.project)
 	if pod := sandbox.SandboxName(controller); pod != in.controllerPod {
 		t.Fatalf("the daemon names project %s's controller pod %s, and the broker grants issue-create to %s", r.cfg.Project, pod, in.controllerPod)
 	}
-	r.note("%s arm: Dispatch %s, its pods in namespace %s; the broker grants issue-create to the pod %s", arm.name, arm.dispatch, arm.namespace, in.controllerPod)
 
 	// The project's settings: the design gate on the spec, proven sessions off (Dispatch's
 	// default), a default repository.
@@ -182,8 +195,11 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 		t.Fatalf("sign %s in to scratch Dispatch: %v", in.person, err)
 	}
 
-	issue := firstMessageIssue(t, r, "Production issue creation proof", false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	var issue string
+	if !arm.controllerOnly {
+		issue = firstMessageIssue(t, r, "Production issue creation proof", false)
+		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	}
 
 	configPath := writeIssueCreateProductionConfig(t, t.TempDir(), r.cfg.Project, arm.namespace, in, firstMessagePodBroker(t, in.broker)+issueCreateProductionResources)
 	podConfig, err := config.LoadForValidation(configPath, nil)
@@ -196,14 +212,12 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	r.cfg.Runtime, r.cfg.ControllerLaunch = podConfig.Runtime, podConfig.ControllerLaunch
 	r.cfg.DaemonURL = podURLForward(t, in.host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, in.host, r.front.url)
-	// The daemon and every pod call Dispatch through a front that records each answer's status and
-	// code; under kubernetes no launch carries a Dispatch token, so the panes' bearer file has no
-	// reader, and the loader refuses it.
-	front := serveIssueCreateDispatchFront(t, in.host, r.scratch.base, filepath.Join(evidence, "dispatch-requests.jsonl"))
+	front := arm.front
+	if front == nil {
+		front = serveIssueCreateDispatchFront(t, in.host, r.scratch.base, filepath.Join(evidence, "dispatch-requests.jsonl"))
+		r.scratch.acceptProofsAt(front.url)
+	}
 	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = front.url, true, ""
-	// The daemon and each role sign each Dispatch request for the front's origin, which Dispatch
-	// refuses unless DISPATCH_PROOF_ORIGINS names it.
-	r.scratch.acceptProofsAt(r.cfg.DispatchURL)
 	r.cfg.NatsURLs = []string{podURLForward(t, in.host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
@@ -235,27 +249,25 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	})
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
-	implementer, architect := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
-	seedFirstMessagePlan(t, r, issue, implementer)
-	seedIssueCreateArchitect(t, r, issue, architect)
+	var architect, implementer claim.Token
+	switch {
+	case arm.selectionOnly:
+		r.seed(rigSeed{issue: issue, phase: phase.Admitted, role: claim.RoleArchitect, task: "Select the proof's plan.",
+			repository: burstableLiveRepository.String(), branch: firstMessagePodRepository.branch})
+		architect = r.token(issue, claim.RoleArchitect)
+	case issue != "":
+		seedFirstMessagePod(t, r, issue)
+		implementer, architect = r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
+		seedFirstMessagePlan(t, r, issue, implementer)
+		seedIssueCreateArchitect(t, r, issue, architect)
+	}
 	serveFirstMessageGitHub(t, r, issue, firstMessagePodRepository)
-
 	standin := serveIssueCreateStandin(t, in.host, filepath.Join(evidence, "model-requests.jsonl"))
-	project := r.cfg.Project
-	standin.script(architect, "architect", "", []issueCreateStep{
-		{id: "icp-architect-whoami", command: "dispatch api --path /api/v1/whoami"},
-		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
-		{id: "icp-architect-list", command: "dispatch issues --project " + project + " --all"},
-	})
-	// The controller creates once the architect is done, so each create is the only one in flight
-	// when the front records its answer.
-	standin.script(controller, "controller", architect, []issueCreateStep{
-		{id: "icp-controller-whoami", command: "dispatch api --path /api/v1/whoami"},
-		{id: "icp-controller-create", command: "dispatch issue --project " + project + " --title '" + issueCreateControllerTitle + "' --force"},
-	})
-	standin.script(implementer, "implementer", "", nil)
-	configureIssueCreateModel(t, r, client, standin.url)
+	standin.script(controller, "controller", "", nil)
+	if architect != "" {
+		standin.script(architect, "architect", "", nil)
+	}
+	configureIssueCreateModel(t, r, client, standin.url, arm.bundle)
 
 	o := r.overrides()
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
@@ -279,14 +291,26 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	// Registered before the daemon starts, so it runs once the daemon has stopped.
 	t.Cleanup(func() { sweepIssueCreateArm(t, in, arm.namespace, evidence) })
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
-	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
-	// controller's only once the architect has finished its own: a turn of the controller's before
-	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
-	// call. The driver requests each script's turn with a kept message to its launch's role topic,
-	// which the listener holds for that role's first holder, so the probe waits on no turn of the
-	// seeded task or the daemon's own wakes: the architect's now, the controller's once the
-	// architect is done. A wake of the daemon's between the architect's end and that message can
-	// run the controller's calls first.
+	use(&issueCreateLive{
+		r: r, issue: issue, evidence: evidence, architect: architect, implementer: implementer,
+		controller: controller, front: front, standin: standin, client: client,
+	})
+}
+
+func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm) {
+	r, standin, architect, controller := f.r, f.standin, f.architect, f.controller
+	in := readIssueCreateInputs(t)
+	ctx := testwait.Context(t)
+	project := r.cfg.Project
+	standin.script(architect, "architect", "", []issueCreateStep{
+		{id: "icp-architect-whoami", command: "dispatch api --path /api/v1/whoami"},
+		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
+		{id: "icp-architect-list", command: "dispatch issues --project " + project + " --all"},
+	})
+	standin.script(controller, "controller", architect, []issueCreateStep{
+		{id: "icp-controller-whoami", command: "dispatch api --path /api/v1/whoami"},
+		{id: "icp-controller-create", command: "dispatch issue --project " + project + " --title '" + issueCreateControllerTitle + "' --force"},
+	})
 	awaitScript := func(what string, scripted claim.Token, bound time.Duration) {
 		r.await(what, bound, func() bool {
 			// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
@@ -299,21 +323,21 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 		})
 	}
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
-		"Run the issue-create probe.", nil, "issue-create-"+issue, rigLaunchSession); err != nil {
+		"Run the issue-create probe.", nil, "issue-create-"+f.issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the architect's turn: %v", err)
 	}
 	awaitScript("the architect's scripted calls", architect, 30*time.Minute)
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(controller),
-		"Run the issue-create probe.", nil, "issue-create-controller-"+issue, rigLaunchSession); err != nil {
+		"Run the issue-create probe.", nil, "issue-create-controller-"+f.issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the controller's turn: %v", err)
 	}
 	awaitScript("the controller's scripted calls", controller, 10*time.Minute)
 	architectClaim, _ := firstMessageRecordedClaim(t, r, architect)
 	controllerClaim, _ := firstMessageRecordedClaim(t, r, controller)
-	issueCreatePods(t, r, client, arm.namespace, in.controllerPod, architectClaim, controllerClaim)
+	issueCreatePods(t, r, f.client, arm.namespace, in.controllerPod, architectClaim, controllerClaim)
 
-	got := readIssueCreateResults(t, r, standin, front, architect, controller, controllerClaim.Session)
-	writeEvidenceJSON(t, filepath.Join(evidence, "probes.json"), got)
+	got := readIssueCreateResults(t, r, standin, f.front, architect, controller, controllerClaim.Session)
+	writeEvidenceJSON(t, filepath.Join(f.evidence, "probes.json"), got)
 	failed := ""
 	for _, check := range got.Checks {
 		verdict := "PASS"
@@ -493,7 +517,7 @@ runtime:
 
 // configureIssueCreateModel routes every pod's Oh My Pi to the stand-in at standin, as
 // configureFirstMessagePodModel routes it to the rig's own.
-func configureIssueCreateModel(t *testing.T, r *rig, client *kubernetes.Clientset, standin string) {
+func configureIssueCreateModel(t *testing.T, r *rig, client *kubernetes.Clientset, standin, bundle string) {
 	t.Helper()
 	models, err := os.ReadFile(filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml"))
 	if err != nil {
@@ -506,6 +530,13 @@ func configureIssueCreateModel(t *testing.T, r *rig, client *kubernetes.Clientse
 	name := "issue-create-model-" + r.project
 	ns := r.cfg.Runtime.Kubernetes.Namespace
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string]string{"models.yml": string(models), "overlay.yml": "modelRoles:\n  default: " + r.model + "\n"}}
+	if bundle != "" {
+		source, err := os.ReadFile(bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Data["scope.js"] = string(source)
+	}
 	if _, err := client.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -515,6 +546,9 @@ func configureIssueCreateModel(t *testing.T, r *rig, client *kubernetes.Clientse
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "issue-create-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
 	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "issue-create-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
 		corev1.VolumeMount{Name: "issue-create-model", MountPath: "/etc/legion-issue-create/overlay.yml", SubPath: "overlay.yml", ReadOnly: true})
+	if bundle != "" {
+		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "issue-create-model", MountPath: "/etc/legion-issue-create/scope.js", SubPath: "scope.js", ReadOnly: true})
+	}
 }
 
 // sweepIssueCreateArm writes what the arm's namespace holds to its evidence, with every pod's log
@@ -884,8 +918,10 @@ func (f *issueCreateDispatchFront) between(from, until time.Time) []issueCreateR
 
 // ---- the model stand-in ----------------------------------------------------------------------------
 
-// issueCreateStep is one shell call a session's stand-in turns make, under the tool call id id.
-type issueCreateStep struct{ id, command string }
+type issueCreateStep struct {
+	id, command string
+	legion      map[string]any
+}
 
 // issueCreateStepResult is what the call printed, whether the host marked it an error, when the
 // stand-in sent the call and when the request carrying its result arrived.
@@ -1017,7 +1053,11 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		s.note(kind, token, "")
 		return
 	}
-	streamAnthropicBlocks(w, model, "tool_use", anthropicToolUse(step.id, call, map[string]any{"i": "Running the issue-create probe", "command": step.command + `; echo "EXIT=$?"`}))
+	args := step.legion
+	if args == nil {
+		args = map[string]any{"i": "Running the issue-create probe", "command": step.command + `; echo "EXIT=$?"`}
+	}
+	streamAnthropicBlocks(w, model, "tool_use", anthropicToolUse(step.id, call, args))
 	s.note(kind, token, step.id)
 }
 
@@ -1067,9 +1107,13 @@ func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCre
 			return issueCreateStep{}, ""
 		}
 		names := m.toolNames()
-		at := slices.IndexFunc(names, func(name string) bool { return strings.TrimLeft(name, "_") == "bash" })
+		want := "bash"
+		if step.legion != nil {
+			want = "legion"
+		}
+		at := slices.IndexFunc(names, func(name string) bool { return strings.TrimLeft(name, "_") == want })
 		if at < 0 {
-			script.failure = fmt.Sprintf("the %s's request offers no bash tool: %v", script.role, names)
+			script.failure = fmt.Sprintf("the %s's request offers no %s tool: %v", script.role, want, names)
 			script.finished = true
 			return issueCreateStep{}, ""
 		}
