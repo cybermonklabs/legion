@@ -281,12 +281,13 @@ func (a *attempt) refused() (string, bool) {
 // Applying again is safe for the reasons applyWhileMomentary gives. A run that ends otherwise keeps
 // its connection, so the run after a momentary answer applies on it.
 type grantWait struct {
-	admit  func(context.Context) (*attempt, error)
-	bound  time.Duration
-	end    time.Time
-	stderr io.Writer
-	names  reconcile.ConsumerNames
-	held   *attempt
+	admit     func(context.Context) (*attempt, error)
+	bound     time.Duration
+	end       time.Time
+	stderr    io.Writer
+	names     reconcile.ConsumerNames
+	held      *attempt
+	restarted bool
 }
 
 // apply is one run: the changes each of its attempts made, in order, and the error of its last. At
@@ -301,6 +302,10 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 				return made, fmt.Errorf("connect: %w", err)
 			}
 			g.held = held
+			if !g.restarted {
+				g.restarted = true
+				g.end = time.Now().Add(g.bound)
+			}
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared(), g.names)
 		made = append(made, changes...)
