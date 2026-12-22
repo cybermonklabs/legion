@@ -195,10 +195,11 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 // every time under the plan it forces: a reading of a run under another plan is no reading of
 // this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
 // its plans. A statement the store sent in a one-trip batch (store.Pool.SendBatchInOneTrip, the
-// description references' node loads) is unnamed, so pg_prepared_statements holds no row of it:
-// PostgreSQL plans it under the connection's plan_cache_mode at each run, which
-// newPrioritiesReadServer holds to the forced mode, and pg_stat_statements counts its runs
-// (measurePrioritiesRead), so it is held to taking a parameter and to the connection's mode.
+// description references' node loads) is unnamed, so pg_prepared_statements holds no row of it.
+// PostgreSQL plans an unnamed statement under the session's plan_cache_mode at each run, so such
+// a statement is held to the values the read bound for it, to the connection's mode, and to its
+// runs on this database as pg_stat_statements counts them. The pool holds one connection
+// (newPrioritiesReadServer), so every run counted was on it.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
 	ctx := context.Background()
@@ -209,13 +210,7 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
 			statement.sql).Scan(&generic, &custom, &parameters)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if !strings.Contains(statement.sql, "$1") {
-				t.Fatalf("the connection of %s holds no prepared statement of %s, which takes no parameter, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
-			}
-			var mode string
-			if err := s.store.Pool.QueryRow(ctx, "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
-				t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
-			}
+			s.requireUnnamedPlansRun(t, statement, runs)
 			continue
 		}
 		if err != nil {
@@ -229,6 +224,24 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 			t.Fatalf("the connection of %s ran %s (%d parameters) under %d generic and %d custom plans, want all of at least %d runs under %s: the reads were not all on that connection under that plan",
 				s.plan.called, statement.name, parameters, generic, custom, runs, s.plan.called)
 		}
+	}
+}
+
+// requireUnnamedPlansRun holds a statement the connection holds no prepared statement of, which
+// requirePlansRun takes for one the store sent unnamed, to what it can read of its runs: values
+// bound for it, the connection's plan_cache_mode, and at least runs calls of it on this database.
+func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement prioritiesReadStatement, runs int) {
+	t.Helper()
+	if len(statement.arguments) == 0 {
+		t.Fatalf("the connection of %s holds no prepared statement of %s, which the read sent with no value bound, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
+	}
+	var mode string
+	if err := s.store.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
+		t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
+	}
+	ids := prioritiesReadQueryIDs(t, s.store, []prioritiesReadStatement{statement})
+	if calls := prioritiesReadStatementTimes(t, s.store, ids)[ids[0]].calls; calls < int64(runs) {
+		t.Fatalf("the connection of %s ran %s unnamed %d times on this database, want at least %d: the reads were not all on that connection", s.plan.called, statement.name, calls, runs)
 	}
 }
 

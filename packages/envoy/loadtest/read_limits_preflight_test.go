@@ -26,6 +26,7 @@ import (
 )
 
 func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
+	// Not parallel: it sets LOADTEST_ROOT (t.Setenv).
 	database := storetest.Open(t)
 	const agentToken, listenerToken = "preflight-fixture-agent", "preflight-fixture-listener"
 	tokens, err := auth.ParseSharedAgentTokens(agentToken)

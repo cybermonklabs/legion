@@ -439,9 +439,9 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 // stored texts it answers after its own stages, in one read of the stored trees
 // (texttrees.ReadKeysQuery) for every text this process holds no tree of, whatever the number of
 // texts. So the cold read sends the row's stages and then exactly that one statement, none for a
-// row that registers no stored text (routesThatReadNoStoredTree), and the warm read sends the row's
-// stages alone; each is compared at 1 and at 1,000 items. An answer that holds rows carries at
-// least one tree.
+// row that registers no stored text (routesThatReadNoStoredTree) or that the route refuses at a
+// cut, and the warm read sends the row's stages alone; each is compared at 1 and at 1,000 items.
+// An answer that holds rows carries at least one tree.
 func testDisplayTreeRoundTrips(t *testing.T, rig readWireRig, corpus threadCorpus, cut asof.Cut, n int,
 	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
@@ -511,8 +511,8 @@ func testDisplayTreeRoundTrips(t *testing.T, rig readWireRig, corpus threadCorpu
 var routesThatReadNoStoredTree = map[string]bool{myRepliesRoute: true, myThreadsRoute: true}
 
 // treeKeysTakenOut is read without its reads of the stored display trees (texttrees.ReadKeysQuery),
-// how many it held, and whether each was the last statement the read sent. At a cut the statement
-// runs in a read-only transaction of its own, which goes out with it. The exchanges stay whole, so
+// how many it held, and whether they ended the read. At a cut the statement runs in a read-only
+// transaction of its own, which goes out with it, so its rollback is what ends the read. The exchanges stay whole, so
 // each preparation is still held to its execution.
 func treeKeysTakenOut(read readMeasurement) (readMeasurement, int, bool) {
 	own := read

@@ -24,8 +24,8 @@ func CreateStagedForTest() (restore func()) {
 }
 
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
-// next read of each text costs what it costs a process that has read none of them. The cache is
-// the whole process's, so a test calls it only where no other test of its process runs beside it.
+// next read of each text looks for its tree as a process that holds no tree does. The cache is the
+// whole process's, so a test calls it only where no other test of its process runs beside it.
 func ForgetDisplayTreesForTest() {
 	displayCache().DeleteFunc(func(displayCacheKey) bool { return true })
 }
