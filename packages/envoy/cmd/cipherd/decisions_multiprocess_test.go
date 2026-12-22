@@ -160,14 +160,16 @@ func (f *fleet) launch(t *testing.T, env []string) *brokerProcess {
 	return startBroker(t, brokerOptions{Binary: f.binary, NoWaitForListening: true, Env: append(slices.Clone(f.env), env...)})
 }
 
-// start starts one more process of the fleet and answers it once it has bound.
+// start starts one more process of the fleet and answers it once it has bound and published a
+// policy head (brokerProcess.AwaitListening).
 func (f *fleet) start(t *testing.T, env ...string) *fleetProcess {
 	t.Helper()
 	return f.startN(t, 1, env...)[0]
 }
 
 // startN starts n processes of the fleet at once, each with env, and answers them once every one
-// has bound: their first loads race on the one head, as a Deployment's replicas do.
+// has bound and published a policy head: their first loads race on the one head, as a
+// Deployment's replicas do.
 func (f *fleet) startN(t *testing.T, n int, env ...string) []*fleetProcess {
 	t.Helper()
 	processes := make([]*fleetProcess, n)
@@ -1524,7 +1526,7 @@ func (f *fleet) launchAt(t *testing.T, publicURL string, env ...string) *fleetPr
 	return &fleetProcess{brokerProcess: f.launch(t, append([]string{"BROKER_PUBLIC_URL=" + publicURL}, env...))}
 }
 
-// serving waits for p to bind and pins a client of publicURL to it.
+// serving waits for p to bind and publish a policy head, and pins a client of publicURL to it.
 func (f *fleet) serving(t *testing.T, p *fleetProcess, publicURL string) *fleetProcess {
 	t.Helper()
 	p.AwaitListening(t)
