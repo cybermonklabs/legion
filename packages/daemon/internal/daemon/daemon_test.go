@@ -418,7 +418,8 @@ func (b *built) connected(token claim.Token) bool {
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+			_ func() bool) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
@@ -491,9 +492,10 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
 	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped, held)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
@@ -2719,6 +2721,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	}
 	consumer := "legion-go-" + cfg.Project + "-dispatch"
 	testwait.Eventually(t, "intake pulling from the durable Dispatch consumer", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the daemon exited before its intake pulled from %s: %v", consumer, err)
+		default:
+		}
 		durable, err := stream.Consumer(context.Background(), consumer)
 		if err != nil {
 			return false
