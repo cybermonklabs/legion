@@ -44,9 +44,10 @@ import (
 //     transaction holds to the issue's assignee once it reads the issue, which no probe reaches:
 //     the walk's TEST-1 is no issue. It admits the shared token naming the daemon of the path's
 //     project and refuses the shared token naming another session with its code.
-//   - callerProjectDaemon refuses the cookie, the person's tokens and the shared token with its
-//     code, also where its body names the daemon of the path's project: none is that daemon's own
-//     broker token, which the router test admits.
+//   - callerProjectDaemon refuses the cookie with its code. The person's tokens and the shared
+//     token, also where its body names the daemon of the path's project, prove no session, and the
+//     route's body names no writer, so each is answered 400 ACTOR_KIND before the rule judges it,
+//     as the handler did: none is that daemon's own broker token, which the router test admits.
 //   - callerResultsToken refuses the cookie, the shared token and the person's tokens with its
 //     code: none is a CI job's results token.
 //   - callerAuthor refuses the shared token, which names nobody, with its code, and admits the
@@ -155,6 +156,21 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				response.Code, response.Body.String(), code)
 		}
 	}
+	// expectNamesNoWriter holds the probe to 400 ACTOR_KIND: a bearer that proves no session, on a
+	// route whose body names no writer, is told so before the rule judges it, as the route's
+	// handler did.
+	expectNamesNoWriter := func(t *testing.T, route apiRoute, caller authProbe) {
+		t.Helper()
+		response := probe(t, route, caller)
+		var body struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &body)
+		if response.Code != http.StatusBadRequest || !answersCode(body.Code, apicode.ActorKind) {
+			t.Fatalf("%s %s states %s but answers the %s %d %s, want 400 %s", route.Method, route.Pattern, route.Caller.Kind, caller.name,
+				response.Code, response.Body.String(), apicode.ActorKind)
+		}
+	}
 	for _, route := range (&server{}).routes() {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
@@ -196,8 +212,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectRefusedWith(t, route, bearer, rule.refusalCode())
 			case callerProjectDaemon:
-				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
-					expectRefusedWith(t, route, caller, rule.refusalCode())
+				expectRefusedWith(t, route, cookie, rule.refusalCode())
+				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
+					expectNamesNoWriter(t, route, caller)
 				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {

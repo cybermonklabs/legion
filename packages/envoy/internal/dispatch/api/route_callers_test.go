@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -240,14 +241,20 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 // route's decoder reads the body between the early and the late part, as routeHandler mounts it
 // (decode), and the answer the gate gives: admitted to the layer behind it, or refused with code,
 // under the challenge challenge and in the words message where it names either.
+// callerCaseKey is the Idempotency-Key each case of a keyed write carries.
+const callerCaseKey = "caller-gate-case-0001"
+
 type callerCase struct {
-	why       string
-	caller    resolvedCaller
-	dpop      bool
-	path      map[string]string
-	body      string
-	length    int64
-	decode    bool
+	why    string
+	caller resolvedCaller
+	dpop   bool
+	path   map[string]string
+	body   string
+	length int64
+	decode bool
+	// hidden marks the request's path {id} as the hidden-target check marks an object its
+	// caller does not see (markPathIDHidden).
+	hidden    bool
 	admitted  bool
 	refusal   apicode.Code
 	challenge string
@@ -264,7 +271,11 @@ type callerCase struct {
 // once, with the body it sent whole, a JSON upload longer than the bound of a JSON body among them,
 // which the late part of the own-session rule leaves unread for the handler (uploadActor). Of each
 // caller the scope part admits, the rule's own parts answer the test's question
-// (callerRuleAdmits) as the whole gate answered it.
+// (callerRuleAdmits) as the whole gate answered it. Each request of a keyed write carries an
+// Idempotency-Key: a refusal the rule's early or late part writes, in the handler's place, names it
+// back, as the keyed layer around the handler did, and carries the route's Cache-Control; the
+// scope part's refusal and the session check's carry neither, and nor does a request the gate
+// passes on (refusedInTheHandlersPlace).
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	routes := map[string]apiRoute{}
@@ -307,6 +318,16 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	controllerToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}}
 	const browserRefusal = "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in"
+	const (
+		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
+		controllerClear       = `{"session":null}`
+		controllerPublication = `{"session":"s-new","revision":2}`
+		listedRosterReader    = "roster-reader"
+	)
+	rosterReader := func(service string) resolvedCaller {
+		return resolvedCaller{actor: model.Actor{Service: new(service),
+			Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: service}}}
+	}
 
 	rules := []struct {
 		route string
@@ -369,8 +390,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
 			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 			{why: "another project's daemon, refused as a key of no project", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.ProjectScope},
-			{why: "the shared token naming no project", caller: shared, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
-			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "the shared token, whose body names no writer, told so before the rule judges it, as the handler did", caller: shared,
+				path: map[string]string{"key": "ACME"}, refusal: apicode.ActorKind},
+			{why: "a personal token that holds person, which proves no session, told so first", caller: personToken, path: map[string]string{"key": "ACME"}, refusal: apicode.ActorKind},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 		}},
 		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
@@ -385,6 +408,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", refusal: apicode.FollowerForbidden},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
+			{why: "an account entry's broker token proving another session, on an ask the hidden-target check marked, refused as on a missing ask",
+				caller: accountEntry, dpop: true, path: map[string]string{"id": hiddenAsk, "session_id": "s-2"}, body: "{}", hidden: true, refusal: apicode.FollowerForbidden},
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, body: "{}", admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
@@ -421,18 +446,35 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 		{"PUT /api/v2/projects/{key}/controller", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
-			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, admitted: true},
-			{why: "a personal token that holds person", caller: personToken, path: map[string]string{"key": "ACME"}, admitted: true},
-			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
-			{why: "the shared token", caller: shared, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
-			{why: "the shared token publishing a controller", caller: shared, path: map[string]string{"key": "ACME"}, body: `{"session":"s-new","revision":2}`, decode: true,
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, admitted: true},
+			{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
+				body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
+			{why: "a personal token that holds person, whose body names no writer, told so before the rule judges it, as the handler did", caller: personToken,
+				path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, refusal: apicode.ActorKind},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"},
+				body: controllerPublication, decode: true, admitted: true},
+			{why: "the shared token, whose body names no writer, told so before the rule judges it, as the handler did", caller: shared,
+				path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, refusal: apicode.ActorKind},
+			{why: "the shared token publishing a controller", caller: shared, path: map[string]string{"key": "ACME"},
+				body: `{"actor":{"kind":"session","id":"someone-else"},"session":"s-new","revision":2}`, decode: true,
 				refusal: apicode.RoleHolderForbidden, message: "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"},
-			{why: "the shared token clearing the controller", caller: shared, path: map[string]string{"key": "ACME"}, body: `{"session":null}`, decode: true,
+			{why: "the shared token clearing the controller", caller: shared, path: map[string]string{"key": "ACME"},
+				body: `{"actor":{"kind":"session","id":"someone-else"},"session":null}`, decode: true,
 				refusal: apicode.RoleHolderForbidden, message: "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the person scope, can clear its controller"},
-			{why: "a personal token that holds person clearing the controller", caller: personToken, path: map[string]string{"key": "ACME"}, body: `{"session":null}`, decode: true, admitted: true},
-			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
-			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
-			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true,
+				refusal: apicode.RoleHolderForbidden},
+			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, body: controllerPublication, decode: true,
+				refusal: apicode.RoleHolderForbidden},
+			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"},
+				body: controllerPublication, decode: true, refusal: apicode.RoleHolderForbidden},
+		}},
+		{"GET /api/v2/projects/{key}/exclusion-roster", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.ServiceCallerRequired},
+			{why: "the read-only broker token of a service the readers do not list", caller: rosterReader("another-reader"), dpop: true,
+				path: map[string]string{"key": "ACME"}, refusal: apicode.ServiceCallerRequired},
+			{why: "the read-only broker token of the service the readers list for the project", caller: rosterReader(listedRosterReader), dpop: true,
+				path: map[string]string{"key": "ACME"}, admitted: true},
 		}},
 		{"GET /api/v2/me/github-account", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
@@ -486,7 +528,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		route  string
 		cases  []callerCase
 	}
-	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}}}}
+	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
+		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
@@ -522,8 +565,14 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.dpop {
 						request.Header.Set("Authorization", "DPoP presented")
 					}
+					if keyedMethod(route) {
+						request.Header.Set(contracts.IdempotencyKeyHeader, callerCaseKey)
+					}
 					for name, value := range c.path {
 						request.SetPathValue(name, value)
+					}
+					if c.hidden {
+						request, _ = markPathIDHidden(request)
 					}
 					return request
 				}
@@ -531,9 +580,18 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, c.caller))
 				response := httptest.NewRecorder()
 				withAPIVersion(route.Version, gate)(response, request)
-				if scoped := c.caller.err == nil && !slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool {
+				scoped := c.caller.err == nil && !slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool {
 					return !c.caller.actor.Credential.Holds(scope)
-				}); scoped && !c.decode {
+				})
+				inHandlersPlace := scoped && !c.admitted && c.refusal != apicode.SessionScope
+				if named := response.Header().Get(contracts.IdempotencyKeyHeader) == callerCaseKey; named != (inHandlersPlace && keyedMethod(route)) {
+					t.Fatalf("the answer %d %s names the request's Idempotency-Key back: %t", response.Code, response.Body.String(), named)
+				}
+				if cacheControl := response.Header().Get("Cache-Control"); cacheControl != "" && (!inHandlersPlace || cacheControl != route.CacheControl) ||
+					cacheControl == "" && inHandlersPlace && route.CacheControl != "" {
+					t.Fatalf("the answer %d %s carries Cache-Control %q, and the route's handler sets %q", response.Code, response.Body.String(), cacheControl, route.CacheControl)
+				}
+				if scoped && !c.decode {
 					admits, lateRefusal := served.callerRuleAdmits(route, build(), c.caller.actor, c.caller.human)
 					if admits != c.admitted {
 						t.Errorf("callerRuleAdmits answers %t of a caller the gate answered %d %s", admits, response.Code, response.Body.String())

@@ -528,6 +528,11 @@ type routeRow struct {
 	// which keys exist. The route tour holds such a route to that (TestV2RouteTour,
 	// missing-objects); a route without it is held to a 404 for a missing object.
 	ProjectScopedCallers bool
+	// OwnProjectOnly declares that a credential scoped to one project reaches the route on that
+	// project alone, a public one of another included: the project check (withinProjectScope)
+	// reads that credential's project as narrowing every project, as a results token's does, and
+	// refuses another project's key 403 PROJECT_SCOPE before the handler.
+	OwnProjectOnly bool
 	// Replay is how a repeat of a keyed write that commits a recovery point is answered
 	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
 	// that commits no recovery point.
@@ -544,6 +549,11 @@ type routeRow struct {
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
+	// CacheControl is the Cache-Control the route's handler sets before its first check, so that
+	// a refusal of the route's caller rule, which the caller gate writes in the handler's place,
+	// carries it as the handler's own refusal did (refusedInTheHandlersPlace); "" for a route
+	// whose handler sets none before its checks.
+	CacheControl string
 	// DocumentOwner is whose documents the path looks a document up among by slug
 	// (loadArtifactForRequest); zero for a route that looks up none.
 	DocumentOwner documentOwnerKind

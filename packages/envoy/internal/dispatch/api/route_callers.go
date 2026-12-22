@@ -2,22 +2,21 @@ package api
 
 // route_callers.go is who may call each route: the caller rule every row of the route table and
 // each socket beside it declares (routeDecl.Caller, routeRow.Caller, socketMounts), and the
-// router's enforcement of the rule. register refuses a table in which a route or a socket states
-// no rule (callerRuleRefusals), and holds every request to its route's rule before the route's
-// handler runs, outside every layer that reads the request's query, body or path ids: the scope
-// part, which resolves the caller and holds it to the scopes the rule implies (gateCallerScopes),
-// then on a write the login and sign-in checks (refuseChangedLogin, writeNeedsASignedInPerson),
-// then the rest of the early part, which reads the caller's credential alone (gateCallerRule, and
-// each socket's gate, socketGate); and the late part, of the rules whose refusal waits for the
-// body or for the project check: those that judge a writer a body names, once the body is read,
-// and the results token's, a follower's, a subscription remover's, a project controller's, a
-// project's own daemon's and the exclusion roster's reader's (gateCallerRuleLate). A handler
-// still builds the
-// actor it records (actingPerson, requireActor, bearerSessionActor, subscriptionRemover), and
-// still makes each check that reads a value of the request or a row it loaded: a scope that one
-// value of a request needs (an authority rule of gateV2Authorities, refuseP0WithoutScope), the
-// project an issue create or a going request names in its body, an ask's kind, a delivery
-// attempt's session, a controller binding's null session.
+// router's enforcement of the rule. register refuses a table in which a route or a socket states no
+// rule (callerRuleRefusals), and holds every request to its route's rule before the route's handler
+// runs, outside every layer that reads the request's query, body or path ids: the scope part, which
+// resolves the caller and holds it to the scopes the rule implies (gateCallerScopes), then on a
+// write the login and sign-in checks (refuseChangedLogin, writeNeedsASignedInPerson), then the rest
+// of the early part, which reads the caller's credential alone (gateCallerRule, and each socket's
+// gate, socketGate); and the late part, of the rules whose refusal waits for the body, for the
+// sight gate or for the project check: those that judge a writer a body names, once the body is
+// read, and the results token's, a follower's, a subscription remover's, a project controller's, a
+// project's own daemon's and the exclusion roster's reader's (gateCallerRuleLate). A handler still
+// builds the actor it records (actingPerson, requireActor, bearerSessionActor,
+// subscriptionRemover), and still makes each check that reads a value of the request or a row it
+// loaded: a scope that one value of a request needs (an authority rule of gateV2Authorities,
+// refuseP0WithoutScope), the project an issue create or a going request names in its body, an ask's
+// kind, a delivery attempt's session, a controller binding's null session.
 
 import (
 	"context"
@@ -27,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,11 +109,12 @@ const (
 	// project's Legion admission blocks, which no credential held to one project reads.
 	callerUnscoped
 	// callerProjectController is the rule of the write of a project's Legion controller: it admits
-	// the project's own Legion daemon on its broker token (provesDaemonOf) and a credential that
-	// holds person, and refuses every other credential 403 ROLE_HOLDER_FORBIDDEN, in the late part
-	// alone, once the sight gate and the project check have answered (gateCallerRuleLate). A clear
-	// takes away the controller's P0 writes until the daemon publishes again, so only the daemon,
-	// which revokes its own publication, and a person may make one.
+	// the project's own Legion daemon on its broker token (issueWriter.provesProjectDaemon) and a
+	// credential that holds person, and refuses every other credential 403 ROLE_HOLDER_FORBIDDEN,
+	// in the late part alone, once the sight gate and the project check have answered
+	// (gateCallerRuleLate). A clear takes away the controller's P0 writes until the daemon
+	// publishes again, so only the daemon, which revokes its own publication, and a person may make
+	// one.
 	callerProjectController
 	// callerIssueCreator is the rule of an issue's create. With Deps.IssueCreateScope
 	// (DISPATCH_ISSUE_CREATE_SCOPE) off it admits every caller callerSignedIn admits; with it on, a
@@ -145,7 +146,7 @@ const (
 	// callerExclusionRosterReader admits the read-only broker service that
 	// Deps.ExclusionRosterReaders names for the project its path names, on that service's own
 	// token (readsExclusionRoster), and refuses every other caller 403 SERVICE_CALLER_REQUIRED in
-	// the late part, once the sight gate has answered (gateExclusionRosterReader). It is the rule of
+	// the late part, once the sight gate has answered (lateTest). It is the rule of
 	// the read of a project's exclusion roster, which holds its members' addresses.
 	callerExclusionRosterReader
 )
@@ -155,7 +156,8 @@ const (
 // at all: register refuses a rule of a kind the table does not hold or holds in part, and a route
 // whose path or class is not the one its kind's facts need (callerRuleRefusals). Each part of the
 // caller gate is mounted where the kind states it: the early part (gateCallerRule) where refuses
-// is set, and the late part (gateCallerRuleLate) where lateGate is.
+// is set, the late part (gateCallerRuleLate) where lateGate is, and a socket's whole gate
+// (socketGate) where socketGate is.
 type callerKindFacts struct {
 	// name is the kind's name as this file declares it (String).
 	name string
@@ -232,8 +234,10 @@ func (kind callerKind) facts() callerKindFacts {
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
 	case callerResultsToken:
 		return callerKindFacts{name: "callerResultsToken", auth: "any", code: apicode.ResultsScopeRequired,
-			message:  "only a CI job's results token writes the result of a spec check, and this request's credential is not one",
-			lateGate: (*server).gateResultsToken}
+			message: "only a CI job's results token writes the result of a spec check, and this request's credential is not one",
+			lateGate: lateTest(func(_ *server, _ *http.Request, caller model.Actor) bool {
+				return !provesResultsToken(caller.Credential)
+			})}
 	case callerAuthor:
 		return callerKindFacts{name: "callerAuthor", auth: "any", code: apicode.GoingAskerNamesNobody,
 			message: "this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload",
@@ -282,8 +286,10 @@ func (kind callerKind) facts() callerKindFacts {
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
 	case callerExclusionRosterReader:
 		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: "key",
-			message:  "only the read-only broker service configured for this project reads its exclusion roster",
-			lateGate: (*server).gateExclusionRosterReader}
+			message: "only the read-only broker service configured for this project reads its exclusion roster",
+			lateGate: lateTest(func(s *server, r *http.Request, caller model.Actor) bool {
+				return !readsExclusionRoster(caller, s.deps.ExclusionRosterReaders[r.PathValue("key")])
+			})}
 	}
 	return callerKindFacts{}
 }
@@ -593,8 +599,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     issue-create scope (refusesIssueCreator), before the body that names the project is read;
 //     with it off it holds nothing past the scope part.
 //   - callerSignedIn, callerPerson and callerPersonApprove hold nothing past the scope part, and
-//     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController and
-//     callerProjectDaemon give their refusal in the late part alone (callerKindFacts.lateGate).
+//     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController,
+//     callerProjectDaemon and callerExclusionRosterReader give their refusal in the late part alone
+//     (callerKindFacts.lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()
@@ -618,16 +625,34 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 	if refuses == nil {
 		return next
 	}
+	cacheControl, keyed := route.CacheControl, keyedMethod(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
 		if refuses(s, r, actor, human) {
+			refusedInTheHandlersPlace(w, r, cacheControl, keyed)
 			s.refuseCaller(w, r, rule)
 			return
 		}
 		next(w, r)
+	}
+}
+
+// refusedInTheHandlersPlace sets on w what a route's handler set before the check whose refusal
+// the caller gate now writes in its place: the route's Cache-Control (routeRow.CacheControl,
+// cacheControl), and on a keyed write (keyed) the request's Idempotency-Key, which the keyed layer
+// around the handler names back on every answer once it has read a well-formed key
+// (keyedWrites). The refusal stores nothing under that key: a repeat is judged again.
+func refusedInTheHandlersPlace(w http.ResponseWriter, r *http.Request, cacheControl string, keyed bool) {
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if keyed {
+		if key, present, err := requestKeyHeader(r); present && err == nil {
+			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -34,8 +35,9 @@ import (
 // because the project check answers first: a credential that names another project than the
 // path's object is answered 403 PROJECT_SCOPE before the rule judges it. The early gate cannot tell
 // that credential apart without the path's project, which the project check reads. The exclusion
-// roster's reader's rule runs here because the sight gate answered a restricted member 403
-// RESTRICTED_MEMBER before the base's handler judged the caller. By the rule's kind:
+// roster's reader's rule runs here so that the query decoder and the sight gate answer first: a
+// restricted member gets 403 RESTRICTED_MEMBER, as the route's description states. By the rule's
+// kind:
 //
 //   - callerLegionDaemon and callerRoleHolderDaemon build the actor the write records from the
 //     caller and that member as the handler builds it (recordedActor, which requireActor runs),
@@ -57,22 +59,23 @@ import (
 //     decodeOptionalJSON reads none). Each refuses that session, when it is not the session the
 //     path names, with its code, and leaves bearerSessionActor's own refusal (400 ACTOR_KIND, 403
 //     ACTOR_SESSION_MISMATCH) to the handler, which answers the ask, the comment or the document
-//     the path names first. Before the body, the removal of an issue's subscriber holds that
-//     caller to the issue it sees (requireSeenIssue, 404 ISSUE_NOT_FOUND), as the handler held it
-//     before anything else: the handler reads the issue's project from that check
-//     (seenIssueKey).
+//     the path names first. The refusal is the same whether or not the caller sees the ask the
+//     path names, and whether or not it exists. Before the body, the removal of an issue's
+//     subscriber holds that caller to the issue it sees (requireSeenIssue, 404 ISSUE_NOT_FOUND), as
+//     the handler held it before anything else: the handler reads the issue's project from that
+//     check (seenIssueKey).
 //   - callerProjectController admits a credential that holds person and the Legion daemon of the
-//     project the path names on its own broker token (provesDaemonOf), and refuses every other
-//     credential 403 ROLE_HOLDER_FORBIDDEN, in the words of a clear where the body the decoder
-//     read clears the controller, and of a publication otherwise (refuseControllerWriter).
+//     project the path names on its own broker token (issueWriter.provesProjectDaemon), and
+//     refuses every other credential 403 ROLE_HOLDER_FORBIDDEN, in the words of a clear where the
+//     body the decoder read clears the controller, and of a publication otherwise
+//     (refuseControllerWriter).
 //   - callerProjectDaemon answers a credential that names another project than the path's as a key
 //     of no project is answered (outsideProjectScopeError), and refuses every caller but that
-//     project's Legion daemon on its own broker token (provesDaemonOf) 403 ROLE_HOLDER_FORBIDDEN,
-//     reading no body (gateProjectDaemon).
+//     project's Legion daemon on its own broker token (issueWriter.provesProjectDaemon) 403
+//     ROLE_HOLDER_FORBIDDEN, reading no body (gateProjectDaemon).
 //   - callerExclusionRosterReader refuses every caller but the read-only broker service
 //     Deps.ExclusionRosterReaders names for the path's project, on its own token
-//     (readsExclusionRoster), 403 SERVICE_CALLER_REQUIRED, reading no body
-//     (gateExclusionRosterReader).
+//     (readsExclusionRoster), 403 SERVICE_CALLER_REQUIRED, reading no body (lateTest).
 //   - callerOwnSession, on any other /api/v1 route, refuses a credential that proved a session and
 //     a JSON body whose actor names another writer, 403 ACTOR_SESSION_MISMATCH
 //     (bearerSessionActor), reading the actor within maxJSONRequestBytes (uploadActor). The
@@ -82,13 +85,35 @@ import (
 //     handler refuses the same mismatch as it builds the actor (requireActor).
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := route.Caller.Kind.facts()
+	var gate func(http.HandlerFunc) http.HandlerFunc
 	switch {
 	case facts.lateGate != nil:
-		return facts.lateGate(s, route, next)
+		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.lateGate(s, route, next) }
 	case facts.ownSession && !route.decoded():
-		return s.gateUploadActor(next)
+		gate = s.gateUploadActor
+	default:
+		return next
 	}
-	return next
+	// Every refusal of the late part is one the route's handler made: it is written with what the
+	// handler set before its checks (refusedInTheHandlersPlace), which a request the part passes on
+	// reaches next without.
+	cacheControl, keyed := route.CacheControl, keyedMethod(route)
+	if cacheControl == "" && !keyed {
+		return gate(next)
+	}
+	gated := gate(func(w http.ResponseWriter, r *http.Request) {
+		if cacheControl != "" {
+			w.Header().Del("Cache-Control")
+		}
+		if keyed {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+		}
+		next(w, r)
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		refusedInTheHandlersPlace(w, r, cacheControl, keyed)
+		gated(w, r)
+	}
 }
 
 // gateDaemonWriter is the late part of callerLegionDaemon, callerRoleHolderDaemon and
@@ -127,24 +152,28 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 
 // provesResultsToken is whether credential is a CI job's results token, one that names the run it
 // was minted for (model.Credential.ResultsOnly and CI): callerResultsToken's test, which its late
-// gate (gateResultsToken) and the one handler behind it (recordSpecCheckResult) both ask.
+// gate (lateTest) and the one handler behind it (recordSpecCheckResult) both ask.
 func provesResultsToken(credential *model.Credential) bool {
 	return credential != nil && credential.ResultsOnly && credential.CI != nil
 }
 
-// gateResultsToken is the late part of callerResultsToken (gateCallerRuleLate).
-func (s *server) gateResultsToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule := route.Caller
-	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
+// lateTest is the late gate of a kind whose late part asks one test of the caller the early part
+// admitted (admittedCaller), refusing one that fails it with the rule's own code: the results
+// token's rule and the exclusion roster's reader's.
+func lateTest(fails func(s *server, r *http.Request, caller model.Actor) bool) func(*server, apiRoute, http.HandlerFunc) http.HandlerFunc {
+	return func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+		rule := route.Caller
+		return func(w http.ResponseWriter, r *http.Request) {
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return
+			}
+			if fails(s, r, caller) {
+				s.refuseCaller(w, r, rule)
+				return
+			}
+			next(w, r)
 		}
-		if !provesResultsToken(caller.Credential) {
-			s.refuseCaller(w, r, rule)
-			return
-		}
-		next(w, r)
 	}
 }
 
@@ -187,24 +216,19 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 	}
 }
 
-// gateProjectController is the late part of callerProjectController (gateCallerRuleLate).
+// gateProjectController is the late part of callerProjectController (gateCallerRuleLate). It
+// builds the write's writer from the caller and the actor the decoded body names (requestWriter)
+// and answers that writer's refusal first, as the handler does, so a bearer whose body names no
+// writer is told so before the rule judges it.
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if caller.Credential.Holds(model.ScopePerson) {
-			next(w, r)
-			return
-		}
-		project, _, err := s.callerProject(r)
+		writer, err := s.requestWriter(r, v2Body[projectControllerInput](r).Actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if !provesDaemonOf(caller, project, r.PathValue(keyPath)) {
+		if !writer.credential.Holds(model.ScopePerson) && !writer.provesProjectDaemon(r.PathValue(keyPath)) {
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -212,16 +236,20 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
-// gateProjectDaemon is the late part of callerProjectDaemon (gateCallerRuleLate). A credential that
-// names another project is refused as a key of no project is (outsideProjectScopeError), so the
-// answer says nothing of which keys exist: the project check passes a public project of another
-// (routeRow.ProjectScopedCallers). Every other caller but the project's own daemon on its broker
-// token is refused the rule's own code.
+// gateProjectDaemon is the late part of callerProjectDaemon (gateCallerRuleLate). It builds the
+// write's writer from the caller alone (requestWriter), whose body names none, and answers that
+// writer's refusal first, as the handler does: a bearer that proves no session is told it names
+// no writer before the rule judges it. Then a credential that names another project is refused
+// as a key of no project is (outsideProjectScopeError), so the answer says nothing of which keys
+// exist: the project check passes a public project of another (routeRow.ProjectScopedCallers).
+// Every other writer but the project's own daemon on its broker token is refused the rule's own
+// code.
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		key := r.PathValue(keyPath)
@@ -233,37 +261,12 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 		case scoped && covers != key:
 			s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 			return
-		case !provesDaemonOf(caller, covers, key):
+		case !writer.provesProjectDaemon(key):
 			s.refuseCaller(w, r, rule)
 			return
 		}
 		next(w, r)
 	}
-}
-
-// gateExclusionRosterReader is the late part of callerExclusionRosterReader: it refuses every
-// caller but the reader Deps.ExclusionRosterReaders names for the path's project
-// (readsExclusionRoster).
-func (s *server) gateExclusionRosterReader(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
-	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if !readsExclusionRoster(caller, s.deps.ExclusionRosterReaders[r.PathValue(keyPath)]) {
-			s.refuseCaller(w, r, rule)
-			return
-		}
-		next(w, r)
-	}
-}
-
-// provesDaemonOf is whether caller, the caller the route's caller gate admitted, whose credential
-// names the one project project, is the Legion daemon of project key on its own broker credential,
-// as a write's writer proves it (issueWriter.provesProjectDaemon).
-func provesDaemonOf(caller model.Actor, project, key string) bool {
-	return issueWriter{actor: caller, credential: caller.Credential, callerProject: project}.provesProjectDaemon(key)
 }
 
 // gateUploadActor is the late part of callerOwnSession on a route the decoder does not read

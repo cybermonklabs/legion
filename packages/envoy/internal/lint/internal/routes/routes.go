@@ -124,6 +124,7 @@ var Unmodelled = map[string]map[string]string{
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
 	},
 }
 

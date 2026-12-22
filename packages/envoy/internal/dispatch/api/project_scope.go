@@ -539,10 +539,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
 			// too, as its person reads the projects it is listed on alone. A computation remains a
 			// read, and any other named token's list narrows the private projects alone, as the
-			// file comment says.
+			// file comment says, except on a route that its own project alone reaches
+			// (routeRow.OwnProjectOnly).
 			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
 			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated}
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

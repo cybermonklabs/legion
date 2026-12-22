@@ -23,8 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
 		Handler:     s.getProjectExclusionRoster,
 		Resource:    "exclusion-roster", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, serviceCallerRefusal, actingSessionMismatchRefusal, projectMissingRefusal},
+		// Membership addresses: the handler answers every request no-store, its refusals too.
+		CacheControl: "no-store",
+		Shape:        routeShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
+		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, serviceCallerRefusal, actingSessionMismatchRefusal, projectMissingRefusal},
 	}
 })
 
@@ -54,7 +56,7 @@ const projectExclusionRosterSQL = `
 // names no person, is no service-account token, is read-only, names no project and proves the
 // session reader. An empty reader, a project no entry names, admits nobody.
 // callerExclusionRosterReader's test, which the late part of the route's caller gate asks
-// (gateExclusionRosterReader).
+// (lateTest).
 func readsExclusionRoster(caller model.Actor, reader string) bool {
 	credential := caller.Credential
 	return reader != "" && caller.Owner == nil && caller.Service != nil && *caller.Service == reader &&

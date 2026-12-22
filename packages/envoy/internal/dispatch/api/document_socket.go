@@ -142,8 +142,8 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //     service-account token, another scheme - is never classified, looked up or verified
 //     (credentialOf is not called). Only the sign-in is read (signInLogin), and a person it
 //     resolves is admitted whatever the header holds. Any failure, a lapsed confirmation the
-//     sign-in issuer cannot renew included, is 401 DOC_SOCKET_CREDENTIAL_REFUSED
-//     (apicode.DocSocketCredentialRefused).
+//     sign-in issuer cannot renew included, is the rule's own refusal, 401
+//     DOC_SOCKET_CREDENTIAL_REFUSED (refuseCaller).
 //   - With no Authorization header, or a blank one (auth.BearerToken's present), the sign-in is
 //     read as optionalActor reads it (signInLogin): 500 IDENTITY_ERROR with no identity
 //     configured, and a failure written by writeAuthenticationError, 401 NO_IDENTITY or 503
@@ -155,6 +155,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
+	rule := declaredSocket(documentSocketPattern).Caller
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := s.optionalActor(r); err != nil {
 			s.writeAuthenticationError(w, r, err)
@@ -171,7 +172,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		login, err := s.signInLogin(r)
 		if err != nil {
 			if bearer {
-				writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
+				s.refuseCaller(w, r, rule)
 				return
 			}
 			s.writeAuthenticationError(w, r, err)

@@ -508,12 +508,12 @@ type DispatchArgs struct {
 	// issue-create, which such a token never holds; callerUnscoped, which refuses only a credential
 	// that names one project; callerBearer, which refuses only a person at a browser; callerAuthor,
 	// since a workload names an author; callerOwnSession, callerFollower and
-	// callerSubscriptionRemover, for the session its body names; callerLegionDaemon and
-	// callerRoleHolderDaemon, the writes of an issue's records, when its body names the daemon
-	// session of the issue's project; callerServiceAlone, the read of the covered repositories; and
-	// callerProjectRepositoryReader, where an entry of DISPATCH_PROJECT_REPOSITORY_READERS names its
-	// subject and issuer. While no subject list names any entry, Dispatch admits whatever subject the
-	// token names, and only the audience bounds it. Beside named entries Dispatch admits a token only
+	// callerSubscriptionRemover, for the session its body names; callerLegionDaemon,
+	// callerRoleHolderDaemon and callerStepWriter, the writes of an issue's records, when its body
+	// names the daemon session of the issue's project; callerServiceAlone, the read of the covered
+	// repositories; and callerProjectRepositoryReader, where an entry of
+	// DISPATCH_PROJECT_REPOSITORY_READERS names its subject and issuer. While no subject list names
+	// any entry, Dispatch admits whatever subject the token names, and only the audience bounds it. Beside named entries Dispatch admits a token only
 	// as an entry of a subject list (servesServiceToken). Pick an audience no other workload of the
 	// cluster asks the kubelet for, and leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`

@@ -1498,13 +1498,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// the request's query, body or path ids, so a caller it does not admit is refused whatever else
 	// its request holds, and its refusal claims no idempotency key, so the person who ticks a scope
 	// back is not answered the stored refusal under the same key. The rules whose refusal waits for
-	// the body or for the project check answer in the late part, once the body is read and the
-	// project check has answered (gateCallerRuleLate, above). Its scope part, outermost, resolves
-	// the caller, refuses one that resolves to nobody and holds it to the scopes the rule implies
-	// (gateCallerScopes), and carries the caller it admits to every layer behind it
-	// (admittedCaller); the rest reads that caller's credential (gateCallerRule). It is inside the
-	// limited-token gate, which answers a limited credential first, and inside the drain, so a
-	// client that asked to be told to continue is handled as it is for every other early answer.
+	// the body, for the sight gate or for the project check answer in the late part, once the body
+	// is read and the sight gate and the project check have answered (gateCallerRuleLate, above).
+	// Its scope part, outermost, resolves the caller, refuses one that resolves to nobody and holds
+	// it to the scopes the rule implies (gateCallerScopes), and carries the caller it admits to
+	// every layer behind it (admittedCaller); the rest reads that caller's credential
+	// (gateCallerRule). It is inside the limited-token gate, which answers a limited credential
+	// first, and inside the drain, so a client that asked to be told to continue is handled as it
+	// is for every other early answer.
 	handler = s.gateCallerRule(route, handler)
 	if route.Method != http.MethodGet {
 		// Between the scope part and the rest of the early part, outside every layer that reads the

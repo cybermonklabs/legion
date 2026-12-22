@@ -395,10 +395,8 @@ func (mount callerMount) sessionOf(target string) string {
 // nothing.
 type callerDocumentService struct{ docs.API }
 
-func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request)             {}
-func (callerDocumentService) ServeSignedIn(http.ResponseWriter, *http.Request, string) {}
-func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)                 {}
-func (callerDocumentService) RefuseSignIn(http.ResponseWriter, error)                  {}
+func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
+func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
 
 // A deployment's document service serves the document socket, so register mounts it there, as it
 // does on callerMounts' server.
@@ -445,10 +443,11 @@ func callerMounts(t *testing.T) []callerMount {
 // (c) and (d).
 type callerRuleCheck struct {
 	// decided names the decision that changes the base's answer want for kind on mount, and the
-	// answer the decision gives in its place, which it reads off the base's answers alone (want,
-	// and base, the base's answer to another kind of caller on the same mount); ok is false where
-	// no decision changes it.
-	decided func(mount callerMount, kind capturedCaller, want callerAnswer, base func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
+	// answer the decision gives in its place, which it reads off the base's answers alone (want;
+	// base, the base's answer to another kind of caller on the same mount and server; and public,
+	// the base's answer to a kind of caller on that mount in the world whose projects are public);
+	// ok is false where no decision changes it.
+	decided func(mount callerMount, kind capturedCaller, want callerAnswer, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	// judge sends built as kind through the mount's own chain once its answer is held, and
 	// records what passes (b), (c) and (d) find of it; want is the base's answer, or the one a
 	// decision gave in its place.
@@ -528,7 +527,8 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
-			Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
+			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
+			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
 			callerRuleChecks.judge(t, run, w, mount, kind, built, want)
@@ -559,7 +559,9 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 		return callerReply{}, false
 	}
 	if callerRuleChecks != nil {
-		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, run.baseOf(want)); decided {
+		public := want
+		public.Projects = callerServer{public: true}.projectsSetting()
+		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, run.baseOf(want), run.baseOf(public)); decided {
 			if got.reply() != expected {
 				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
 			} else {
@@ -579,7 +581,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 // baseOf is the base's answer to each kind of caller on row's mount and server, by its id.
 func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
 	return func(caller string) (callerAnswer, bool) {
-		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, caller}]
+		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects, caller}]
 		return answer, ok
 	}
 }
@@ -592,7 +594,7 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
-		return callerReplyOf(response.Code, response.Header(), response.Body)
+		return callerReplyOf(response.Code, response.Header(), response.Body, request.Header.Get(contracts.IdempotencyKeyHeader))
 	}
 	conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -601,7 +603,7 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	if response == nil {
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.name(), err)
 	}
-	return callerReplyOf(response.StatusCode, response.Header, response.Body)
+	return callerReplyOf(response.StatusCode, response.Header, response.Body, request.Header.Get(contracts.IdempotencyKeyHeader))
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base gives
@@ -669,7 +671,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					continue
 				}
 				lanes := 1
-				if !reads && server == (callerServer{}) {
+				if !reads && (server == callerServer{} || server == callerServer{public: true}) {
 					lanes = callerWriteLanes
 				}
 				for lane := range lanes {

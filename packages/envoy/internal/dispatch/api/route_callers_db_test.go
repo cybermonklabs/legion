@@ -22,9 +22,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +35,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -51,11 +54,12 @@ const (
 )
 
 // The decided differences that change a row of the base's table, each named by the comment that
-// decided it: the caller gate answers a caller its rule refuses before the sight gate
-// (holdToSight); a Legion daemon's rule refuses a credential that holds person before the project
-// check; and three /api/v1 writes answer a request with no credential the rule's 401 whether or
-// not it carries an Idempotency-Key. The base's handlers already refuse a request with no
-// credential on every test hook, so the decided 401 there changes no row.
+// decided it: the caller gate answers a caller its rule refuses before the sight gate (holdToSight)
+// and before E1's missing answer to an ask its caller does not see (withinSeenTarget); a Legion
+// daemon's rule refuses a credential that holds person before the project check; and three /api/v1
+// writes answer a request with no credential the rule's 401 whether or not it carries an
+// Idempotency-Key. The base's handlers already refuse a request with no credential on every test
+// hook, so the decided 401 there changes no row.
 const (
 	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
 		"the caller gate answers a member before the sight gate"
@@ -72,6 +76,9 @@ const (
 //     the sight gate's 404 or 403 RESTRICTED_MEMBER, on a mount whose rule refuses a person at a
 //     browser with its own code before the sight gate: the base's answer there to alice's own
 //     browser, which sees every row, and which the base refused with the rule's own code.
+//   - Any caller the base answered 404 on a mount the hidden-target check holds, which the base
+//     refused with the rule's own code in the world whose projects are public, where it sees the
+//     ask: that refusal, which the head gives whether the ask is hidden or missing.
 //   - A personal token that holds person, where the base answered 404, on a Legion daemon's mount,
 //     whose rule refuses a credential that holds person with its own code before the project
 //     check: again the base's answer to alice's browser.
@@ -79,7 +86,7 @@ const (
 //     the same request with one, which it answered 401: that 401.
 //
 // The decided answer is always the rule's own refusal as the base gave it, never the head's answer.
-func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	rule := mount.rule()
 	switch kind.id {
 	case "restricted", "outsider":
@@ -96,6 +103,11 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, ba
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
 			return decisionUnkeyed, keyed.reply(), true
+		}
+	}
+	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
+		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
+			return decisionBeforeSight, seen.reply(), true
 		}
 	}
 	return "", callerReply{}, false
@@ -132,9 +144,10 @@ func (mount callerMount) codeName(code apicode.Code) string {
 // whether it holds the person scope; whether the mount's rule admits it and, where it does not,
 // in which part it refuses it, as the test's own table of rules states (admission, callerRuleTable)
 // and as the head's rule answers (ruleAdmission, callerRuleAdmits), which pass (d) holds to the
-// table, or why the head's rule could not be asked (unasked).
+// table, or why the head's rule could not be asked (unasked); and whether the hidden-target check
+// marks the ask the path names as one the caller does not see (callerCall.hidden).
 type callerCredential struct {
-	resolves, person         bool
+	resolves, person, hidden bool
 	admission, ruleAdmission callerAdmission
 	unasked                  error
 }
@@ -150,7 +163,7 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	if !resolves {
 		return callerCredential{}
 	}
-	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson)}
+	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson), hidden: call.hidden}
 	credential.admission = call.admission(w, mount)
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
 	for name, value := range call.path {
@@ -197,6 +210,12 @@ func (mount callerMount) routerRefusal(reply callerReply, credential callerCrede
 		return "the login check of a write, 409 " + reply.code, true
 	case reply.status == http.StatusForbidden && reply.code == mount.codeName(apicode.SignInRequired):
 		return "the sign-in check of a write, 403 " + reply.code, true
+	case reply.status == http.StatusForbidden && reply.code == mount.codeName(apicode.ApproveOnlyToken) && mount.route.ApproveOnly:
+		// A route the approve list names admits an approve-only token past the limited-token gate,
+		// and refuses it on the state its body asks for or the kind of the ask its path names,
+		// which the approve-only gates behind the decoder and the id resolver read
+		// (gateApproveOnlyStates, gateApproveOnlyAskAnswer).
+		return "the approve-only gate of a state or an ask's kind, 403 " + reply.code, false
 	case reply.status == http.StatusForbidden && slices.ContainsFunc(limitedTokenRefusals, func(code apicode.Code) bool { return reply.code == mount.codeName(code) }):
 		return "the limited-token gate, 403 " + reply.code, true
 	}
@@ -260,7 +279,9 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 // refusal, which the varied request sent again through the route's own chain must get with the
 // handler not run. Any other answer fails, a 400, a 404 or a 409 the edit itself causes among
 // them, so a check that refuses whatever the value, a check of the caller alone, cannot pass as one
-// of a value.
+// of a value. unvaried, where it is not nil, says why a caller's value cannot be changed to one the
+// check admits, where no state the world can make admits that caller at all: the judge varies it
+// for every other caller of the mount.
 type callerValueCheck struct {
 	code              apicode.Code
 	check, value, why string
@@ -268,6 +289,7 @@ type callerValueCheck struct {
 	layer             func(mount callerMount, credential callerCredential) bool
 	ruleAfter         bool
 	vary              func(t *testing.T, v callerVary) callerReply
+	unvaried          func(t *testing.T, v callerVary) string
 }
 
 // callerALayer is the layer of a check the router makes on every mount it gives its code on.
@@ -292,15 +314,25 @@ var callerValueChecks = []callerValueCheck{
 		},
 		// With no actor named, the caller writes as the session its credential proved, which a
 		// Legion daemon's late part then judges: a session that is no writer of the row is refused
-		// there. A reply answers a delivery attempt only from the session it names
-		// (answerCommentDelivery, answerMessageDelivery), so on a reply that is made the caller's.
+		// there. A reply and an acceptance answer a delivery attempt only from the session it names
+		// (answerCommentDelivery, answerMessageDelivery, acceptDelivery), so on either that
+		// attempt is made the caller's (answersAttempt).
 		ruleAfter: true,
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			if strings.HasSuffix(v.mount.pattern, "/reply") || strings.HasSuffix(v.mount.pattern, "/replies") {
+			if strings.HasSuffix(v.mount.pattern, "/reply") || strings.HasSuffix(v.mount.pattern, "/replies") || strings.Contains(v.mount.pattern, "/deliveries/{attempt}/") {
 				v.answersAttempt(t, built)
 			}
 			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { delete(body, "actor") }), built.target)
+		},
+		// An acceptance is taken only of a direct message to the accepting session, and a session
+		// whose id no route reads, a Legion daemon's, is sent none (model.ParseRoute).
+		unvaried: func(t *testing.T, v callerVary) string {
+			session := v.credentialActor(t, v.built).ID
+			if _, err := model.ParseRoute("session:" + session); strings.Contains(v.mount.pattern, "/deliveries/{attempt}/") && err != nil {
+				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept"
+			}
+			return ""
 		}},
 	{code: apicode.NotAuthor, check: "the author check of an ask's, a comment's or a message's edit",
 		value: "the object the path names", why: "only its author edits it, which the stored row says",
@@ -518,10 +550,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts: []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
 			"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
 		admit: func(t *testing.T, v callerVary) callerReply {
-			var person model.Actor
-			if err := json.Unmarshal(v.recorded(t, v.built), &person); err != nil {
-				t.Fatalf("read the caller's recorded actor: %v", err)
-			}
+			person := v.credentialActor(t, v.built)
 			login := person.ID
 			if person.Owner != nil {
 				login = *person.Owner
@@ -591,38 +620,107 @@ func (v callerVary) fresh(t *testing.T) callerBuilt {
 }
 
 // send sends send to the world's server as the kind of caller, keeps it as the one sent, and
-// answers what it answered.
+// answers what it answered. On a route whose body declares an actor, a bearer that proves no
+// session names the session it writes as (callerSend.bearerActor): the handler refuses one whose
+// body names none 400 ACTOR_KIND (requestWriter), which no value it varies could admit.
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {
 	t.Helper()
+	send.bearerActor = send.bearerActor || declaresActor(v.mount.route.Body)
 	*v.sent = callerSent{send: send, target: target}
 	return v.w.send(t, v.mount, v.kind.present(t, v.w, send.rekeyed(), target))
 }
 
+// declaresActor is whether body, as its route declares it, has an actor member: in the Go type it
+// is decoded into, or in one of its union's arms.
+func declaresActor(body requestBody) bool {
+	types := []any{body.Type}
+	for _, arm := range body.Arms {
+		types = append(types, arm)
+	}
+	for _, value := range types {
+		if value == nil {
+			continue
+		}
+		typ := reflect.TypeOf(value)
+		for typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ.Kind() != reflect.Struct {
+			continue
+		}
+		for _, field := range reflect.VisibleFields(typ) {
+			if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name == "actor" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // answersAttempt makes the caller's session the one delivery attempt 1 of the comment or the
-// message built's path names was sent to, as its reply is answered only from that session.
+// message built's path names was sent to, as its reply is answered only from that session; and,
+// for an acceptance of that attempt, the session the message is a direct message to, as only such
+// a message is taken as that session's turn (acceptDirect).
 func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
 	t.Helper()
 	var session model.Actor
 	if err := json.Unmarshal(v.recorded(t, built), &session); err != nil {
 		t.Fatalf("read the caller's recorded actor: %v", err)
 	}
+	id := v.mount.pathValue(built.send.target, "{id}")
 	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[v.mount.segmentBefore("{id}")]
-	v.exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, v.mount.pathValue(built.send.target, "{id}"), session.ID)
+	v.exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
+	if strings.Contains(v.mount.pattern, "/deliveries/{attempt}/") {
+		v.exec(t, `update messages set target = 'session:' || $2 where id = $1::uuid and in_reply_to is null`, id, session.ID)
+	}
 }
 
-// recorded is the actor a write of the caller records, as JSON: the actor its credential resolves
-// to on built's request, with no credential (model.Actor.Recorded).
+// recorded is the actor a write of the caller records, as JSON, with no credential
+// (model.Actor.Recorded): the writer built's request names as a varied request names it
+// (callerVary.send), where the caller's credential records that writer (recordedActor), and
+// otherwise the actor that credential resolves to.
 func (v callerVary) recorded(t *testing.T, built callerBuilt) []byte {
 	t.Helper()
-	actor, _, err := v.w.served.optionalActor(v.kind.present(t, v.w, built.send.rekeyed(), built.target))
-	if err != nil {
-		t.Fatalf("resolve %s: %v", v.kind.id, err)
+	send := built.send.rekeyed()
+	send.bearerActor = send.bearerActor || declaresActor(v.mount.route.Body)
+	presented := v.kind.present(t, v.w, send, built.target)
+	actor, human := v.resolve(t, presented)
+	var body struct {
+		Actor *model.Actor `json:"actor"`
+	}
+	if presented.Body != nil {
+		if raw, err := io.ReadAll(presented.Body); err == nil {
+			_ = json.Unmarshal(raw, &body)
+		}
+	}
+	if written, err := recordedActor(presented, actor, human, body.Actor); err == nil {
+		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())
 	if err != nil {
 		t.Fatalf("encode %s's actor: %v", v.kind.id, err)
 	}
 	return encoded
+}
+
+// credentialActor is the actor the caller's credential resolves to on built's request, with no
+// credential (model.Actor.Recorded): the person a personal token acts for, not the session its
+// body names.
+func (v callerVary) credentialActor(t *testing.T, built callerBuilt) model.Actor {
+	t.Helper()
+	actor, _ := v.resolve(t, v.kind.present(t, v.w, built.send.rekeyed(), built.target))
+	return actor.Recorded()
+}
+
+// resolve is the actor presented's credential resolves to (optionalActor), and whether it is a
+// person at a browser.
+func (v callerVary) resolve(t *testing.T, presented *http.Request) (model.Actor, bool) {
+	t.Helper()
+	actor, human, err := v.w.served.optionalActor(presented)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", v.kind.id, err)
+	}
+	return actor, human
 }
 
 // exec runs statement on the world's database, which must change exactly one row.
@@ -762,7 +860,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	t.Helper()
 	rule := mount.rule()
 	where := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
-		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting()}.where()
+		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}.where()
 	credential := w.credentialOf(t, mount, kind, built)
 	if credential.resolves {
 		switch _, inTable := callerRuleTable[rule.Kind]; {
@@ -776,6 +874,18 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.count(passRuleTable, rule.Kind.String()+" "+credential.admission.String())
 		}
 	}
+	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
+		// A caller its rule refuses learns nothing of an ask it does not see: the same request for
+		// an ask nobody holds is answered alike, as decisionBeforeSight decides.
+		id := mount.pathValue(built.send.target, "{id}")
+		missing := built.send.rekeyed()
+		missing.target = strings.Replace(missing.target, id, uuid.NewString(), 1)
+		if reply := w.send(t, mount, kind.present(t, w, missing, built.target)); reply != want {
+			run.fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want, missing.target, reply)
+		} else {
+			run.count(passGate, "a hidden ask answered as a missing one, "+rule.Kind.String())
+		}
+	}
 	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
 		want.status == http.StatusConflict && want.code == mount.codeName(apicode.LoginChanged)
 	if !refused {
@@ -786,6 +896,20 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	if refusal == "" {
 		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
 		if check, listed := mount.valueCheck(want); listed {
+			if credential.hidden && !w.server.public && !mount.hook {
+				// A caller that does not see the ask its path names gets E1's missing ask once the
+				// value is admitted, so only an ask it sees holds the varied value to the handler: the
+				// world whose projects are public, which is sent every mount but the test hooks and
+				// where the caller sees the ask, varies it.
+				run.count(passGate, "a check of a request value, varied where the caller sees the ask its path names")
+				return
+			}
+			if check.unvaried != nil {
+				if why := check.unvaried(t, vary); why != "" {
+					run.count(passGate, "a check of a request value, not varied: "+why)
+					return
+				}
+			}
 			maker := "a handler's"
 			if check.layer != nil && check.layer(mount, credential) {
 				maker = "a router layer's"
@@ -946,7 +1070,7 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 	}
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
-	return callerReplyOf(response.Code, response.Header(), response.Body), ran
+	return callerReplyOf(response.Code, response.Header(), response.Body, request.Header.Get(contracts.IdempotencyKeyHeader)), ran
 }
 
 // callerProbedDocuments is the world's document service with its upgrade replaced by serve, and
@@ -957,7 +1081,3 @@ type callerProbedDocuments struct {
 }
 
 func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
-
-func (d callerProbedDocuments) ServeSignedIn(w http.ResponseWriter, r *http.Request, _ string) {
-	d.serve(w, r)
-}

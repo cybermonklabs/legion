@@ -313,14 +313,15 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-// answerRefusesWith is whether answer is code's refusal, in either version's name (refusalOf).
+// answerRefusesWith is whether answer is code's refusal, in either version's name (refusalOf,
+// answersCode).
 func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
 		return false
 	}
 	got, _ := refusalOf(t, answer)
-	return got == code.Name() || got == code.V1Name()
+	return answersCode(got, code)
 }
 
 // refusedForScope is whether answer refuses its credential a scope route's caller rule needs

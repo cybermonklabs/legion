@@ -20,8 +20,8 @@ body: |-
   sight check, so a restricted member or a reader who does not see the row a path names gets the
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
   preserves the checks that must answer first: the results-token, follower, subscription-remover,
-  project-controller, project-daemon and exclusion-roster rules run after the sight check and the
-  project check; the
+  project-controller and project-daemon rules run after the sight check and the project check, and
+  the exclusion-roster rule after the query decoder and the sight check; the
   Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
   that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
   once the body names its writer. On a
@@ -41,7 +41,14 @@ body: |-
   deployment's shared token naming another session, gets `403 STEP_WRITER` or
   `403 ROLE_HOLDER_FORBIDDEN` for a key of no issue too, where Dispatch answered
   `404 ISSUE_NOT_FOUND` first; the sight check and the project check still answer such a writer
-  before the rule, as before.
+  before the rule, as before. On `PUT` and `DELETE /api/v2/asks/{id}/followers/{session_id}`, a
+  caller the follower rule refuses gets `403 FOLLOWER_FORBIDDEN` whether or not it sees the ask and
+  whether or not the ask exists, where Dispatch answered `404 ASK_NOT_FOUND` first for an ask it
+  does not see. A project's delivery rank (`POST /api/v1` and `/api/v2/projects/{key}/delivery-rank`)
+  refuses a token scoped to another project in the project check, a public project's included,
+  with the same `403 PROJECT_SCOPE`. On a keyed write, a caller the rule refuses gets its
+  Idempotency-Key named back as before, and claims no key: a repeat under that key is judged again
+  rather than answered the stored refusal.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328

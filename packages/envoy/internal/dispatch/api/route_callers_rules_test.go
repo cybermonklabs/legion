@@ -3,13 +3,35 @@ package api
 import (
 	"encoding/json"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// hidesTarget is whether the hidden-target check in front of the mount's handler (withinSeenTarget)
+// marks what presented's path names as an object call's caller does not see: one that exists, in a
+// project that caller's viewer does not read.
+func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
+	t.Helper()
+	seen, _ := w.served.seenTargetOf(mount.route, nil)
+	if mount.socket || seen == nil || viewerSeesEveryRow(call.viewer) {
+		return false
+	}
+	asked := presented.Clone(presented.Context())
+	for name, value := range call.path {
+		asked.SetPathValue(name, value)
+	}
+	found, sees, err := seen(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
+	if err != nil {
+		t.Fatalf("read whether %s's caller sees what its path names: %v", mount.name(), err)
+	}
+	return found && !sees
+}
 
 // callOf is what callerRuleTable reads of kind's request send to target on the mount, and false
 // where its credential resolves to nobody (optionalActor).
@@ -20,8 +42,13 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	if err != nil {
 		return callerCall{}, false
 	}
-	call := callerCall{actor: actor, human: human, path: mount.pathValues(send.target)}
+	viewer, err := w.served.viewerAt(presented.Context(), actor)
+	if err != nil {
+		t.Fatalf("read what %s sees on %s: %v", kind.id, mount.name(), err)
+	}
+	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
 	_, call.dpop = ciphertoken.Presented(presented)
+	call.hidden = w.hidesTarget(t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Actor *model.Actor `json:"actor"`
@@ -64,12 +91,15 @@ func (admission callerAdmission) String() string {
 
 // callerCall is what callerRuleTable reads of one caller's request: the actor its credential
 // resolves to, whether it is a person at a browser and whether it presents a token under DPoP,
-// the writer its JSON body names (nil for none) and whether its body is one JSON object, and the
-// values of the mount's path.
+// what that actor sees (viewerAt), the writer its JSON body names (nil for none) and whether its
+// body is one JSON object, and the values of the mount's path; and, for the judge, whether the
+// hidden-target check marks what its path names as a row its caller does not see.
 type callerCall struct {
 	actor    model.Actor
 	human    bool
 	dpop     bool
+	viewer   model.Viewer
+	hidden   bool
 	supplied *model.Actor
 	json     bool
 	path     map[string]string
@@ -185,7 +215,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.project() == "", false)
 	},
 	// A credential that holds person, or the broker token of the Legion daemon of the path's project.
+	// Its late part reads the write's writer first, so a bearer whose body names none is refused
+	// there whatever its credential holds.
 	callerProjectController: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		if _, writes := call.writer(); !call.human && !writes {
+			return callerRefusesLate
+		}
 		key := call.path["key"]
 		daemon := call.proves() == legionDaemonSessionPrefix+key && call.actor.Proven && call.project() == key &&
 			call.holds(model.ScopeLegionStatus)
@@ -274,15 +309,15 @@ func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmi
 // callerPathSessionRule is the rule of a session's follow and of a subscriber's removal: a person
 // at a browser and a credential that holds person act for any session. Every other caller is
 // refused, once its body is read, a session other than the one the path names; an issue's removal
-// first answers a caller whose credential lists no project of the path's issue that the issue is
-// not found, before the rule judges it. A body whose writer is refused is left to the handler.
+// first answers a caller who does not see the project of the path's issue that the issue is not
+// found, before the rule judges it. A body whose writer is refused is left to the handler.
 func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
 	if call.human || call.holds(model.ScopePerson) {
 		return callerAdmits
 	}
 	if key, issue := call.path["key"]; issue && mount.rule().Kind == callerSubscriptionRemover {
 		project, _, _ := strings.Cut(key, "-")
-		if !slices.Contains(call.credential().Projects, project) {
+		if !viewerReads(call.viewer, project) {
 			return callerRefusesLate
 		}
 	}

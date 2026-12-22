@@ -129,10 +129,10 @@ type issueWriter struct {
 	// longer carries (model.Actor.Recorded). It is nil for the start-up repair, which has no
 	// request.
 	credential *model.Credential
-	// caller is the request's caller as optionalActor resolved it, credential included: the
-	// caller the sight gate read what it sees of, so a write that reads that again reads the
-	// request's one read (viewerAt), which a recorded actor does not resolve alike. It is the
-	// zero actor for the fix, which has no request.
+	// caller is the caller the route's caller gate admitted, credential included: the caller the
+	// sight gate read what it sees of, so a write that reads that again reads the request's one
+	// read (viewerAt), which a recorded actor does not resolve alike. It is the zero actor for the
+	// start-up repair, which has no request.
 	caller model.Actor
 	// callerProject is the one project the request's credential names (callerProject), empty
 	// for a credential that names none and for the repair. A PATCH (writeIssue) and a status

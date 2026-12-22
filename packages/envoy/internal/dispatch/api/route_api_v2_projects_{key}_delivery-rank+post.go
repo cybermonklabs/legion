@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
-		Scope: scopeProject, ProjectOf: projectPathProject,
+		Scope: scopeProject, ProjectOf: projectPathProject, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
@@ -93,11 +93,6 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The generic project gate covers public projects. This decision is for the caller's own line.
-	if scoped && caller != key {
-		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can request delivery rank only for its own project")
-		return
-	}
 	request := v2Body[deliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
@@ -125,11 +120,11 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// A project-scoped credential asks for its own project's line (checked above), which its list
-	// covers whatever its person sees (access.CredentialCovers, asked as of a private project, its
-	// strictest case), as the route's project check holds it: that line is read, as the project's
-	// writes are taken (R-33's open gap). The projects are read before the rank's snapshot opens,
-	// so a read of them never takes a second connection inside it.
+	// A project-scoped credential asks for its own project's line (routeRow.OwnProjectOnly), which
+	// its list covers whatever its person sees (access.CredentialCovers, asked as of a private
+	// project, its strictest case), as the route's project check holds it: that line is read, as
+	// the project's writes are taken (R-33's open gap). The projects are read before the rank's
+	// snapshot opens, so a read of them never takes a second connection inside it.
 	var named []string
 	if scoped && access.CredentialCovers(listedCredential(ctx, caller), key, true) {
 		named = []string{key}

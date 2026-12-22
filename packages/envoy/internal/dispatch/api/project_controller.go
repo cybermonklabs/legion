@@ -159,14 +159,33 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 // caller rule refuses (refuseControllerWriter).
 const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
 
-// controllerClears is whether input, a controller write's body, clears the controller: its session
-// is null, and so is its status session where it names one (an older publisher names none).
-func controllerClears(input projectControllerInput) bool {
-	var session, statusSession *string
-	if json.Unmarshal(input.Session, &session) != nil || session != nil {
-		return false
+// controllerSessions is the session and the status session input, a controller write's body,
+// names (controllerSessionInput), the session standing in for the status session where the body
+// names none: an older publisher identifies its controller only through its P0 binding. invalid is
+// the refusal of a body whose sessions cannot bind a controller, and "" for one whose can: both
+// null clear it.
+func controllerSessions(r *http.Request, input projectControllerInput) (session, statusSession *string, invalid string) {
+	session, valid := controllerSessionInput(r, "session", input.Session)
+	if !valid {
+		return nil, nil, "session must be a non-empty session ID or null"
 	}
-	return len(input.StatusSession) == 0 || json.Unmarshal(input.StatusSession, &statusSession) == nil && statusSession == nil
+	statusSession = session
+	if len(input.StatusSession) != 0 {
+		if statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession); !valid {
+			return nil, nil, "status_session must be a non-empty session ID or null"
+		}
+	}
+	if session != nil && statusSession != nil && *session != *statusSession {
+		return nil, nil, "session and status_session must name the same controller when both are non-null"
+	}
+	return session, statusSession, ""
+}
+
+// controllerClears is whether input, a controller write's body, clears the controller: both its
+// sessions are null (controllerSessions).
+func controllerClears(r *http.Request, input projectControllerInput) bool {
+	session, statusSession, invalid := controllerSessions(r, input)
+	return invalid == "" && session == nil && statusSession == nil
 }
 
 // refuseControllerWriter is callerProjectController's refusal of a writer that is neither the
@@ -176,7 +195,7 @@ func controllerClears(input projectControllerInput) bool {
 func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
 	message := controllerPublicationRefusal
 	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
-		if input, ok := decoded.body.(projectControllerInput); ok && controllerClears(input) {
+		if input, ok := decoded.body.(projectControllerInput); ok && controllerClears(r, input) {
 			message = "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the " +
 				model.ScopePerson + " scope, can clear its controller"
 		}
@@ -214,22 +233,9 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, valid := controllerSessionInput(r, "session", input.Session)
-	if !valid {
-		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
-		return
-	}
-	// An older publisher identifies its controller only through its P0 binding.
-	statusSession := session
-	if len(input.StatusSession) != 0 {
-		statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession)
-		if !valid {
-			writeError(w, r, apicode.InvalidProject, "status_session must be a non-empty session ID or null")
-			return
-		}
-	}
-	if session != nil && statusSession != nil && *session != *statusSession {
-		writeError(w, r, apicode.InvalidProject, "session and status_session must name the same controller when both are non-null")
+	session, statusSession, invalid := controllerSessions(r, input)
+	if invalid != "" {
+		writeError(w, r, apicode.InvalidProject, invalid)
 		return
 	}
 
