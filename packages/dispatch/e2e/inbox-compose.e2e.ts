@@ -23,6 +23,7 @@ import {
   listComments,
   queuedEnvelopesOf,
   replyToMessageDelivery,
+  slowWrites,
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -264,6 +265,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
         request.method() === "POST" &&
         new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/messages`
     );
+    await slowWrites("POST", `/api/v1/agents/${builder.session_id}/messages`, 12_000);
     await rowBox.press("Control+Enter");
     const agentsSingleInput = keyedWrite(await agentsSingle).input;
     for (const each of [builder, checker, scribe]) {
@@ -310,6 +312,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await closeRecipients(page);
     await dialog.getByRole("textbox", { name: "Comment" }).fill(single);
     const writes = watchAgentWrites(page, true);
+    await slowWrites("POST", `/api/v1/agents/${builder.session_id}/messages`, 0);
     const singleAnswer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await singleAnswer;
@@ -559,6 +562,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       ).toBeLessThanOrEqual(INBOX_TOP);
     }
   } finally {
+    await slowWrites("POST", `/api/v1/agents/${builder.session_id}/messages`, 0);
     await alice.close();
   }
 });
