@@ -4230,32 +4230,51 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 }
 
 // The answer supervise asks before it launches a claim that waited across its tree's close and
-// reopen for a root architect's task of a run: the run the root's architect runs on, the tree's run
-// (record.Issue.ArchitectGeneration), read from the root issue's record, which is the run a root
-// architect's task is stamped with. A claim of a child issue is answered its tree root's run. A
+// reopen for a root architect's task of a run: whether the task is of the run the root's architect
+// runs on, the tree's run (record.Issue.ArchitectGeneration), which a root architect's task is
+// stamped with, and the root has an architect to hear it (workflow.ArchitectHears), both from one
+// read of the root issue's record. A claim of a child issue is answered from its tree root. A
 // root's next change raises the root's own generation and leaves the tree's run, so a root after a
-// next change is answered the run it stood in before it. A tree no issue backs stands in no run and
-// answers 0.
-func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
+// next change still holds a task of the run it stood in before it. A task of the run before, a
+// root that lingers, and a tree no issue backs hold none.
+//
+// A re-admission that commits between two reads of the root raises the tree's run and ends its
+// linger: the case where the root's first read answers it lingering in the task's run and every
+// later read answers it hearing in the next run holds the task to the first read, which does not
+// launch it, and reads the root once. Each row reads the root exactly once. The negative control
+// is the answer split back into the run's read and then rootHears's own (the planted patch of
+// INFRA-3570's A2 review), which answers that case true and reads the root twice.
+func TestRootRunHearsReadsTheTreesRootOnce(t *testing.T) {
 	t.Parallel()
 	root := retroRunningTree()
 	root.Generation = 3
 	child := retroClosedChild()
+	lingers := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	lingering := root
+	lingering.LingerUntil = &lingers
+	rootsClaim := supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}
 	for _, tc := range []struct {
 		name   string
 		issues []record.Issue
 		// nextChange raises the root's own generation as its next change does once it is seeded.
 		nextChange bool
+		// readmitted answers the root's first read lingering in its run and every later read as a
+		// re-admission committed between them leaves it, in the next run (rootReadmittedBetweenReads).
+		readmitted bool
 		claim      supervise.Claim
-		want       uint64
+		run        uint64
+		want       bool
 	}{
-		{name: "the root's own claim", issues: []record.Issue{root, child},
-			claim: supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}, want: 3},
+		{name: "the root's own claim, a task of the tree's run", issues: []record.Issue{root, child}, claim: rootsClaim, run: 3, want: true},
 		{name: "a claim of a child of the tree", issues: []record.Issue{root, child},
-			claim: supervise.Claim{Tree: root.Key, Issue: child.Key, Role: claim.RoleImplementer}, want: 3},
+			claim: supervise.Claim{Tree: root.Key, Issue: child.Key, Role: claim.RoleImplementer}, run: 3, want: true},
 		{name: "the root's own claim after the root's next change", issues: []record.Issue{root, child}, nextChange: true,
-			claim: supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}, want: 3},
-		{name: "a tree no issue backs", claim: supervise.Claim{Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleArchitect}, want: 0},
+			claim: rootsClaim, run: 3, want: true},
+		{name: "the control: a task of the run before", issues: []record.Issue{root, child}, claim: rootsClaim, run: 2},
+		{name: "the control: the root lingers in the tree's run", issues: []record.Issue{lingering, child}, claim: rootsClaim, run: 3},
+		{name: "a re-admission between two reads of the root: the first read decides", issues: []record.Issue{lingering, child},
+			readmitted: true, claim: rootsClaim, run: 3},
+		{name: "a tree no issue backs", claim: supervise.Claim{Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleArchitect}, run: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4269,15 +4288,45 @@ func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
 				changed.Generation++
 				putOutboxIssue(t, pool, records, changed)
 			}
-			got, err := (&workflowRuntime{pool: pool, records: records}).rootRun(context.Background(), tc.claim)
+			reads := &rootReadmittedBetweenReads{Store: records, key: tc.claim.Tree, readmitted: tc.readmitted}
+			got, err := (&workflowRuntime{pool: pool, records: reads}).rootRunHears(context.Background(), tc.claim, supervise.Delivery{Generation: tc.run})
 			if err != nil {
-				t.Fatalf("rootRun: %v", err)
+				t.Fatalf("rootRunHears: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("rootRun of a claim of %s in tree %s = %d, want %d", tc.claim.Issue, tc.claim.Tree, got, tc.want)
+				t.Fatalf("rootRunHears of a task of run %d on a claim of %s in tree %s = %t, want %t", tc.run, tc.claim.Issue, tc.claim.Tree, got, tc.want)
+			}
+			if reads.reads != 1 {
+				t.Fatalf("rootRunHears read the root %s %d times, want once", tc.claim.Tree, reads.reads)
 			}
 		})
 	}
+}
+
+// rootReadmittedBetweenReads counts the reads of the root issue key (Store.Issue). Where
+// readmitted, its first read answers the root as recorded, and every later read answers it as a
+// re-admission committed after that read leaves it: its linger ended and the tree's run raised by
+// one. Every other read and write is the store's own.
+type rootReadmittedBetweenReads struct {
+	record.Store
+	key        string
+	readmitted bool
+	reads      int
+}
+
+func (s *rootReadmittedBetweenReads) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	issue, err := s.Store.Issue(ctx, tx, key)
+	if key != s.key {
+		return issue, err
+	}
+	s.reads++
+	if err != nil || issue == nil || !s.readmitted || s.reads == 1 {
+		return issue, err
+	}
+	readmitted := *issue
+	readmitted.LingerUntil = nil
+	readmitted.TreeGeneration = issue.ArchitectGeneration() + 1
+	return &readmitted, nil
 }
 
 // putOutboxIssue seeds issue standing at its Phase through records (seedIssueAt), in a transaction
