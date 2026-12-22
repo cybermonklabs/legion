@@ -6,6 +6,13 @@
 -- names by that place, and plan_step_place gives the place of the step at a position, for the
 -- statements that join a task's position with a run's place.
 --
+-- plan_steps.next is the definition a later version gave a step whose attempt runs under another
+-- role (role, type, agent_key, agent): the step keeps the running attempt's definition until that
+-- run ends, and the run's end writes next over it (record.Store.EndRun), so the attempt completes
+-- under its own role and the step's next attempt takes the new one. plan_tasks.joins_needs marks a
+-- running task a later version gave a need it has not joined: its next step's start waits for that
+-- need and goes through the join of its needs, and the join's end clears it.
+--
 -- create or replace function step_run_role(run_issue text, run_generation bigint, run_task text, run_kind text, run_place integer)
 --   returns text language sql stable as $$
 --   select case run_kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
@@ -30,9 +37,13 @@
 --   limit 1
 --   $$;
 -- drop function if exists plan_step_place(text, bigint, text, integer);
+-- alter table plan_tasks drop column if exists joins_needs;
+-- alter table plan_steps drop column if exists next;
 -- alter table plan_steps drop column if exists place;
 
 alter table plan_steps add column place integer check (place >= 1);
+alter table plan_steps add column next jsonb;
+alter table plan_tasks add column joins_needs boolean not null default false;
 
 create function plan_step_place(step_issue text, step_generation bigint, step_task text, step_position integer)
   returns integer language sql stable as $$

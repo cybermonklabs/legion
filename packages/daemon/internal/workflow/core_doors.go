@@ -50,8 +50,27 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
-	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
+	begun := record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}
+	// A running task a later version gave a need it has not joined (record.PlanTask.JoinsNeeds)
+	// holds its next step's start while that need is not done, and then joins its needs first, as
+	// a task's first start does: the start the core owes stays open, and is handed back once the
+	// need is done and once the join has ended (CoreEvents.HandBack).
+	if row, ok := s.plan.TaskOf(task); ok && row.JoinsNeeds && s.walk.Place.Kind == record.PlaceStep {
+		if !needsDone(s.plan, row) {
+			e.logOnCommit(ctx, "workflow: a step waits for a need a later version gave its task", "issue", issue.Key, "task", task,
+				"place", placeWords(s.walk.Place), "role", role, "needs", row.Needs)
+			return false, nil
+		}
+		since := e.now()
+		attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task, since)
+		if err != nil {
+			return false, err
+		}
+		s.walk.Wait, s.walk.WaitSince, s.walk.JoinAttempt = record.StepWaitJoin, &since, attempt
+		return false, e.startWith(ctx, tx, s, role, begun, marks, taskPull{})
+	}
+	return true, e.startWith(ctx, tx, s, role, begun, marks, taskPull{})
 }
 
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model

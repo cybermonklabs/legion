@@ -437,6 +437,7 @@ go_test(
         "plan_node_join_test.go",
         "plan_node_tasks_test.go",
         "plan_ratings_test.go",
+        "plan_revise_test.go",
         "plan_role_model_test.go",
         "plan_role_review_history_test.go",
         "plan_role_review_test.go",

@@ -1123,7 +1123,8 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string, genera
 
 // EndRun is the end of the run ref names, in the transaction that writes that run's end, at
 // endCommit, the commit the end names ("" for none). An open run it marks ended with that commit,
-// and answers that run, marked, and true. It marks nothing otherwise, and answers false: the run's
+// writes over the step it ran the definition a later version kept for that step's next attempt
+// (PlanStep.Next), and answers that run, marked, and true. It marks nothing otherwise, and answers false: the run's
 // end was written already, since the settle of an earlier fact ended it, and the commit that end
 // named stands. The update locks the row, so two transactions that end one run at one time end it
 // once: the second finds no open run once the first commits.
@@ -1135,6 +1136,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 		returning `+string(runColumns), ref.keyArgs(endCommit)...))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
+	}
+	// The step this run ran takes the definition a later version kept for its next attempt
+	// (PlanStep.Next), now that the attempt of its old role has ended.
+	if found && ref.kind == PlaceStep {
+		if _, err := tx.Exec(ctx, `update plan_steps set role = next->>'role', type = next->>'type',
+			agent_key = next->>'agent_key', agent = next->>'agent', next = null
+			where issue = $1 and generation = $2 and task = $3 and coalesce(place, position) = $4 and next is not null`,
+			ref.task.issue, int64(ref.task.generation), ref.task.id, ref.place); err != nil {
+			return Run{}, false, fmt.Errorf("end %s: give its step its next definition: %w", ref.describe(), err)
+		}
 	}
 	return run, found, nil
 }

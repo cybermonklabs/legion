@@ -123,6 +123,17 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
 		return intake.Result{}, err
 	}
+	// A join a later version's new need made for a running task's next step hands back the start
+	// the core still owes for that step, which the step's start held (StartStep), so the core's own
+	// obligation closes at its delivery.
+	if joined.JoinsNeeds {
+		if err := e.store.MarkJoinsNeeds(ctx, tx, joined.ID, false); err != nil {
+			return intake.Result{}, err
+		}
+		e.logOnCommit(ctx, "workflow: a task's join of a new need ended, and its held step starts", "issue", issue.Key, "task", fact.Task,
+			"needs", fact.Needs)
+		return intake.Result{}, e.coreEvents.HandBack(ctx, tx, issue.Key)
+	}
 	// The task is read again on the issue as it stands now, so that its running steps hold the
 	// step whose wait just ended.
 	s, err := e.scopeAgain(ctx, tx, before)

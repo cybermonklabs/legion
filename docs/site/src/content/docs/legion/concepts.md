@@ -320,9 +320,11 @@ A later version may change a task that started: its steps, needs, merge or text.
 Legion pairs the task's old and new steps by role and key, and pairs the steps left between those pairs in order.
 A paired step keeps its attempts: the attempt that runs goes on with its agent, session and role, and the next attempt of that step follows the new definition.
 A step the version adds runs when the task reaches it.
-If the version removes the step that runs, or gives it another role, Legion ends that attempt, tells its agent once, and starts the task's next new step, or the step's new role; a later report of the ended attempt is refused.
+If the version gives the step that runs another role, the attempt that runs keeps its role until it ends, and the step's next attempt takes the new role.
+If the version gives a running task a need it did not have, the task's next step waits for that need and starts through the join of its needs; the step that runs goes on.
+If the version removes the step that runs, Legion ends that attempt, tells its agent once, and starts the task's next new step; a later report of the ended attempt is refused.
 Legion refuses a version that removes the last step of a running task while that step runs, since the task would have no step to stand at.
-Legion also refuses a version that adds a step after the steps of a task that is past them, passed or at its retro or merge, since that step would never run.
+Legion also refuses a version that adds a step to a task at its retro or merge, whose work merges; a passed task whose work has not merged runs the first step the version adds after its last.
 A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
 Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an

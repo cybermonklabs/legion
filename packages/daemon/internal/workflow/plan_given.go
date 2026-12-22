@@ -621,6 +621,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.moveRevised(ctx, tx, given); err != nil {
 		return writtenVersion{}, err
 	}
+	if err := e.markNewNeeds(ctx, tx, fact, given); err != nil {
+		return writtenVersion{}, err
+	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}
@@ -885,6 +888,13 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		if rev, revised := given.revised[task.ID]; revised {
 			for i := range written {
 				written[i].Place = rev.places[i]
+			}
+			// The step whose running attempt the version gives another role keeps that attempt's
+			// definition until its run ends, which writes the version's over it (record.Store.EndRun).
+			if rev.kept != nil {
+				step := &written[rev.keptAt]
+				step.Next = &record.StepDefinition{Role: step.Role, Type: step.Type, AgentKey: step.AgentKey, Agent: step.Agent}
+				step.Role, step.Type, step.AgentKey, step.Agent = rev.kept.Role, rev.kept.Type, rev.kept.AgentKey, rev.kept.Agent
 			}
 		}
 		steps = append(steps, written...)

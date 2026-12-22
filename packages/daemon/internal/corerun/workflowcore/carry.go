@@ -582,16 +582,19 @@ type refusedStart struct {
 	on       owed
 }
 
-// refusedStarts is each start of issue's steps the engine refused that the core still owes, in
-// the order of their obligations: an open step obligation of the issue's generation with a start
-// error recorded against its owed start (core_start_errors), whose kept owe_task names a task that
-// still stands running at the place it owes, and where no run of that place holds the entry it
-// owes. A start whose launch failed records its error too, but that start opened its run first, so
-// the run tells the two apart. An obligation whose task the plan no longer holds, or whose task
-// moved, stopped or was held since, is no refused start.
+// refusedStarts is each start of issue's steps the engine refused or held back that the core still
+// owes, in the order of their obligations: an open step obligation of the issue's generation whose
+// kept owe_task names a task that still stands running at the place it owes, and where no run of
+// that place holds the entry it owes (startDelivered), with a start error recorded against its
+// owed start (core_start_errors), or, with none, whose task's step waits for nothing: a start the
+// engine held back for a need a later version gave the task, which waits for that need, or whose
+// join of its needs just ended (the engine's StartStep and taskJoined). A start whose launch failed
+// records its error too, but that start opened its run first, so the run tells the two apart. An
+// obligation whose task the plan no longer holds, or whose task moved, stopped or was held since,
+// is no refused start.
 func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]refusedStart, error) {
-	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect from core_live_obligations o
-		join core_start_errors s on s.project = o.project and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode
+	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect, s.owed_effect is not null from core_live_obligations o
+		left join core_start_errors s on s.project = o.project and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode
 		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
 		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5
 		order by o.episode`, Name, issue.Project, issue.Key, int64(issue.Generation), workflow.ObligationStep)
@@ -599,12 +602,13 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return nil, fmt.Errorf("read the refused starts of %s: %w", issue.Key, err)
 	}
 	type kept struct {
-		ref  record.ObligationRef
-		body []byte
+		ref     record.ObligationRef
+		body    []byte
+		errored bool
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (kept, error) {
 		k := kept{ref: record.ObligationRef{Kind: workflow.ObligationStep}}
-		return k, row.Scan(&k.ref.Subject, &k.ref.Episode, &k.body)
+		return k, row.Scan(&k.ref.Subject, &k.ref.Episode, &k.body, &k.errored)
 	})
 	if err != nil || len(found) == 0 {
 		if err != nil {
@@ -636,7 +640,8 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			continue
 		}
 		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
-		if l.task.State != record.TaskRunning || l.task.Place != on.place || startDelivered(runs, on, f.Owe) {
+		if l.task.State != record.TaskRunning || l.task.Place != on.place || startDelivered(runs, on, f.Owe) ||
+			!k.errored && l.task.StepWait != record.StepWaitNone {
 			continue
 		}
 		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})

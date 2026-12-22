@@ -1105,6 +1105,9 @@ type Store interface {
 	// RenumberTask writes the position of the step task stands at, where a later version moved
 	// that step, changing nothing else of the task (Postgres.RenumberTask).
 	RenumberTask(ctx context.Context, tx pgx.Tx, task TaskID, position int) error
+	// MarkJoinsNeeds writes whether task's next step waits for its needs and joins them
+	// (Postgres.MarkJoinsNeeds).
+	MarkJoinsNeeds(ctx context.Context, tx pgx.Tx, task TaskID, joins bool) error
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
