@@ -5,7 +5,7 @@ import { readdir, readFile, readlink } from "node:fs/promises"
 import { endianness } from "node:os"
 import { join } from "node:path"
 
-export interface SocketRow {
+interface SocketRow {
   readonly row: string
   /** The socket's inode, which each fd that holds it links to as `socket:[<inode>]`. */
   readonly inode: string
@@ -23,7 +23,7 @@ const LISTED_STATES: Readonly<Record<string, true>> = {
   "0B": true,
 }
 
-export interface Endpoint {
+interface Endpoint {
   readonly host: string
   readonly port: number
 }
@@ -57,7 +57,7 @@ function portOf(address: string): number {
  * place of the connection's. `ss -tn '( sport = :<port> )'` had that gap too. The address counts
  * as well as the port: a listener on another loopback address can have the same port.
  */
-export function connectionRows(table: string, localPort: number, remote: Endpoint): SocketRow[] {
+function connectionRows(table: string, localPort: number, remote: Endpoint): SocketRow[] {
   const addresses = tableAddresses(remote.host)
   if (addresses === undefined) return []
   const rows: SocketRow[] = []
@@ -86,11 +86,8 @@ export function connectionRows(table: string, localPort: number, remote: Endpoin
   return rows
 }
 
-export interface OwnerOptions {
-  /** The procfs root: a stand-in's for a test. */
-  readonly proc?: string
+interface OwnerOptions {
   readonly expected?: number
-  readonly batchSize?: number
 }
 
 /**
@@ -106,7 +103,7 @@ export interface OwnerOptions {
 export async function socketOwner(
   localPort: number,
   remote: Endpoint,
-  { proc = "/proc", expected, batchSize = SCAN_BATCH }: OwnerOptions = {},
+  { expected }: OwnerOptions = {},
 ): Promise<string> {
   if (tableAddresses(remote.host) === undefined) {
     return `unknown (${remote.host} is not an IPv4 address)`
@@ -115,11 +112,11 @@ export async function socketOwner(
   // with an inode is still held: by that process when its fds named the inode, else by another,
   // which the scan looks for. Once its last holder closes it, a connection keeps no inode in the
   // tables, so a connection the expected process closed in between starts no scan.
-  const held = expected === undefined ? [] : await fdTargets(join(proc, String(expected), "fd"))
+  const held = expected === undefined ? [] : await fdTargets(join("/proc", String(expected), "fd"))
   const rows: SocketRow[] = []
   const unread: string[] = []
   for (const table of ["tcp", "tcp6"]) {
-    const path = join(proc, "net", table)
+    const path = join("/proc", "net", table)
     try {
       rows.push(...connectionRows(await readFile(path, "utf8"), localPort, remote))
     } catch (error) {
@@ -131,11 +128,9 @@ export async function socketOwner(
     rows.filter((each) => each.inode !== "0").map((each) => `socket:[${each.inode}]`),
   )
   if (links.size > 0) {
-    const pid = held.some((target) => links.has(target))
-      ? expected
-      : await highestHolder(proc, links, batchSize)
+    const pid = held.some((target) => links.has(target)) ? expected : await highestHolder(links)
     if (pid !== undefined) {
-      const comm = await readFile(join(proc, String(pid), "comm"), "utf8").catch(() => "?")
+      const comm = await readFile(join("/proc", String(pid), "comm"), "utf8").catch(() => "?")
       return `${comm.trim()} pid=${pid}`
     }
   }
@@ -152,28 +147,24 @@ export async function socketOwner(
 const SCAN_BATCH = 256
 
 /**
- * The highest pid under `proc` with an fd linked to one of `links`. `ss` prints a socket's
+ * The highest pid under /proc with an fd linked to one of `links`. `ss` prints a socket's
  * holders highest pid first: for a shell's socket that its `sleep` inherited,
  * `users:(("sleep",pid=3203274,fd=3),("bash",pid=3202662,fd=3))`. The scan reads the fds from
- * the highest pid down, `batchSize` processes at a time, and stops at the first batch with a
+ * the highest pid down, `SCAN_BATCH` processes at a time, and stops at the first batch with a
  * holder: every later batch holds only lower pids. It reads asynchronously, since this process
  * also carries the gate and the hub a row watches, which a synchronous scan would stall for as
  * long as it takes.
  */
-async function highestHolder(
-  proc: string,
-  links: ReadonlySet<string>,
-  batchSize: number,
-): Promise<number | undefined> {
-  const pids = (await readdir(proc).catch(() => []))
+async function highestHolder(links: ReadonlySet<string>): Promise<number | undefined> {
+  const pids = (await readdir("/proc").catch(() => []))
     .filter((name) => /^\d+$/.test(name))
     .map(Number)
     .sort((a, b) => b - a)
-  for (let start = 0; start < pids.length; start += batchSize) {
-    const batch = pids.slice(start, start + batchSize)
+  for (let start = 0; start < pids.length; start += SCAN_BATCH) {
+    const batch = pids.slice(start, start + SCAN_BATCH)
     const holds = await Promise.all(
       batch.map(async (pid) => {
-        const targets = await fdTargets(join(proc, String(pid), "fd"))
+        const targets = await fdTargets(join("/proc", String(pid), "fd"))
         return targets.some((target) => links.has(target))
       }),
     )

@@ -767,13 +767,13 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		r.endPrompt("next", false)
 		clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
 		r.stopped()
-		if err := w.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case code := <-r.done:
 			r.done <- code
-		case <-time.After(deadlineWait(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatal("the unread watch held shutdown")
 		}
 		if _, err := io.Copy(io.Discard, w.conn); !errors.Is(err, io.EOF) && err != nil {
@@ -790,7 +790,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 			r.endPrompt("next", false)
 		}
 		r.logged("closing a turn watch that stopped reading")
-		if err := w.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := io.Copy(io.Discard, w.conn); err != nil {
