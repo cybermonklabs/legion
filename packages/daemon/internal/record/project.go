@@ -842,15 +842,17 @@ type LineFacts struct {
 	// reason Held gives, and it is read again on every pass as ChildWaits is
 	// (blockers.startedWaits).
 	Waits map[string]StartedWait
-	// DeclaredWaits is the declaration that stands on a run of each issue, by issue key: one with
-	// no recorded end whose WaitEndCause is empty. It is what a worker said it waits on, which
-	// gives its issue's slot back where a wait does (blockers.waitsOf). ReadLineFacts reads it
-	// (readDeclaredWaits), and each read of the facts judges it again.
+	// DeclaredWaits is the declaration each issue waits on, by issue key: one with no recorded end
+	// whose WaitEndCause is empty, on the run of a task, while no task of the issue's plan is at
+	// work beside it (readDeclaredWaits' atWork). A declared wait is its task's, so the issue gives
+	// its slot back for it (blockers.waitsOf) only while every task at work waits. ReadLineFacts
+	// reads it (readDeclaredWaits), and each read of the facts judges it again.
 	DeclaredWaits map[string]RunWait
-	// DeclaredWaitReturns is each issue a pass released for a wait (Issue.ReleasedForWaitAt)
-	// whose worker's declared wait has ended since the release. Its return is within its admitted
-	// run, so it takes its row back whatever the cap (admit's capHold). ReadLineFacts reads it
-	// beside DeclaredWaits.
+	// DeclaredWaitReturns is each issue a pass released for a wait (Issue.ReleasedForWaitAt) that
+	// no longer waits on a declaration while a declaration of its runs ended since the release or
+	// has no recorded end: its worker's wait ended, or another of its tasks went to work. Its return
+	// is within its admitted run, so it takes its row back whatever the cap (admit's capHold).
+	// ReadLineFacts reads it beside DeclaredWaits.
 	DeclaredWaitReturns map[string]struct{}
 	// Rule is the slot rule the line and every judgement over these facts read (SlotRule): the
 	// admission pass's own rule for the facts it judges, and the daemon's for the facts the state
