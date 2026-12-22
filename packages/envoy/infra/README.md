@@ -2858,9 +2858,12 @@ Secret its environment reads, `<hostname>-dispatch` and `<hostname>-listener` on
 `<hostname>-listener` on the listener, and `<hostname>-tailnet-auth-key` on the front door only
 with `tailnetAuthKey`. The Kubernetes provider updates Secret data in place, so the fixed-name
 Secret remains available to starting pods. Its new resourceVersion rolls the pods that read it
-after the update; an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` in
-`<hostname>-listener`, is on both templates, since the listener serves with it and
-`envoy-dispatch` sends it as `ENVOY_TOKEN`:
+after the update; an unchanged Secret never rolls a pod.
+When the new Secret value is known at preview (for example, a new `signInClientSecret`,
+`tailnetAuthKey`, or `databasePassword`), the preview shows the Secret update but not the rollout
+of the Deployments that read it; applying the update still rolls those Deployments.
+The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
+since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
@@ -3005,9 +3008,9 @@ With `tailnetAuthKey`, each new node logs in once with the key (`TS_AUTH_ONCE`).
 since every new pod logs in with it, preauthorized, since a node waiting for an admin's approval
 never serves, and ephemeral, so the control server removes a node that stopped without logging
 out. Mint it with `tags`, which the Service's auto-approval names. Note its expiry and re-mint
-it before then, since a pod started after it cannot join. A new `tailnetAuthKey` replaces the
-Secret `<hostname>-tailnet-auth-key` and rolls the front door through the pod template's checksum
-of that Secret. The Secret and its checksum exist only with `tailnetAuthKey`.
+it before then, since a pod started after it cannot join. A new `tailnetAuthKey` updates the
+Secret `<hostname>-tailnet-auth-key` in place and rolls the front door through the pod template's
+checksum of that Secret. The Secret and its checksum exist only with `tailnetAuthKey`.
 
 With `tailnetIdentity`, each new node logs in once by the federated identity. Containerboot reads
 `TS_CLIENT_ID` and `TS_AUDIENCE` instead of `TS_AUTHKEY`. The component sets `TS_CLIENT_ID` to
