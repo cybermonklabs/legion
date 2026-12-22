@@ -599,12 +599,13 @@ func bindMatches(bind, bound string) bool {
 }
 
 // judgeOwnHub fails t on each condition of an own-hub run that res and w do not show: each start
-// serves and passes each readiness read after it; each store the process opens after readiness and
-// the hub lacks is named in each start's output; each bind under run is bound in each start, and
-// Dispatch's outbox publishes an issue event after its serving point; no durable or publisher the
-// register does not record; each store requested is one the register names for the process; and,
-// in the storeaudit pass, each open site of a held store reached, and each site's mark of start or
-// after-readiness what the run shows.
+// serves; each store the process opens after readiness and the hub lacks is waited for and named in
+// each start's output, with its maker's message where it has one (missingMessages), else as missing
+// or waited for (waitWords); each bind under run is bound in each start, and Dispatch's outbox
+// publishes an issue event after its serving point; no durable or publisher the register does not
+// record; and, in the storeaudit pass, each open site of a held store reached, and each site's mark
+// of start or after-readiness what the run shows. judgeRun judges the readiness reads and the
+// stores requested.
 func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
@@ -613,9 +614,7 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			t.Errorf("%s served no point at start %d", at, i+1)
 		}
 	}
-	for _, failure := range res.Readiness {
-		t.Errorf("%s failed a readiness read: %s", at, failure)
-	}
+	messages := missingMessages(t, list, p.Name, run)
 	for _, store := range neededStores(list, p.Name, run) {
 		if slices.Contains(held, store) || !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
 			return site.Store == store && slices.ContainsFunc(reachesOf(site, p.Name, run), func(r storesites.Reach) bool {
@@ -625,8 +624,9 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			continue
 		}
 		for i, s := range w.starts {
-			if len(namingLines(s.output, namesOf(store))) == 0 {
-				t.Errorf("%s never named %s at start %d, a store it opens after readiness that the hub lacks", at, store, i+1)
+			if !waitedFor(s.output, store, messages) {
+				t.Errorf("%s never waited for %s and named it at start %d, a store it opens after readiness that the hub lacks; its lines that name it:\n%s",
+					at, store, i+1, strings.Join(namingLines(s.output, namesOf(store)), "\n"))
 			}
 		}
 	}
@@ -664,13 +664,6 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 			return strings.HasPrefix(e.subject, "notifications.dispatch.issue.") && e.at.After(served)
 		}) {
 			t.Errorf("%s's outbox published no issue event after its serving point (published: %d)", at, len(events))
-		}
-	}
-	for request := range res.requested {
-		if !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
-			return site.Store == request.store && len(reachesOf(site, p.Name, run)) > 0
-		}) {
-			t.Errorf("%s requested %s, a store the register names for no site %s reaches under the run's settings", at, request, p.Name)
 		}
 	}
 	if res.Build != storeaudit {

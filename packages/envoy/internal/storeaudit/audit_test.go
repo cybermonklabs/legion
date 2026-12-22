@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -90,15 +89,29 @@ func (c *cluster) withGrant(t *testing.T, list storesites.List, acc *runAccount,
 	return r, fill
 }
 
-// judgeRun fails t on what fails every run: a connection the account read refuses, and in the
+// judgeRun fails t on what fails every run: a connection the account read refuses, a readiness
+// read after a serving point that did not pass as production's probe passes it, a store requested
+// that the register names for no site the process reaches under the run's settings, and in the
 // storeaudit pass a store request a server showed that no record holds.
 func judgeRun(t *testing.T, res *result) {
 	t.Helper()
 	for _, problem := range res.AccountProblems {
 		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, problem)
 	}
+	for _, failure := range res.Readiness {
+		t.Errorf("%s %s on the %s hub %s failed a readiness read: %s", res.Process, res.Build, res.Hub, res.Account, failure)
+	}
+	list := register(t)
+	run := storesites.Settings(res.Settings)
+	for request := range res.requested {
+		if !slices.ContainsFunc(list.Sites, func(site storesites.Site) bool {
+			return site.Store == request.store && len(reachesOf(site, res.Process, run)) > 0
+		}) {
+			t.Errorf("%s %s on the %s hub %s requested %s, a store the register names for no site %s reaches under the run's settings", res.Process, res.Build, res.Hub, res.Account, request, res.Process)
+		}
+	}
 	for _, request := range res.Unrecorded {
-		t.Errorf("%s %s on %s: the servers saw %s, and no recorded site holds a call on that store that can send that verb", res.Process, res.Build, res.Account, request)
+		t.Errorf("%s %s on %s: %s", res.Process, res.Build, res.Account, request)
 	}
 }
 
@@ -314,9 +327,6 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 				t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
 			}
 		}
-		for _, failure := range res.Readiness {
-			t.Errorf("%s %s on the applied hub failed a readiness read: %s", name, b, failure)
-		}
 		needed := neededStores(list, name, r.settings)
 		for _, store := range needed {
 			if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
@@ -331,41 +341,43 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 }
 
 // missingMessages are the messages p with the variable gives each store it needs under run that is
-// missing, by store: for a copied bucket, the command that makes it, which main's messages name
-// (bus.ErrBucketMissing's, and the listener's missing-bucket line), and otherwise the error of a
-// store the variable leaves unmade, which names the variable's removal too where p makes the store
-// with the variable unset, and is followed by the server's answer. It fails t where the repair the
-// bus names for a store is not that of the store's maker in the register. A store an operator step
-// makes keeps the message of its own code, which names no repair, so it has none.
+// missing, by store, in the words of the spec's Design, "The messages", chosen by the store's maker
+// in the register: for a copied bucket, the command that makes it, which main's messages name; for
+// a store of a row or of the session listener's start, the message that names that maker's repair,
+// and the variable's removal too where p makes the store with the variable unset, followed by the
+// server's answer. A store an operator step makes keeps the message of its own code, which names no
+// repair, so it has none.
 func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
 	t.Helper()
 	unset := run.With(storesites.Settings{operatorMade: ""})
 	messages := map[string]missingMessage{}
 	for _, store := range neededStores(list, p, run) {
 		maker, _ := makerOf(list, store)
-		var want bus.Repair
 		switch maker.Kind {
 		case storesites.MakerBucketsCreate:
-			want = bus.RepairBucketsCreate
-		case storesites.MakerRow:
-			want = bus.RepairTopologyJob
-		case storesites.MakerSessionListener:
-			want = bus.RepairSessionListener
-		default:
-			continue
-		}
-		missing := bus.StoreNotMade(store, createsStore(list, p, unset, store), nil)
-		if got := missing.Repair(); got != want {
-			t.Errorf("the bus names %q as the repair of a missing %s, whose maker in the register is %s", got, store, maker.Kind)
-		}
-		if want == bus.RepairBucketsCreate {
 			messages[store] = missingMessage{text: bucketsCreate}
-		} else {
-			messages[store] = missingMessage{text: missing.Error(), answered: true}
+		case storesites.MakerRow:
+			messages[store] = missingMessage{text: store + notMadeByTheVariable + topologyJobRepair, answered: true}
+		case storesites.MakerSessionListener:
+			text := store + notMadeByTheVariable + sessionListenerRepair
+			if createsStore(list, p, unset, store) {
+				text += variableRemoval
+			}
+			messages[store] = missingMessage{text: text, answered: true}
 		}
 	}
 	return messages
 }
+
+// The words of the spec's Design, "The messages": a missing store's message is its name, then
+// notMadeByTheVariable, then its maker's repair, a copied bucket's naming bucketsCreate.
+const (
+	notMadeByTheVariable  = " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: "
+	topologyJobRepair     = "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	sessionListenerRepair = "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	variableRemoval       = ", or remove ENVOY_STREAMS_OPERATOR_MADE from this process"
+	bucketsCreate         = "envoy-infra buckets create"
+)
 
 // missingMessage is the message a process gives a missing store, and whether the server's answer
 // follows it as " (<answer>)".
@@ -381,8 +393,15 @@ func (m missingMessage) String() string {
 	return m.text
 }
 
-// bucketsCreate is the command that makes a copied bucket, as a missing one's message names it.
-const bucketsCreate = "envoy-infra buckets create"
+// waitedFor is whether out holds a line that names store as missing or waited for: with its
+// maker's message where messages holds one (namesMissing), and otherwise with a word of waitWords.
+func waitedFor(out, store string, messages map[string]missingMessage) bool {
+	lines := namingLines(out, namesOf(store))
+	if message, ok := messages[store]; ok {
+		return slices.ContainsFunc(lines, func(line string) bool { return namesMissing(line, map[string]missingMessage{store: message}) })
+	}
+	return len(waitedLines(lines, []string{store})) > 0
+}
 
 // namesMissing is whether line names one of the stores of messages and holds that store's message
 // whole, not as the head of the longer message that names the variable's removal too, and, where

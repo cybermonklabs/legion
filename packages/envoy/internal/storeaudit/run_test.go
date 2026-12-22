@@ -105,30 +105,37 @@ const keeperPass = 30 * time.Second
 
 // result is what a run showed, its report line's fields.
 type result struct {
-	Process     string              `json:"process"`
-	Build       build               `json:"build"`
-	Command     []string            `json:"command"`
-	Settings    map[string]string   `json:"settings"`
-	Hub         string              `json:"hub"`
-	Account     string              `json:"account"`
-	AccountRead []string            `json:"account_read"`
-	Grant       string              `json:"grant"`
-	Starts      []startReport       `json:"starts"`
-	Events      []string            `json:"events"`
-	Writes      map[string][]string `json:"writes"`
-	Requested   []string            `json:"requested"`
-	Sites       []string            `json:"sites,omitempty"`
-	Unrecorded  []string            `json:"unrecorded,omitempty"`
-	Readiness   []string            `json:"failed_readiness_reads"`
-	Waited      []string            `json:"stores_named"`
-	Binds       []string            `json:"binds"`
-	Fill        []string            `json:"fill,omitempty"`
+	Process     string            `json:"process"`
+	Build       build             `json:"build"`
+	Command     []string          `json:"command"`
+	Settings    map[string]string `json:"settings"`
+	Hub         string            `json:"hub"`
+	Account     string            `json:"account"`
+	AccountRead []string          `json:"account_read"`
+	Grant       string            `json:"grant"`
+	Starts      []startReport     `json:"starts"`
+	Events      []string          `json:"events"`
+	// Tasks are the periodic tasks the register names for the run's sites, which the run drives by
+	// running through their periods, each with, in the storeaudit pass, whether a site of it was
+	// reached.
+	Tasks      []string            `json:"periodic_tasks"`
+	Writes     map[string][]string `json:"writes"`
+	Requested  []string            `json:"requested"`
+	Sites      []string            `json:"sites,omitempty"`
+	Unrecorded []string            `json:"unrecorded,omitempty"`
+	Readiness  []string            `json:"failed_readiness_reads"`
+	Waited     []string            `json:"stores_named"`
+	Binds      []string            `json:"binds"`
+	Fill       []string            `json:"fill,omitempty"`
 	// AccountProblems are the connections the account read refuses.
 	AccountProblems []string `json:"account_problems,omitempty"`
 	// Took is the run's time, from its listen to its report.
 	Took      string `json:"took"`
 	reached   map[storesites.SiteKey]bool
 	requested map[storeVerb]bool
+	// sent counts each store request the request subscriber saw and each the servers' violation
+	// lines show the grant refused: every request of the run's process, each once.
+	sent map[storeVerb]int
 	// records are the storeaudit pass's records, nil in the untagged pass.
 	records []siteRecord
 }
@@ -300,7 +307,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	}
 	time.Sleep(2 * time.Second)
 	c.readAccount(t, res, acc, id, began)
-	res.requested = map[storeVerb]bool{}
+	res.requested, res.sent = map[storeVerb]bool{}, map[storeVerb]int{}
 	c.readWrites(t, res, listening, marks, acc)
 	for request := range res.requested {
 		res.Requested = append(res.Requested, request.String())
@@ -309,15 +316,41 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	if r.build == storeaudit {
 		records := readRecords(t, conn.sitesFile)
 		res.records = records
-		res.Unrecorded = unrecorded(res.requested, records)
+		res.Unrecorded = unrecorded(res.sent, records)
 		res.reached = attribute(t, list, r.process, records)
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
 		}
 		slices.Sort(res.Sites)
 	}
+	res.Tasks = periodicTasks(list, r.process.Name, r.settings, r.build, res.reached)
 	res.Binds = c.consumersOf(t, acc)
 	return res
+}
+
+// periodicTasks are the periodic tasks (storesites.ByLoop) that reach p's sites under run, sorted,
+// each followed in the storeaudit pass by whether the run reached a site it reaches.
+func periodicTasks(list storesites.List, p string, run storesites.Settings, b build, reached map[storesites.SiteKey]bool) []string {
+	tasks := map[string]bool{}
+	for _, site := range list.Sites {
+		for _, reach := range reachesOf(site, p, run) {
+			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok {
+				tasks[task] = tasks[task] || reached[site.SiteKey]
+			}
+		}
+	}
+	var out []string
+	for _, task := range slices.Sorted(maps.Keys(tasks)) {
+		switch {
+		case b != storeaudit:
+			out = append(out, task)
+		case tasks[task]:
+			out = append(out, task+": a site reached")
+		default:
+			out = append(out, task+": no site reached")
+		}
+	}
+	return out
 }
 
 // readAccount reads each connection of every account opened since the run's calloutd started, and
@@ -379,6 +412,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 		if request, ok := streamRequest(msg.Subject); ok {
 			res.requested[request] = true
+			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceSubscriber] = append(res.Writes[sourceSubscriber], request.String())
 			}
@@ -395,6 +429,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 		if request, ok := streamRequest(subject); ok {
 			res.requested[request] = true
+			res.sent[request]++
 			if request.verb.Write() {
 				res.Writes[sourceViolations] = append(res.Writes[sourceViolations], line)
 			}

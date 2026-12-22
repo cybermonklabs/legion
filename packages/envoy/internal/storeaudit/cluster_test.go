@@ -3,6 +3,7 @@ package storeaudit_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -292,9 +293,9 @@ func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 				}
 				continue
 			}
-			routed, err := c.Routed(i)
+			routed, err := c.RoutedIn(i, acc.name)
 			if err != nil || !routed["$JS.EVENT.ADVISORY.API"] || !routed["$JS.API.STREAM.>"] {
-				return fmt.Sprintf("n%d's routed interest: %v", i+1, err), false
+				return fmt.Sprintf("n%d's routed interest in %s: %v, %v", i+1, acc.name, slices.Sorted(maps.Keys(routed)), err), false
 			}
 		}
 		return "", true

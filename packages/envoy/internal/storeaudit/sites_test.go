@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -74,15 +75,21 @@ func (r siteRecord) verbs() []storesites.Verb {
 	return nil
 }
 
-// unrecorded is each store request a server showed that no record holds: no record on that store
-// whose call can send that verb (a cross-check by store and verb, not by count).
-func unrecorded(requested map[storeVerb]bool, records []siteRecord) []string {
+// unrecorded is each store request the servers showed that no record answers for. Each record's
+// call answers for one request of each verb it can send on its store, so where the servers show a
+// store and verb sent more often than the records hold calls on that store that can send it, a
+// request came from a path no hook recorded, even beside a listed site that asks the same.
+func unrecorded(sent map[storeVerb]int, records []siteRecord) []string {
 	var missing []string
-	for request := range requested {
-		if !slices.ContainsFunc(records, func(r siteRecord) bool {
-			return r.Store == request.store && slices.Contains(r.verbs(), request.verb)
-		}) {
-			missing = append(missing, request.String())
+	for request, n := range sent {
+		calls := 0
+		for _, r := range records {
+			if r.Store == request.store && slices.Contains(r.verbs(), request.verb) {
+				calls++
+			}
+		}
+		if n > calls {
+			missing = append(missing, fmt.Sprintf("the servers saw %d %s, and the records hold %d calls on that store that can send that verb", n, request, calls))
 		}
 	}
 	slices.Sort(missing)
