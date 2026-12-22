@@ -22,6 +22,7 @@ go_analysis_test(
         # directory for a _test.go file: the test_files of each of those packages, which hold
         # its Go files, the tests among them (internal/lint/internal/linttest).
         "//packages/envoy/cmd/dispatch-seed:test_files",  # keep
+        "//packages/envoy/going/eval:test_files",  # keep
         "//packages/envoy/internal/dispatch/api:test_files",  # keep
         "//packages/envoy/internal/dispatch/asks:test_files",  # keep
         "//packages/envoy/internal/dispatch/docs:test_files",  # keep
