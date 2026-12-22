@@ -7,9 +7,11 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,7 +27,8 @@ const underBroker = "@under-broker"
 
 // inherited is a services entry of startBrokerTree for a process the broker starts with its own
 // environment, as it starts omp's own daemons: its OMP_SERVICE_REQUESTER is the broker's, which
-// names the launcher that started the broker (as omp's brokerEnvFromParent stamps it).
+// names the launcher that started the broker (omp's brokerEnvFromParent starts the broker with the
+// environment of the omp that starts it, where `agent-secrets register --exec` set it).
 const inherited = "@inherited"
 
 // brokerTree is the processes of one session root running omp's service broker, which it started:
@@ -270,6 +273,73 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	}
 }
 
+// TestSignUnderTheServiceBrokerRefusesAValueAnotherSessionHolds: an omp that left the tree of the
+// process its OMP_SERVICE_REQUESTER names (tmux, setsid, nohup) and was then registered as a
+// session of its own holds that process's value, so its services carry the same value as that
+// process's. While it is registered, a service naming the value signs as neither session, and the
+// refusal names its root; once that session ends, the service signs as the value's session again.
+func TestSignUnderTheServiceBrokerRefusesAValueAnotherSessionHolds(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	requester := sleeper(t)
+	value := requesterOf(t, requester.Process.Pid, 0)
+	holder := exec.Command("sleep", childOutlives(t))
+	holder.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, RequesterVar+"=")
+	}), value)
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
+	tree := startBrokerTree(t, nil, "", value)
+	enrolled := map[string]Response{}
+	for id, root := range map[string]int{"session-b": requester.Process.Pid, "session-d": holder.Process.Pid} {
+		r.callerPID.Store(int64(root))
+		resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
+		if !resp.OK || resp.State != "enrolled" {
+			t.Fatalf("register %s at pid %d: %+v", id, root, resp)
+		}
+		enrolled[id] = resp
+	}
+	sign := func() Response {
+		r.callerPID.Store(int64(tree.services[0]))
+		return r.call(t, Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"})
+	}
+	says := fmt.Sprintf("pid %d, the root of another session registered with this helper, holds that same value", holder.Process.Pid)
+	if resp := sign(); resp.OK || resp.Code != CodeServiceSession || !strings.Contains(resp.Error, says) {
+		t.Fatalf("a service naming session-b's process while session-d's root holds its value signed %+v; want %s saying %q", resp, CodeServiceSession, says)
+	}
+	r.callerPID.Store(int64(holder.Process.Pid))
+	if resp := r.call(t, Request{Op: "unregister"}); !resp.OK || resp.RuntimeID != SessionRuntimeID("session-d") {
+		t.Fatalf("unregister from session-d's root: %+v; want session-d retired", resp)
+	}
+	if resp := sign(); !resp.OK || resp.EnrollmentID != enrolled["session-b"].EnrollmentID {
+		t.Fatalf("once session-d ended, the service signed %+v; want session-b's enrollment %s", resp, enrolled["session-b"].EnrollmentID)
+	}
+}
+
+// TestRequesterNamesAProcessAsSignerReadsIt: Requester, which `agent-secrets register --exec` sets
+// RequesterVar with, writes what Signer reads: this boot's id, the pid and the pid's start ticks.
+// A pid that names no process has no value.
+func TestRequesterNamesAProcessAsSignerReadsIt(t *testing.T) {
+	t.Parallel()
+	pid := sleeper(t).Process.Pid
+	value, err := Requester(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticks, err := StartTicks(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boot, named, started, ok := parseRequester(value); !ok || boot != readBootID() || named != pid || started != ticks {
+		t.Fatalf("Requester(%d) = %q, read as %q, %d, %d, %v; want %q, %d, %d", pid, value, boot, named, started, ok, readBootID(), pid, ticks)
+	}
+	if value, err := Requester(math.MaxInt32); err == nil {
+		t.Fatalf("Requester of a pid that names no process = %q; want an error", value)
+	}
+}
+
 // TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone walks fake trees: below a service
 // broker the caller signs as the session of the process its own OMP_SERVICE_REQUESTER names, by the
 // ancestry rule from that process, whether a root is above the broker or none is (its session
@@ -278,16 +348,24 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 // while its session is read, one under the broker itself, or one in no session, gets none and a
 // reason; so does one whose walk meets a process whose broker check cannot be read; and a caller
 // outside every broker keeps the ancestry rule, whatever it names.
+//
+// An omp started in a session's tree with no `register --exec` of its own holds the value it
+// inherited, and its services sign as its own commands do. Where a root is between the two, the
+// process the value names is in no session, and its services are refused. A session's root that
+// holds another process's value (it left that process's tree, or the variable was copied to it)
+// makes that value sign as neither session; a root whose environment cannot be read is passed over.
 func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
 	reg.bootID = "boot-1"
 	// 100 (root a) -> 120 (a's omp, no root) and 170 (unreadable) -> 180; 100 -> 150 (broker) ->
-	// 200 (root c) -> 300; 150 -> 250..290; 50 (broker, no root above) -> 60; 400 (root b) -> 410;
-	// 500 (in no session).
+	// 200 (root c) -> 300; 150 -> 250..290; 50 (broker, no root above) -> 60; 400 (root b) -> 410,
+	// 430, and 130 (an omp with no register --exec of its own) -> 131; 500 (in no session); 800 (in
+	// no session) -> 810 (root e) -> 811; 700 (root d, holding 430's value).
 	reg.parent = fakeTree(map[int]int{100: 1, 120: 100, 170: 100, 180: 170, 150: 100, 200: 150, 300: 200,
 		250: 150, 260: 150, 265: 150, 270: 150, 275: 150, 276: 150, 277: 150, 278: 150, 279: 150, 280: 150, 281: 150,
-		50: 1, 60: 50, 400: 1, 410: 400, 500: 1})
+		282: 150, 283: 150, 284: 150, 50: 1, 60: 50, 400: 1, 410: 400, 430: 400, 130: 400, 131: 130, 500: 1,
+		800: 1, 810: 800, 811: 810, 700: 1})
 	reg.serviceBroker = func(pid int) (bool, error) {
 		switch pid {
 		case 150, 50:
@@ -301,15 +379,20 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		260: "boot-1:400:4", 265: "boot-1:410:41", 270: "boot-1:120:12", 275: "boot-1:280:28",
 		276: "boot-1:400:5", 277: "boot-2:400:4", 278: "400:4", 279: "boot-1:500:50", 281: "boot-1:420:42",
 		60: "boot-1:400:4", 120: "boot-1:400:4", 300: "boot-1:400:4", 180: "boot-1:400:4",
+		400: "boot-1:400:4", 130: "boot-1:400:4", 282: "boot-1:400:4",
+		810: "boot-1:800:80", 283: "boot-1:800:80", 700: "boot-1:430:43", 284: "boot-1:430:43",
 	}
 	reg.envValue = func(pid int, name string) (string, error) {
-		if name != requesterVar {
-			t.Fatalf("read %s of pid %d; want only %s", name, pid, requesterVar)
+		if name != RequesterVar {
+			t.Fatalf("read %s of pid %d; want only %s", name, pid, RequesterVar)
+		}
+		if pid == 200 {
+			return "", errors.New("no such file or directory")
 		}
 		return requesters[pid], nil
 	}
 	// Live processes by their start ticks; 420 exits while its session is read.
-	live := map[int]uint64{400: 4, 410: 41, 120: 12, 280: 28, 500: 50, 420: 42}
+	live := map[int]uint64{400: 4, 410: 41, 120: 12, 280: 28, 500: 50, 420: 42, 430: 43, 800: 80}
 	reg.parent = withParent(reg.parent, 420, 400)
 	reg.pinLive = func(pid int, ticks uint64) (func() bool, error) {
 		if live[pid] != ticks || ticks == 0 {
@@ -318,7 +401,7 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		return func() bool { return pid != 420 }, nil
 	}
 	sessions := map[string]*Session{}
-	for id, pid := range map[string]int{"a": 100, "b": 400, "c": 200} {
+	for id, pid := range map[string]int{"a": 100, "b": 400, "c": 200, "d": 700, "e": 810} {
 		sess, err := newSession(pid, 1, SessionRuntimeID(id), id, nil, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -345,6 +428,11 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		{279, nil, "that process (pid 500) is in no session registered with this helper"},
 		{281, nil, "that process (pid 420) exited while its session was read"},
 		{180, nil, "whether pid 170 is that broker cannot be read"},
+		{131, sessions["b"], ""},
+		{282, sessions["b"], ""},
+		{811, sessions["e"], ""},
+		{283, nil, "that process (pid 800) is in no session registered with this helper"},
+		{284, nil, "pid 700, the root of another session registered with this helper, holds that same value"},
 	} {
 		got, err := reg.Signer(tc.pid)
 		if got != tc.want || (tc.says == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.says)) {

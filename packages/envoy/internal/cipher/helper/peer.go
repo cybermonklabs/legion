@@ -189,12 +189,46 @@ func procComm(pid int) (string, error) {
 // long-lived process per project that runs the `bash` services of every omp session there.
 const serviceBrokerArg = "__omp_worker_daemon_broker"
 
-// requesterVar names, in a service's environment, the omp process that asked omp's service broker
-// for the service: `<boot id>:<pid>:<start ticks>`, the boot it ran in (readBootID), its pid and
-// its start time in clock ticks since boot (StartTicks), which cybermonklabs/oh-my-pi's
-// startService sets in every service spec it builds. The pid is in the pid namespace omp and this
-// helper share, as /proc reads it here; nothing translates it.
-const requesterVar = "OMP_SERVICE_REQUESTER"
+// RequesterVar names, in a service's environment, the process that asked omp's service broker for
+// the service: `<boot id>:<pid>:<start ticks>`, the boot it ran in (readBootID), its pid and its
+// start time in clock ticks since boot (StartTicks), as Requester writes it and parseRequester
+// reads it. `agent-secrets register --exec` sets it to name its own process, whose pid and start
+// ticks the exec keeps, so the command it becomes holds it, and omp passes it on to each service it
+// asks its broker for: cybermonklabs/oh-my-pi's startService builds a service's environment from
+// omp's own. The pid is in the pid namespace the requester and this helper share, as /proc reads
+// it here; nothing translates it.
+const RequesterVar = "OMP_SERVICE_REQUESTER"
+
+// Requester is the RequesterVar value that names pid, from this boot's id and pid's start ticks
+// as Signer reads them.
+func Requester(pid int) (string, error) {
+	boot := readBootID()
+	if boot == "" {
+		return "", fmt.Errorf("this boot's id cannot be read from %s", bootIDPath)
+	}
+	ticks, err := StartTicks(pid)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%d", boot, pid, ticks), nil
+}
+
+// parseRequester reads a RequesterVar value, `<boot id>:<pid>:<start ticks>`.
+func parseRequester(value string) (boot string, pid int, ticks uint64, ok bool) {
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 || parts[0] == "" {
+		return "", 0, 0, false
+	}
+	pid, err := strconv.Atoi(parts[1])
+	if err != nil || pid <= 0 {
+		return "", 0, 0, false
+	}
+	ticks, err = strconv.ParseUint(parts[2], 10, 64)
+	if err != nil {
+		return "", 0, 0, false
+	}
+	return parts[0], pid, ticks, true
+}
 
 // procServiceBroker reports whether pid is an omp service broker: its argv is an executable and
 // serviceBrokerArg alone, and the executable the kernel names for it (/proc/<pid>/exe) is omp's

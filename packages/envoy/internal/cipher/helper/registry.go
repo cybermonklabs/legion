@@ -13,8 +13,6 @@ import (
 	"os"
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -970,20 +968,29 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 // runs the `bash` services of every omp session there, whichever session started it, so every
 // service descends from that one session and the walk alone would hand the others' calls to it.
 //
-// Below a broker the caller's own OMP_SERVICE_REQUESTER (requesterVar) names the omp process that
-// asked for the service, and the caller signs as that process's session: Root's, from that
-// process, so a session switch, a branch or a resumed transcript in it keeps the identity its
-// other commands have, and an omp inside another session's tree has that session's. The process
-// must be of this boot, live and no zombie, and started at the start ticks named; it is pinned
-// before its ancestry is read and checked again after (pinLiveProcess). A caller under a broker
-// whose variable is unset, malformed or names another boot's process, a process that exited or is
-// another one, a process that itself runs under the broker (an omp started as a service), or a
-// process in no registered session, gets no session and an error saying why, as does one whose
-// walk meets a process that names the broker's argument but whose executable cannot be read.
-// The caller is refused with that error (CodeServiceSession): never the session the broker
-// descends from, and never one guessed. A root between the caller and the broker is the nearer
-// one and takes the call, as it would above any other process. nil and no error is Root's nil:
-// pid is in no session, or the walk could not tell.
+// Below a broker the caller's own RequesterVar names the process that asked for the service, the
+// one `agent-secrets register --exec` started, and the caller signs as that process's session:
+// Root's, from that process, so a session switch, a branch or a resumed transcript in it keeps the
+// identity its other commands have. The process must be of this boot, live and no zombie, and
+// started at the start ticks named; it is pinned before its ancestry is read and checked again
+// after (pinLiveProcess). A caller under a broker whose variable is unset, malformed or names
+// another boot's process, a process that exited or is another one, a process that itself runs
+// under the broker (an omp started as a service), or a process in no registered session, gets no
+// session and an error saying why, as does one whose walk meets a process that names the broker's
+// argument but whose executable cannot be read. The caller is refused with that error
+// (CodeServiceSession): never the session the broker descends from, and never one guessed. A root
+// between the caller and the broker is the nearer one and takes the call, as it would above any
+// other process. nil and no error is Root's nil: pid is in no session, or the walk could not tell.
+//
+// An omp started with no `register --exec` of its own holds the value it inherited, which names
+// the process `register --exec` started above it. Inside that process's tree it is in that
+// process's session, so its services sign as its other commands do: the registry admits no root
+// inside or above a live root's tree (AdmitRoot), so a root between the two leaves the process the
+// value names in no session, which is refused. An omp that left the tree (tmux, setsid, nohup), or
+// a copy of the variable, can carry the value into a session registered from inside it, where
+// `register --session-id` with no --exec pins that omp: the session's root then holds the value,
+// and its services carry the same value as those of the session the value names. Nothing tells
+// the two apart, so while another session's root holds the value (sharedRequester), neither signs.
 //
 // The caller's pid, and so the variable read from it, is trusted only once the caller's pidfd
 // still names it after the walk (Server.resolveDescendant), and the requester only while its pin
@@ -1001,8 +1008,8 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	if broker == 0 {
 		return sess, nil
 	}
-	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, requesterVar)
-	value, err := r.envValue(pid, requesterVar)
+	under := fmt.Sprintf("pid %d runs under omp's service broker (pid %d), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own %s names", pid, broker, RequesterVar)
+	value, err := r.envValue(pid, RequesterVar)
 	if err != nil {
 		return nil, fmt.Errorf("%s; reading it failed: %w", under, err)
 	}
@@ -1032,7 +1039,25 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	case session == nil:
 		return nil, fmt.Errorf("%s, and that process (pid %d) is in no session registered with this helper", under, requester)
 	}
+	if other := r.sharedRequester(value, session, roots); other != 0 {
+		return nil, fmt.Errorf("%s, and pid %d, the root of another session registered with this helper, holds that same value, which it inherited, so the service may be that session's as well; an omp started under `agent-secrets register --exec` holds a value that names itself", under, other)
+	}
 	return session, nil
+}
+
+// sharedRequester is the root of a registered session other than session whose own environment
+// holds value as its RequesterVar, or 0 when none does (Signer). A root whose environment cannot
+// be read, as once it has exited, is passed over.
+func (r *Registry) sharedRequester(value string, session *Session, roots map[int]*Session) int {
+	for pid, other := range roots {
+		if other == session {
+			continue
+		}
+		if held, err := r.envValue(pid, RequesterVar); err == nil && held == value {
+			return pid
+		}
+	}
+	return 0
 }
 
 // rootOrBroker walks from pid, pid itself first, to the nearest process that is a registered
@@ -1061,23 +1086,6 @@ func (r *Registry) rootOrBroker(pid int, roots map[int]*Session) (sess *Session,
 		return roots[at], 0, nil
 	}
 	return nil, at, nil
-}
-
-// parseRequester reads an OMP_SERVICE_REQUESTER value, `<boot id>:<pid>:<start ticks>`.
-func parseRequester(value string) (boot string, pid int, ticks uint64, ok bool) {
-	parts := strings.Split(value, ":")
-	if len(parts) != 3 || parts[0] == "" {
-		return "", 0, 0, false
-	}
-	pid, err := strconv.Atoi(parts[1])
-	if err != nil || pid <= 0 {
-		return "", 0, 0, false
-	}
-	ticks, err = strconv.ParseUint(parts[2], 10, 64)
-	if err != nil {
-		return "", 0, 0, false
-	}
-	return parts[0], pid, ticks, true
 }
 
 // admission is what AdmitRoot decided about one registration.

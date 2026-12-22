@@ -229,11 +229,16 @@ this order, and needs no registered agent session:
    other refusal stops the command. The session is the one registered at the caller or its
    nearest ancestor, except under omp's service broker (`omp __omp_worker_daemon_broker`, which
    runs the `bash` services of every omp session in a project): there it is the session of the
-   omp process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
-   (`<boot id>:<pid>:<start ticks>`, set by omp's `startService`), by the same rule from that
-   process. The helper refuses (`SERVICE_SESSION_UNKNOWN`) a caller whose variable is missing or
-   malformed, names another boot's process, a process that exited or is another one, one that
-   itself runs under the broker, or one in no registered session. It knows the broker by its
+   process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
+   (`<boot id>:<pid>:<start ticks>`), by the same rule from that process. `agent-secrets register
+   --exec` sets that variable to name its own process, which its command runs as, and omp passes
+   it to each service it starts. An omp started with no `register --exec` of its own holds the
+   value of the one above it, and its services sign as its own commands do. The helper refuses
+   (`SERVICE_SESSION_UNKNOWN`) a caller whose variable is missing or malformed, names another
+   boot's process, a process that exited or is another one, one that itself runs under the
+   broker, or one in no registered session, or holds a value that another registered session's
+   root holds too: an omp that left the tree of the process the value names (tmux, `setsid`,
+   `nohup`) and was registered with `register --session-id` alone. It knows the broker by its
    argv, an executable and that argument alone, and an executable named `omp` or `omp.<suffix>`:
    the broker a compiled omp starts. A broker of an omp run from source, or of a renamed binary,
    is not known, and its services keep the ancestry rule.
@@ -587,6 +592,12 @@ answers a session rooted above it. With neither a session nor an `omp` launcher 
 against a helper from before this (one that would pin the ended command), it refuses with exit 1
 and says to relaunch the session under `register --exec -- omp …`, rather than print `enrolled`
 for an identity nothing can use; upgrade the helper before the client.
+
+`--exec` also starts the command with `OMP_SERVICE_REQUESTER` naming it, which the helper signs
+the `bash` services of omp's service broker by (`helper`, above). A session attached to its
+launcher without `--exec` has no value of its own: its services are refused or, where the omp that
+started the project's broker had a value, take that omp's from the broker and sign as its session.
+Start omp under `register --exec`.
 
 A session that works on a private Dispatch project names it when it starts, so the broker
 releases that project's secrets to it: set `AGENT_SECRETS_PROJECTS` to the project keys, separated

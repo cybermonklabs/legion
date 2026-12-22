@@ -234,11 +234,11 @@ const (
 	// service broker (`omp __omp_worker_daemon_broker`), with no registered session root between
 	// them, whose own OMP_SERVICE_REQUESTER is unset or malformed, or names a process of another
 	// boot, one that exited or is another one, one that itself runs under the broker, or one in no
-	// session registered with this helper; and from one whose ancestry holds a process started with
-	// the broker's argument whose executable cannot be read. The broker runs the services of every
-	// omp session in its project and descends from the one that started it, so such a process signs
-	// only as the session of the omp process that asked for its service, never as that one. The
-	// error says which it was.
+	// session registered with this helper, or is a value another registered session's root also
+	// holds; and from one whose ancestry holds a process started with the broker's argument whose
+	// executable cannot be read. The broker runs the services of every omp session in its project
+	// and descends from the one that started it, so such a process signs only as the session of
+	// the omp process that asked for its service, never as that one. The error says which it was.
 	CodeServiceSession = "SERVICE_SESSION_UNKNOWN"
 )
 

@@ -102,6 +102,36 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	}
 }
 
+// TestRegisterExecNamesTheReplacedProcessAsServiceRequester must run in a subprocess too: --exec
+// starts its command with OMP_SERVICE_REQUESTER naming the very process the command runs as, the
+// way the helper reads it (`<boot id>:<pid>:<start ticks>`), since the exec keeps the pid and the
+// start ticks. omp passes the value to the services its service broker runs for it, and the
+// helper signs them by it. A value the environment held already names another process, and the
+// command gets the new one in its place, not beside it.
+func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
+	t.Parallel()
+	sock, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolling", RuntimeID: "session-exec"})
+	// sh's comm holds no space, so field 22 of its stat is its start ticks.
+	script := `echo "$$:$(cut -d' ' -f22 /proc/$$/stat)"; tr '\0' '\n' </proc/$$/environ | grep '^OMP_SERVICE_REQUESTER='`
+	cmd := exec.Command(buildAgentSecrets(t), "register", "--exec", "--", "sh", "-c", script)
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("register --exec: %v (stdout %q)", err, out)
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the command printed %q; want its pid and start ticks, then one OMP_SERVICE_REQUESTER", out)
+	}
+	if want := "OMP_SERVICE_REQUESTER=" + strings.TrimSpace(string(boot)) + ":" + lines[0]; lines[1] != want {
+		t.Fatalf("the command started with %q; want %q, naming itself", lines[1], want)
+	}
+}
+
 // realHelper serves a real helper.Server — the daemon's own registry, pidfd pinning and sign op —
 // on a socket, with a broker that can never enroll anyone (no launcher credential, and a port
 // this test holds that refuses each dial), so every session it registers stays unenrolled. It

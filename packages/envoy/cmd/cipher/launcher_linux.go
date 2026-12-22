@@ -4,15 +4,19 @@
 // nearestLauncher names the session launcher above this process: the ancestor whose job it is to
 // outlive `agent-secrets register --session-id`, so the helper pins it rather than the register
 // command itself, which ends as the command ends. isAncestor checks that
-// the root the helper answers is above this process.
+// the root the helper answers is above this process. withServiceRequester names this process in
+// the environment `register --exec` runs its command with.
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
 // errNoLauncher is what nearestLauncher answers when no session launcher is an ancestor of this
@@ -47,6 +51,22 @@ var nearestLauncher = func() (int, error) {
 func isAncestor(root int) (bool, error) {
 	_, found, err := walkAncestors(func(pid int, _ string) bool { return pid == root })
 	return found, err
+}
+
+// withServiceRequester is env with helper.RequesterVar naming this process (helper.Requester),
+// which `register --exec` replaces with its command: an exec keeps the pid and the start ticks.
+// omp started so names itself in the environment of each service it asks omp's service broker
+// for, and the helper signs those services as omp's session. A value env holds already names
+// another process and is dropped. Where this process cannot be named the variable is set empty,
+// which the helper refuses, rather than left out: the broker gives a service its own value of a
+// variable the service's environment lacks.
+func withServiceRequester(env []string) ([]string, error) {
+	value, err := helper.Requester(os.Getpid())
+	if err != nil {
+		err = fmt.Errorf("naming this process in %s: %w", helper.RequesterVar, err)
+	}
+	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, helper.RequesterVar+"=") })
+	return append(env, helper.RequesterVar+"="+value), err
 }
 
 // walkAncestors is the nearest strict ancestor of this process that match holds for, by its pid
