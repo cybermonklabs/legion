@@ -68,7 +68,9 @@ func (r identifierWToBReplay) String() string {
 
 // identifierWToBShape is the answer-shape row of the list's keyed-answer table a case stands in
 // (identifierWToBClassify). wtobShapeNone is no row: a read, or a pair of answers no row names.
-// wtobShapeGap is a row the list marks as not exercised, where no entry applies.
+// wtobShapeRefusedWriteRepeat is the route table's repeat of a key B created where W refused before
+// its keyed layer, in the one cell an entry names. wtobShapeGap is a row the list marks as not
+// exercised, where no entry applies.
 type identifierWToBShape int
 
 const (
@@ -79,6 +81,7 @@ const (
 	wtobShapeRecovered
 	wtobShapeLostOrResumed
 	wtobShapeRefusedWrite
+	wtobShapeRefusedWriteRepeat
 	wtobShapeGap
 )
 
@@ -98,6 +101,8 @@ func (s identifierWToBShape) String() string {
 		return "lost-answer or resumed status change"
 	case wtobShapeRefusedWrite:
 		return "write W refused and B handles"
+	case wtobShapeRefusedWriteRepeat:
+		return "repeat of a write W refused and B handled"
 	case wtobShapeGap:
 		return "gap"
 	}
@@ -148,6 +153,7 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-12b", wtobWB12bAnswer, wtobWB12bObservation},
 	{"WB-12c", wtobWB12cAnswer, wtobWB12cObservation},
 	{"WB-12d", wtobWB12dAnswer, wtobWB12dObservation},
+	{"WB-12e", wtobWB12eAnswer, wtobWB12eObservation},
 	{"WB-13", wtobWB13Answer, wtobWB13Observation},
 	{"WB-14a", wtobWB14aAnswer, wtobWB14aObservation},
 	{"WB-14c", wtobWB14cAnswer, wtobWB14cObservation},
@@ -709,13 +715,15 @@ var (
 // one: every refusal B gives in those states and an object write of WB-11a, WB-14a, WB-30 or
 // WB-31, under either preference, because a refusal returns before the preference is read and the
 // preference does not change an object answer (api/write_recipients.go:157-159,192-194 at B); and
-// a 204 write of WB-12b without the preference. A refusal B gives in WB-30's state is a refusal,
-// since W refused it too. Row 2, a gap, is that 204 write with the preference, which B answers with
-// an envelope. W's gate or router refusal outside these states is in none of the three rows: with a
-// B refusal the case is a refusal, as a refusal both builds give is, and otherwise, an earlier key
-// included, a gap. Below the first three rows both answers must come from one handler outcome: both
-// 2xx take W's body's shape, and a B refusal is a refusal. It answers an error where the request's
-// replay state contradicts itself.
+// a 204 write of WB-12b without the preference. The repeat of a key B created for that 204 write,
+// without the preference, is the one repeat W refused before its keyed layer that an entry names
+// (wtobShapeRefusedWriteRepeat); every other such repeat is a gap. A refusal B gives in WB-30's
+// state is a refusal, since W refused it too. Row 2, a gap, is that 204 write with the preference,
+// which B answers with an envelope. W's gate or router refusal outside these states is in none of
+// the three rows: with a B refusal the case is a refusal, as a refusal both builds give is, and
+// otherwise, an earlier key included, a gap. Below the first three rows both answers must come from
+// one handler outcome: both 2xx take W's body's shape, and a B refusal is a refusal. It answers an
+// error where the request's replay state contradicts itself.
 func identifierWToBClassify(c *identifierWToBCase) error {
 	c.Preference = c.Request.Prefer
 	c.Shape = wtobShapeNone
@@ -766,6 +774,8 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 		switch {
 		case !gated && !restore && refusal(c.B):
 			c.Shape = wtobShapeRefusal
+		case gated && removal && origin == wtobReplayBCreated && c.B.Status == http.StatusNoContent && !c.Preference:
+			c.Shape = wtobShapeRefusedWriteRepeat
 		case !gated && !restore || origin != wtobReplayNone && origin != wtobReplayFresh:
 		case origin == wtobReplayFresh && c.B.Status == http.StatusBadRequest && identifierWToBAnswerCode(c.B) == "ACTOR_KIND" && objectWrite:
 		case refusal(c.B),
