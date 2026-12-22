@@ -97,7 +97,10 @@ func lateClosed(head string, at time.Time) intake.Fact {
 // close or reopen. The decision belongs to the reviewer round, rather than the pull request,
 // because a push after the review moves the head; lifecycle observations leave it until
 // the round ends. An event at the same clock applies (GitHub's clock is to the second, so two real
-// events can share one), and so does one that carries no clock.
+// events can share one), and so does one that carries no clock. A close or reopen of a task's own
+// pull request at the same clock that would change its state is the exception: no clock orders
+// it against the change the record holds, so it changes nothing and a read of GitHub decides
+// (TestATiedLifecycleChangeOfATaskPullRequestIsReadFromGitHub).
 func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -128,11 +131,54 @@ func TestALatePullRequestEventChangesNothing(t *testing.T) {
 		{"a newer close", record.PullRequestOpen, lateClosed("head-c", later), closed},
 		{"a close with no clock", record.PullRequestOpen, lateClosed("head-c", time.Time{}), closed},
 		{"a newer reopen", record.PullRequestClosed, lateReopened("head-c", later), pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}},
-		{"a reopen at the same clock as the close", record.PullRequestClosed, lateReopened("head-c", lateApplied), pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}},
+		{"a reopen at the same clock as the close", record.PullRequestClosed, lateReopened("head-c", lateApplied), closed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := afterEvents(t, tc.seed, tc.fact); got != tc.want {
 				t.Fatalf("pull request %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A close or reopen of a task's own pull request in the second the record holds is ordered by
+// GitHub's state, not by when it arrives: one that would change the state queues one read and
+// changes nothing, and one of the state the record already holds tells nothing new and queues none.
+func TestATiedLifecycleChangeOfATaskPullRequestIsReadFromGitHub(t *testing.T) {
+	t.Parallel()
+	reads := func(t *testing.T, pool *pgxpool.Pool) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = $1 and coalesce((payload->>'reconcile')::boolean, false)`,
+			string(record.OutboxKindTaskPullRequestsClose)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	closed := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestClosed}
+	opened := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}
+	for _, tc := range []struct {
+		name      string
+		seed      record.PullRequestState
+		facts     []intake.Fact
+		want      pullRequestView
+		wantReads int
+	}{
+		{"a tied reopen of the closed pull request", record.PullRequestClosed, []intake.Fact{lateReopened("head-c", lateApplied)}, closed, 1},
+		{"a tied close of the open pull request", record.PullRequestOpen, []intake.Fact{lateClosed("head-c", lateApplied)}, opened, 1},
+		{"two tied changes queue one read", record.PullRequestOpen,
+			[]intake.Fact{lateClosed("head-c", lateApplied), lateReopened("head-c", lateApplied)}, opened, 1},
+		{"a tied close of the closed pull request", record.PullRequestClosed, []intake.Fact{lateClosed("head-c", lateApplied)}, closed, 0},
+		{"a tied reopen of the open pull request", record.PullRequestOpen, []intake.Fact{lateReopened("head-c", lateApplied)}, opened, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := appliedEvents(t, tc.seed, tc.facts...)
+			if got := pullRequestAt(t, pool); got != tc.want {
+				t.Fatalf("pull request %+v, want %+v", got, tc.want)
+			}
+			if got := reads(t, pool); got != tc.wantReads {
+				t.Fatalf("queued reads of the pull request = %d, want %d", got, tc.wantReads)
 			}
 		})
 	}

@@ -324,10 +324,12 @@ webhook or a separate read:
   A refused write (4xx) during which a close webhook arrived keeps its attempt until a read of the
   pull request records what GitHub shows, on that run or a retry, so the close is not lost.
   A close or reopen of a task's pull request whose clock is in the second the record already
-  holds changes nothing by itself and is never dropped: no clock orders it against the change
-  the record holds, and webhooks arrive in any order. It sends a close attempt or a read of that
-  pull request already queued back to GitHub, or queues one read, and the read's answer is what
-  Legion records. A queued read of a task's pull request holds the issue's close until it settles.
+  holds is never dropped: no clock orders it against the change the record holds, and webhooks
+  arrive in any order. It sends a close attempt or a read of that pull request already queued
+  back to GitHub. If it would change the record's state, it changes nothing itself and queues
+  one read when none is queued, and the read's answer is what Legion records, through the same
+  steps a webhook of that close or reopen takes. A queued read of a task's pull request holds the
+  issue's close until it settles.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.
   The daemon records whether the base is another issue's branch when it records the merge, so

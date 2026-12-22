@@ -363,6 +363,13 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // with it, a merge closing an issue of one task while its own pull request is open. So it is
 // logged and records nothing, and no later event of it finds a row.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
+	return e.openedObserved(ctx, tx, fact, false)
+}
+
+// openedObserved is pullRequestOpened. With observed set, fact is the open state a read of GitHub
+// found (record.TaskPullRequestsClose.Reconcile), not a webhook, so a clock that ties the record's
+// applies instead of asking for another read.
+func (e *Engine) openedObserved(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened, observed bool) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -420,8 +427,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if !fact.Reopened || recorded.State == record.PullRequestMerged {
 			return intake.Result{}, nil
 		}
-		if lifecycleTie(fact.UpdatedAt, recorded.HeadUpdatedAt) {
-			if read, err := e.readTiedLifecycle(ctx, tx, *recorded); err != nil || read {
+		if !observed && lifecycleTie(fact.UpdatedAt, recorded.HeadUpdatedAt) {
+			if read, err := e.readTiedLifecycle(ctx, tx, *recorded, recorded.State != record.PullRequestOpen); err != nil || read {
 				return intake.Result{}, err
 			}
 		}
@@ -1880,6 +1887,14 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // A close whose clock ties the record's is ordered by GitHub's state, not by delivery order or
 // by any mark (readTiedLifecycle).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
+	return e.closedObserved(ctx, tx, fact, false)
+}
+
+// closedObserved is closed. With observed set, fact is the closed state a read of GitHub found
+// (record.TaskPullRequestsClose.Reconcile), not a webhook: a clock that ties the record's applies
+// instead of asking for another read, and no mark of a compensated close drops it, since a close
+// GitHub still shows is one nobody undid.
+func (e *Engine) closedObserved(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed, observed bool) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -1887,8 +1902,8 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if pr == nil {
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "closed")
 	}
-	if pr.State != record.PullRequestMerged && lifecycleTie(fact.UpdatedAt, pr.HeadUpdatedAt) {
-		if read, err := e.readTiedLifecycle(ctx, tx, *pr); err != nil || read {
+	if !observed && pr.State != record.PullRequestMerged && lifecycleTie(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		if read, err := e.readTiedLifecycle(ctx, tx, *pr, pr.State == record.PullRequestOpen); err != nil || read {
 			return intake.Result{}, err
 		}
 	}
@@ -1897,7 +1912,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil || inFlight {
 		return intake.Result{}, err
 	}
-	if at := cmp.Or(fact.ClosedAt, fact.UpdatedAt); !at.IsZero() {
+	if at := cmp.Or(fact.ClosedAt, fact.UpdatedAt); !at.IsZero() && !observed {
 		head.Head = cmp.Or(fact.HeadSHA, pr.HeadSHA)
 		compensated, err := e.store.Processed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, at))
 		if err != nil || compensated {
@@ -1967,11 +1982,13 @@ func lifecycleTie(clock, recorded time.Time) bool {
 
 // readTiedLifecycle answers a close or reopen of pr, a task's own pull request, whose clock ties
 // the record's (lifecycleTie). Neither its clock nor the order GitHub delivered it in says whether
-// it came before or after the change the record holds, so it changes nothing and is dropped by no
-// mark: it sends a close attempt or a read of pr already queued back to GitHub, or queues one read
-// (record.TaskPullRequestsClose.Reconcile), whose answer is what the record takes. It reports
-// whether it did; a pull request with no complete task head is left to the caller's rules.
-func (e *Engine) readTiedLifecycle(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+// it came before or after the change the record holds, so it sends a close attempt or a read of pr
+// already queued back to GitHub, and is dropped by no mark. When it would change the record's
+// state (changes), it changes nothing itself and queues one read if none is pending
+// (record.TaskPullRequestsClose.Reconcile), whose answer is what the record takes; it reports
+// whether it did. A webhook of the state the record already holds tells nothing new, so it is left
+// to the caller's rules, as is a pull request with no complete task head.
+func (e *Engine) readTiedLifecycle(ctx context.Context, tx pgx.Tx, pr record.PullRequest, changes bool) (bool, error) {
 	if pr.Task == "" {
 		return false, nil
 	}
@@ -1983,13 +2000,29 @@ func (e *Engine) readTiedLifecycle(ctx context.Context, tx pgx.Tx, pr record.Pul
 	if !head.Complete() {
 		return false, nil
 	}
-	if pending, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head, true); err != nil || pending {
-		return pending, err
+	pending, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head, true)
+	if err != nil || pending || !changes {
+		return pending && changes, err
 	}
 	e.logOnCommit(ctx, "workflow: a close or reopen in the second the record holds is read from GitHub",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "head", pr.HeadSHA, "updated_at", pr.HeadUpdatedAt)
 	return true, e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation,
 		SiblingHeads: []record.CloseTaskHead{head}, ClosingHead: &head, Reconcile: true})
+}
+
+// applyObservedLifecycle records the state a read found GitHub holding for pr, open or not, at
+// clock when, through the handler a webhook of that change reaches, so the task moves as it would.
+// base, head and closedAt are what the read showed, empty where it showed none.
+func (e *Engine) applyObservedLifecycle(ctx context.Context, tx pgx.Tx, pr record.PullRequest, open bool, base, head string,
+	closedAt, when time.Time) error {
+	if open {
+		_, err := e.openedObserved(ctx, tx, intake.PullRequestOpened{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
+			Base: cmp.Or(base, pr.Base), HeadSHA: cmp.Or(head, pr.HeadSHA), UpdatedAt: when, Reopened: true}, true)
+		return err
+	}
+	_, err := e.closedObserved(ctx, tx, intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number,
+		HeadSHA: cmp.Or(head, pr.HeadSHA), UpdatedAt: when, ClosedAt: closedAt}, true)
+	return err
 }
 
 // siblingCloseSettled retires one candidate and judges the observed outcome in one fact. A close
@@ -2033,7 +2066,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 				prName(fact.Candidate.Repo, fact.Candidate.Number))
 		}
 	}
-	closedAt, closedHead := row.ClosedAt, row.ClosedHead
+	closedAt, closedHead, reconcile := row.ClosedAt, row.ClosedHead, row.Reconcile
 	row.SiblingHeads = slices.DeleteFunc(row.SiblingHeads, func(head record.CloseTaskHead) bool { return head == fact.Candidate })
 	row.SiblingDone = len(row.SiblingHeads) == 0
 	row.ConfirmedClosed, row.CommentFailure, row.CloseRevision = false, "", 0
@@ -2084,7 +2117,15 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 			if pull.State == "open" && closedAt != nil {
 				when = classify.LatestClock(when, *closedAt)
 			}
-			if !classify.LateLifecycle(when, pr.HeadUpdatedAt) {
+			if reconcile && closedAt == nil && record.PullRequestState(pull.State) != pr.State && !classify.LateLifecycle(when, pr.HeadUpdatedAt) {
+				// A read that holds no close of Legion's records what GitHub shows through the
+				// lifecycle handler a webhook of it would reach, so a reopen or close moves the
+				// task as it would have.
+				if err := e.applyObservedLifecycle(ctx, tx, *pr, pull.State == "open", pull.Base.Ref, pull.Head.SHA,
+					siblingCloseTime(pull.ClosedAt), when); err != nil {
+					return err
+				}
+			} else if !classify.LateLifecycle(when, pr.HeadUpdatedAt) {
 				if pull.Head.SHA != pr.HeadSHA {
 					*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, pull.Head.SHA)
 				}
