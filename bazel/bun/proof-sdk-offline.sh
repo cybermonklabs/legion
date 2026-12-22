@@ -9,8 +9,8 @@
 #     the network, in a copy of the install's inputs (//:bun_install_inputs). It seeds the
 #     community skill packages into a cache of its own and copies only those two GitHub packages
 #     into an empty Bun cache, then runs the cold frozen install behind the fault proxy, which
-#     refuses the proof SDK's old GitHub route and passes the package registry. It writes the
-#     cache that install filled to <out>/cache, and the install's exit and the proxy's log to
+#     refuses the proof SDK's old GitHub route and passes the package registry. It packs the cache
+#     from that install into <out>/cache.tar and writes the install's exit and the proxy's log to
 #     <out>/proxy.log.
 #     What pins the cache: every registry package is the version and sha512 bun.lock names, which
 #     Bun checks as it downloads; each skill package is the commit its pi-legion tag resolves to
@@ -25,7 +25,7 @@
 #   proof-sdk-offline.sh check <fetched>
 #     //packages/proof-editor:proof_sdk_offline, the test, in the sandbox with no network. It fails on
 #     the fetch's refusals, exit and pass count as the one-step test failed on its own install,
-#     then installs cold (no node_modules) and warm again from a copy of that cache behind the
+#     then unpacks the cache and installs cold (no node_modules) and warm again behind the
 #     same proxy: each must finish with no request refused. With no network, a package the cache
 #     does not hold fails the install, so every byte came out of the cache (the registry's packages
 #     and the seeded skills) or the checkout.
@@ -106,10 +106,10 @@ refusal_error() {
 
 fetch() {
   local cache out work seed seeded status=0
-  cache=${1:?usage: proof-sdk-offline.sh fetch <out>}/cache
-  out=$1/proxy.log
+  out=${1:?usage: proof-sdk-offline.sh fetch <out>}/proxy.log
   work=$(mktemp -d)
-  mkdir -p "$cache"
+  cache="$work/cache"
+  mkdir -p "$cache" "$1"
   seed="$work/seed"
   mkdir -p "$seed"
   # The seed manifest: pi-legion's two community skill packages, each a github: dependency.
@@ -164,18 +164,16 @@ fetch() {
     # path, which a build output cannot hold; Bun finds a package by its directory alone.
     find "$cache" -type l -delete
     find "$cache" -mindepth 1 -type d -empty -delete
-  else
-    # A refusal is the verdict, which the test reads from the log; the cache is not what a fetch
-    # from the registry alone would fill, so none is kept.
-    find "$cache" -mindepth 1 -delete
+    # Normalize tar headers and make the extracted cache writable without a second tree walk.
+    LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+      --mode=u+w -C "$cache" -cf "$1/cache.tar" .
   fi
 }
 
 check() {
-  local dir=${1:?usage: proof-sdk-offline.sh check <fetched>} fetched fetch_log work status
+  local dir=${1:?usage: proof-sdk-offline.sh check <fetched>} fetch_log work status
   # The fetch's output, a runfiles path ($(rlocationpath) in the target's args).
   [[ "$dir" = /* ]] || dir="$TEST_SRCDIR/$dir"
-  fetched=$dir/cache
   fetch_log=$dir/proxy.log
   echo "The cold install of the fetch, behind the proxy with the network:"
   tally "$fetch_log"
@@ -197,10 +195,8 @@ check() {
   work="$TEST_TMPDIR/proof-sdk-offline"
   mkdir -p "$work/cache"
   export BUN_INSTALL_CACHE_DIR="$work/cache"
-  # Bun refuses a read-only cache and skips each link of a cache it copies a package from, and the
-  # action's outputs are read-only links in the runfiles: a copy of real files, writable.
-  cp -RL "$fetched/." "$BUN_INSTALL_CACHE_DIR/"
-  chmod -R u+w "$BUN_INSTALL_CACHE_DIR"
+  # Extract real files into a writable cache in one pass, without opening each package in runfiles.
+  TAR_OPTIONS= tar --no-same-owner -C "$BUN_INSTALL_CACHE_DIR" -xf "$dir/cache.tar"
   start_proxy "$work"
   : > "$log"
   status=0
