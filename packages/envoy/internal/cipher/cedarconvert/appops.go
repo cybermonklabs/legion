@@ -11,7 +11,7 @@ import (
 func (c *conversion) addAppOperations(in Inputs) error {
 	for _, caller := range slices.Sorted(maps.Keys(in.Legacy.AppOperations)) {
 		binding := in.Legacy.AppOperations[caller]
-		row, ok := c.credentials[binding.Source]
+		row, ok := c.servedCredentials[binding.Source]
 		if !ok {
 			continue
 		}

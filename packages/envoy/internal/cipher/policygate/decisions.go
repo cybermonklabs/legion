@@ -65,6 +65,9 @@ func (d decisionResult) String() string {
 	if d.Approver != "" {
 		answer += " by " + d.Approver
 	}
+	if d.Reason != "" {
+		answer += ": " + d.Reason
+	}
 	if d.Session {
 		return answer + " for session"
 	}
@@ -160,7 +163,7 @@ func asDecisionResult(d policy.Decision, life policy.Lifetime, legacyJudge bool)
 			kind = "person"
 		}
 	}
-	return decisionResult{Kind: kind, Approver: d.Approver, Seconds: life.Seconds, Session: life.Session}
+	return decisionResult{Kind: kind, Approver: d.Approver, Reason: d.Reason, Seconds: life.Seconds, Session: life.Session}
 }
 
 func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
@@ -173,6 +176,9 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		}
 	}
 	for _, row := range rows.Profiles {
+		if reason, unserved := in.Unserved[row.Credential]; unserved {
+			addDecisionDifference(report, Case{Credential: row.Credential, Profile: row.Name}, reason, "converted profile")
+		}
 		profiles[row.Name] = row
 	}
 	if report.Sources == nil {
@@ -203,6 +209,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			converted.Tier = p.Tier
 		}
 		lifetimes := decisionLifetimes(secret, snapshot)
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[credential])
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -212,12 +219,12 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				addDecisionDifference(report, c, credential, convertedSource)
 			}
 			withheld := in.Set.Withholds(r, name)
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, convertedServed, r, lifetimes, withheld, report); err != nil {
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheld, report); err != nil {
 				return err
 			}
 			if !r.Restricted && !withheld {
 				r.Withheld = []string{name}
-				if err := compareProfileDecisions(in, snapshot, c, secret, converted, convertedServed, r, lifetimes, true, report); err != nil {
+				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, true, report); err != nil {
 					return err
 				}
 			}
@@ -246,7 +253,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	return compareAuthorityDecisions(ctx, in, snapshot, principals, credentials, report)
 }
 
-func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
+func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
 	for _, lifetime := range lifetimes {
 		before, err := legacyDecision(in.Set, legacy, r, lifetime)
 		if err != nil {
@@ -260,13 +267,25 @@ func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, 
 			}
 		}
 		report.Sources["by-name cases"]++
-		if before != after {
-			c.Variant = lifetime.String()
-			if withheld {
-				c.Variant = "withheld " + c.Variant
-			}
-			addDecisionDifference(report, c, before.String(), after.String())
+		shouldRoute := legacy.Owner == policy.OwnerShared && before.Approver == record.AnyoneApprover
+		if !shouldRoute && before == after {
+			continue
 		}
+		c.Variant = lifetime.String()
+		if withheld {
+			c.Variant = "withheld " + c.Variant
+		}
+		d := Difference{Gate: "decisions", Case: c, Before: before.String(), After: after.String()}
+		if shouldRoute {
+			want := before
+			want.Approver = tableOwner
+			if after != before && after == want {
+				report.ExpectedDifferences = append(report.ExpectedDifferences, d)
+				continue
+			}
+			d.Expected = want.String()
+		}
+		report.Differences = append(report.Differences, d)
 	}
 	return nil
 }
@@ -344,10 +363,13 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 	}
 	compiled := snapshot.Compiled()
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
-		if !in.Served(name) {
-			continue
-		}
+		served := in.Served(name)
+		_, unserved := in.Unserved[name]
 		legacy, hadSource := in.Sources[name]
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
+		if hadSource && tableOwner != credentials[name].Owner {
+			addDecisionDifference(report, Case{Credential: name, Variant: "owner"}, tableOwner, credentials[name].Owner)
+		}
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -356,12 +378,12 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				action policy.Action
 				before bool
 			}{
-				{policy.ActionAppField, hadSource && legacyAppField(in, name, legacy.Owner, r)},
-				{"administer", hadSource && legacyAdministers(in, legacy.Owner, r)},
+				{policy.ActionAppField, served && !unserved && hadSource && legacyAppField(in, name, legacy.Owner, r)},
+				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {
 				var after bool
 				if credentials[name].Kind != "" && !r.Restricted &&
-					(row.action != policy.ActionAppField || !in.GitHubAppFieldOff) &&
+					(row.action != policy.ActionAppField || (served || unserved) && !in.GitHubAppFieldOff) &&
 					(row.action != "administer" || r.Person) {
 					a := compiled.Authorize(cedarpolicy.Request{Action: row.action, Name: name, ResourceType: "Credential", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 					if err := cedarAnswerError(a); err != nil {
@@ -413,7 +435,7 @@ func legacyAppField(in Inputs, name, owner string, r policy.Requester) bool {
 	return false
 }
 
-func legacyAdministers(in Inputs, owner string, r policy.Requester) bool {
+func administers(groups record.Groups, owner string, r policy.Requester) bool {
 	if r.Restricted || !r.Person {
 		return false
 	}
@@ -421,7 +443,7 @@ func legacyAdministers(in Inputs, owner string, r policy.Requester) bool {
 	case policy.ValidPersonOwner(owner):
 		return owner == record.CanonicalLogin(r.Operator)
 	case policy.ValidGroupOwner(owner):
-		return record.GroupAdmits(in.Groups, owner, r.Operator)
+		return record.GroupAdmits(groups, owner, r.Operator)
 	default:
 		return false
 	}

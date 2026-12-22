@@ -3114,7 +3114,9 @@ For a profile with no repository list, it samples repositories with a metadata-o
 Its report compares which Apps would serve requests, which Apps each principal can reach, and how policy decides requests for named profiles.
 
 ```sh
-BROKER_POLICY_GATE_PERSONS=group:people@example.com envoy-broker policy gate github-apps --controls --report gate.json
+BROKER_POLICY_GATE_PERSONS=group:people@example.com \
+  BROKER_POLICY_GATE_OWNERS=/path/to/owners.json \
+  envoy-broker policy gate github-apps --controls --report gate.json
 ```
 
 `BROKER_POLICY_GATE_PERSONS` is required.
@@ -3130,9 +3132,16 @@ It lists cases where more than one App can serve a request; an unchanged ambiguo
 Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input is unknown or an App has no valid owner.
 An unread or empty group is reported as unknown.
 Missing sources do not block a gate on a database with no stored decisions or live grants.
-Every GitHub App credential in the conversion must name a person or group as its owner.
-If any App names `shared`, names a service, or has no owner tag, the gate lists each affected credential as unknown, exits 3 even on an empty database, and converts nothing.
-Set valid owner tags and verify that the re-tag changes no grant before running the conversion.
+`BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
+The file is one JSON object mapping each App credential name to a person email or `group:<lowercase email>`, for example `{"WIDGETS_APP":"ada@example.com","REVIEW_APP":"group:reviewers@example.com"}`.
+Keys must be unique.
+Keep any existing person or group owner unchanged in the table.
+The gate compares owners after trimming whitespace and lowercasing the address and `group:` prefix; an email and a group with the same address are still different owners.
+The gate exits 3 and converts nothing if any App is missing from the table or has an invalid owner there, even on an empty database.
+Do not re-tag the stored credentials for conversion.
+The report lists shared credentials whose approval moves from anyone to the table owner; any other change in credential use blocks conversion.
+The report names each App's owner and whether it came from its tag or from the table.
+An App the legacy broker refused stays refused and receives a credential row with no use permit.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
 

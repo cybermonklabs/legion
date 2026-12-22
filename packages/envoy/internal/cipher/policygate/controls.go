@@ -117,7 +117,7 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals
 
 func sameControlDifference(a, b Difference) bool {
 	x, y := a.Case, b.Case
-	return a.Gate == b.Gate && a.Before == b.Before && a.After == b.After &&
+	return a.Gate == b.Gate && a.Before == b.Before && a.After == b.After && a.Expected == b.Expected &&
 		x.Principal == y.Principal && x.Credential == y.Credential && x.Profile == y.Profile &&
 		x.Operation == y.Operation && x.Repository == y.Repository && x.Variant == y.Variant &&
 		x.Request.Method == y.Request.Method && x.Request.Path == y.Request.Path && x.Request.Host == y.Request.Host &&
@@ -206,6 +206,7 @@ func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
 		Inputs: cedarconvert.Inputs{
 			Set: loader.ApplyProfiles(sources), Profiles: profiles,
 			Sources: sources.Secrets, Values: map[string]string{name: value},
+			Owners: map[string]string{name: controlPerson},
 		},
 		Revision: base.Revision,
 		Served:   func(credential string) bool { return credential == name },

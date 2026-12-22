@@ -18,7 +18,11 @@ import (
 )
 
 func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
-	r := Report{Sources: map[string]Count{"z": 1, "a": 2}, Unknown: []string{"persons group people@example.com"}}
+	r := Report{
+		Sources: map[string]Count{"z": 1, "a": 2}, Unknown: []string{"persons group people@example.com"},
+		ExpectedDifferences: []Difference{{Gate: "decisions", Before: "person by anyone for 1s", After: "person by ada@example.com for 1s"}},
+		Unserved:            []Case{{Credential: "PENDING_APP", Before: "pending", After: "pending"}},
+	}
 	if got := r.ExitCode(); got != 3 {
 		t.Fatalf("exit = %d, want 3", got)
 	}
@@ -32,6 +36,9 @@ func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
 	}
 	if !bytes.Contains(b, []byte(`"sources":{"a":2,"z":1}`)) || bytes.ContainsRune(b, '\n') || !strings.Contains(string(b), `"unknown":["persons group people@example.com"]`) {
 		t.Fatalf("summary lost source evidence or is not canonical: %s", b)
+	}
+	if decoded["differences"] != float64(0) || decoded["expected_differences"] != float64(1) || decoded["unserved"] != float64(1) {
+		t.Fatalf("summary did not separate nonblocking cases from differences: %s", b)
 	}
 	r.AllowUnknown = true
 	if got := r.ExitCode(); got != 0 {
@@ -108,6 +115,8 @@ func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
 	in := decisionFixture(t, decisionService, policy.TierAgent, nil, policytest.ProfilesFile(decisionHumanProfile))
 	in.Sources[missingApp] = policy.Secret{Name: missingApp, Source: policy.TypeSource(policy.TypeGitHubApp, missingApp)}
 	in.Sources[sharedApp] = policy.Secret{Name: sharedApp, Source: policy.TypeSource(policy.TypeGitHubAppKMS, sharedApp), Owner: policy.OwnerShared}
+	in.Owners[decisionApp] = decisionService
+	in.Owners[sharedApp] = policy.OwnerShared
 	in.AllowUnknown = true
 
 	report, err := Run(t.Context(), in, true)
@@ -128,8 +137,66 @@ func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
 	if !slices.Equal(names, []string{decisionApp, missingApp, sharedApp}) {
 		t.Fatalf("owner refusals = %v, want %s, %s, and %s", report.Unknown, decisionApp, missingApp, sharedApp)
 	}
-	if len(report.Sources) != 0 || len(report.Differences) != 0 || len(report.Multiple) != 0 || len(report.Controls) != 0 {
+	if len(report.Sources) != 0 || len(report.Owners) != 0 || len(report.Differences) != 0 || len(report.Multiple) != 0 || len(report.Controls) != 0 {
 		t.Fatalf("the gate counted or compared cases after refusing owners: %+v", report)
+	}
+}
+
+func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing.T) {
+	const name, reason = "PENDING_APP", "owner-tag-missing"
+	in := Inputs{Inputs: cedarconvert.Inputs{
+		Set:      policy.NewSet(nil),
+		Sources:  map[string]policy.Secret{name: {Name: name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, name)}},
+		Owners:   map[string]string{name: decisionOwner},
+		Unserved: map[string]string{name: reason},
+	}}
+	control := in
+	control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(inputs)
+		change.Put.Policies = slices.DeleteFunc(change.Put.Policies, func(p policyrev.PolicyRow) bool {
+			return p.ID == "converted/PENDING_APP/administer"
+		})
+		return change, err
+	}
+	mutated, err := Run(t.Context(), control, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutated.ExitCode() != 1 || !slices.ContainsFunc(mutated.Differences, func(d Difference) bool {
+		return d.Case.Credential == name && d.Case.Principal == "person:"+decisionOwner &&
+			d.Case.Operation == "administer" && d.Before == "automatic" && d.After == "deny"
+	}) {
+		t.Fatalf("removing the table owner's administration did not block the gate: %+v", mutated)
+	}
+	if len(mutated.Unserved) != 1 {
+		t.Fatalf("the administration change did not change the legacy refusal: %+v", mutated.Unserved)
+	}
+
+	control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(inputs)
+		change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{
+			ID: "control/unserved-use", Effect: "permit",
+			Text: `permit (principal, action == Action::"use", resource == Credential::"PENDING_APP") when { context.decision == "automatic" };`,
+		})
+		return change, err
+	}
+	mutated, err = Run(t.Context(), control, false)
+	if err != nil || mutated.ExitCode() != 1 || len(mutated.Unserved) != 0 || !slices.ContainsFunc(mutated.Differences, func(d Difference) bool {
+		return d.Gate == "reach" && d.Case.Credential == name && d.Before == "deny" && d.After == "automatic"
+	}) {
+		t.Fatalf("the App gained an automatic use policy without a blocking difference: %+v (%v)", mutated, err)
+	}
+
+	report, err := Run(t.Context(), in, false)
+	if err != nil || report.ExitCode() != 0 || report.Sources["credentials"] != 1 || report.Sources["profiles"] != 0 {
+		t.Fatalf("converted legacy-unserved App: %+v (%v)", report, err)
+	}
+	if len(report.Unserved) != 1 || report.Unserved[0].Credential != name ||
+		report.Unserved[0].Before != reason || report.Unserved[0].After != reason {
+		t.Fatalf("missing legacy refusal: %+v", report.Unserved)
+	}
+	if got := report.Owners[name]; got.Owner != decisionOwner || got.Source != "table" {
+		t.Fatalf("unserved App owner = %+v, want %s from the table", got, decisionOwner)
 	}
 }
 

@@ -1,5 +1,5 @@
 kind: Added
-body: Run `envoy-broker policy gate github-apps` to see if converting GitHub App policy to Cedar changes access. Set `BROKER_POLICY_GATE_PERSONS` to `group:<email>` or, without a directory account, `records`. The gate names Apps without a person or group owner and refuses to convert any of them. It does not change live decisions.
+body: Run `envoy-broker policy gate github-apps` with `BROKER_POLICY_GATE_PERSONS` and `BROKER_POLICY_GATE_OWNERS` to check the Cedar conversion against the current GitHub App access rules. The gate reports requests whose approval moves from anyone to the approved owner. It refuses a missing or invalid owner table entry without changing live decisions or re-tagging a credential.
 time: 2026-12-22T00:03:47Z
 custom:
   Issue: INFRA-5873

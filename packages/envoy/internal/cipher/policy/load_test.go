@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestGitHubAppOwnerProblemsReadTheSameListing(t *testing.T) {
+func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	app := func(name, owner, kind string) memory.Secret {
 		return policytest.TypeSecret(name, owner, policy.TierAgent, kind, "fixture")
 	}
@@ -45,24 +45,36 @@ func TestGitHubAppOwnerProblemsReadTheSameListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Put(app("LATER_APP", "shared", policy.TypeGitHubApp))
-	want := []policy.OwnerProblem{
-		{Name: "EMPTY_APP", Reason: "owner tag is empty or missing"},
-		{Name: "MISSING_APP", Reason: "owner tag is empty or missing"},
-		{Name: "SERVICE_ACCOUNT_APP", Reason: "owner must name a person or group"},
-		{Name: "SERVICE_APP", Reason: "owner must name a person or group"},
-		{Name: "SHARED_APP", Reason: "shared is not an owner"},
-		{Name: "UNREGISTERED_APP", Reason: "owner must name a person or group"},
+	sources, unserved := set.GitHubAppConversionSources(policytest.Prefix, nil)
+	if got := slices.Sorted(maps.Keys(sources)); !slices.Equal(got, []string{
+		"EMPTY_APP", "GROUP_APP", "MISSING_APP", "PERSON_APP", "SERVICE_ACCOUNT_APP",
+		"SERVICE_APP", "SHARED_APP", "UNREGISTERED_APP",
+	}) {
+		t.Fatalf("sources = %v; want the observed Apps, including refused Apps", got)
 	}
-	got := set.GitHubAppOwnerProblems(policytest.Prefix)
-	if !slices.Equal(got, want) {
-		t.Fatalf("owner problems = %v, want %v", got, want)
+	wantUnserved := map[string]string{
+		"EMPTY_APP": policy.ReasonOwnerTagMalformed, "MISSING_APP": policy.ReasonOwnerTagMissing,
+		"UNREGISTERED_APP": policy.ReasonOwnerTagMalformed,
 	}
-	got[0] = policy.OwnerProblem{}
-	if again := set.GitHubAppOwnerProblems(policytest.Prefix); !slices.Equal(again, want) {
-		t.Fatalf("changing the returned slice changed the listing: %v", again)
+	if !maps.Equal(unserved, wantUnserved) {
+		t.Fatalf("unserved = %v, want %v", unserved, wantUnserved)
 	}
-	if _, served := set.Secrets["SHARED_APP"]; !served {
-		t.Fatal("detecting unsupported conversion owners changed the legacy served set")
+	if sources["SHARED_APP"].Owner != "shared" || sources["MISSING_APP"].Type() != policy.TypeGitHubApp {
+		t.Fatalf("conversion lost the legacy tags: %v", sources)
+	}
+	delete(sources, "SHARED_APP")
+	delete(unserved, "MISSING_APP")
+	again, refusedAgain := set.GitHubAppConversionSources(policytest.Prefix, nil)
+	if _, ok := again["SHARED_APP"]; !ok || !maps.Equal(refusedAgain, wantUnserved) {
+		t.Fatal("changing the result changed the listing")
+	}
+	if _, served := set.Secrets["MISSING_APP"]; served {
+		t.Fatal("reading the conversion sources changed the legacy served set")
+	}
+	applied := (policy.Loader{Configuration: policy.Configuration{Prefix: policytest.Prefix}}).ApplyProfiles(set)
+	_, withoutProfiles := set.GitHubAppConversionSources(policytest.Prefix, applied)
+	if withoutProfiles["SHARED_APP"] != policy.ReasonGitHubAppByName || withoutProfiles["MISSING_APP"] != policy.ReasonOwnerTagMissing {
+		t.Fatalf("refusals after applying profiles = %v", withoutProfiles)
 	}
 }
 

@@ -1,12 +1,16 @@
 package config
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -16,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
+const gateOwnersSetting = "BROKER_POLICY_GATE_OWNERS"
+
 type GateInputs struct {
 	PolicyInputs
 	Database           Config
@@ -24,6 +30,7 @@ type GateInputs struct {
 	DirectoryAccount   string
 	DirectoryURL       string
 	Persons            string
+	Owners             map[string]string
 	PersonRosterGroups map[string]string
 	Legacy             LegacyGitHubInputs
 	APIAccounts        map[string][]string
@@ -95,6 +102,9 @@ func LoadGateInputs(getenv func(string) string) (GateInputs, error) {
 	if err != nil {
 		return GateInputs{}, err
 	}
+	if in.Owners, err = readGateOwners(getenv(gateOwnersSetting)); err != nil {
+		return GateInputs{}, err
+	}
 	in.Legacy = legacyGitHubInputs(operations, accounts, in.Configuration)
 	return in, nil
 }
@@ -102,6 +112,43 @@ func LoadGateInputs(getenv func(string) string) (GateInputs, error) {
 // StoreOpenConfig keeps backend credentials and budgets out of the policy-input read.
 func (in GateInputs) StoreOpenConfig(getenv func(string) string) (secretstore.Config, error) {
 	return openStoreSettings(getenv, in.Secrets)
+}
+
+func readGateOwners(path string) (map[string]string, error) {
+	if path == "" {
+		return nil, errors.New(gateOwnersSetting + " is required: set the path to the approved owner table")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s names a file that cannot be read: %s", gateOwnersSetting, fileerr.Class(err))
+	}
+	defer file.Close()
+
+	const invalid = gateOwnersSetting + " must name a file containing one JSON object of strings with unique names"
+	dec := jsontext.NewDecoder(file)
+	if open, err := dec.ReadToken(); err != nil || open.Kind() != '{' {
+		return nil, errors.New(invalid)
+	}
+	owners := make(map[string]string)
+	for dec.PeekKind() == '"' {
+		name, err := dec.ReadToken()
+		if err != nil {
+			return nil, errors.New(invalid)
+		}
+		key := name.String()
+		value, err := dec.ReadToken()
+		if err != nil || value.Kind() != '"' {
+			return nil, errors.New(invalid)
+		}
+		owners[key] = value.String()
+	}
+	if close, err := dec.ReadToken(); err != nil || close.Kind() != '}' {
+		return nil, errors.New(invalid)
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return nil, errors.New(invalid)
+	}
+	return owners, nil
 }
 
 func gateAPIAccounts(value string) ([]apiAccountEntry, error) {

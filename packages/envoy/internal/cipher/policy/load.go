@@ -371,6 +371,10 @@ type OwnerProblem struct {
 	Name, Reason string
 }
 
+func CanonicalConversionOwner(owner string) string {
+	return strings.ToLower(strings.TrimSpace(owner))
+}
+
 func ConversionOwnerProblem(owner string) string {
 	switch {
 	case owner == "":
@@ -384,25 +388,48 @@ func ConversionOwnerProblem(owner string) string {
 	}
 }
 
-// GitHubAppOwnerProblems reads the captured metadata because the legacy evaluator omits some
-// unowned Apps from Secrets. Conversion must not silently omit them.
-func (s *Set) GitHubAppOwnerProblems(prefix string) []OwnerProblem {
-	var problems []OwnerProblem
-	for id, observed := range s.observed {
-		slug, withinPrefix := strings.CutPrefix(id, prefix)
-		if !withinPrefix || !ActsAsGitHubApp(TypeFromTags(observed.Tags)) {
-			continue
-		}
-		if reason := ConversionOwnerProblem(observed.Tags[TagOwner]); reason != "" {
-			name, ok := NameOfSlug(slug)
-			if !ok {
-				name = id
+// GitHubAppConversionSources must be called on the raw set, before applying profiles.
+// An App omitted by the legacy evaluator still needs an owner, but no use permit.
+func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[string]Secret, map[string]string) {
+	sources := make(map[string]Secret)
+	unserved := make(map[string]string)
+	var hasProfile map[string]bool
+	if applied != nil {
+		hasProfile = make(map[string]bool)
+		for _, entry := range applied.Secrets {
+			if entry.Profile != nil && ActsAsGitHubApp(entry.Type()) {
+				hasProfile[entry.Profile.Source] = true
 			}
-			problems = append(problems, OwnerProblem{Name: name, Reason: reason})
 		}
 	}
-	slices.SortFunc(problems, func(a, b OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
-	return problems
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || !ActsAsGitHubApp(kind) {
+			continue
+		}
+		name, ok := NameOfSlug(slug)
+		if !ok {
+			name = id
+		}
+		if entry, served := s.Secrets[name]; served && entry.Type() == kind {
+			sources[name] = entry
+			if applied != nil && !hasProfile[name] {
+				unserved[name] = cmp.Or(applied.Refused[id].Reason, applied.profileRefused[name].Reason, ReasonGitHubAppByName)
+			}
+			continue
+		}
+		sources[name] = Secret{
+			Name: name, Source: TypeSource(kind, observed.Source),
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier],
+		}
+		if _, pending := s.Pending[id]; pending {
+			unserved[name] = ReasonPendingValue
+		} else {
+			unserved[name] = cmp.Or(s.Refused[id].Reason, "not served by legacy policy")
+		}
+	}
+	return sources, unserved
 }
 
 // Loader reads the policy from the secret store: every secret whose name starts with the

@@ -51,8 +51,13 @@ func decisionFixtureFrom(t *testing.T, stored memory.Secret, file string) Inputs
 	if !ok {
 		t.Fatalf("fixture source %s refused: %+v", decisionApp, raw.Refused)
 	}
+	owner := source.Owner
+	if !policy.ValidPersonOwner(owner) && !policy.ValidGroupOwner(owner) {
+		owner = decisionOwner
+	}
 	return Inputs{Inputs: cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles,
-		Sources: map[string]policy.Secret{decisionApp: source}, Values: map[string]string{decisionApp: stored.Value}},
+		Sources: map[string]policy.Secret{decisionApp: source}, Values: map[string]string{decisionApp: stored.Value},
+		Owners: map[string]string{decisionApp: owner}},
 		Groups: groups, Served: func(name string) bool { return name == decisionApp }}
 }
 
@@ -162,6 +167,115 @@ func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSharedAppGatePreservesAutomaticUseAndRequiresApprovalRouting(t *testing.T) {
+	profile := strings.Replace(decisionProfile, `"permissions"`, `"repositories":["acme/widgets"],"permissions"`, 1)
+	in := decisionFixture(t, policy.OwnerShared, policy.TierAgent, nil, policytest.ProfilesFile(profile))
+	in.Owners[decisionApp] = " ADA@EXAMPLE.COM "
+	in.Legacy.FieldSecrets = []string{decisionApp}
+	in.Principals = []policy.Requester{{Holder: "shared-app-outsider"}}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*policyrev.Rows)
+		before string
+		after  string
+	}{
+		{
+			name: "automatic permit removed",
+			mutate: func(rows *policyrev.Rows) {
+				rows.Policies = slices.DeleteFunc(rows.Policies, func(p policyrev.PolicyRow) bool {
+					return p.ID == "converted/EXAMPLE_APP/use/EXAMPLE_READ/1"
+				})
+			},
+			before: "automatic for 1s",
+			after:  "deny: no-policy-permits",
+		},
+		{
+			name: "still routes to anyone",
+			mutate: func(rows *policyrev.Rows) {
+				rows.Credentials[0].Attributes.Owner = policy.OwnerShared
+			},
+			before: "person by anyone for 1s",
+			after:  "person by anyone for 1s",
+		},
+		{
+			name: "routes to the wrong person",
+			mutate: func(rows *policyrev.Rows) {
+				rows.Credentials[0].Attributes.Owner = "other@example.com"
+			},
+			before: "person by anyone for 1s",
+			after:  "person by other@example.com for 1s",
+		},
+		{
+			name: "changes the approval lifetime",
+			mutate: func(rows *policyrev.Rows) {
+				rows.Credentials[0].Attributes.Legacy[policy.TagDefaultGrant] = policy.DefaultGrantSession
+			},
+			before: "person by anyone for 43200s",
+			after:  "person by ada@example.com for session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			control := in
+			control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+				change, err := cedarconvert.Convert(inputs)
+				if err == nil {
+					tc.mutate(&change.Put)
+				}
+				return change, err
+			}
+			report, err := Run(t.Context(), control, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.ExitCode() != 1 || !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+				return d.Case.Principal == "shared-app-outsider" && d.Case.Profile == decisionRead &&
+					d.Before == tc.before && d.After == tc.after
+			}) {
+				t.Fatalf("mutation did not block the matching use decision: %+v", report.Differences)
+			}
+		})
+	}
+
+	report, err := Run(t.Context(), in, false)
+	if err != nil || report.ExitCode() != 0 {
+		t.Fatalf("unmodified shared App: %+v (%v)", report, err)
+	}
+	if got := report.Owners[decisionApp]; got.Owner != decisionOwner || got.Source != "table" {
+		t.Fatalf("shared App owner = %+v, want %s from the table", got, decisionOwner)
+	}
+	if !slices.ContainsFunc(report.ExpectedDifferences, func(d Difference) bool {
+		return d.Case.Principal == "shared-app-outsider" && d.Case.Profile == decisionRead &&
+			d.Case.Variant == "withheld 1s" && d.Before == "person by anyone for 1s" &&
+			d.After == "person by ada@example.com for 1s"
+	}) {
+		t.Fatalf("missing intended approval routing change: %+v", report.ExpectedDifferences)
+	}
+}
+
+func TestDecisionGatePreservesServiceWithholding(t *testing.T) {
+	in := decisionFixture(t, decisionService, policy.TierAgent, nil, policytest.ProfilesFile(decisionHumanProfile))
+	service := policy.Requester{Holder: "service-runner", Service: decisionService}
+	rows := decisionRows(t, in)
+	rows.Policies = append(rows.Policies, policyrev.PolicyRow{
+		ID: "control/service-approval", Effect: "permit",
+		Text: `permit (principal in Service::"example-service", action == Action::"use", resource == Profile::"EXAMPLE_REVIEW") when { context.decision == "person" && context.withheld };`,
+	})
+	var report Report
+	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{service}, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+		return d.Case.Variant == "withheld 1s" && d.Before == "deny: no-policy-permits" && d.After == "person by ada@example.com for 1s"
+	}) {
+		t.Fatalf("a withheld service gained an approval path without a blocking difference: %+v", report.Differences)
+	}
+
+	report = Report{}
+	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, decisionRows(t, in)), []policy.Requester{service}, &report); err != nil || len(report.Differences) != 0 || len(report.ExpectedDifferences) != 0 {
+		t.Fatalf("intact service policy: %+v (%v)", report, err)
 	}
 }
 

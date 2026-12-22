@@ -19,6 +19,10 @@ const (
 	projectCondition  = `(resource.projectState == "none" || resource.projectState == "public" || (resource.projectState == "private" && principal.projects.contains(resource.project)))`
 )
 
+func isService(owner string) bool {
+	return owner != policy.OwnerShared && !policy.ValidPersonOwner(owner) && !policy.ValidGroupOwner(owner)
+}
+
 func ownerScope(owner string) string {
 	if group, ok := record.GroupOf(owner); ok {
 		return "principal in " + entity("Group", group)
@@ -74,13 +78,24 @@ type decisionCondition struct {
 	judge     bool
 }
 
-func decisions(s policy.Secret, owner string) []decisionCondition {
-	ownerTest := ownerScope(owner)
-	auto := decisionCondition{index: "1", condition: automaticDecision + " && " + ownerTest}
+func decisions(s policy.Secret) []decisionCondition {
+	var ownerTest string
+	auto := decisionCondition{index: "1", condition: automaticDecision}
+	if s.Owner != policy.OwnerShared {
+		typ, id := principalEntity(s.Owner)
+		ownerTest = "principal in " + entity(typ, id)
+		auto.condition += " && " + ownerTest
+	}
+	if isService(s.Owner) {
+		return []decisionCondition{auto}
+	}
 	person := decisionCondition{index: "3", condition: personDecision}
 	judge := decisionCondition{index: "2", condition: `context.decision == "judge"`, judge: true}
 	if floorLimit(s.Tier, s.Admin) == "" {
-		approval := "(!(" + ownerTest + ") || context.withheld)"
+		approval := "context.withheld"
+		if ownerTest != "" {
+			approval = "(!(" + ownerTest + ") || context.withheld)"
+		}
 		person.condition += " && " + approval
 		// Create applies the judge's time bound before the settlement path
 		// determines that only the person can approve a withheld request.
@@ -123,7 +138,7 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules,
 	form := "resource == " + entity("Profile", profile.Name)
 	profileFloor := floorLimit(s.Tier, s.Admin)
 	sourceFloor := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
-	ownFloor := profileFloor != "" && profileFloor != sourceFloor
+	ownFloor := profileFloor != "" && profileFloor != sourceFloor && !isService(s.Owner)
 	if ownFloor {
 		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", profileFloor))
 	}
@@ -131,15 +146,18 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules,
 	if err != nil {
 		return fmt.Errorf("profile %s: %w", profile.Name, err)
 	}
-	for _, d := range decisions(s, row.Attributes.Owner) {
+	for _, d := range decisions(s) {
 		condition, annotations := useCondition(d, s, row, false)
 		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", form, condition, "", ""))
 		// The principal-only view omits forbids. Do not give it an
 		// automatic permit on behalf of a profile that needs approval.
-		if target == "" || (profileFloor != "" && d.index == "1") {
+		if target == "" || (profileFloor != "" && !isService(s.Owner) && d.index == "1") {
 			continue
 		}
 		if d.judge {
+			if s.Owner == policy.OwnerShared && profileFloor == "" {
+				continue
+			}
 			d.condition += " && !context.withheld"
 		}
 		condition, annotations = useCondition(d, s, row, true)

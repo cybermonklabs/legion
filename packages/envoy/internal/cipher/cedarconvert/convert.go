@@ -19,15 +19,14 @@ import (
 )
 
 type Inputs struct {
-	Set      *policy.Set
-	Profiles policy.Profiles
-	// Sources are needed because applying profiles removes the stored App's own entry
-	// and can replace its tier, requesters, accounts and lifetime in each served profile.
-	Sources       map[string]policy.Secret
-	OwnerProblems []policy.OwnerProblem
-	Values        map[string]string
-	Legacy        config.LegacyGitHubInputs
-	APIAccounts   map[string][]string
+	Set         *policy.Set
+	Profiles    policy.Profiles
+	Sources     map[string]policy.Secret
+	Owners      map[string]string
+	Unserved    map[string]string
+	Values      map[string]string
+	Legacy      config.LegacyGitHubInputs
+	APIAccounts map[string][]string
 }
 
 type InvalidOwnersError struct {
@@ -49,38 +48,37 @@ func (e *InvalidOwnersError) Error() string {
 	return message.String()
 }
 
-// CheckOwners includes rejected metadata because a refused App can be absent from Sources.
 func CheckOwners(in Inputs) error {
-	byName := make(map[string]string)
-	for _, problem := range in.OwnerProblems {
-		byName[problem.Name] = problem.Reason
-	}
+	var problems []policy.OwnerProblem
 	for name, source := range in.Sources {
 		if !policy.ActsAsGitHubApp(source.Type()) {
 			continue
 		}
-		if _, reported := byName[name]; reported {
-			continue
+		owner, listed := in.Owners[name]
+		owner = policy.CanonicalConversionOwner(owner)
+		legacy := policy.CanonicalConversionOwner(source.Owner)
+		reason := policy.ConversionOwnerProblem(owner)
+		switch {
+		case !listed:
+			reason = "missing from the owner table"
+		case reason == "" && policy.ConversionOwnerProblem(legacy) == "" && legacy != owner:
+			reason = "owner-table-differs"
 		}
-		if reason := policy.ConversionOwnerProblem(source.Owner); reason != "" {
-			byName[name] = reason
+		if reason != "" {
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
 		}
 	}
-	if len(byName) == 0 {
+	if len(problems) == 0 {
 		return nil
-	}
-	problems := make([]policy.OwnerProblem, 0, len(byName))
-	for name, reason := range byName {
-		problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
 	}
 	slices.SortFunc(problems, func(a, b policy.OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
 	return &InvalidOwnersError{Problems: problems}
 }
 
 type conversion struct {
-	rows        policyrev.Rows
-	credentials map[string]policyrev.CredentialRow
-	profiles    map[string]policyrev.ProfileRow
+	rows              policyrev.Rows
+	servedCredentials map[string]policyrev.CredentialRow
+	profiles          map[string]policyrev.ProfileRow
 }
 
 func Convert(in Inputs) (policyrev.PolicyChange, error) {
@@ -90,17 +88,20 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	if in.Set == nil {
 		return policyrev.PolicyChange{}, fmt.Errorf("convert GitHub Apps: no applied policy set")
 	}
-	c := conversion{credentials: make(map[string]policyrev.CredentialRow), profiles: make(map[string]policyrev.ProfileRow)}
+	c := conversion{servedCredentials: make(map[string]policyrev.CredentialRow), profiles: make(map[string]policyrev.ProfileRow)}
 	for _, name := range slices.Sorted(maps.Keys(in.Sources)) {
 		secret := in.Sources[name]
 		if !policy.ActsAsGitHubApp(secret.Type()) {
 			continue
 		}
-		row, err := credentialRow(name, secret, in.Values[name])
+		_, unserved := in.Unserved[name]
+		row, err := credentialRow(name, secret, policy.CanonicalConversionOwner(in.Owners[name]), in.Values[name], unserved)
 		if err != nil {
 			return policyrev.PolicyChange{}, err
 		}
-		c.credentials[name] = row
+		if !unserved {
+			c.servedCredentials[name] = row
+		}
 		c.rows.Credentials = append(c.rows.Credentials, row)
 	}
 	for _, name := range slices.Sorted(maps.Keys(in.Set.Secrets)) {
@@ -109,7 +110,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		if p == nil {
 			continue
 		}
-		row, moved := c.credentials[p.Source]
+		row, moved := c.servedCredentials[p.Source]
 		if !moved {
 			continue
 		}
@@ -127,7 +128,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 			continue
 		}
 		p := in.Profiles.Lookup(name)
-		if _, moved := c.credentials[p.Source]; !moved {
+		if _, moved := c.servedCredentials[p.Source]; !moved {
 			continue
 		}
 		if err := c.addProfile(p, policy.ProfileKind(p, in.Sources[p.Source].Proxy)); err != nil {
@@ -135,19 +136,20 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		}
 	}
 	for _, row := range c.rows.Credentials {
+		if _, served := c.servedCredentials[row.Name]; !served || isService(in.Sources[row.Name].Owner) {
+			continue
+		}
 		limit := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
 		if limit != "" {
 			c.addPolicy("converted/"+row.Name+"/floor", "forbid", row.Name,
 				statement("forbid", "principal", "use", "resource in "+entity("Credential", row.Name), "", "", limit))
 		}
 	}
-	if len(c.credentials) != 0 {
-		c.addPolicy("converted/withheld-floor", "forbid", "", statement("forbid", "principal", "use", "resource", "context.withheld", "", judgeOrPerson))
-	}
+	c.addWithholdingFloor()
 	if err := c.addAppOperations(in); err != nil {
 		return policyrev.PolicyChange{}, err
 	}
-	c.addAppField(in.Legacy)
+	c.addAppField(in)
 	c.addAdministration()
 	for _, name := range slices.Sorted(maps.Keys(c.profiles)) {
 		c.rows.Profiles = append(c.rows.Profiles, c.profiles[name])
@@ -168,14 +170,18 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	return policyrev.PolicyChange{Name: "github-apps", Author: "broker:conversion", Via: "conversion", Put: c.rows}, nil
 }
 
-func credentialRow(name string, s policy.Secret, raw string) (policyrev.CredentialRow, error) {
+func credentialRow(name string, s policy.Secret, owner, raw string, unserved bool) (policyrev.CredentialRow, error) {
 	typ, storeID, _, err := policy.ParseTypeSource(s.Source)
 	if err != nil {
 		return policyrev.CredentialRow{}, fmt.Errorf("convert %s: %w", name, err)
 	}
-	value, err := secrets.ParseValue(typ, raw)
-	if err != nil {
-		return policyrev.CredentialRow{}, fmt.Errorf("convert %s: %w", name, err)
+	var appID string
+	if !unserved {
+		value, err := secrets.ParseValue(typ, raw)
+		if err != nil {
+			return policyrev.CredentialRow{}, fmt.Errorf("convert %s: %w", name, err)
+		}
+		appID = cmp.Or(value.GitHubApp.AppID, value.GitHubAppKMS.AppID)
 	}
 	legacy := map[string]string{policy.TagType: typ}
 	if s.Proxy != "" {
@@ -195,8 +201,8 @@ func credentialRow(name string, s policy.Secret, raw string) (policyrev.Credenti
 	}
 	accounts := s.GitHubOwnerLogins()
 	return policyrev.CredentialRow{Name: name, StoreID: storeID, Attributes: policyrev.CredentialAttributes{
-		Kind: policy.TypeGitHubApp, Owner: s.Owner, Tier: s.Tier, Admin: s.Admin, Project: s.Project, ProjectChannels: s.ProjectChannels,
-		Proxied: s.Proxy != "", Accounts: accounts, AppID: cmp.Or(value.GitHubApp.AppID, value.GitHubAppKMS.AppID), Legacy: legacy,
+		Kind: policy.TypeGitHubApp, Owner: owner, Tier: s.Tier, Admin: s.Admin, Project: s.Project, ProjectChannels: s.ProjectChannels,
+		Proxied: s.Proxy != "", Accounts: accounts, AppID: appID, Legacy: legacy,
 	}}, nil
 }
 
@@ -216,16 +222,23 @@ func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
 	return nil
 }
 
-func (c *conversion) addPolicy(id, effect, credential, text string) {
-	covered := []string{credential}
-	if credential == "" {
-		covered = make([]string, 0, len(c.credentials))
-		if id == "converted/withheld-floor" {
-			for _, row := range c.rows.Credentials {
-				covered = append(covered, row.Name)
-			}
-		}
+func (c *conversion) addWithholdingFloor() {
+	covered := slices.Sorted(maps.Keys(c.servedCredentials))
+	if len(covered) == 0 {
+		return
 	}
+	resources := make([]string, len(covered))
+	for i, name := range covered {
+		resources[i] = entity("Credential", name)
+	}
+	condition := "context.withheld && resource in [" + strings.Join(resources, ", ") + "]"
+	c.rows.Policies = append(c.rows.Policies, policyrev.PolicyRow{
+		ID: "converted/withheld-floor", Effect: "forbid", Credentials: covered,
+		Text: statement("forbid", "principal", "use", "resource", condition, "", judgeOrPerson),
+	})
+}
+
+func (c *conversion) addPolicy(id, effect, credential, text string) {
 	const policyIDLimit = 255
 	if len(id) > policyIDLimit {
 		// A credential and its profile can each have a valid name whose
@@ -233,7 +246,7 @@ func (c *conversion) addPolicy(id, effect, credential, text string) {
 		digest := sha256.Sum256([]byte(id))
 		id = id[:policyIDLimit-1-2*sha256.Size] + ":" + hex.EncodeToString(digest[:])
 	}
-	c.rows.Policies = append(c.rows.Policies, policyrev.PolicyRow{ID: id, Effect: effect, Credentials: covered, Text: text})
+	c.rows.Policies = append(c.rows.Policies, policyrev.PolicyRow{ID: id, Effect: effect, Credentials: []string{credential}, Text: text})
 }
 
 func entity(typ, id string) string { return typ + "::" + strconv.Quote(id) }

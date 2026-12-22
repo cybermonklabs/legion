@@ -28,7 +28,8 @@ func compareReach(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot
 	credentials := make(map[string]string, len(rows.Credentials)+len(legacy))
 	converted := make(map[string]bool, len(rows.Credentials))
 	for _, row := range rows.Credentials {
-		if row.Attributes.Kind == policy.TypeGitHubApp && in.Served(row.Name) {
+		_, unserved := in.Unserved[row.Name]
+		if row.Attributes.Kind == policy.TypeGitHubApp && (in.Served(row.Name) || unserved) {
 			credentials[row.Name] = row.Attributes.Project
 			converted[row.Name] = true
 		}

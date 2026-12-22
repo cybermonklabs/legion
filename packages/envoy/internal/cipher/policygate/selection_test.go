@@ -55,12 +55,14 @@ func selectionFixture(t *testing.T, apps ...string) Inputs {
 	var stored []memory.Secret
 	var entries []string
 	values := make(map[string]string, len(apps))
+	owners := make(map[string]string, len(apps))
 	for _, app := range apps {
 		source := policytest.TypeSecret(app, selectionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, selectionAppValue)
 		source.Tags[policy.TagGitHubOwners] = "acme other"
 		stored = append(stored, source)
 		entries = append(entries, `{"name":"`+app+`_READ","source":"`+app+`","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`)
 		values[app] = source.Value
+		owners[app] = selectionOwner
 	}
 	loader := policytest.Loader(memory.New(stored...))
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(entries...))
@@ -77,7 +79,7 @@ func selectionFixture(t *testing.T, apps ...string) Inputs {
 		}
 	}
 	return Inputs{
-		Inputs: cedarconvert.Inputs{Set: applied, Profiles: loader.Profiles, Sources: raw.Secrets, Values: values},
+		Inputs: cedarconvert.Inputs{Set: applied, Profiles: loader.Profiles, Sources: raw.Secrets, Values: values, Owners: owners},
 		Served: func(name string) bool { return values[name] != "" },
 	}
 }

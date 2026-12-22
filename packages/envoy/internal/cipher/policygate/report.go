@@ -51,10 +51,11 @@ type Case struct {
 }
 
 type Difference struct {
-	Gate   string `json:"gate"`
-	Case   Case   `json:"case"`
-	Before string `json:"before"`
-	After  string `json:"after"`
+	Gate     string `json:"gate"`
+	Case     Case   `json:"case"`
+	Before   string `json:"before"`
+	After    string `json:"after"`
+	Expected string `json:"expected,omitempty"`
 }
 
 type ControlResult struct {
@@ -64,10 +65,18 @@ type ControlResult struct {
 	Differences []Difference `json:"differences"`
 }
 
+type Owner struct {
+	Owner  string `json:"owner"`
+	Source string `json:"source"`
+}
+
 type Report struct {
 	Revision                 string           `json:"revision,omitempty"`
 	Sources                  map[string]Count `json:"sources"`
+	Owners                   map[string]Owner `json:"owners"`
 	Differences              []Difference     `json:"differences"`
+	ExpectedDifferences      []Difference     `json:"expected_differences"`
+	Unserved                 []Case           `json:"unserved"`
 	Multiple                 []Case           `json:"multiple"`
 	Controls                 []ControlResult  `json:"controls"`
 	Unknown                  []string         `json:"unknown"`
@@ -102,6 +111,7 @@ func (r Report) Summary() ([]byte, error) {
 	}
 	return policy.CanonicalJSON(map[string]any{
 		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
+		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
 		"multiple": len(r.Multiple), "controls": len(r.Controls),
 		"controls_caught": caught,
 		"unknown":         r.Unknown, "configuration_differences": r.ConfigurationDifferences,
@@ -113,7 +123,8 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	started := time.Now()
 	report = Report{
 		Revision: strconv.FormatInt(in.Revision, 10), Sources: make(map[string]Count),
-		Differences: []Difference{}, Multiple: []Case{}, Controls: []ControlResult{},
+		Differences: []Difference{}, ExpectedDifferences: []Difference{}, Unserved: []Case{},
+		Multiple: []Case{}, Controls: []ControlResult{},
 		Unknown: append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
 	}
 	defer func() {
@@ -137,6 +148,14 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	report.Sources["credentials"] = Count(len(change.Put.Credentials))
 	report.Sources["profiles"] = Count(len(change.Put.Profiles))
 	report.Sources["policies"] = Count(len(change.Put.Policies))
+	report.Owners = make(map[string]Owner, len(change.Put.Credentials))
+	for _, row := range change.Put.Credentials {
+		source := "table"
+		if legacy := policy.CanonicalConversionOwner(in.Sources[row.Name].Owner); policy.ConversionOwnerProblem(legacy) == "" {
+			source = "tag"
+		}
+		report.Owners[row.Name] = Owner{Owner: row.Attributes.Owner, Source: source}
+	}
 	if in.Served == nil {
 		served := make(map[string]bool, len(change.Put.Credentials))
 		for _, secret := range in.Set.Secrets {
@@ -161,6 +180,20 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		}
 		if err := ctx.Err(); err != nil {
 			return report, err
+		}
+	}
+	if len(in.Unserved) != 0 {
+		blocking := make(map[string]bool)
+		for _, d := range report.Differences {
+			if _, unserved := in.Unserved[d.Case.Credential]; unserved && d.Case.Operation != "administer" {
+				blocking[d.Case.Credential] = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(in.Unserved)) {
+			if !blocking[name] {
+				reason := in.Unserved[name]
+				report.Unserved = append(report.Unserved, Case{Credential: name, Before: reason, After: reason})
+			}
 		}
 	}
 	if controls {

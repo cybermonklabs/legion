@@ -66,7 +66,8 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Values: values})
+			owners := map[string]string{testApp: owner, untagged: owner}
+			rows := converted(t, Inputs{Set: current.Get(), Profiles: profiles, Sources: sources, Owners: owners, Values: values})
 			snapshot, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)

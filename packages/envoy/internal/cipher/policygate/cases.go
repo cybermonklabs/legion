@@ -29,6 +29,11 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 			names = append(names, address)
 		}
 	}
+	for name, owner := range in.Owners {
+		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok && policy.ActsAsGitHubApp(in.Sources[name].Type()) {
+			names = append(names, group)
+		}
+	}
 	if in.PersonGroup != "" {
 		names = append(names, in.PersonGroup)
 	}
@@ -96,6 +101,12 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 		}
 		for _, name := range requesterServices {
 			add("Service", name)
+		}
+	}
+	for name, owner := range in.Owners {
+		owner = policy.CanonicalConversionOwner(owner)
+		if policy.ValidPersonOwner(owner) && policy.ActsAsGitHubApp(in.Sources[name].Type()) {
+			add("Person", owner)
 		}
 	}
 	for _, name := range in.Legacy.FieldRequesters {

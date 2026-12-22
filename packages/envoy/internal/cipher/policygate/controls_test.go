@@ -19,6 +19,9 @@ func TestPolicyGateEachControlProducesADifference(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePolicyGateControls(t, got, false)
+	if owner := got.Owners["POLICY_GATE_CONTROL_APP"]; owner.Owner != controlPerson || owner.Source != "tag" {
+		t.Fatalf("control App owner = %+v, want %s from the tag", owner, controlPerson)
+	}
 }
 
 func TestPolicyGateControlsUseFallbackWhenNoApps(t *testing.T) {

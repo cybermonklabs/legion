@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,17 +48,36 @@ func TestPolicyGateUsage(t *testing.T) {
 
 func TestPolicyGateRequiresAnExplicitPersonsSetting(t *testing.T) {
 	t.Parallel()
+	path := filepath.Join(t.TempDir(), "owners.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"", "directory"} {
 		var out, stderr bytes.Buffer
 		env := map[string]string{
 			"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
 			"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": mode,
 			"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
+			"BROKER_POLICY_GATE_OWNERS":  path,
 		}
 		code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
 		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_PERSONS") {
 			t.Errorf("persons %q: exit %d, stdout %q, stderr %q; want settings refusal", mode, code, out.String(), stderr.String())
 		}
+	}
+}
+
+func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{
+		"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
+		"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": "records",
+		"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
+	}
+	var out, stderr bytes.Buffer
+	code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
+	if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_OWNERS") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want refusal naming the required owner table setting", code, out.String(), stderr.String())
 	}
 }
 
@@ -101,6 +121,7 @@ func policyGateFixture(t *testing.T) gateFixture {
 			"BROKER_DATABASE_URL": dbURL, "BROKER_SECRETS_STORE": "memory", "BROKER_SECRETS_PREFIX": policytest.Prefix,
 			"BROKER_MEMORY_SECRETS_FILE": filepath.Join(dir, "secrets.json"),
 			"BROKER_PROFILES_FILE":       filepath.Join(dir, "profiles.json"), "BROKER_POLICY_GATE_PERSONS": "records",
+			"BROKER_POLICY_GATE_OWNERS":      filepath.Join(dir, "owners.json"),
 			"BROKER_GITHUB_APP_OPERATIONS":   "dispatch=WIDGETS_APP:123456",
 			"BROKER_API_ACCOUNTS":            "dispatch=" + gateFixtureAccount,
 			"BROKER_GITHUB_APP_REPOSITORIES": gateFixtureAccount + "=acme/widgets",
@@ -108,6 +129,7 @@ func policyGateFixture(t *testing.T) gateFixture {
 		deps: gateDependencies{termination: filepath.Join(dir, "termination")},
 	}
 	f.secrets(t, secret)
+	f.owners(t, `{"WIDGETS_APP":"ada@example.com"}`)
 	f.profiles(t, 1)
 	return f
 }
@@ -121,6 +143,13 @@ func (f gateFixture) secrets(t *testing.T, entries ...memory.Secret) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.env["BROKER_MEMORY_SECRETS_FILE"], data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f gateFixture) owners(t *testing.T, data string) {
+	t.Helper()
+	if err := os.WriteFile(f.env["BROKER_POLICY_GATE_OWNERS"], []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -192,7 +221,7 @@ func TestPolicyGateBinaryEvaluatesFixture(t *testing.T) {
 	}
 }
 
-func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
+func TestPolicyGateRejectsMissingAndInvalidOwnersBeforeReadingValues(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	f.env["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:fixture:daemon"
@@ -200,11 +229,23 @@ func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
 		t.Error("conversion ran despite refused owners")
 		return policyrev.PolicyChange{}, nil
 	}
-	person := policytest.TypeSecret("OWNED_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-	shared := policytest.TypeSecret("SHARED_APP", "shared", policy.TierAgent, policy.TypeGitHubApp, "")
-	service := policytest.TypeSecret("SERVICE_APP", "legion-daemon", policy.TierAgent, policy.TypeGitHubApp, "")
-	empty := policytest.TypeSecret("EMPTY_APP", "", policy.TierAgent, policy.TypeGitHubApp, "")
-	f.secrets(t, person, shared, service, empty)
+	app := func(name string) memory.Secret {
+		return policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	}
+	refused := app("REFUSED_APP")
+	delete(refused.Tags, policy.TagOwner)
+	changed := app("CHANGED_APP")
+	changed.Tags[policy.TagOwner] = "group:reviewers@example.com"
+	f.secrets(t, app("WIDGETS_APP"), app("MISSING_APP"), refused, app("SHARED_APP"),
+		app("SERVICE_APP"), app("EMPTY_APP"), app("ME_APP"), changed)
+	f.owners(t, `{
+		"WIDGETS_APP":"ada@example.com",
+		"SHARED_APP":"shared",
+		"SERVICE_APP":"legion-daemon",
+		"EMPTY_APP":"",
+		"ME_APP":"me",
+		"CHANGED_APP":"ada@example.com"
+	}`)
 	out := f.run(t, 3)
 	var summary struct {
 		Unknown []string `json:"unknown"`
@@ -217,8 +258,65 @@ func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
 		name, _, _ := strings.Cut(problem, ":")
 		names = append(names, name)
 	}
-	if !slices.Equal(names, []string{"EMPTY_APP", "SERVICE_APP", "SHARED_APP"}) {
+	if !slices.Equal(names, []string{"CHANGED_APP", "EMPTY_APP", "ME_APP", "MISSING_APP", "REFUSED_APP", "SERVICE_APP", "SHARED_APP"}) {
 		t.Fatalf("reported owner problems = %v", summary.Unknown)
+	}
+	if !slices.ContainsFunc(summary.Unknown, func(problem string) bool {
+		return strings.HasPrefix(problem, "CHANGED_APP: owner-table-differs")
+	}) {
+		t.Fatalf("changing the legacy group owner to a person did not report owner-table-differs: %v", summary.Unknown)
+	}
+}
+
+func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	widgets := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	refused := policytest.TypeSecret("REFUSED_APP", "", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	delete(refused.Tags, policy.TagOwner)
+	noProfile := policytest.TypeSecret("NO_PROFILE_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
+	f.secrets(t, widgets, refused, noProfile)
+	f.owners(t, `{"WIDGETS_APP":" Ada@Example.com ","REFUSED_APP":" GROUP:Reviewers@Example.com ","NO_PROFILE_APP":"ada@example.com"}`)
+	full := filepath.Join(t.TempDir(), "report.json")
+	f.run(t, 0, "--report", full)
+	data, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type refusal struct {
+		Credential string `json:"credential"`
+		Before     string `json:"before"`
+		After      string `json:"after"`
+	}
+	type owner struct {
+		Owner  string `json:"owner"`
+		Source string `json:"source"`
+	}
+	var report struct {
+		Owners   map[string]owner `json:"owners"`
+		Sources  map[string]int   `json:"sources"`
+		Unserved []refusal        `json:"unserved"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	wantOwners := map[string]owner{
+		"WIDGETS_APP":    {Owner: "ada@example.com", Source: "tag"},
+		"REFUSED_APP":    {Owner: "group:reviewers@example.com", Source: "table"},
+		"NO_PROFILE_APP": {Owner: "ada@example.com", Source: "tag"},
+	}
+	if !maps.Equal(report.Owners, wantOwners) {
+		t.Fatalf("owner report = %+v, want %+v", report.Owners, wantOwners)
+	}
+	want := []refusal{
+		{Credential: "NO_PROFILE_APP", Before: policy.ReasonGitHubAppByName, After: policy.ReasonGitHubAppByName},
+		{Credential: "REFUSED_APP", Before: "owner-tag-missing", After: "owner-tag-missing"},
+	}
+	if !slices.Equal(report.Unserved, want) {
+		t.Fatalf("unserved report = %+v, want %+v", report.Unserved, want)
+	}
+	if got := report.Sources["credentials"]; got != 3 {
+		t.Errorf("converted %d credentials, want the served App and both refused Apps", got)
 	}
 }
 
@@ -430,6 +528,7 @@ func TestPolicyGateStartsWithoutNATSFiles(t *testing.T) {
 func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	t.Parallel()
 	sources, served, values := map[string]policy.Secret{}, map[string]policy.Secret{}, map[string]string{}
+	owners := make(map[string]string, 2)
 	var want []string
 	for _, char := range []string{"A", "B"} {
 		name := strings.Repeat(char, 200)
@@ -437,10 +536,11 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 		entry := source
 		entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
 		sources[name], served[name], values[name] = source, entry, policytest.TypeValue(policy.TypeGitHubApp)
+		owners[name] = "ada@example.com"
 		id := "converted/" + name + "/select/" + name + "/1"
 		want = append(want, fmt.Sprintf("%s:%x", id[:190], sha256.Sum256([]byte(id))))
 	}
-	change, err := cedarconvert.Convert(cedarconvert.Inputs{Set: policy.NewSet(served), Sources: sources, Values: values})
+	change, err := cedarconvert.Convert(cedarconvert.Inputs{Set: policy.NewSet(served), Sources: sources, Values: values, Owners: owners})
 	if err != nil {
 		t.Fatal(err)
 	}

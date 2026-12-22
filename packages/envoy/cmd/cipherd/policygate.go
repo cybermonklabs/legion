@@ -38,6 +38,9 @@ import (
 
 // BROKER_POLICY_GATE_PERSONS: required source of people for the GitHub App equivalence gate.
 // Use group:<email>, or records without a directory account.
+
+// BROKER_POLICY_GATE_OWNERS: required path to the approved owner table for the GitHub App equivalence gate.
+// The JSON object maps each stored GitHub App name to its owner: a person email or group:<email>.
 const policyGateForm = "policy gate github-apps [--controls] [--report <file>]"
 const policyGateTermination = "/dev/termination-log"
 
@@ -188,35 +191,44 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	if err != nil {
 		return report, fmt.Errorf("read the secret listing: %w", err)
 	}
-	if problems := raw.GitHubAppOwnerProblems(cfg.Configuration.Prefix); len(problems) != 0 {
-		report.RejectOwners(problems)
-		return report, nil
+	applied := loader.ApplyProfiles(raw)
+	sources, unserved := raw.GitHubAppConversionSources(cfg.Configuration.Prefix, applied)
+	conversion := cedarconvert.Inputs{
+		Set: applied, Profiles: profiles, Sources: sources, Owners: cfg.Owners, Unserved: unserved,
+		Legacy: cfg.Legacy, APIAccounts: cfg.APIAccounts,
+	}
+	if err := cedarconvert.CheckOwners(conversion); err != nil {
+		var owners *cedarconvert.InvalidOwnersError
+		if errors.As(err, &owners) {
+			report.RejectOwners(owners.Problems)
+			return report, nil
+		}
+		return report, err
 	}
 	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets}, nil, newKMS())
-	values, served, err := preReadGateApps(ctx, raw, opened.Store, github)
+	values, served, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
 	if err != nil {
 		return report, err
 	}
-	applied := loader.ApplyProfiles(raw)
-	eligible := make(map[string]bool, len(served))
-	for _, entry := range applied.Secrets {
-		if entry.Profile != nil && policy.ActsAsGitHubApp(entry.Type()) && served[entry.Profile.Source] {
-			eligible[entry.Profile.Source] = true
+	conversion.Values = values
+	stored := len(raw.Secrets)
+	for name := range unserved {
+		if _, seen := raw.Secrets[name]; !seen {
+			stored++
 		}
 	}
 	in := policygate.Inputs{
-		Inputs: cedarconvert.Inputs{Set: applied, Profiles: profiles, Sources: raw.Secrets, Values: values,
-			Legacy: cfg.Legacy, APIAccounts: cfg.APIAccounts},
+		Inputs:            conversion,
 		GitHubAppFieldOff: cfg.Configuration.GitHubAppFieldOff,
 		Revision:          evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
 		RosterGroups: loader.Rosters,
 		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions, "live grants": evidence.grants,
-			"stored credentials": policygate.Count(len(raw.Secrets)), "moved credentials": policygate.Count(len(values))},
+			"stored credentials": policygate.Count(stored), "moved credentials": policygate.Count(len(sources))},
 		AllowUnknown: evidence.decisions == 0 && evidence.grants == 0,
 		Convert:      deps.convert,
-		Served:       func(credential string) bool { return eligible[credential] },
+		Served:       func(credential string) bool { return served[credential] },
 	}
-	if len(raw.Secrets) == 0 {
+	if stored == 0 {
 		in.Unknown = append(in.Unknown, "secret listing returned no credentials")
 	}
 	in.Persons, in.PersonGroup, err = gatePersons(ctx, cfg.Persons, directory, evidence.persons)
@@ -408,14 +420,14 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 	return found, err
 }
 
-func preReadGateApps(ctx context.Context, raw *policy.Set, reader secretstore.Reader, github secrets.GitHubApp) (map[string]string, map[string]bool, error) {
+func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unserved map[string]string, reader secretstore.Reader, github secrets.GitHubApp) (map[string]string, map[string]bool, error) {
 	values := make(map[string]string)
 	served := make(map[string]bool)
-	for name, entry := range raw.Secrets {
-		kind, source, _, _ := policy.ParseTypeSource(entry.Source)
-		if !policy.ActsAsGitHubApp(kind) {
+	for name, entry := range sources {
+		if unserved[name] != "" {
 			continue
 		}
+		kind, source, _, _ := policy.ParseTypeSource(entry.Source)
 		value, err := reader.Read(ctx, source, secretstore.ReadOptions{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the value of %s: %w", name, err)
