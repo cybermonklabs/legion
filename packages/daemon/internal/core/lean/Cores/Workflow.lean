@@ -190,6 +190,9 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffJoinedReplaces
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain
