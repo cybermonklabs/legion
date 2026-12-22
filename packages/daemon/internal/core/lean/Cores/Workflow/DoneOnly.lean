@@ -11,7 +11,8 @@ This module holds what the statement over every step reads, and the gate's half 
 the task, at the task's passed head and read at a head of the attester's (`attested_of_taskAttested`), as the gate
 reads it (`attesterCovered`, `Attest.lean`: `a.sourceHead != input.passedHead` with `input := taskOf s.tasks id`, and
 `a.readHead == ""`, refuse); guarantee 7a(1) of INFRA-3570's plan and CHECK's assumption DK-6. What an attester reads
-depends only on the tasks' shapes (`shape`), the plan's attests flag, and the evidence (`attested_congr`).
+depends on the tasks' shapes (`shape`), the plan's attests flag, the evidence and the read task's carried mark
+(`attested_congr`).
 The walk over every function of the copy is `DoneOnlyWalk.lean`.
 -/
 
@@ -143,17 +144,49 @@ theorem isStepPlace_shape {u v : Task} (h : shape u = shape v) (p : Int64) : isS
 theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImplementation u = lastImplementation v := by
   unfold lastImplementation; rw [(shape_eq h).2.2]
 
-theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
-  unfold attestedInputs
-  rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
-    integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).2.1 (shape_targets htu)
-      (fun id => implements_shape (taskOf_shape h id).2)]
+/-- At one place the task's own input ignores carried marks; other named inputs read the given mark. -/
+def attestedAs (s : State) (t : Task) (place : Int64) (mark : Bool) : List String :=
+  let (step, ok) := stepAt t place
+  let last := lastImplementation t
+  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner then []
+  else
+    let own := if last != 0 && place > last then [t.id] else []
+    own ++ (t.attestationTargets.getD []).eraseDups.filter fun id =>
+      let (input, found) := taskOf s.tasks id
+      id != t.id && found && implements input && !mark
 
-/-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
-shapes and evidence. -/
-theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    (he : s.evidence = s'.evidence) {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
+theorem mem_attestedInputs_iff (s : State) (t : Task) (p : Int64) (id : String) :
+    id ∈ attestedInputs s t p ↔ id ∈ attestedAs s t p (taskOf s.tasks id).1.endedUnmerged := by
+  unfold attestedInputs attestedAs
+  split
+  · rfl
+  · simp only [List.mem_append, List.mem_filter]
+
+private theorem attestedAs_shape {s s' : State} (ha : s.attests = s'.attests)
+    (h : s.tasks.map shape = s'.tasks.map shape) {t u : Task} (htu : shape t = shape u)
+    (p : Int64) (mark : Bool) : attestedAs s t p mark = attestedAs s' u p mark := by
+  have hp : (fun id => id != u.id && (taskOf s.tasks id).2 && implements (taskOf s.tasks id).1 && !mark) =
+      (fun id => id != u.id && (taskOf s'.tasks id).2 && implements (taskOf s'.tasks id).1 && !mark) := by
+    funext id
+    rw [(taskOf_shape h id).1, implements_shape (taskOf_shape h id).2]
+  unfold attestedAs
+  simp only [ha, stepAt_shape htu, lastImplementation_shape htu, (shape_eq htu).1, shape_targets htu, hp]
+
+/-- Every attester reading this task at the given carried mark holds a pass at the named head. -/
+def AttestedMarked (s : State) (id head : String) (mark : Bool) : Prop :=
+  ∀ X ∈ s.tasks, ∀ k < X.line.length, isStepPlace X (Int64.ofNat (k + 1)) = true →
+    id ∈ attestedAs s X (Int64.ofNat (k + 1)) mark →
+    ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass ∧
+      e.sourceHead = head ∧ e.readHead ≠ ""
+
+theorem attestedMarked_iff {s : State} {id head : String} :
+    AttestedAtHead s id head ↔ AttestedMarked s id head (taskOf s.tasks id).1.endedUnmerged := by
+  unfold AttestedAtHead AttestedMarked
+  simp only [mem_attestedInputs_iff]
+
+theorem attestedMarked_congr {s s' : State} (ha : s.attests = s'.attests)
+    (h : s.tasks.map shape = s'.tasks.map shape) (he : s.evidence = s'.evidence) {id head : String}
+    {mark : Bool} (hA : AttestedMarked s id head mark) : AttestedMarked s' id head mark := by
   intro X' hX' k hk hp hin
   obtain ⟨j, hj, hjX⟩ := List.getElem_of_mem hX'
   have hlen := length_of_shape h
@@ -165,8 +198,41 @@ theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks
     rw [this, hjX]
   have hline := (shape_eq hsh).2.2
   obtain ⟨e, he', h1, h2, h3, h4⟩ := hA s.tasks[j] (List.getElem_mem hj') k (by rw [hline]; exact hk)
-    (by rw [isStepPlace_shape hsh]; exact hp) (by rw [attestedInputs_shape ha h hsh]; exact hin)
+    (by rw [isStepPlace_shape hsh]; exact hp) (by rw [attestedAs_shape ha h hsh]; exact hin)
   exact ⟨e, he ▸ he', h1, h2.trans (shape_eq hsh).1, h3, h4⟩
+
+private theorem attestedMarked_mark {s : State} {id head : String} (h : AttestedMarked s id head false) :
+    AttestedMarked s id head true := by
+  intro X hX k hk hp hin
+  apply h X hX k hk hp
+  unfold attestedAs at hin ⊢
+  split
+  · rename_i hg
+    simpa only [hg, ↓reduceIte] using hin
+  · rename_i hg
+    simp only [hg, ↓reduceIte, List.mem_append, List.mem_filter, Bool.not_true, Bool.and_false,
+      Bool.false_eq_true, and_false, or_false] at hin
+    exact List.mem_append_left _ hin
+
+/-- A carried mark may drop reads but cannot add requirements when the input's prior mark remains. -/
+theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
+    (he : s.evidence = s'.evidence) {id head : String}
+    (hm : (taskOf s.tasks id).1.endedUnmerged = true → (taskOf s'.tasks id).1.endedUnmerged = true)
+    (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
+  rw [attestedMarked_iff] at hA ⊢
+  have h' := attestedMarked_congr ha h he hA
+  cases hs' : (taskOf s'.tasks id).1.endedUnmerged
+  · have hs : (taskOf s.tasks id).1.endedUnmerged = false := by
+      cases hs : (taskOf s.tasks id).1.endedUnmerged
+      · rfl
+      · exact absurd (hm hs) (by rw [hs']; decide)
+    rw [hs] at h'
+    exact h'
+  · cases hs : (taskOf s.tasks id).1.endedUnmerged
+    · rw [hs] at h'
+      exact attestedMarked_mark h'
+    · rw [hs] at h'
+      exact h'
 
 /-! ## The gate gives a pass from every attester -/
 
