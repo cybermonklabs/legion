@@ -99,7 +99,9 @@ func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string 
 // client still reading takes for the failure it is. The line names the search's key and shape,
 // noted before the statement ran. The statement waits on embeddings, which the test holds
 // (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
-// did.
+// did. The wait is read off pg_locks by the relation: pg_stat_activity keeps the first 1,024 bytes
+// of a statement's text (track_activity_query_size), and a meaning statement's walk gates come
+// before its first read of embeddings.
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -127,8 +129,10 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		handler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
 	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
-		if err != nil {
+		var waiting int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_locks
+			where not granted and locktype = 'relation' and relation = 'embeddings'::regclass
+			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting == 1
