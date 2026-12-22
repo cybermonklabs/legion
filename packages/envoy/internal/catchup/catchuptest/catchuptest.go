@@ -17,6 +17,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,10 +33,6 @@ import (
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
 
-// UnboundedSoftLimit is the soft limit S and the writer bytes B_w of the admission Environ gives a
-// service, far past any stream a test fills, so no write of a test that sets none is refused.
-const UnboundedSoftLimit = 1 << 50
-
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
 //
@@ -50,9 +47,10 @@ const UnboundedSoftLimit = 1 << 50
 //     max_payload; and its durable catchup-retirements, as topology declares it and storage
 //     provisions it.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
-//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
-//     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
-//     the source of epoch 1 (HeadSource), which Create attaches once the bucket's stream exists.
+//     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, its
+//     identity under the same key, and atomic batches allowed (allowAtomicPublish, which Create
+//     sets once the bucket's stream exists); its head keys and h.sync reach ENVOY_NOTIFICATIONS
+//     through the source of epoch 1 (HeadSource), which Create attaches then.
 //   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
 //   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
 //     age limit.
@@ -172,8 +170,31 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 		}
 	}
 	if config.Name == ContextRecordsStream {
+		allowAtomicPublish(t, cluster)
 		AttachHeadSource(t, cluster, 1, 1)
 	}
+}
+
+// allowAtomicPublish lets the stream of envoy_context_records take atomic batches (allow_atomic),
+// which a slot record's batch and a topic text's batch with its index keys write. nats.go's legacy
+// StreamConfig, which topology declares each store in, has no field for it, so it is set through
+// the JetStream API on the stream once made.
+func allowAtomicPublish(t testing.TB, cluster *testnats.CatchupCluster) {
+	t.Helper()
+	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Operator), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(t), ContextRecordsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", ContextRecordsStream, err)
+	}
+	config := stream.CachedInfo().Config
+	config.AllowAtomicPublish = true
+	if _, err := js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatalf("let %s take atomic batches: %v", ContextRecordsStream, err)
+	}
+	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, ContextRecordsStream)
 }
 
 // placementRefused reports whether err is the meta leader's refusal of a create for a peer it
@@ -229,8 +250,7 @@ func EndpointSubjects() []string {
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
 // file holding the cluster's token, which its callout admits as either catch-up kind
-// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, an admission of
-// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), and the /healthz address of a
+// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and the /healthz address of a
 // fake Dispatch that reports the native removal step on (DispatchStepOn), then each name=value of
 // extra, whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
@@ -243,9 +263,6 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
 		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
-		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
-		catchup.ReadingAgeSetting + "=" + time.Hour.String(),
-		catchup.WriterBytesSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 		catchup.DispatchHealthURLSetting + "=" + DispatchStepOn(t).URL,
 	}
 	return append(environ, extra...)

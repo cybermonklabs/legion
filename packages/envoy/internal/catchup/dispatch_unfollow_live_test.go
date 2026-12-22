@@ -684,34 +684,29 @@ func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 		unfollowedBy(t, registered, derivedOf(t, request.Change, registered), []string{alphaTopic}, nil))
 }
 
-// Dispatch's removal at the soft limit of ENVOY_NOTIFICATIONS answers unavailable with its retry and
-// commits nothing, since its commit is an ordinary write. Once the stream holds room again, the retry
-// commits once.
-func TestDispatchsRemovalAtTheSoftLimitAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
-	d := newDispatchCase(t, rigConfig{}, replicaConfig{env: softLimitEnv()})
+// Dispatch's removal at a full bucket answers unavailable with its retry at the bucket's refusal and
+// commits nothing, since its commit is an ordinary write. Once room frees, the retry commits once.
+func TestDispatchsRemovalAtAFullBucketAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{store: limitedContextRecords}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}})
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
-	fillTo(t, d.r, admissionSoftLimit+fillChunk)
-	admissionRead(t, d.a.service)
+	free := fillContextRecords(t, d.r)
 	last := d.bucketLast()
 	request := removal(rigSession, newChangeID(), alphaTopic)
-	refusedRemoval(t, "the removal at the soft limit", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	sent := time.Now()
+	refusedRemoval(t, "the removal at a full bucket", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	if waited := time.Since(sent); waited >= fullBucketLandingWait {
+		t.Errorf("the removal at a full bucket answered unavailable after %s, want it at the bucket's refusal, before landing_wait %s", waited, fullBucketLandingWait)
+	}
 	if after := d.bucketLast(); after != last || !following(t, c, alphaTopic) {
-		t.Errorf("the removal at the soft limit moved the bucket's last sequence from %d to %d", last, after)
+		t.Errorf("the removal at a full bucket moved the bucket's last sequence from %d to %d", last, after)
 	}
 
-	stream, err := d.r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(fillSubject)); err != nil {
-		t.Fatalf("purge the fill: %v", err)
-	}
-	admissionRead(t, d.a.service)
+	free()
 	writes := d.a.count(t, headKey)
 	retry := again(request)
-	removedFrom(t, "the retry below the soft limit", retry, d.remove(retry), 1,
+	removedFrom(t, "the retry once room freed", retry, d.remove(retry), 1,
 		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 	if n := d.a.count(t, headKey) - writes; n != 1 {
 		t.Errorf("the retry wrote the head key %d times, want its one commit", n)

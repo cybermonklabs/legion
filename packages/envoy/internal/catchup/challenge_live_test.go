@@ -135,9 +135,11 @@ func retiredOverUnresolved(t *testing.T, r *rig, c *contextClient) {
 // retirement, whose own record the stream still holds, over a registration that resolves unknown, a
 // retirement whose own record has left ENVOY_NOTIFICATIONS and a collection of a retired head. In
 // each (25g) state a tail check comes first and the registration after it, each answering the
-// unknown challenge and collecting nothing. The (25g) rows read at a replica clock past the deletion
-// age, so every key the context holds is old enough for a collection to delete, and a step 2 that
-// collected would write.
+// unknown challenge and collecting nothing; where the retirement's own record has left, every record
+// of the bucket's source has, so the first tail check answers unavailable and puts its replica's
+// sync, and its retry once that sync's record lands answers the challenge. The (25g) rows read at a
+// replica clock past the deletion age, so every key the context holds is old enough for a
+// collection to delete, and a step 2 that collected would write.
 func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing.T) {
 	unknown := bindingWant{reason: native.ContextChallengeUnknown}
 	for _, row := range []struct {
@@ -193,9 +195,15 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 				clock.advance(73 * time.Hour)
 				what := "the tail check of " + row.name
 				before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				answer := c.tailCheck()
+				if row.name == "(25g) a retirement whose own record has left ENVOY_NOTIFICATIONS" {
+					tailUnavailable(t, what+" before its replica's sync lands", answer)
+					awaitSyncLanded(t, r)
+					answer = c.tailCheck()
+				}
 				// The registration that follows runs whatever the tail check answers, so each failure
 				// shows.
-				if answer := c.tailCheck(); answer.Challenge == nil || answer.Challenge.Challenge.Reason != native.ContextChallengeUnknown {
+				if answer.Challenge == nil || answer.Challenge.Challenge.Reason != native.ContextChallengeUnknown {
 					raw, _ := json.Marshal(answer)
 					t.Errorf("%s answered %s, want an unknown challenge", what, raw)
 				} else {

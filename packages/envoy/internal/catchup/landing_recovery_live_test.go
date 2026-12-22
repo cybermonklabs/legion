@@ -94,465 +94,9 @@ func landingSample(t *testing.T, s *catchup.Service, name string) float64 {
 	return 0
 }
 
-// An ordinary write of envoy_context_records counts as unreflected until a reading that started
-// after ENVOY_NOTIFICATIONS stored its record, not after the bucket's acknowledgement: a reading
-// that starts before that store and ends after it keeps a follow's head counted, and only the next
-// reading releases it. Its landing_wait is below the 200 ms before a landing wait syncs, so the
-// follow's head is the one ordinary write counted.
-func TestAnOrdinaryWriteStaysUnreflectedUntilAReadingAfterItsRecordLanded(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	var holding atomic.Bool
-	held, release := make(chan struct{}, 1), make(chan struct{})
-	hooks := catchup.Hooks{AdmissionReading: func(ctx context.Context) {
-		if holding.CompareAndSwap(true, false) {
-			held <- struct{}{}
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}
-	}, ClockSkew: new(time.Duration)}
-	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("a reading after the registration landed leaves %d bytes counted", unreflected)
-	}
-	before := r.writer.Head(c.sid, c.ctx).Revision
-	pauseHeadSource(t, r, 1)
-	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
-	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
-	revision := testwait.Until(t, "the bucket to acknowledge the follow's head", func() (uint64, bool) {
-		revision := r.writer.Head(c.sid, c.ctx).Revision
-		return revision, revision > before
-	})
-	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Refusal == nil || got.answer.Refusal.Refused != native.ContextRefusalUnavailable {
-		t.Fatalf("a follow whose head the paused source holds back answered %+v, %v; want unavailable", got.answer, got.err)
-	}
-	holding.Store(true)
-	first := make(chan asked[uint64], 1)
-	go func() {
-		unreflected, err := catchup.AdmissionReadForTest(testnats.Context(t), a.service)
-		first <- asked[uint64]{answer: unreflected, err: err}
-	}()
-	testwait.Receive(t, "the first reading to send its request", held)
-	resumeHeadSource(t, r, 1)
-	r.writer.Landed(c.sid, c.ctx, revision)
-	if _, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil || stale {
-		t.Fatalf("the follow's head did not land once the source resumed: stale %v, %v", stale, err)
-	}
-	close(release)
-	got := testwait.Receive(t, "the first reading", first)
-	if got.err != nil || got.answer == 0 {
-		t.Fatalf("a reading that started before the follow's record landed released it: %d bytes counted, %v", got.answer, got.err)
-	}
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("a reading that started after the follow's record landed leaves %d bytes counted", unreflected)
-	}
-}
-
-func admissionRead(t *testing.T, s *catchup.Service) uint64 {
-	t.Helper()
-	unreflected, err := catchup.AdmissionReadForTest(testnats.Context(t), s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return unreflected
-}
-
-// Ordinary writes leave the count by the replica's own readings, whether or not a caller still
-// waits for their landing (the sixth soft-limit run). With the source held past landing_wait, the
-// part requests of three registrations in parts, each under a fresh change id on a new context,
-// write creation records, and the manifests of those registrations answer unavailable. B_w is set to
-// those three records, so a fourth new context's first part request is refused. No later write
-// touches those keys. Once the source stores the three heads, within a few readings the replica's
-// unreflected bytes are zero, and the fourth context's part request, an ordinary write that needs
-// that room, writes its creation record.
-func TestWritesWhoseLandingWaitEndedLeaveTheCountByTheReplicasReadings(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	env := []string{catchup.LandingWaitSetting + "=180ms"}
-	noSkew := catchup.Hooks{ClockSkew: new(time.Duration)}
-	a := r.start("a", 0, replicaConfig{hooks: noSkew, env: env})
-	pauseHeadSource(t, r, 1)
-	stagedHeld(t, r, r.contextOf(1, rigSession, 0))
-	charge := admissionRead(t, a.service)
-	resumeHeadSource(t, r, 1)
-	a.proxy.Cut()
-
-	b := r.start("b", 0, replicaConfig{hooks: noSkew, env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge, 10))})
-	pauseHeadSource(t, r, 1)
-	held := make([]*contextClient, 3)
-	creations := make([]uint64, 3)
-	for i := range held {
-		held[i] = r.contextOf(1, rigSession, i+1)
-		creations[i] = stagedHeld(t, r, held[i])
-	}
-	fourth := r.contextOf(1, rigSession, 4)
-	text, err := listenerwire.EncodeCatchupTopicText(alphaTopic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	item := native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text}
-	if refusal := partRefusal(t, fourth, newChangeID(), item); refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
-		t.Fatalf("a part request past B_w answered %+v, want unavailable with its retry", refusal)
-	}
-	if h := r.writer.Head(fourth.sid, fourth.ctx); h.Revision != 0 {
-		t.Fatalf("a part request refused at B_w wrote its head: %+v", h)
-	}
-	resumeHeadSource(t, r, 1)
-	for i, c := range held {
-		r.writer.Landed(c.sid, c.ctx, creations[i])
-	}
-	for reading := 1; admissionRead(t, b.service) != 0; reading++ {
-		if reading == 3 {
-			t.Fatalf("%d readings after the source stored the three heads leave their bytes counted", reading)
-		}
-	}
-	sendContextPart(fourth, listenerwire.CatchupVerbRegister, newChangeID(), item)
-	if h := r.writer.Head(fourth.sid, fourth.ctx); h.Creation == nil {
-		t.Fatalf("the part request admitted after the readings left the head %+v, want its creation record", h)
-	}
-}
-
-// stagedHeld sends c, a new context, its registration in parts under a fresh change id while the
-// source is held: its part requests, the first of which writes the creation record, then its
-// manifest, which answers unavailable once its landing wait has passed landing_wait. It returns the
-// creation record's revision.
-func stagedHeld(t *testing.T, r *rig, c *contextClient) uint64 {
-	t.Helper()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
-	if err != nil {
-		t.Fatal(err)
-	}
-	change := newChangeID()
-	stageRegistration(c, change, parts)
-	created := r.writer.Head(c.sid, c.ctx)
-	if created.Creation == nil {
-		t.Fatalf("the part requests of %s left the head %+v, want its creation record", c.ctx, created)
-	}
-	reply := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic, betaTopic))
-	if reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable {
-		t.Fatalf("the manifest of %s while the source is held answered %+v, want unavailable", c.ctx, reply)
-	}
-	if h := r.writer.Head(c.sid, c.ctx); h.Revision != created.Revision {
-		t.Fatalf("the manifest of %s moved its head from %d to %d", c.ctx, created.Revision, h.Revision)
-	}
-	return created.Revision
-}
-
-// partRefusal sends c one part request of a registration under change, carrying items, and fails t
-// unless it is refused; it returns the refusal.
-func partRefusal(t *testing.T, c *contextClient, change string, items ...native.ContextPartItem) native.ContextRefusal {
-	t.Helper()
-	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: change, Items: items})
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(listenerwire.CatchupVerbRegister), body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refusal, err := native.DecodeContextRefusal(msg.Data)
-	if err != nil {
-		t.Fatalf("the part request of %s answered %q, want a refusal: %v", c.ctx, msg.Data, err)
-	}
-	return refusal
-}
-
-// followHeldBack sends a follow of betaTopic in c while proxy holds back every publish on c's head
-// key, and returns that hold once the first publish is held back and the follow has answered: each
-// of its head writes timed out unanswered.
-func followHeldBack(t *testing.T, proxy *testnats.Proxy, c *contextClient) *testnats.Withheld {
-	t.Helper()
-	held := proxy.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), "")
-	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
-	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
-	testwait.Receive(t, "the follow's head write to be held back", held.Held())
-	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Result != nil {
-		t.Fatalf("a follow whose head writes were held back answered %+v, %v; want no commit", got.answer, got.err)
-	}
-	return held
-}
-
-// An ordinary write whose answer never came is decided by its read-back: a follow's head writes,
-// held back until the follow has answered, then reach the bucket. A reading finds the stored write
-// and keeps it counted while the source is held, and the first reading after the source stores it
-// leaves no byte counted.
-func TestAnUnansweredWriteTheBucketStoredLeavesTheCountOnceTheSourceStoresIt(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	before := r.writer.Head(c.sid, c.ctx).Revision
-	pauseHeadSource(t, r, 1)
-	followHeldBack(t, a.pinned, c).Release()
-	revision := testwait.Until(t, "the held-back head write to be stored", func() (uint64, bool) {
-		revision := r.writer.Head(c.sid, c.ctx).Revision
-		return revision, revision > before
-	})
-	if unreflected := admissionRead(t, a.service); unreflected == 0 {
-		t.Fatal("a reading while the source holds back the stored write counts no byte of it")
-	}
-	resumeHeadSource(t, r, 1)
-	r.writer.Landed(c.sid, c.ctx, revision)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("the first reading after the source stored the write leaves %d bytes counted", unreflected)
-	}
-}
-
 // noMessage is the "no message" a test answers a read with in the place of the stream's leader:
 // nats-server v2.15.4 answers it for a load error and from a leader that lost its quorum too.
 var noMessage = fmt.Errorf("%w: answered by the test as a leader that lost its quorum", bus.ErrNoMessage)
-
-// A read-back that finds nothing keeps the write counted, since "no message" proves no absence: a
-// follow's head writes, held back until the follow has answered, reach the bucket while the source is
-// paused, and every read of the head key's records answers "no message". The readings keep the
-// stored write counted; once the reads answer again a reading finds it and keeps it counted for the
-// source, and the first reading after the source stores it leaves no byte counted.
-func TestAReadBackThatFindsNothingKeepsTheWriteCounted(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	before := r.writer.Head(c.sid, c.ctx).Revision
-	pauseHeadSource(t, r, 1)
-	followHeldBack(t, a.pinned, c).Release()
-	revision := testwait.Until(t, "the held-back head write to be stored", func() (uint64, bool) {
-		revision := r.writer.Head(c.sid, c.ctx).Revision
-		return revision, revision > before
-	})
-	key := catchuptest.HeadKey(t, c.sid, c.ctx)
-	var misses atomic.Int64
-	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		if read.Stream == catchuptest.ContextRecordsStream && read.Subject == key {
-			misses.Add(1)
-			return bus.SubjectMessage{}, noMessage
-		}
-		return leader()
-	})
-	t.Cleanup(restore)
-	for i := range 2 {
-		if unreflected := admissionRead(t, a.service); unreflected == 0 {
-			t.Fatalf("reading %d, whose read-back of the stored head write answered no message, counts no byte of it", i+1)
-		}
-	}
-	if misses.Load() == 0 {
-		t.Fatalf("no read of %s was answered no message", key)
-	}
-	restore()
-	if unreflected := admissionRead(t, a.service); unreflected == 0 {
-		t.Fatal("a reading that finds the stored write while the source holds it back counts no byte of it")
-	}
-	resumeHeadSource(t, r, 1)
-	r.writer.Landed(c.sid, c.ctx, revision)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("the first reading after the source stored the write leaves %d bytes counted", unreflected)
-	}
-}
-
-// A read-back of a different record keeps the write counted: the bucket keeps one version of each
-// key, so a later record of the key may have replaced the write's own. A follow's head writes are
-// held back for good while the source is paused, and another write of the head key lands after the
-// revision they were conditional on. A reading keeps them counted, since their record, if the bucket
-// stored one, lies at or below that later record; the first reading after the source stores the
-// later record leaves no byte counted.
-func TestAReadBackOfADifferentRecordKeepsTheWriteCounted(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	h := r.writer.Head(c.sid, c.ctx)
-	pauseHeadSource(t, r, 1)
-	followHeldBack(t, a.pinned, c)
-	counted := admissionRead(t, a.service)
-	if counted == 0 {
-		t.Fatal("a reading after the follow answered counts no byte of its unanswered writes")
-	}
-	other := r.writer.WriteHead(c.sid, c.ctx, *h.Value, h.Revision)
-	if unreflected := admissionRead(t, a.service); unreflected < counted {
-		t.Fatalf("a reading whose read-back found another record of the head key at %d left %d of %d bytes counted", other, unreflected, counted)
-	}
-	resumeHeadSource(t, r, 1)
-	r.writer.Landed(c.sid, c.ctx, other)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("the first reading after the source stored the record at %d leaves %d bytes counted", other, unreflected)
-	}
-}
-
-// A refusal of a conditional write keeps it counted, since a server that lost its leadership can
-// refuse a write another server stores: a follow's head write is refused because a write of the head
-// key, which the test lands, came first. At the follow's next write the refused one still counts,
-// and the first reading after the follow's commit has landed leaves no byte counted.
-func TestARefusalOfAConditionalWriteKeepsItCounted(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	held := &heldWrite{}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("a reading after the registration landed leaves %d bytes counted", unreflected)
-	}
-	h := r.writer.Head(c.sid, c.ctx)
-	first, proceedFirst := held.arm(c.contextSubject())
-	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
-	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
-	testwait.Receive(t, "the follow's commit to reach its write", first)
-	r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, *h.Value, h.Revision))
-	second, proceedSecond := held.arm(c.contextSubject())
-	close(proceedFirst)
-	testwait.Receive(t, "the follow's commit to write again after the refusal", second)
-	unreflected, awaiting, err := catchup.CountedForTest(a.service)
-	close(proceedSecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unreflected == 0 || awaiting != 1 {
-		t.Fatalf("after the refusal of the follow's head write, %d bytes in %d writes stay counted; want the refused write's", unreflected, awaiting)
-	}
-	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Result == nil {
-		t.Fatalf("the follow after the refusal answered %+v, %v; want its commit", got.answer, got.err)
-	}
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("the first reading after the follow's commit landed leaves %d bytes counted", unreflected)
-	}
-}
-
-// lostSyncs holds back the acknowledgements of the next two puts of h.sync on a replica's pinned
-// connection, armed at the first landing read of a head subject for a revision above a given one: a
-// commit's own landing wait, after which the bucket stores nothing before its syncs. It runs on the
-// replica's goroutine, so it only tells the test.
-type lostSyncs struct {
-	armed   atomic.Pointer[syncArm]
-	reached chan lostAt
-}
-
-type syncArm struct {
-	subject string
-	above   uint64
-	pinned  *testnats.Proxy
-	service *catchup.Service
-}
-
-// lostAt is what lostSyncs found at the commit's landing read: the commit's revision, the held
-// acknowledgements, and the replica's counted bytes and writes then.
-type lostAt struct {
-	commit      uint64
-	acks        []*testnats.Withheld
-	unreflected uint64
-	awaiting    int
-	err         error
-}
-
-func (g *lostSyncs) reading(_ context.Context, subject string, revision uint64) {
-	arm := g.armed.Load()
-	if arm == nil || arm.subject != subject || revision <= arm.above || !g.armed.CompareAndSwap(arm, nil) {
-		return
-	}
-	at := lostAt{commit: revision}
-	for seq := revision + 1; seq <= revision+2; seq++ {
-		at.acks = append(at.acks, arm.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, seq))
-	}
-	at.unreflected, at.awaiting, at.err = catchup.CountedForTest(arm.service)
-	g.reached <- at
-}
-
-// Two lost puts of h.sync leave the count at the first reading that covers a later put of the key,
-// acknowledged on the same pinned connection, whose record has landed, and not before: a client keeps
-// no reconnect buffer and the pinned connection never reconnects, so a lost put's record, if any,
-// lies below the later put's. A follow commits while its source is paused, and its landing wait puts
-// h.sync three times: the acknowledgements of the first two are held back, and the third is
-// acknowledged. A reading while the source holds the third put's record back keeps both lost puts
-// counted; the first reading after that record lands leaves no byte counted.
-func TestTwoLostSyncPutsLeaveTheCountAtTheReadingThatCoversALaterLandedPut(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	syncs := &lostSyncs{reached: make(chan lostAt, 1)}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{LandingReading: syncs.reading, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=8s"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("a reading after the registration landed leaves %d bytes counted", unreflected)
-	}
-	before := r.writer.Head(c.sid, c.ctx).Revision
-	pauseHeadSource(t, r, 1)
-	syncs.armed.Store(&syncArm{subject: c.contextSubject(), above: before, pinned: a.pinned, service: a.service})
-	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
-	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
-	at := testwait.Receive(t, "the follow's commit to wait for its landing", syncs.reached)
-	for _, ack := range at.acks {
-		t.Cleanup(ack.Release)
-	}
-	if at.err != nil {
-		t.Fatal(at.err)
-	}
-	landingUnavailable(t, "the follow whose source is paused", testwait.Receive(t, "the follow's answer", follow))
-	for i, ack := range at.acks {
-		select {
-		case <-ack.Held():
-		default:
-			t.Fatalf("the acknowledgement of the sync put at %d was not held back", at.commit+1+uint64(i))
-		}
-	}
-	last, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acknowledged := last.Sequence
-	if acknowledged != at.commit+3 {
-		t.Fatalf("h.sync holds revision %d, want the third put's at %d", acknowledged, at.commit+3)
-	}
-	unreflected, awaiting, err := catchup.CountedForTest(a.service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if awaiting != at.awaiting+3 {
-		t.Fatalf("%d writes stay counted after the landing wait's three puts, want the %d before them and all three", awaiting, at.awaiting)
-	}
-	if held := admissionRead(t, a.service); held != unreflected {
-		t.Fatalf("a reading while the source holds back the third put's record leaves %d of %d bytes counted", held, unreflected)
-	}
-	resumeHeadSource(t, r, 1)
-	testwait.Until(t, "the source to store the third put's record", func() (uint64, bool) {
-		sourced := sourcedSync(t, r)
-		return sourced, sourced >= acknowledged
-	})
-	if left := admissionRead(t, a.service); left != 0 {
-		t.Fatalf("the first reading after the third put's record landed leaves %d bytes counted, want both lost puts released with it", left)
-	}
-}
-
-// A write whose connection had ended before its send stored nothing, and leaves the count at once
-// (bus.ErrConnectionEnded): a follow's head write is held after its admission until the replica's
-// pinned connection is cut and its client has seen the end.
-func TestAWriteWhoseConnectionEndedBeforeItsSendLeavesTheCountAtOnce(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	hold := newBucketHold()
-	t.Cleanup(hold.end)
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
-	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	if unreflected := admissionRead(t, a.service); unreflected != 0 {
-		t.Fatalf("a reading after the registration landed leaves %d bytes counted", unreflected)
-	}
-	pinned := catchup.PinnedClientForTest(a.service)
-	hold.arm(catchuptest.HeadKey(t, c.sid, c.ctx))
-	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}
-	follow := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
-	testwait.Receive(t, "the follow's head write to be admitted and held", hold.reached)
-	if unreflected, _, err := catchup.CountedForTest(a.service); err != nil || unreflected == 0 {
-		t.Fatalf("the admitted head write counts %d bytes, %v; want its charge", unreflected, err)
-	}
-	a.pinned.Cut()
-	testwait.Until(t, "the pinned client to see its connection end", func() (struct{}, bool) {
-		return struct{}{}, !pinned.Connected()
-	})
-	hold.end()
-	if got := testwait.Receive(t, "the follow's answer", follow); got.err != nil || got.answer.Result != nil {
-		t.Fatalf("the follow whose head write found its connection ended answered %+v, %v; want no commit", got.answer, got.err)
-	}
-	if unreflected, awaiting, err := catchup.CountedForTest(a.service); err != nil || unreflected != 0 || awaiting != 0 {
-		t.Fatalf("after the write that sent nothing, %d bytes in %d writes stay counted, %v; want none", unreflected, awaiting, err)
-	}
-}
 
 func landingUnavailable(t *testing.T, what string, result asked[changeReply]) {
 	t.Helper()
@@ -1120,14 +664,7 @@ func restoreHeadHistory(t *testing.T, r *rig, lossMark bool) *contextClient {
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.js.DeleteStream(testnats.Context(t), catchuptest.ContextRecordsStream); err != nil {
-		t.Fatal(err)
-	}
-	r.cluster.AwaitMetaApplied(t)
-	if err := testnats.RestoreStream(testnats.Context(t), r.operator, catchuptest.ContextRecordsStream, snapshot); err != nil {
-		t.Fatal(err)
-	}
-	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
+	restoreStreamFrom(t, r, catchuptest.ContextRecordsStream, snapshot)
 	if lossMark {
 		restored := *snapshotHead.Value
 		restored.Lost = listenerwire.CatchupLostKept
@@ -1182,26 +719,45 @@ func sourcedSync(t *testing.T, r *rig) uint64 {
 	return revision
 }
 
+// A restored head at or below the bucket's restored_through lands with no sync, though the earlier
+// epoch's newest record of its subject names a higher revision. The restore's loss mark lies above
+// restored_through, so it lands only by a current-epoch record: while the new epoch's source is
+// paused its landing wait ends at landing_wait, having written nothing but its sync, and no
+// confirmation is written on the lost head; once the source resumes, that sync's record lands it.
 func TestRestoredHeadsUseTheBucketBoundaryAndPreRestoreHistoryWithoutSync(t *testing.T) {
 	for _, lossMark := range []bool{false, true} {
 		t.Run(fmt.Sprintf("loss-mark-%t", lossMark), func(t *testing.T) {
 			r, c := restoredHeadHistory(t, lossMark)
-			a := r.start("restored", 2, recoveryReplicaConfig())
+			config := recoveryReplicaConfig()
+			if lossMark {
+				config = unlandedReplicaConfig()
+			}
+			a := r.start("restored", 2, config)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			seq, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx)
-			if err != nil || stale || seq != 0 {
-				t.Fatalf("restored snapshot value was not proved landed: seq %d stale %v error %v", seq, stale, err)
-			}
-			if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
-				t.Fatalf("restored value needed a sync: bucket sequence %d -> %d", before, after)
-			}
-			if lossMark {
-				if confirmed, err := catchup.ConfirmHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx); err == nil {
-					t.Fatalf("a confirmation asked of the restored lost head wrote %+v", confirmed)
+			if !lossMark {
+				if err != nil || stale || seq != 0 {
+					t.Fatalf("restored snapshot value was not proved landed: seq %d stale %v error %v", seq, stale, err)
 				}
-				if h := r.writer.Head(c.sid, c.ctx); h.Value.Lost != listenerwire.CatchupLostKept || h.Value.Registration.ContextRetirementPair != nil || r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq != before {
-					t.Fatalf("a confirmation asked of the restored lost head left %+v and moved the bucket, want the lost head unconfirmed", h)
+				if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+					t.Fatalf("restored value needed a sync: bucket sequence %d -> %d", before, after)
 				}
+				return
+			}
+			if !catchup.CollectionLandingWaitForTest(err) || stale || seq != 0 {
+				t.Fatalf("the restore's loss mark, with the new epoch's source paused, landed at %d (stale %v, %v); want landing_wait: an earlier epoch's record lands no value above restored_through", seq, stale, err)
+			}
+			onlyLandingSyncs(t, r, "the loss mark's landing wait", before)
+			if confirmed, err := catchup.ConfirmHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx); err == nil {
+				t.Fatalf("a confirmation asked of the restored lost head wrote %+v", confirmed)
+			}
+			if h := r.writer.Head(c.sid, c.ctx); h.Value.Lost != listenerwire.CatchupLostKept || h.Value.Registration.ContextRetirementPair != nil {
+				t.Fatalf("a confirmation asked of the restored lost head left %+v, want the lost head unconfirmed", h)
+			}
+			onlyLandingSyncs(t, r, "the confirmation asked of the restored lost head", before)
+			resumeHeadSource(t, r, 2)
+			if seq, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil || stale || seq != 0 {
+				t.Fatalf("the restore's loss mark, once the new epoch's source resumed, landed at %d (stale %v, %v); want landed by the sync's record, at no position", seq, stale, err)
 			}
 		})
 	}
@@ -1229,9 +785,9 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 					t.Fatalf("old history falsely landed a new lost-head collection: seq %d stale %v error %v", seq, stale, err)
 				}
 			} else {
+				resumeHeadSource(t, r, 2)
 				request := c.registerRequest()
 				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
-				resumeHeadSource(t, r, 2)
 				pauseCommit.Store(true)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {
@@ -1362,10 +918,12 @@ func followRefusedOverTheLostHead(t *testing.T, r *rig, c *contextClient, lost c
 // source resumes. In the second run ENVOY_NOTIFICATIONS is restored after the bucket and begins a
 // later epoch: a value that the bucket restore's own epoch sourced still lands at its record, with
 // no sync. In the third run the restore writes no loss mark and a test identity confirms the
-// registration after it: a tail check's landing wait syncs, and so does a follow's step 2 waiting for
-// that confirmation's landing; neither sync wait ends on the earlier epoch's sync record, so the tail
-// check and the follow each answer unavailable once landing_wait passes, having written nothing but
-// the landing wait's sync; once the source resumes, the follow commits.
+// registration after it: a tail check meets a wildcard with no current-epoch record, puts its
+// replica's sync and answers unavailable at once, and its retry answers unavailable while the
+// source stays paused; a follow's step 2 waiting for that confirmation's landing syncs, its sync
+// wait does not end on the earlier epoch's sync record, and it answers unavailable once landing_wait
+// passes, having written nothing but the landing wait's sync; once the source resumes, the follow
+// commits.
 func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 	t.Run("the restore's loss mark", func(t *testing.T) {
 		r, c := restoredHeadHistory(t, true)
@@ -1425,17 +983,18 @@ func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 		r.start("a", 2, unlandedReplicaConfig())
 		before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		sent := time.Now()
-		tailUnavailable(t, "the tail check whose landing wait syncs", c.tailCheck())
-		if waited := time.Since(sent); waited < unlandedLandingWait {
-			t.Errorf("the tail check answered unavailable after %s, before landing_wait %s passed", waited, unlandedLandingWait)
+		tailUnavailable(t, "the tail check over the earlier epoch's records", c.tailCheck())
+		if waited := time.Since(sent); waited >= unlandedLandingWait {
+			t.Errorf("the tail check over the earlier epoch's records answered unavailable after %s, want at once, before landing_wait %s", waited, unlandedLandingWait)
 		}
 		if now := r.writer.Head(c.sid, c.ctx); now.Revision != confirmed {
 			t.Errorf("the tail check moved the head from the confirmation at %d to %+v", confirmed, now)
 		}
 		if sync, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject); err != nil || sync.Sequence <= before {
-			t.Errorf("the tail check's landing wait put no sync after the bucket's %d: %+v, %v", before, sync, err)
+			t.Errorf("the tail check put no sync after the bucket's %d: %+v, %v", before, sync, err)
 		}
-		onlyLandingSyncs(t, r, "the tail check whose landing wait syncs", before)
+		onlyLandingSyncs(t, r, "the tail check over the earlier epoch's records", before)
+		tailUnavailable(t, "the tail check's retry while the source stays paused", c.tailCheck())
 		before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		change := newChangeID()
 		result, refusal := c.followAs(change, alphaTopic)

@@ -299,23 +299,6 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 			r.start("a", 0, replicaConfig{now: clock.now})
 			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
-		{"(25l) an acknowledged registration's commit at the soft limit", func(t *testing.T, r *rig) {
-			a := r.start("a", 0, replicaConfig{env: softLimitEnv()})
-			c := r.contextOf(1, rigSession, 0)
-			c.registered(alphaTopic)
-			h := r.writer.Head(c.sid, c.ctx)
-			lost := *h.Value
-			lost.Lost = listenerwire.CatchupLostKept
-			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
-			request := c.registerRequest(alphaTopic)
-			challenge := challengeOf(t, r, c, "the registration over the lost head", request)
-			fillWithRoom(t, r, a, 0)
-			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			unavailableAtTheLimit(t, "the acknowledged registration at the soft limit", c.registerWith(acknowledging(request, challenge.Challenge)).Refusal)
-			if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision || r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq != before {
-				t.Errorf("the acknowledged registration at the soft limit left the head %+v at %d and moved the bucket from %d", h, revision, before)
-			}
-		}},
 		{"(25n) another context's binding replaces nothing", func(t *testing.T, r *rig) {
 			r.start("a", 0, replicaConfig{})
 			c1, c2 := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)

@@ -812,6 +812,15 @@ type Client struct {
 	// made through (SessionReadFloor), built once under sessionReaderOnce (sessionReader).
 	sessionReaderHandle *SessionConsumers
 	sessionReaderOnce   sync.Once
+	// openBatches holds one token for each atomic batch this client has open (PublishBatch), at
+	// most maxOpenBatches, made once under openBatchesOnce.
+	openBatches     chan struct{}
+	openBatchesOnce sync.Once
+	// batchQueued, when not nil, runs as a batch waits for one of the client's open batches to end,
+	// and batchStaged once the stream has taken message seq of batch id, before the next is sent.
+	// Each is nil outside tests.
+	batchQueued func()
+	batchStaged func(id string, seq int)
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
@@ -3754,6 +3763,11 @@ var ErrStreamFull = errors.New("stream " + Stream + " is full")
 // holds its MaxMsgsPerSubject messages, as ENVOY_CATCHUP_REQUESTS refuses a context's second
 // request while its first is stored. The error still matches nats-server's *nats.APIError.
 var ErrSubjectHeld = errors.New("the subject holds its messages and the stream discards a new one")
+
+// ErrBucketFull is wrapped, beside ErrStreamRefused, by the error of a stored write that the stream
+// of a bucket, or any stream other than ENVOY_NOTIFICATIONS, refused because it holds its byte limit
+// with discard new (refusedWrite): nothing was stored, and the same write is taken once room frees.
+var ErrBucketFull = errors.New("bus: the bucket's stream is at its byte limit")
 
 // jsStreamStoreFailed is nats-server's code for a message the stream did not store
 // (JSStreamStoreFailedF), and maxBytesExceeded and maxMsgsPerSubjectExceeded its descriptions when

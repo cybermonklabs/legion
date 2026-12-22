@@ -57,11 +57,9 @@ type Hooks struct {
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
-	// AdmissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
-	// stored bytes, after the reading's instant is taken and before the read.
-	AdmissionReading func(ctx context.Context)
 	// LandingReading is called in a landing wait before each read of the head subject's newest
-	// record, with the subject and the revision the wait is for.
+	// record, and in the tail check's landing before each read of the last sourced revision, with
+	// the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
@@ -132,7 +130,6 @@ func SetHooks(cfg *Config, h Hooks) {
 		guardWriting:        guardWriting,
 		guardReads:          h.GuardReads,
 		noticePublishing:    h.NoticePublishing,
-		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
 		evidenceStatus:      h.EvidenceStatus,
 		evidenceFirstRecord: h.EvidenceFirstRecord,
@@ -198,26 +195,6 @@ func FlushForTest(ctx context.Context, s *Service) error {
 		}
 	}
 	return nil
-}
-
-// AdmissionReadForTest takes one reading of ENVOY_NOTIFICATIONS's stored bytes through s's admission,
-// as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
-// no reading reflects after it.
-func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
-	records := s.records
-	if err := s.readAdmission(ctx, records); err != nil {
-		return 0, err
-	}
-	return records.admission.Unreflected(), nil
-}
-
-// CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
-// wait for their source or a read-back, with no reading taken.
-func CountedForTest(s *Service) (uint64, int, error) {
-	records := s.records
-	records.awaitingMu.Lock()
-	defer records.awaitingMu.Unlock()
-	return records.admission.Unreflected(), len(records.awaiting), nil
 }
 
 // AnswerStoreReadsForTest makes answer answer each stream message get s makes on its storage

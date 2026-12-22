@@ -76,14 +76,18 @@ func jetStreamAnswer(err error) error {
 // refusedWrite is answer, the stream's refusal of a stored write to stream, named as the bus value
 // it is: ErrDuplicateInProcess while a clustered stream still stores an earlier write under the same
 // id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit (as a stored publish names them,
-// storedRefusal), ErrSubjectHeld beside ErrStreamRefused for a subject that holds its messages on a
-// stream that discards a new one per subject, and ErrStreamRefused for every other refusal.
+// storedRefusal), ErrBucketFull beside ErrStreamRefused for any other stream at its byte limit,
+// ErrSubjectHeld beside ErrStreamRefused for a subject that holds its messages on a stream that
+// discards a new one per subject, and ErrStreamRefused for every other refusal.
 func refusedWrite(stream string, answer *jetstream.APIError) error {
+	full := answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxBytesExceeded
 	switch {
 	case answer.ErrorCode == jsStreamDuplicateMessageConflict:
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, answer)
-	case stream == Stream && answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxBytesExceeded:
+	case full && stream == Stream:
 		return fmt.Errorf("%w: %w", ErrStreamFull, answer)
+	case full:
+		return fmt.Errorf("%w: %w: %w", ErrBucketFull, ErrStreamRefused, answer)
 	case answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxMsgsPerSubjectExceeded:
 		return fmt.Errorf("%w: %w: %w", ErrSubjectHeld, ErrStreamRefused, answer)
 	}

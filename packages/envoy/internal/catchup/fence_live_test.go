@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -56,26 +57,40 @@ func writeKeyOn(r *rig, subject string, value []byte, last uint64) (uint64, erro
 	return ack.Sequence, nil
 }
 
+// leadReadWait bounds each read and each step-down ask of leadOn, as testnats's readWait bounds
+// those of testnats.Cluster.MoveStreamLeader.
+const leadReadWait = 10 * time.Second
+
 // leadOn makes member the leader of stream, through the operator, who may ask a stream's leader to
-// step down, and returns once the stream reports member as its leader with every copy current.
+// step down, and returns once the stream reports member as its leader with every copy current. As
+// testnats.Cluster.MoveStreamLeader does, it asks only while another member leads, and each read and
+// each ask waits leadReadWait for its answer: only the stream's leader answers either, so one sent
+// across a leader change draws no answer and is sent again on the next read.
 func leadOn(t *testing.T, r *rig, stream string, member int) {
 	t.Helper()
 	want := r.cluster.Name(member)
 	testwait.Until(t, stream+" to be led by "+want+" with every copy current", func() (*jetstream.StreamInfo, bool) {
-		s, err := r.js.Stream(testnats.Context(t), stream)
+		read, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
+		s, err := r.js.Stream(read, stream)
 		if err != nil {
 			return nil, false
 		}
 		info := s.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == want {
+		if info.Cluster == nil || info.Cluster.Leader == "" {
+			return info, false
+		}
+		if info.Cluster.Leader == want {
 			current := len(info.Cluster.Replicas) == 2
 			for _, peer := range info.Cluster.Replicas {
 				current = current && peer.Current
 			}
 			return info, current
 		}
+		ask, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
 		request := []byte(`{"placement":{"preferred":"` + want + `"}}`)
-		_, _ = r.operator.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
+		_, _ = r.operator.RequestWithContext(ask, "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
 		return info, false
 	})
 }

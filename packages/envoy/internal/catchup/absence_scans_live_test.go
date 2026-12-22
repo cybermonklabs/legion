@@ -101,7 +101,7 @@ func TestARetryWhoseIndexScanStopsBeforeItsOwnRecordIsUnavailable(t *testing.T) 
 }
 
 func TestEverySourcedLandingDecisionRejectsARecoveryChangeAcrossItsRead(t *testing.T) {
-	for _, kind := range []string{"sync", "collector", "admission"} {
+	for _, kind := range []string{"sync", "collector", "tail_check"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{})

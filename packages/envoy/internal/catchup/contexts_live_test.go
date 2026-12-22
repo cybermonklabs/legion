@@ -2200,9 +2200,11 @@ func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t 
 
 // With no partition owner writing, as in an outage of every owner, and ENVOY_NOTIFICATIONS'
 // retention shortened below that outage, the registered contexts of a session at the cap keep their
-// registration once every sourced head of theirs has expired: each tail check answers from the head
-// key that the context is registered, never unknown or retired, and admission's count still holds
-// each, so a registration past the cap is refused too_many_contexts and stores nothing.
+// registration once every sourced head of theirs has expired: the first tail check meets a wildcard
+// with no record, answers unavailable and puts its replica's sync, and once that sync lands each
+// tail check answers from the head key that the context is registered, never unknown or retired, and
+// admission's count still holds each, so a registration past the cap is refused too_many_contexts
+// and stores nothing.
 func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *testing.T) {
 	const retention = 3 * time.Second
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
@@ -2225,6 +2227,8 @@ func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *
 		}
 		return true, true
 	})
+	tailUnavailable(t, "the first tail check once every sourced head expired", contexts[0].tailCheck())
+	awaitSyncLanded(t, r)
 	for _, c := range contexts {
 		if tail := c.tailCheck(); tail.Result == nil {
 			raw, _ := json.Marshal(tail)

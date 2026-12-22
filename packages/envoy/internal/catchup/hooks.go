@@ -79,12 +79,9 @@ type hooks struct {
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
 	// duplicate of.
 	noticePublishing func(ctx context.Context, subject string)
-	// admissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
-	// stored bytes, after the reading's instant is taken and before the read: a record stored here
-	// is read by a reading that started before it.
-	admissionReading func(ctx context.Context)
 	// landingReading is called in a landing wait (awaitLanding) before each read of the head
-	// subject's newest record, with the subject and the revision the wait is for, so a test makes
+	// subject's newest record, and in the tail check's landing (landedByReads) before each read of
+	// the last sourced revision, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
 	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
@@ -233,12 +230,6 @@ func (h hooks) guardWrite(ctx context.Context, kind writeKind, subject string) {
 func (h hooks) noticeDue(ctx context.Context, subject string) {
 	if h.noticePublishing != nil {
 		h.noticePublishing(ctx, subject)
-	}
-}
-
-func (h hooks) admissionReads(ctx context.Context) {
-	if h.admissionReading != nil {
-		h.admissionReading(ctx)
 	}
 }
 

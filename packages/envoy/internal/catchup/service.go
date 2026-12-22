@@ -58,6 +58,13 @@ const (
 	budgetStream = "KV_" + topology.SenderBudgetBucket
 )
 
+// The series of the landing waits.
+const (
+	LandingWaitsSeries           = "envoy_context_landing_waits"
+	LandingSecondsSeries         = "envoy_context_landing_seconds"
+	UndecodableRetirementsSeries = "envoy_catchup_retirement_requests_undecodable_total"
+)
+
 // Config is what a catch-up service runs on.
 type Config struct {
 	// Settings are the program's settings as ReadSettings takes them. The service dials
@@ -152,9 +159,6 @@ type Service struct {
 	// recordIndex makes each search for a change id read only the head records stored since the
 	// subject's previous search.
 	recordIndex *recordIndex
-	// records is the replica's admission of its writes of envoy_context_records, the writes it
-	// awaits and their series (contextRecords), which New makes.
-	records *contextRecords
 	// claims are the claims of chain records, term markers and validation records the replica has
 	// settled (settleClaim).
 	claims settledClaims
@@ -162,6 +166,16 @@ type Service struct {
 	// (applied), and passStarts counts each start of it by cause.
 	passes     appliedPasses
 	passStarts *metrics.Counter
+	// landingWaits and landingSeconds are the series of the landing waits, each path's declared at
+	// 0 before its first wait, and undecodableRetirements counts the owner retirement requests whose
+	// body did not decode.
+	landingWaits           *metrics.Counter
+	landingSeconds         *metrics.Histogram
+	undecodableRetirements *metrics.Counter
+	// sharedSyncAt is when this replica last put its tail checks' shared sync (sharedSync), on the
+	// monotonic clock, guarded by sharedSyncMu.
+	sharedSyncMu sync.Mutex
+	sharedSyncAt time.Time
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most topology.CatchupReadersPerReplica. The queue's
 	// consumption puts one in before each pull (bus.WithSlots) and takes it back once that request's
@@ -317,11 +331,12 @@ func New(cfg Config) (*Service, error) {
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})
-	records, err := newContextRecords(s)
-	if err != nil {
-		return nil, err
+	s.landingWaits = s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS, by the path that waits.")
+	for _, path := range landingPaths {
+		s.landingWaits.Declare([2]string{"path", string(path)})
 	}
-	s.records = records
+	s.landingSeconds = s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
+	s.undecodableRetirements = s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode.")
 	return s, nil
 }
 

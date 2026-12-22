@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -411,10 +410,10 @@ func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection
 
 // generationKey creates, on the pinned connection, the key of the bucket's current generation when
 // it holds no value: an empty body through the guard (createIfAbsent), at 0 or at a delete marker's
-// revision, with no admission, since the key matches neither filter of the bucket's source. A key
-// that holds a value is left as it is. A key whose record the leader cannot read, or whose create
-// ends unknown, is an error the pass logs before it goes on, and the next pass reads the key again.
-// Nothing writes it again or deletes it.
+// revision. The key matches neither filter of the bucket's source. A key that holds a value is left
+// as it is. A key whose record the leader cannot read, or whose create ends unknown, is an error the
+// pass logs before it goes on, and the next pass reads the key again. Nothing writes it again or
+// deletes it.
 func (p *collectionPass) generationKey(ctx context.Context) error {
 	s := p.c.s
 	conn, err := s.pinned()
@@ -966,7 +965,7 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, k
 	if h.value != nil {
 		value := h.kept()
 		value.Collect = collect
-		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
+		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeSettling, nil)
 		recorded.value = &value
 	} else {
 		creation := listenerwire.CatchupContextCreation{Create: true, Collect: collect}
@@ -1077,14 +1076,13 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 	return sourced, err
 }
 
-// removeHead deletes a's head key on an attempt of its own, as a settling write charged at the
-// marker's record in ENVOY_NOTIFICATIONS. It reads the bucket's identity, then every key of the
-// context and each key's last message (emptyPrefix), then the head key, all at the leader, and
-// writes the marker conditional on the collection record's revision R alone, only when no key holds
-// a value and the head key still holds that record at R. A write of any other key between those
-// reads and the marker refuses nothing. A key that holds a value or a moved head keeps the head key
-// for a later pass. A refused marker starts again from new reads, never from the earlier ones; an
-// unacknowledged one is resolved by reading the head key.
+// removeHead deletes a's head key on an attempt of its own, as a settling write. It reads the
+// bucket's identity, then every key of the context and each key's last message (emptyPrefix), then
+// the head key, all at the leader, and writes the marker conditional on the collection record's
+// revision R alone, only when no key holds a value and the head key still holds that record at R. A
+// write of any other key between those reads and the marker refuses nothing. A key that holds a
+// value or a moved head keeps the head key for a later pass. A refused marker starts again from new
+// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1103,10 +1101,6 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	if err != nil {
 		return err
 	}
-	charge, err := p.c.markerCharge(a.sid, a.cid)
-	if err != nil {
-		return err
-	}
 	for {
 		empty, err := p.emptyPrefix(ctx, conn, a)
 		if err != nil || !empty {
@@ -1114,9 +1108,6 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		}
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil || h.revision != a.recorded.revision {
-			return err
-		}
-		if _, err := s.admit(ctx, softlimit.Settling, charge); err != nil {
 			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
@@ -1176,13 +1167,6 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 	if err != nil {
 		return 0, err
 	}
-	charge, err := headCharge(h.sid, h.cid, uint64(native.JSONSequenceMax), body)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := c.s.admit(ctx, softlimit.Settling, charge); err != nil {
-		return 0, err
-	}
 	c.s.hooks.bucketWrites(ctx, keyPrefix()+key)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 	defer cancel()
@@ -1199,22 +1183,6 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 // markerHeader is a deletion marker's headers: the key-value delete and its time to live.
 func (c collector) markerHeader() map[string][]string {
 	return map[string][]string{kvOperationHeader: {kvDeleted}, messageTTLHeader: {c.markerTTL}}
-}
-
-// markerCharge is the stored size of a head key's deletion marker in ENVOY_NOTIFICATIONS: the
-// source's record with no body and, beside the source's header, the marker's own header lines,
-// each counted as softlimit.StoredSize counts one.
-func (c collector) markerCharge(sid, cid string) (uint64, error) {
-	charge, err := headCharge(sid, cid, uint64(native.JSONSequenceMax), nil)
-	if err != nil {
-		return 0, err
-	}
-	for name, values := range c.markerHeader() {
-		for _, value := range values {
-			charge += uint64(len(name) + len(": ") + len(value) + len("\r\n"))
-		}
-	}
-	return charge, nil
 }
 
 // keyPrefix is the subject prefix of every key of envoy_context_records.

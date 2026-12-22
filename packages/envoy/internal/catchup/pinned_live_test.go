@@ -3,10 +3,8 @@
 package catchup_test
 
 import (
-	"context"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,8 +53,8 @@ func storageCall(subject string) bool {
 	return false
 }
 
-// A change makes every call on the storage streams on the replica's pinned connection, and on its
-// reconnecting connections none but admission's readings: a registration, a follow in parts, an
+// A change makes every call on the storage streams on the replica's pinned connection, and none on
+// its reconnecting connections: a registration, a follow in parts, an
 // unfollow and a retirement; then, in a moved session at its context cap, a registration that
 // passes the transfer gate of an open transfer and activates it, captures the mailbox tail, and
 // has admission's count collect a retired context whose retirement's record the stream no longer
@@ -67,11 +65,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 	r := newRig(t, rigConfig{sessions: []string{movedSession}})
 	clock := &collectionClock{}
 	histories := catchuptest.NewHistories()
-	var readings atomic.Int64
-	a := r.start("a", 0, replicaConfig{
-		now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"},
-		hooks: catchup.Hooks{AdmissionReading: func(context.Context) { readings.Add(1) }},
-	})
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories, env: []string{catchup.ContextCapSetting + "=2"}})
 	c := r.contextOf(1, rigSession, 0)
 	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
 	if err != nil {
@@ -131,7 +125,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 		if change.prepare != nil {
 			change.prepare()
 		}
-		before, pinnedBefore, readingsBefore := len(a.subjects(t)), len(a.pinnedSubjects(t)), readings.Load()
+		before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 		change.run()
 		testwait.Until(t, "the replica to run no handler", func() (int64, bool) {
 			running := catchup.HandlersRunning(a.service)
@@ -140,12 +134,7 @@ func TestAChangeReadsAndWritesTheBucketOnlyOnThePinnedConnection(t *testing.T) {
 		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 			t.Fatalf("flush the replica's connections: %v", err)
 		}
-		admissionReadings := readings.Load() - readingsBefore
 		for _, subject := range a.subjects(t)[before:] {
-			if subject == "$JS.API.STREAM.INFO."+bus.Stream && admissionReadings > 0 {
-				admissionReadings--
-				continue
-			}
 			if bucketTraffic(subject) || storageCall(subject) {
 				t.Errorf("%s sent %s on the replica's reconnecting connection, want it on the pinned connection", change.name, subject)
 			}
