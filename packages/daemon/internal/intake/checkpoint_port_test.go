@@ -15,6 +15,47 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+func TestAMigratedEpochAdoptsTheSurvivingDispatchConsumer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	config := dispatchConsumerConfig(spec, nil)
+	if _, err := stream.CreateConsumer(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	initial := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
+	if got := fetchSeqs(t, stream, config.Durable); !slices.Equal(got, []uint64{initial.Sequence}) {
+		t.Fatalf("pre-upgrade consumer delivered %v, want [%d]", got, initial.Sequence)
+	}
+	// Seed the same columns as the migration; no physical name, stream identity, or filters.
+	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+		values ($1, 1, 0, $2, now(), now())`, config.Durable, int64(initial.Sequence)); err != nil {
+		t.Fatal(err)
+	}
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	reconciled, reconcileErr := consumers.ReconcilePosition(ctx)
+	position, positionErr := consumers.DispatchPosition(ctx)
+	if reconcileErr != nil || positionErr != nil || !reconciled.Idle || !position.Idle {
+		t.Errorf("surviving Dispatch consumer after upgrade: reconcile = %+v, %v; dispatch = %+v, %v; want both idle",
+			reconciled, reconcileErr, position, positionErr)
+	}
+	next := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
+	if got := fetchSeqs(t, stream, config.Durable); !slices.Equal(got, []uint64{next.Sequence}) {
+		t.Fatalf("surviving consumer delivered %v, want [%d]", got, next.Sequence)
+	}
+	if err := consumers.checkpointConsumer(ctx, consumers.durables[dispatchDurable]); err != nil {
+		t.Fatal(err)
+	}
+	epoch, found, err := consumers.latestEpoch(ctx, config.Durable)
+	if err != nil || !found || epoch.Epoch != 1 || epoch.FilterGeneration != 1 || epoch.CheckpointSeq != next.Sequence {
+		t.Fatalf("migrated epoch after the first checkpoint: %+v (found %t, %v); want epoch 1, generation 1, checkpoint %d",
+			epoch, found, err, next.Sequence)
+	}
+}
+
 func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
