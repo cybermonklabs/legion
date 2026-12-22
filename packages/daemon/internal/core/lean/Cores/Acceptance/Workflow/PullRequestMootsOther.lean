@@ -45,8 +45,10 @@ open Workflow
 
 def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
 
-/-- A pull request event that is not task `a`'s own. -/
-def e0 : Event := NewPullRequest 300 { task := "a", own := false, tells := false, pullRequest := default }
+/-- A pull request event that is not task `a`'s own: number 8, where `s0`'s PullRequest has number 0. Restated for S1:
+the event carries no Own, so "not `a`'s own" is a pull request other than the one `s0` holds. -/
+def e0 : Event := NewPullRequest 300
+  { task := "a", tells := false, pullRequest := { (default : PullRequest) with number := 8 } }
 
 def moot : Effect :=
   { (default : Effect) with
@@ -70,11 +72,14 @@ theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) :
 
 /-- The event is not task `a`'s own, so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
@@ -84,9 +89,10 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
       ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
+    · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)

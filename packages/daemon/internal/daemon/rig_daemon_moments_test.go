@@ -632,7 +632,7 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 	var run *record.RunRetro
 	err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(ctx, tx, issue.Key, issue.Generation)
+		run, err = r.records.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, r.token(claim.RoleImplementer))
 		return err
 	})
 	if err != nil || issue.Status != "done" || run == nil || !run.Open() {

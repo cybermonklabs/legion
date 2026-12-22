@@ -702,13 +702,8 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 	}
 }
 
-// retireUnstartedOfLeftIssue leaves the claim the issue's open retro after a close names alone,
-// while it retires every other unstarted claim of the left issue: StandsForUnstartedClaim does not
-// count the retro, so an issue standing for nothing but its retro reads as left; retiring the
-// retro's own claim here would make the retro's start relaunch it from Retired, which is waste, not
-// loss. The retro's claim is the token its record names (record.OpenRetroOfIssue, RunRetro.Agent).
-// The fault, the control: without the skip the retro's claim is retired; that the tester's plain
-// unstarted claim is retired shows the skip is the retro's alone.
+// A stale workflow start retires unstarted claims of a left issue, except the exact claims
+// named by its open retros. The plain tester's retirement shows the exemption is not general.
 func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -719,30 +714,47 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	retroToken := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	secondToken := mustClaimToken(t, issue.Key, claim.RolePlanner)
 	otherToken := mustClaimToken(t, issue.Key, claim.RoleTester)
 	retro, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: retroToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the retro claim: %v", err)
 	}
+	second, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: secondToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the second retro claim: %v", err)
+	}
 	other, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: otherToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the other claim: %v", err)
 	}
-	if !retro.Claim().Unstarted() || !other.Claim().Unstarted() {
-		t.Fatalf("the claims are not both unstarted: retro=%s other=%s", retro.Claim().State, other.Claim().State)
+	for _, machine := range []*supervise.Machine{retro, second, other} {
+		if c := machine.Claim(); !c.Unstarted() {
+			t.Fatalf("claim %s is %s, want unstarted", c.Token, c.State)
+		}
 	}
-	// Open a retro after the close on the issue's run, naming the implementer's claim as its agent.
+	// Two tasks have open retros on the same run, with different claims.
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
-			return err
+		for _, retro := range []struct {
+			task  string
+			agent claim.Token
+		}{{"a", retroToken}, {"b", secondToken}} {
+			key := record.TaskRetroKey{Issue: issue.Key, Generation: 1, Task: retro.task}
+			if err := records.MarkTaskRetroStarted(ctx, tx, key, started); err != nil {
+				return err
+			}
+			if err := records.OpenTaskRetro(ctx, tx, key, issue.Tree, started, started.Add(time.Hour), retro.agent, 0); err != nil {
+				return err
+			}
 		}
-		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0)
+		return nil
 	}); err != nil {
 		t.Fatalf("open the retro after the close: %v", err)
 	}
@@ -758,8 +770,10 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the reviewer start of the left issue = %v, want it finished without acting", err)
 	}
-	if c := retro.Claim(); c.State == supervise.StateRetired {
-		t.Fatalf("the retro's unstarted claim was retired, want it left alone")
+	for _, machine := range []*supervise.Machine{retro, second} {
+		if c := machine.Claim(); !c.Unstarted() {
+			t.Fatalf("the retro's claim %s is %s, want it left unstarted", c.Token, c.State)
+		}
 	}
 	if c := other.Claim(); c.State != supervise.StateRetired {
 		t.Fatalf("the plain unstarted claim is %s, want it retired", c.State)

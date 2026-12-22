@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -62,8 +63,10 @@ type runAt struct {
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
-// the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). carried is what each
+// return the workflow core carried in the fact carries for its task (CarryReturn), keyed by the
+// issue's key and the task, which the start of the place that return reaches names (EnterStep).
+// slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -74,6 +77,7 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	carried       map[string][]record.Defect
 	slotStarts    []string
 }
 
@@ -787,7 +791,11 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
+	task := run.place.Task
+	if task == "" {
+		task = plan.DefaultTask
+	}
+	retro, err := e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: run.issue, Generation: run.generation, Task: task})
 	if err != nil {
 		return false, err
 	}

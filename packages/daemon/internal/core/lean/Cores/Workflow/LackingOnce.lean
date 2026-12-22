@@ -73,11 +73,13 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
+      ownState, openStep, lostWorkers⟩,
       effects, at_⟩ :=
   h
 
@@ -129,11 +131,13 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
+      ownState, openStep, lostWorkers⟩,
       effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
@@ -149,12 +153,13 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
+    {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
       owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand⟩, effects, at_⟩ := by
+      mergeCannotLand, awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
   exact ⟨{ r1 with beforeWait := true }, List.mem_map_of_mem h1, ht, hp⟩
@@ -393,6 +398,10 @@ theorem RunsAt.forgetRunningAgent {st : Stepping} {task : String} (h : RunsAt a 
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task
   rw [hr]; exact h
 
+theorem RunsAt.clearSignOff {st : Stepping} {t : Task} (h : RunsAt a st) : RunsAt a (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]; exact h
+
 theorem RunsAt.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : RunsAt a st) : RunsAt a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
@@ -419,12 +428,12 @@ theorem RunsAt.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' runs_step
 
 theorem RunsAt.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : RunsAt a st) : RunsAt a (awaitChildren st ti t mb c n reason) := by
   runs_unfold [Workflow.awaitChildren]
   repeat' runs_step
 
-theorem RunsAt.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : RunsAt a st) :
-    RunsAt a (holdsStart st t mb c n).2 := by
+theorem RunsAt.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : RunsAt a st) : RunsAt a (holdsStart st t mb c n reason).2 := by
   show RunsAtP a _
   runs_unfold [Workflow.holdsStart]
   repeat' runs_step
@@ -435,13 +444,13 @@ theorem RunsAt.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : S
   repeat' runs_step
 
 theorem RunsAt.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : RunsAt a st) :
-    RunsAt a (enterReady st t step claim mb c reason n fromAgent failed) := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : RunsAt a st) :
+    RunsAt a (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   runs_unfold [Workflow.enterReady]
   repeat' runs_step
 
-theorem RunsAt.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : RunsAt a st) : RunsAt a (enter st t mb c reason n) := by
+theorem RunsAt.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : RunsAt a st) : RunsAt a (enter st t mb c reason n fresh) := by
   runs_unfold [Workflow.enter]
   repeat' runs_step
 
@@ -611,25 +620,13 @@ theorem implementationInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) 
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
-/-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
+/-- Where the join of `t` is ready on `b`, it is the same join on `a`: each id it could read passed on `b`, so `b` holds
+there `a`'s task or `a`'s held, and the join reads the same ids, carried case and all (`RejoinMono.joinInputs_same`). -/
 theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_low h t] at hp
-  unfold joinInputs
-  rw [implementationInputs_low h t]
-  dsimp only
-  congr 2
-  apply forIn_congr_mem
-  intro id hid r
-  obtain ⟨hok, hv⟩ := h.taskOf_passed id (hp id hid)
-  generalize Workflow.taskOf b id = p at hok hv
-  generalize Workflow.taskOf a id = q at hok hv
-  obtain ⟨u, ok⟩ := p
-  obtain ⟨v, ok'⟩ := q
-  dsimp only at hok hv ⊢
-  subst hok
-  rcases hv with rfl | rfl <;> rfl
+  exact joinInputs_same t (implementationInputs_low h t) fun id hid => h.taskOf_passed id (hp id hid)
 
 theorem joinedCurrent_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinedCurrent b t = joinedCurrent a t := by

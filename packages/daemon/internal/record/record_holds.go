@@ -243,12 +243,14 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //   - A task at no act (admitted) of a root that waits on a person before its first step stands in
 //     awaiting_person, and one of an issue parked at done (OwnState done) stands in done.
 //   - A done task whose line holds the merge stands in verifying, with no hold, while its issue's
-//     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
-//     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
-//     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (the workflow core's
-//     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
-//     merge (workflow's pullRequestOpened).
+//     close waits (OwnState verifying), and so does the done task the record names as the one that
+//     verifying stands over (PlanTask.VerifyingOver), once a version gave the plan another task
+//     that merges. Line adds the retro and the merge only to the line of the task that merges
+//     (plan.Line), so this case reads that task alone. Verifying is the wait of that task's merge
+//     for its close (workflow's enterVerifying and derivedStanding). Its readers read that task's
+//     standing: the merger's completion owed in verifying (the workflow core's leftItsPhase, api's
+//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
+//     pullRequestOpened).
 //
 // A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
@@ -264,7 +266,7 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.AwaitingPerson, nil
 	case at == phase.Admitted && issue.OwnState == IssueDone:
 		return phase.Done, nil
-	case task.State == TaskDone && issue.OwnState == IssueVerifying && slices.Contains(line, phase.Merging):
+	case task.State == TaskDone && issue.OwnState == IssueVerifying && (task.VerifyingOver || slices.Contains(line, phase.Merging)):
 		return phase.Verifying, nil
 	}
 	return at, hold
@@ -413,7 +415,7 @@ const (
 // resumes the parent from this when no open child is left (workflow's ReturnFromChildren): a held
 // planning or implementing starts that phase, and a held testing, reviewing or accepting, or a
 // held step after the implementer's, starts the first step of that task's walk after the
-// implementer's where that step stands at or before it (ReturnStep), testing on today's line, and
+// implementer's where that step stands at or before it (ReturnsPastImplementing), testing on today's line, and
 // the held start itself where the walk holds no such step or the pull request merged during the
 // wait.
 // Each task the return starts names every child of Children that merged during the wait.
@@ -499,36 +501,15 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
-// R12), as the first step of the issue's walk after the implementer's rather than as itself
-// (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
-// wait ran on a base without the children's merges, and a held planning or implementing comes
-// back as that phase. A held step, the step of a role the deployment defines, does too where its
-// place stands after the implementer's: several steps can run as step, so the workflow reads that
-// by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
-// the implementer's comes back as itself.
+// R12), as the first step of the issue's walk after the implementer's rather than as itself: a
+// held testing, reviewing or accepting does, since each round of them before the wait ran on a base
+// without the children's merges, and a held planning or implementing comes back as that phase. A
+// held step, the step of a role the deployment defines, does too where its place stands after the
+// implementer's: several steps can run as step, so the workflow reads that by the place the task
+// stood at through the wait (workflow's Walk.returnPlace), and a step before the implementer's
+// comes back as itself.
 func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
-}
-
-// ReturnStep is the phase a held start of held comes back as once no open child is left and the
-// pull request has not merged, steps being the phases of the steps of the issue's walk in their
-// order: for a held testing, reviewing or accepting (ReturnsPastImplementing), the first step
-// after the implementer's in the walk's own order, where that step stands at or before held —
-// testing on today's line, reviewing on a walk of an implementer, a reviewer and the owner's
-// acceptance, and reviewing for a held testing on a walk that puts the reviewer before the tester;
-// and held itself where no step does: where steps hold no implementer's step or no step of held,
-// or hold held before the implementer's. Any other held start comes back as itself. A held step
-// is read here at the first step that runs as step, so the workflow reads a held step by the place
-// its task stood at instead (Walk.returnPlace), since several steps can run as step.
-func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
-	if !ReturnsPastImplementing(held) {
-		return held
-	}
-	implementing, at := slices.Index(steps, phase.Implementing), slices.Index(steps, held)
-	if implementing < 0 || at <= implementing {
-		return held
-	}
-	return steps[implementing+1]
 }
 
 // ParkedDecision is a person's decision on a tree nobody in it could hear, which the daemon

@@ -193,8 +193,9 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact absurd ha (by simp)
+    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
     | exact implementationInputs_mem s.tasks t x ha
+    | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/
 
@@ -340,16 +341,16 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    {reason : String} : WriteShape st (awaitChildren st ti t mb c ended reason) ti t := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} :
+    WriteShape st (holdsStart st t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -437,20 +438,22 @@ theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : Writ
     · rw [c1, List.set_set]
 
 /-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
-theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
     ∃ st' : Stepping, WriteShape st st' (taskIndex st.s.tasks t.id).1 t ∧
       (taskIndex st'.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 ∧
-      (WriteShape st (enter st t mb c reason ended) (taskIndex st.s.tasks t.id).1 t ∨
-        WriteShape st' (enter st t mb c reason ended)
+      (WriteShape st (enter st t mb c reason ended fresh) (taskIndex st.s.tasks t.id).1 t ∨
+        WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2
+      (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
     exact holdsStart_shape _ t mb c ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -485,10 +488,12 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     exact WriteShape.rememberHeldRetroAgent _ h
 
 /-- What `enter` keeps whatever the task at `t`'s index: the applied keys and `movedAt`, its effects appended. -/
-theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
-    (enter st t mb c reason ended).s.applied = st.s.applied ∧ (enter st t mb c reason ended).s.movedAt = st.s.movedAt ∧
-      ∃ m, (enter st t mb c reason ended).effects = st.effects ++ m := by
-  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended
+theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
+    (enter st t mb c reason ended fresh).s.applied = st.s.applied ∧
+      (enter st t mb c reason ended fresh).s.movedAt = st.s.movedAt ∧
+      ∃ m, (enter st t mb c reason ended fresh).effects = st.effects ++ m := by
+  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended fresh
   · obtain ⟨a, b, -, m, e⟩ := h2
     exact ⟨a, b, m, e⟩
   · obtain ⟨a1, b1, -, m1, e1⟩ := h1
@@ -531,8 +536,8 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   repeat' split
   all_goals simp only [emit_attests, tellEnded_attests]
 
-theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
+theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} :
+    (holdsStart st t mb c ended reason).2.s.attests = st.s.attests := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -568,7 +573,7 @@ theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : O
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by
+    (enterReady q t step claim mb c reason n fromAgent failed fresh).s.attests = q.s.attests := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -576,13 +581,13 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
     mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
 
 set_option backward.split false in
-theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
-  rw [forgetRunningAgent_attests] at h
+theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
+  rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]
@@ -779,10 +784,11 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place. -/
+/-- The failed input `id` moved back to its last implementing place, its carried mark ended. -/
 def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1,
+               endedUnmerged := false }
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,

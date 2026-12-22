@@ -178,25 +178,20 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The retro run a claim serves (claims.serving_retro_run) and the retro run its pending task is
-// of (pending_task_deliveries.retro_run) round-trip beside the production check look the claim
-// serves and its task is of, as a restart reads them: a claim rebuilt without them would route
-// the report of its retro after a close as a phase completion (INFRA-5602). The claim also serves
-// a look and the task is of a run and an entry, so a column written under another's name is read
-// back as the wrong field and fails by its field. The claim and the delivery are compared whole
-// (sameClaim), the look's times as instants.
-func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T) {
+// Reloading a claim must distinguish its last retro from a queued sibling in the same run.
+func TestAClaimRoundTripsTheRetroItServesAndTheRetroOfItsPendingTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.ServingRetroRun = 6
+	want.ServingRetroRun, want.ServingRetroTask = 6, "a"
 	want.Pending = &supervise.Delivery{
 		ID:          "delivery-1",
 		Task:        "Continue the issue. Issue: LEGION-209. Phase: retro.",
+		PlanTask:    "b",
 		Generation:  4,
 		CheckLook:   supervise.CheckLook{Look: 2, OpenedAt: at(3)},
-		RetroRun:    5,
+		RetroRun:    6,
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 	}
@@ -208,6 +203,26 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 		t.Fatalf("put delivery: %v", err)
 	}
 
+	sameClaim(t, onlyClaim(t, store), want)
+	first := supervise.RetroRef{Run: 6, Task: "a"}
+	if got := onlyClaim(t, store).ServingRetroRef(); got != first {
+		t.Fatalf("after loading the unconfirmed delivery the claim serves retro %+v, want %+v", got, first)
+	}
+
+	delivery := *want.Pending
+	delivery.ConfirmedAt = at(4)
+	if err := store.PutClaimAndDelivery(ctx, want, delivery); err != nil {
+		t.Fatalf("confirm delivery: %v", err)
+	}
+	second := supervise.RetroRef{Run: 6, Task: "b"}
+	if got := onlyClaim(t, store).ServingRetroRef(); got != second {
+		t.Fatalf("after loading the confirmed delivery the claim serves retro %+v, want %+v", got, second)
+	}
+
+	want.Pending, want.ServingRetroTask = nil, "b"
+	if err := store.RetireDelivery(ctx, want, delivery.ID); err != nil {
+		t.Fatalf("retire delivery: %v", err)
+	}
 	sameClaim(t, onlyClaim(t, store), want)
 }
 

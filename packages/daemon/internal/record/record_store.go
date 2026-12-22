@@ -401,11 +401,6 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
-	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
-	// case, by issue: the stacked merges a merge of base carries on (workflow's
-	// closeOtherTasksCarriedBy).
-	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request
@@ -548,27 +543,19 @@ type Store interface {
 	// first (RunRetro.RetroStartedAt), and refuses a run with no row. Both are what the close reads
 	// to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error
-	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
-	// on the run's row (openedAt, the bound it ends at, its agent's claim token, and the entry of a
-	// retro already running at the close), and refuses a run with no row or one whose retro of no
-	// phase was opened already. EndRetroAfterClose ends it with an outcome and its cause, and
-	// answers the row and true, or the zero row and false where the retro is not open.
-	// DropRetroQueued deletes queued retro_bound and retro start rows of the run from the outbox.
-	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
-		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
-	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
-		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
-	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
-	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
-	// nil for none.
+	MarkTaskRetroStarted(ctx context.Context, tx pgx.Tx, key TaskRetroKey, at time.Time) error
+	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
+	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
+	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
+	OpenTaskRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
+	LatestRetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (*RunRetro, error)
+	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
+	// RunRetro and NewestRunRetro read issue-wide start and workflow mode, not retro standing.
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	// OpenRetroOfIssue is the issue's open retro after a close, nil for none; OpenRetrosOfTree
-	// those of tree's issues, by bound, then by issue.
-	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	// OpenRetrosOfTree returns the open task retros of the tree, by bound, issue, generation and task.
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
 	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
 	// finding at now: a retro after a close of the tree is open, or the last one ended within
@@ -579,6 +566,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryRunRules writes, on the plan of issue at generation to, the completion rules of the run
+	// at generation from (RunRetro.TaskAttestations, false for a run with no row), for a next change
+	// that carried that plan with its run state; the plan reads them until its own run starts, and
+	// that run's row takes them (MarkRunStarted).
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -842,7 +834,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -1205,6 +1202,14 @@ type Store interface {
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
 	// with cleared runtime state. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
+	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
+	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
+	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
+	// the plan does not hold is refused, naming it.
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

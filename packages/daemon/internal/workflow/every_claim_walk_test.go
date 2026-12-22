@@ -366,10 +366,11 @@ func retroEndSparesSecondClaim(t *testing.T) {
 		if err := records.MarkRunStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, false); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
+		retro := record.TaskRetroKey{Issue: child.Key, Generation: child.Generation, Task: plan.DefaultTask}
+		if err := records.MarkTaskRetroStarted(t.Context(), tx, retro, checkOpened); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
+		return records.OpenTaskRetro(t.Context(), tx, retro, child.Tree, checkOpened,
 			checkOpened.Add(RetroAfterCloseBound), want, 0)
 	})
 	mark := lastOutboxID(t, rig.pool)
@@ -514,7 +515,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test")
+		return engine.beginLinger(ctx, tx, root, "done", nil, "a test")
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}

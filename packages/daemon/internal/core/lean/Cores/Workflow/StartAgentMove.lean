@@ -74,9 +74,9 @@ theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFr
   · exact mootOwed_calm _ _ _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho)
 
-theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
-    AgentInv (refuse st status code words).1 :=
-  (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
+theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) {unspent : Bool} (h : AgentInv st.s) :
+    AgentInv (refuse st status code words unspent).1 :=
+  (show Fixed st.s (refuse st status code words unspent).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
 
 theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuseSpent st r code words).1 :=
@@ -495,7 +495,7 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
@@ -619,11 +619,12 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
 
 namespace StartAgentMove
 
-/-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised. -/
+/-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised, its
+carried mark ended. -/
 def returnedTask (st : Stepping) (id : String) (place : Int64) : Task :=
   { st.s.tasks.getD (taskIndex st.s.tasks id).1 default with
     «at» := place, state := TaskRunning, wait := "",
-    pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1 }
+    pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1, endedUnmerged := false }
 
 /-- `returnInput`'s entry of the returned input, moved back. -/
 def returnEntered (st : Stepping) (id : String) (place : Int64) (carried : Handoff) : Stepping :=

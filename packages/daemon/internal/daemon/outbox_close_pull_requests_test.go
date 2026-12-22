@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -289,24 +288,13 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 	return states
 }
 
-// The merge of the pull request of the task that merges closes each other open pull request of the
-// issue's tasks, as the implement App, each with the comment `Merged in #<n>.`: b needs a, c and d,
-// so b is the task that merges. a's pull request #1 is on the issue's branch, b's #2, c's #3 and
-// d's #4 on their own, and #5 is on a branch no task of the issue holds, which Legion did not open.
-// #4 merges first, which queues no close: d is no task that merges. Then #2 merges: the merge
-// queues one row that closes #1 and #3, which comments `Merged in #2.` on each and then closes it,
-// and leaves #2, the merged #4 and #5 alone. The row run again finds both closed and does nothing
-// more.
-//
-// The fault it catches is the pull requests of the other tasks left open after the issue merged,
-// which GitHub leaves open (its control: the merge without the row, which leaves #1 and #3 open),
-// and the implement App's close of a pull request it did not open (its control: the row that reads
-// each open pull request of the issue, whatever its branch, which closes #5).
-func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
+// B's merge contains the heads of A and C but not E. Neither is a reason for Legion to close
+// a sibling's pull request. Only GitHub decides whether the merge also merged another request.
+func TestAMergeDoesNotCloseASiblingsPullRequest(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d"}}, plannedTask{id: "c"}, plannedTask{id: "d"})
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d", "e"}}, plannedTask{id: "c"}, plannedTask{id: "d"}, plannedTask{id: "e"})
 	closing := &closingGitHub{}
-	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"), rig.branch(t, "b"), rig.branch(t, "c"), rig.branch(t, "d"), "legion/LEGION-208.gone")
+	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"), rig.branch(t, "b"), rig.branch(t, "c"), rig.branch(t, "d"), "legion/LEGION-208.gone", rig.branch(t, "e"))
 	closeRows := func() []record.TaskPullRequestsClose {
 		return queuedPayloadsOf[record.TaskPullRequestsClose](t, rig, record.OutboxKindTaskPullRequestsClose)
 	}
@@ -316,32 +304,29 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 		t.Fatalf("the rows that close pull requests after d's merge = %+v, want none: d is no task that merges", closes)
 	}
 
-	rig.merge(t, 2)
-	want := record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation, Numbers: []int{1, 3}, Comment: "Merged in #2."}
-	closes := closeRows()
-	if len(closes) != 1 || !reflect.DeepEqual(closes[0], want) {
-		t.Errorf("the rows that close pull requests after b's merge = %+v, want the one %+v: the open pull request of each other task, and none on a branch no task holds", closes, want)
-	}
-	for _, queued := range closes {
-		row := mustOutboxRow(t, taskBranchIssue.Key, queued, time.Now())
-		for range 2 {
-			if err := rig.runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("execute the row that closes pull requests: %v", err)
-			}
+	client := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+	mergeOn := func(base, head string) string {
+		t.Helper()
+		var answer struct{ SHA string }
+		if err := client.Post(t.Context(), "/merges", map[string]string{"base": base, "head": head}, &answer); err != nil || answer.SHA == "" {
+			t.Fatalf("merge %s into %s through the fake GitHub = %q, %v", head, base, answer.SHA, err)
 		}
+		return answer.SHA
 	}
-	marked := func(number int) string {
-		return "Merged in #2." + ghbranch.CommentMarker(record.CloseCommentKey("acme/widgets", number, "Merged in #2.")[:16])
+	b := rig.branch(t, "b")
+	mergeOn(b, rig.branch(t, "a"))
+	mergeOn(b, rig.branch(t, "c"))
+	mergeSHA := mergeOn("main", b)
+	applyFact(t, rig.pool, "test", "merged-2", intake.PullRequestMerged{Repo: "acme/widgets", Number: 2,
+		MergeSHA: mergeSHA, HeadSHA: rig.github.Head(t, b)}, rig.runner.handlers...)
+	if closes := closeRows(); len(closes) != 0 {
+		t.Fatalf("b's merge queued sibling closes %+v; want none, even for absorbed heads", closes)
 	}
-	calls := []string{
-		fmt.Sprintf("comment %q on #1 with implement-app-token-for-acme", marked(1)), "close #1 with implement-app-token-for-acme",
-		fmt.Sprintf("comment %q on #3 with implement-app-token-for-acme", marked(3)), "close #3 with implement-app-token-for-acme",
+	if got := closing.calls(); len(got) != 0 {
+		t.Errorf("the comments and closes GitHub received = %q, want none", got)
 	}
-	if got := closing.calls(); !slices.Equal(got, calls) {
-		t.Errorf("the comments and closes GitHub received = %q, want %q", got, calls)
-	}
-	if got, want := rig.pullRequestStates(), map[int]string{1: "closed", 2: "open", 3: "closed", 4: "open", 5: "open"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the pull requests on GitHub stand %v, want %v: #2 and #4 merged, and #5 is no task's", got, want)
+	if got, want := rig.pullRequestStates(), map[int]string{1: "open", 2: "open", 3: "open", 4: "open", 5: "open", 6: "open"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Legion changed the pull request states: got %v, want %v", got, want)
 	}
 }
 

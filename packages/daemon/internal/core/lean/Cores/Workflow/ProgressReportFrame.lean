@@ -197,7 +197,7 @@ theorem stepAt_before {t : Task} {p : Int64} (hok : (stepAt t t.«at»).2 = true
 /-- A taken report's explicit return is strictly before its reporting site. -/
 theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hp : 0 < r.returnTo) :
     r.returnTo < site s r := by
-  have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inl hr)))
+  have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inr (Or.inl hr))))
   have he : returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo = "" :=
     Classical.byContradiction fun hw => hn ⟨hp, hw⟩
   exact returnRefusal_lt _ _ _ _ _ he
