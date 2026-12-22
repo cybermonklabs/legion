@@ -309,6 +309,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "shellcheck_darwin_amd64",
+    build_file_content = 'exports_files(["shellcheck"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "shellcheck-darwin-amd64",
+    strip_prefix = "shellcheck-v{version}",
+)
+
+ci_tools_archive(
+    name = "shellcheck_darwin_arm64",
+    build_file_content = 'exports_files(["shellcheck"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "shellcheck-darwin-arm64",
+    strip_prefix = "shellcheck-v{version}",
+)
+
+ci_tools_archive(
     name = "actionlint_linux_amd64",
     build_file_content = 'exports_files(["actionlint"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -320,6 +336,76 @@ ci_tools_archive(
     build_file_content = 'exports_files(["actionlint"])',
     ci_tools = "//:.github/ci-tools.yaml",
     row = "actionlint-aarch64",
+)
+
+ci_tools_archive(
+    name = "actionlint_darwin_amd64",
+    build_file_content = 'exports_files(["actionlint"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "actionlint-darwin-amd64",
+)
+
+ci_tools_archive(
+    name = "actionlint_darwin_arm64",
+    build_file_content = 'exports_files(["actionlint"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "actionlint-darwin-arm64",
+)
+
+ci_tools_archive(
+    name = "conftest_linux_amd64",
+    build_file_content = 'exports_files(["conftest"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "conftest",
+)
+
+ci_tools_archive(
+    name = "conftest_linux_arm64",
+    build_file_content = 'exports_files(["conftest"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "conftest-aarch64",
+)
+
+ci_tools_archive(
+    name = "conftest_darwin_amd64",
+    build_file_content = 'exports_files(["conftest"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "conftest-darwin-amd64",
+)
+
+ci_tools_archive(
+    name = "conftest_darwin_arm64",
+    build_file_content = 'exports_files(["conftest"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "conftest-darwin-arm64",
+)
+
+ci_tools_archive(
+    name = "sqruff_linux_amd64",
+    build_file_content = 'exports_files(["sqruff"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "sqruff",
+)
+
+ci_tools_archive(
+    name = "sqruff_linux_arm64",
+    build_file_content = 'exports_files(["sqruff"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "sqruff-aarch64",
+)
+
+ci_tools_archive(
+    name = "ryl_linux_amd64",
+    build_file_content = 'exports_files(["ryl"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "ryl",
+)
+
+ci_tools_archive(
+    name = "ryl_linux_arm64",
+    build_file_content = 'exports_files(["ryl"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "ryl-aarch64",
 )
 
 ci_tools_archive(

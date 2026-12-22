@@ -103,7 +103,7 @@ with_tools_test(
     deadline = 1500,
     tags = [
         "block-network",
-        "cpu:4",
+        "cpu:16",
         "resources:memory:6000",
     ],
     test = "//bazel/sh:checkout.sh",
@@ -141,7 +141,7 @@ with_tools_test(
     deadline = 1500,
     tags = [
         "block-network",
-        "cpu:4",
+        "cpu:16",
         "resources:memory:4000",
     ],
     test = "//bazel/sh:checkout.sh",
