@@ -37,9 +37,12 @@ func TestGitHubMergeStateDoesNotReportAJoinedReviewStep(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// A kept completion has a time (#11172), and only a completion moves the task on GitHub's answer:
+			// without CompletedAt the serial reviewer's row is no completion, and the joined controls
+			// would hold for that reason alone.
 			seedPhase(t, pool, record.PhaseRow{Issue: key, StepTask: "a", StepPlace: tc.reviewer,
 				Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1,
-				Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
+				CompletedAt: stepClock, Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			before := tasksOf(t, pool, engine, key)["a"]
 			if before.Place != stepPlace(tc.at) || len(before.JoinReported) != 0 {
