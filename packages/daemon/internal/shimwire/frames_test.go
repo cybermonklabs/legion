@@ -141,36 +141,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{"shutdown", `{"type":"shutdown"}`, Shutdown{}},
 		{
-			"adopt-working-copy",
-			`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`,
-			AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000},
-		},
-		{
-			"adopt-working-copy-result",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":true}`,
-			AdoptWorkingCopyResult{ID: "r4", OK: true},
-		},
-		{
-			"failed adopt-working-copy-result",
-			`{"type":"adopt-working-copy-result","id":"r4","ok":false,"error":"no workspace"}`,
-			AdoptWorkingCopyResult{ID: "r4", OK: false, Error: "no workspace"},
-		},
-		{
-			"start-at-branch",
-			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
-			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
-		},
-		{
-			"start-at-branch-result",
-			`{"type":"start-at-branch-result","id":"s1","ok":true,"moved":true,"from":"` + strings.Repeat("a", 40) + `","at":"` + strings.Repeat("b", 40) + `","behindBase":true}`,
-			StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true},
-		},
-		{
-			"failed start-at-branch-result",
-			`{"type":"start-at-branch-result","id":"s1","ok":false,"error":"Bookmark legion/ACME-1 is conflicted.","moved":false,"behindBase":false}`,
-			StartAtBranchResult{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
-		},
-		{
 			"rpc_chunk",
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
@@ -548,34 +518,15 @@ func TestALineThatIsNotAJSONObjectIsRefused(t *testing.T) {
 	}
 }
 
-// Four frames the shipped code refuses when their fields are malformed, because in each case the
+// Three frames the shipped code refuses when their fields are malformed, because in each case the
 // sender is the only writer and a malformed one is a bug to name: the hello
-// (worker-stream-listener.ts:140-148), the daemon's adoption request (worker-shim.ts:171-180), the
-// compaction request and the launcher's volume report.
+// (worker-stream-listener.ts:140-148), the compaction request and the launcher's volume report.
 func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T) {
 	if err := (Hello{BootToken: "boot-1"}).Validate(); err != nil {
 		t.Fatalf("Hello.Validate: %v", err)
 	}
 	if err := (Hello{}).Validate(); !errors.Is(err, ErrMalformedFrame) {
 		t.Fatalf("Hello{}.Validate = %v, want ErrMalformedFrame", err)
-	}
-	good := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
-	if err := good.Validate(); err != nil {
-		t.Fatalf("AdoptWorkingCopy.Validate: %v", err)
-	}
-	for _, tc := range []struct {
-		name  string
-		frame AdoptWorkingCopy
-	}{
-		{"no id", AdoptWorkingCopy{JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}},
-		{"no jjUser", AdoptWorkingCopy{ID: "r4", JJEmail: "l@example.com", TimeoutMs: 1}},
-		{"no jjEmail", AdoptWorkingCopy{ID: "r4", JJUser: "legion", TimeoutMs: 1}},
-		{"no timeout", AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com"}},
-		{"negative timeout", AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: -1}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
-		}
 	}
 	// A handoff with no instructions writes a document that need not keep the reviewer's entry,
 	// so the daemon never sends it.
@@ -612,86 +563,23 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
-// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
-// own working copy being "": a branch of any other shape is refused, since the shim decides from it
-// which working copy the adoption is of.
-func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
-	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
-	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
-		frame.Branch = branch
-		if err := frame.Validate(); err != nil {
-			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
-		}
-	}
-	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
-		frame.Branch = branch
-		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
-		}
-	}
-}
-
-// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
-// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
-// daemon reads each as a commit id and nothing else (runtime.StartedAt).
-func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
-	commit := strings.Repeat("c", 40)
-	for _, good := range []StartAtBranch{
-		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
+// A daemon of an earlier release sends `adopt-working-copy` ahead of a phase task and
+// `start-at-branch` for a next change. This package models neither: each decodes to Raw, which
+// keeps the line verbatim, so a shim passes it on as a frame it does not know (internal/shim's
+// fromDaemon) and runs nothing for it.
+func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000,"branch":"legion/ACME-1.d"}`,
+		`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
 	} {
-		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+		frame, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
 		}
-	}
-	for _, tc := range []struct {
-		name  string
-		frame StartAtBranch
-	}{
-		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
-		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
-		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
-		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
-		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
-		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		raw, ok := frame.(Raw)
+		if !ok || string(raw.JSON) != line {
+			t.Errorf("Decode(%s) = %#v, want the line kept verbatim as a frame this package does not model", line, frame)
 		}
-	}
-	for _, good := range []StartAtBranchResult{
-		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
-		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
-	} {
-		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		frame StartAtBranchResult
-	}{
-		{"no id", StartAtBranchResult{OK: true, From: commit, At: commit}},
-		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
-		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
-		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
-	} {
-		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
-		}
-	}
-}
-
-// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
-// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
-// has. releaseBefore is that release's line: its four members, in their order.
-func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
-	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
-	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(line) != releaseBefore {
-		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
 	}
 }
 
