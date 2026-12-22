@@ -27,22 +27,18 @@ def pullRequestAtAnotherHeadWords (issue commit : String) (pr : PullRequest) (im
   s!"The daemon moves {issue} to the next step of its task once the pull request's head is the commit its completion reports. " ++
   s!"When the work should not go on, decide {issue}'s phase as for a pull request closed without merging."
 
-def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (pr : PullRequest) : Stepping :=
+def heldHeadWords (s : State) (t : Task) (row : Row) (pr : PullRequest) : String :=
+  if standing t == Implementing then pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer
+  else
+    s!"Task {t.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. " ++
+      s!"The task moves on when that pull request reaches {row.commit}."
+
+def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (row : Row) (pr : PullRequest) : Stepping :=
   (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
       to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
-      why := pullRequestAtAnotherHeadWords st.s.issue commit pr st.s.implementer } }).2
-
-def tellImplementationAtAnotherHead (st : Stepping) (t : Task) (phase : Phase) (row : Row)
-    (pr : PullRequest) : Stepping :=
-  if phase == Implementing then tellPullRequestAtAnotherHead st t row.commit pr
-  else
-    let why := s!"Task {t.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. The task moves on when that pull request reaches {row.commit}."
-    (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at», why } }).2
+      why := heldHeadWords st.s t row pr } }).2
 
 def letsImplementationMove (pr : PullRequest) : Bool :=
   (pr.state == PullRequestOpen || pr.state == PullRequestMerged) && !pr.mergedIntoIssueBase

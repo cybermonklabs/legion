@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -96,6 +99,36 @@ func TestRepeatedRoleRunsEachPosition(t *testing.T) {
 			checkOrderedRetro(r, second, "implementer")
 		})
 	}
+}
+
+func TestRepeatedDefaultRoleBootsAndRunsTwoFreshAgents(t *testing.T) {
+	t.Parallel()
+	settings := strings.Replace(stateGoldenSettingsFile, "  LEGION: {}",
+		"  LEGION: {default_steps: [implementer, tester, reviewer, tester, acceptance:owner]}", 1)
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("load default steps with a tester at places 2 and 4: %v", err)
+	}
+	r := newTasksRigWith(t, false, cfg.Projects["LEGION"])
+	r.openGate(phase.Implementing)
+	implementer, step := expectOrderedStep(r, "default", 1, phase.Implementing)
+	r.implement(implementer, step)
+	first, step := expectOrderedStep(r, "default", 2, phase.Testing)
+	r.test(first, step)
+	reviewer, step := expectOrderedStep(r, "default", 3, phase.Reviewing)
+	r.review(reviewer, step)
+	second, step := expectOrderedStep(r, "default", 4, phase.Testing)
+	if first.token == second.token || first.session == second.session {
+		t.Fatalf("tester at place 2 was %s in %s; tester at place 4 was %s in %s; want separate agents and sessions",
+			first.token, first.session, second.token, second.session)
+	}
+	r.test(second, step)
+	r.waitPhase(phase.Accepting)
+	assertOrderedPlace(r, "default", 5)
 }
 
 func TestAReaderBeforeTheLastImplementationIsRefused(t *testing.T) {

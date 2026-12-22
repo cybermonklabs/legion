@@ -22,15 +22,13 @@ const maxOpenDefects = 20
 
 // defectReport applies a role's report_defect (intake.DefectReport, D8). It is refused, recording
 // nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that lingers
-// (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
-// passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
-// the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
-// caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
-// text, trimmed with its white space folded, is an open reported defect's of the issue is that
-// defect, and one naming a check whose reason still stands (checkReasonStands) joins that reason:
-// either answers that defect's id and records nothing. A reason that a change already answered
-// takes no report, which is then a defect of its own. Past those, a report on an issue that holds
-// maxOpenDefects open reported defects is refused DEFECT_LIMIT_REACHED. Otherwise it records the
+// (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before the relevant task's
+// last step passed (DEFECT_BEFORE_LAST_STEP), or for a caller that may not report there
+// (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect).
+// A report of an open defect with the same text, after folding white space, returns its id.
+// A report naming a check whose reason still stands joins that reason without recording a new
+// defect. A reason that a change already answered takes no report. A report that would exceed
+// maxOpenDefects is refused DEFECT_LIMIT_REACHED. Otherwise it records the
 // defect at the issue's generation, writes it into the stored wait that close-wait.md renders
 // (waitNamesDefects), and tells the owning architect where another role reported it
 // (defect-reported).
@@ -59,14 +57,15 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) && (!allowed || fact.Role == claim.RoleArchitect) {
+	pastLastStep := record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) || allowed && fact.Role != claim.RoleArchitect
+	if !pastLastStep {
 		return refused("DEFECT_BEFORE_LAST_STEP", fmt.Sprintf(
 			"%s stands in %s, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.",
 			issue.Key, record.StandsAt(issue))), nil
 	}
 	if !allowed {
 		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_CALLER_NOT_ALLOWED", Message: fmt.Sprintf(
-			"the %s may not report a defect of %s while it stands in %s: a worker reports during its retro, the merger in merging and in verifying until its completion of the merged generation lands, and the owning architect from retro on. This report recorded nothing.",
+			"the %s may not report a defect of %s while it stands in %s: a worker reports during its retro, the merger while its task merges or still owes its completion, and the owning architect from retro on. This report recorded nothing.",
 			fact.Role, issue.Key, record.StandsAt(issue))}}, nil
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
@@ -110,7 +109,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
+	if err := e.waitNamesDefects(ctx, tx, issue, nil, fact.Role == claim.RoleMerger); err != nil {
 		return intake.Result{}, err
 	}
 	if fact.Role != claim.RoleArchitect {
@@ -190,7 +189,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	if !ended {
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}); err != nil {
+	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}, false); err != nil {
 		return intake.Result{}, err
 	}
 	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
@@ -218,12 +217,18 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 }
 
 // mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
-// task's last step: the worker of its open retro, the merger of a task while that task stands at
-// its merge (mergerAtItsMerge), and the architect that owns the issue by the rule of sign_off from
-// retro on, a hold included.
+// task's last step: the worker of its open retro, the merger by its own merge run
+// (mergerMayReportDefect), and the architect that owns the issue by the rule of sign_off from retro
+// on, a hold included.
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
 	if fact.Role == claim.RoleArchitect {
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+	}
+	if fact.Role == claim.RoleMerger {
+		ok, err := e.mergerMayReportDefect(ctx, tx, issue, fact.By)
+		if err != nil || ok || issue.Phase != phase.Retro {
+			return ok, err
+		}
 	}
 	if issue.Phase == phase.Retro {
 		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
@@ -239,12 +244,10 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 		// A legacy retro without a run record belongs to the issue's implementer.
 		return fact.Role == claim.RoleImplementer, nil
 	}
-	if fact.Role == claim.RoleMerger {
-		return e.mergerAtItsMerge(ctx, tx, issue, fact.By)
-	}
 	if fact.By == "" {
 		return false, nil
 	}
+	// An open retro names its actual agent, which may work another role's step.
 	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
 	if err != nil || open == nil || !open.Open() {
 		return false, err
@@ -256,36 +259,38 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return record.TaskRetroHolds(issue, stored, *open), nil
 }
 
-// mergerAtItsMerge says whether merger, a merger's claim, works the merge of a task of issue that
-// stands at its merge, read from the merger's own open run at the issue's generation. The merger
-// reports a defect before its completion, which comes before each merge (prompts/roles/merger.md),
-// so the merger of a task at its merge is judged by that task while another task still
-// implements, not by the phase the issue's tasks derive. A run with no plan rows, or a merger with
-// no open run of a task's merge, is judged by the issue: in merging, and in verifying until the
-// merger's completion of the merged generation lands (Issue.MergerCompletionOwed).
-func (e *Engine) mergerAtItsMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, merger claim.Token) (bool, error) {
+// mergerMayReportDefect says whether merger, a merger's claim, may report a defect of issue, read
+// from its own run of a task's merge at the issue's generation. The merger reports a defect before
+// its completion, which comes before each merge (prompts/roles/merger.md), so the merger of a task
+// is judged by that task while another task still implements, not by the phase the issue's tasks
+// derive: its open run while its task stands at merging, or its finished run while its task still
+// owes that run's completion (PlanTask.MergerOwedEntry). A run with no plan rows, or a merger with no
+// run of a task's merge, is judged by the issue: in merging, and in verifying until the merger's
+// completion of the merged generation lands (Issue.MergerCompletionOwed).
+func (e *Engine) mergerMayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, merger claim.Token) (bool, error) {
 	byIssue := issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed
 	if merger == "" {
 		return byIssue, nil
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return byIssue, err
+	run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, merger)
+	if err != nil || found && (run.Role != claim.RoleMerger || run.Ref.Kind() != record.PlaceMerge) {
+		return false, err
 	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if found && run.Mark == record.RunOpen {
+		return e.store.StepStands(ctx, tx, issue.Key, issue.Generation, merger, phase.Merging)
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	for i := range runs {
-		run := &runs[i]
-		if run.Claim != merger || run.Ref.Generation() != issue.Generation || run.Ref.Kind() != record.PlaceMerge {
-			continue
-		}
-		if task, ok := stored.TaskOf(run.Ref.Place().Task); ok {
-			return task.Place.Kind == record.PlaceMerge && (task.State == record.TaskRunning || task.State == record.TaskHeld), nil
-		}
+	if stored == nil || !found {
+		return byIssue, nil
 	}
-	return byIssue, nil
+	if run.Entry.Entry == 0 {
+		return false, nil
+	}
+	task, found := stored.TaskOf(run.Ref.Task().String())
+	return found && task.MergerOwedEntry == run.Entry.Entry, nil
 }
 
 // ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the
@@ -306,13 +311,10 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 // just ended, into the stored wait that close-wait.md renders, and queues its write. The write
 // keeps each withdrawal the wait already holds, since no version of the document has said it yet.
 // In verifying that is the close's judgement (judgeCloseNoting), which reads the
-// defects with every other term. Before the merge, in retro or merging or held from either, it
-// replaces the stored wait's defects alone, keeping whatever an earlier entry into verifying left:
-// nothing else of the close is read before the merge. Elsewhere it writes nothing, unless the
-// issue holds a stored wait already, an issue at done with its change still open included
-// (worksOpenChange): that wait then names a withdrawn defect among its withdrawals, no longer among
-// the defects it waits for.
-func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+// defects with every other term. The merger can report while the issue still stands in an earlier
+// phase on account of another task; that report updates only the defects, not the close checks.
+// A withdrawal also updates a wait that already exists, even at done.
+func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal, reportedFromMerge bool) error {
 	if issue.Phase == phase.Verifying {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
 	}
@@ -329,7 +331,7 @@ func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.I
 	if worksOpenChange(issue) {
 		return e.judgeOpenChange(ctx, tx, issue, withdrawn)
 	}
-	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
+	if !reportedFromMerge && !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
 		return nil
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)

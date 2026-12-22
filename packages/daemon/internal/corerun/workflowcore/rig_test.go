@@ -24,12 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -222,11 +222,12 @@ func (r *rig) load(e workflow.Event) workflow.State {
 	return s
 }
 
-// transact runs write in one transaction with a commit scope (store.Transact), as the runner's
-// apply does, failing the test on its error.
+// transact runs write in one scoped fact transaction (store.TransactScoped, the barrier exclusive),
+// as the runner's apply does, so a write that applies the workflow core takes the project barrier
+// where the core requires it, failing the test on its error.
 func (r *rig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, write); err != nil {
+	if err := store.TransactScoped(r.t.Context(), r.facts, "the rig's fact", treelock.Exclusive(), write); err != nil {
 		r.t.Fatal(err)
 	}
 }

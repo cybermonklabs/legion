@@ -746,6 +746,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       issue: "LEGION-208",
       to: "implementing",
       reason: "needs another pass",
+      return_to: 2,
       task: "b",
     })
   ).resolves.toMatchObject({ details: {} });
@@ -756,6 +757,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       to: "implementing",
       reason: "needs another pass",
       issue: "LEGION-208",
+      returnTo: 2,
       task: "b",
     },
   ]);

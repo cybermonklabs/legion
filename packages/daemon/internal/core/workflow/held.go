@@ -70,7 +70,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		}
 	case p.Tells && pr.State == PullRequestOpen:
-		st.tellPullRequestAtAnotherHead(t, stands, row, pr)
+		st.tellPullRequestAtAnotherHead(t, stands, row, pr, false)
 	}
 	return st.s, st.effects
 }
@@ -140,13 +140,15 @@ func (st *stepping) keepWitness(ti int, merge PullRequestKey) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, pr PullRequest) {
-	var why string
-	if stands == Implementing {
-		why = pullRequestAtAnotherHeadWords(st.s.Issue, row.Commit, pr, st.s.Implementer)
-	} else {
-		why = stepPullRequestAtAnotherHeadWords(t.ID, row, pr)
+func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, pr PullRequest, unread bool) {
+	worker := claimOf(st.s, t, t.At)
+	if stands == Implementing && st.s.Implementer != "" {
+		worker = st.s.Implementer
 	}
+	if worker == "" {
+		worker = row.Claim
+	}
+	why := pullRequestAtAnotherHeadWords(st.s.Issue, t.ID, row, pr, worker, stands == Implementing, unread)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
 }
 

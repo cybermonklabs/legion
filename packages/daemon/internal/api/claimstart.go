@@ -114,11 +114,11 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // Dispatch child of it is open, so the workflow started no phase of it and holds the start
 // instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
 // waits on its children, naming them through the reason the held start keeps, and where the
-// return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
-// first step of its walk after implementing where that step stands at or before that start,
-// testing on today's line, and to that start where the walk holds no such step or its pull
-// request merged during the wait (workflow's Walk.returnPlace, R12); a held planning or implementing to
-// that start. The answer says this without reading the walk.
+// return takes it: a held testing, reviewing, accepting or custom step to the first step after
+// the last implementation at or before its place, except where it is an implementation itself,
+// no implementation precedes it, or its pull request merged during the wait
+// (workflow's Walk.returnPlace, R12). A held planning or implementing returns to itself. The
+// answer gives the rule without reading the walk.
 //
 // A restart that ran can still start nothing yet: the workflow writes the worker's start marked
 // for the issue's admission slot wherever the issue's phase keeps one (workflow.StartOrOwe), and

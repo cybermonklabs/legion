@@ -196,7 +196,7 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
     st := moveOn st ti carried ended worked
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then

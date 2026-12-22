@@ -39,7 +39,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -841,9 +841,9 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 // held, or its step is a step of a join that has reported and waits at the join's phase for the
 // other step — is dropped rather than sent. A task of no run (generation 0) is read at the issue's
 // run, and one of another run than the issue's does not stand. It leaves out the production
-// function's entry fence (a task that carries an entry and names a phase, held to the entry its
-// role stands on now: entryHolds over roleEntryTx), so a task of an entry its role has left still
-// stands here. The harness wires none of its own, so every delivery holds until a test asks for
+// function's entry fence (a task that carries an entry and names a phase, held to the entry of its
+// claim's own run, record.Store.RunOfClaim), so a task of an entry its role has left still stands
+// here. The harness wires none of its own, so every delivery holds until a test asks for
 // this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps

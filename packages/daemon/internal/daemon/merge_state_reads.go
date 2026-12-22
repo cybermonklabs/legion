@@ -44,9 +44,9 @@ import (
 // meanwhile ends the follow's wait and starts a climb at once. The reads are held in memory, as the
 // climb is: no row waits in the outbox, and a restart ends them; the daemon's start reads each
 // open pull request again and queues a ladder again for each one GitHub still answers `unknown`
-// for (readIssuesAtStart), which climbs and follows in turn - but for an issue in merging, for
-// which that start read was its one read (ladderAtStart, classify.MergeStateReadOnce), or, where it
-// failed, its base's batch makes that one read (startReadFailed), as a push to its base asks one
+// for (readIssuesAtStart), which climbs and follows in turn - but for a pull request whose own task
+// stands at merging, for which that start read was its one read (ladderAtStart,
+// classify.MergeStateReadOnce), or, where it failed, its base's batch makes that one read (startReadFailed), as a push to its base asks one
 // read of it (queueBaseMergeStates, baseOwed.once): its head sits in GitHub's merge queue, where
 // GitHub answers `unknown`. An issue can hold several pull requests, and each of these reads is of
 // one pull request (pullRead, its repository and its number): its ladder, its place in its base's
@@ -81,8 +81,8 @@ const (
 // the fact leaves waiting on GitHub's answer for the head, or ended by an approval the fact did not
 // move on, a recorded technical review on a confirmed conflicting head, or a head move on an active
 // issue. A push to a base asks for its reads all at once instead (queueBaseMergeStates). The
-// daemon's start asks for a ladder for each open pull request of an issue outside merging whose
-// start read found GitHub still computing the merge state (readIssuesAtStart, ladderAtStart). It
+// daemon's start asks for a ladder for each open pull request whose own task does not stand at
+// merging and whose start read found GitHub still computing the merge state (readIssuesAtStart, ladderAtStart). It
 // queues a ladder of reads for that pull request that starts with a climb (queueMergeStateRead,
 // with no pull request to follow). It only records the pull request and wakes the reader, so the
 // fact's own transaction waits for no GitHub call, and a second fact of the same pull request
