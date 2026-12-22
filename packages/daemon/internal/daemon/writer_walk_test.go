@@ -2,10 +2,15 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +22,7 @@ import (
 )
 
 // lockSite is one call of the daemon's production code that takes the project barrier: the
-// runner (store.TransactScoped), or a take of the barrier inside a caller's transaction
+// scoped runner, or a take of the barrier inside a caller's transaction
 // (treelock.Take, Ensure, RequireTrees, RequireIssues), keyed by its file and enclosing function,
 // with the scope it passes as source text.
 type lockSite struct{ file, function, call, scope string }
@@ -30,7 +35,10 @@ func (s lockSite) String() string {
 // call whose name is its scope.
 var barrierCalls = map[string]int{
 	"store.TransactScoped":   3,
+	"store.ReadScoped":       3,
 	"TransactScoped":         3,
+	"ReadScoped":             3,
+	"transactScoped":         3,
 	"treelock.Take":          2,
 	"treelock.Ensure":        -1,
 	"treelock.RequireTrees":  -1,
@@ -53,22 +61,118 @@ var lifecycleTakes = map[string]bool{
 var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!internal/treelock/**", ":!internal/testpg/**",
 	":!internal/store/scoped.go"}
 
+const daemonInternal = "github.com/sjawhar/legion/daemon/internal/"
+
 // testpgImport is the test-only database package, which production code must not import: its
 // TakeExclusive and Held stand a test's transaction in for the runner's (treelock.Held.MarkRunner).
 // Its Bazel target is testonly as well.
-const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
+const testpgImport = daemonInternal + "testpg"
 
-// calleeName is call's callee as source text, "pkg.Name" or "Name", or "" for any other callee.
-func calleeName(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
+// calleeName names a direct call to a package function using the resolved object. A
+// local variable or a method with the same spelling cannot certify a barrier take.
+func calleeName(info *types.Info, call *ast.CallExpr, inStore bool) string {
+	if info == nil {
+		return ""
+	}
+	var name *ast.Ident
+	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		return fun.Name
+		name = fun
 	case *ast.SelectorExpr:
-		if pkg, ok := fun.X.(*ast.Ident); ok {
-			return pkg.Name + "." + fun.Sel.Name
+		name = fun.Sel
+	default:
+		return ""
+	}
+	fn, ok := info.Uses[name].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Scope().Lookup(fn.Name()) != fn {
+		return ""
+	}
+	switch fn.Pkg().Path() {
+	case daemonInternal + "store":
+		if inStore {
+			return fn.Name()
 		}
+		return "store." + fn.Name()
+	case daemonInternal + "platform/pg":
+		return "pg." + fn.Name()
+	case daemonInternal + "treelock":
+		return "treelock." + fn.Name()
+	case daemonInternal + "treelifecycle":
+		return "treelifecycle." + fn.Name()
 	}
 	return ""
+}
+
+type lockSource struct {
+	file *ast.File
+	info *types.Info
+}
+
+func importsBarrier(path string) bool {
+	return path == daemonInternal+"store" || path == daemonInternal+"treelock" || path == daemonInternal+"treelifecycle"
+}
+
+// typedLockSources uses the Go build's selected source files and the compiler's
+// export data so package aliases and local shadows resolve as they do at build time.
+func typedLockSources(module string, fset *token.FileSet) (map[string]lockSource, error) {
+	type listedPackage struct {
+		ImportPath, Dir, Export  string
+		Imports, CompiledGoFiles []string
+		DepOnly                  bool
+	}
+	cmd := exec.Command("go", "list", "-deps", "-export", "-compiled",
+		"-json=ImportPath,Dir,Export,Imports,CompiledGoFiles,DepOnly", "./...")
+	cmd.Dir = module
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list Go packages for the barrier census: %w\n%s", err, stderr.String())
+	}
+	exports := map[string]string{}
+	var roots []listedPackage
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var p listedPackage
+		if err := decoder.Decode(&p); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("decode Go package list for the barrier census: %w", err)
+		}
+		exports[p.ImportPath] = p.Export
+		if !p.DepOnly && (p.ImportPath == daemonInternal+"store" || slices.ContainsFunc(p.Imports, importsBarrier)) {
+			roots = append(roots, p)
+		}
+	}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if filename := exports[path]; filename != "" {
+			return os.Open(filename)
+		}
+		return nil, fmt.Errorf("go list returned no export data for %s", path)
+	})}
+	sources := map[string]lockSource{}
+	for _, p := range roots {
+		files := make([]*ast.File, 0, len(p.CompiledGoFiles))
+		info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+		for _, filename := range p.CompiledGoFiles {
+			if !filepath.IsAbs(filename) {
+				filename = filepath.Join(p.Dir, filename)
+			}
+			file, err := parser.ParseFile(fset, filename, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", filename, err)
+			}
+			files = append(files, file)
+			sources[filename] = lockSource{file, info}
+		}
+		if _, err := conf.Check(p.ImportPath, fset, files, info); err != nil {
+			return nil, fmt.Errorf("type-check %s for the barrier census: %w", p.ImportPath, err)
+		}
+	}
+	if len(sources) == 0 {
+		return nil, errors.New("the barrier census has no type-checked source files")
+	}
+	return sources, nil
 }
 
 // walkLockSites parses every production file of module and answers each site that takes the
@@ -90,17 +194,34 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 	if len(files) == 0 {
 		return nil, nil, fmt.Errorf("enumerate production Go files of %s: none found", module)
 	}
+	fset := token.NewFileSet()
+	sources, err := typedLockSources(module, fset)
+	if err != nil {
+		return nil, nil, err
+	}
 	var sites []lockSite
 	var wrapped []string
 	for _, name := range bytes.Split(bytes.TrimSuffix(files, []byte{0}), []byte{0}) {
 		path := string(name)
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, 0)
-		if err != nil {
-			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		inStore := filepath.Dir(path) == "internal/store"
+		filename := filepath.Join(module, path)
+		source := sources[filename]
+		file := source.file
+		if file == nil {
+			file, err = parser.ParseFile(fset, filename, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+			}
+			if inStore {
+				return nil, nil, fmt.Errorf("barrier census: %s is outside the typed Go build", path)
+			}
 		}
 		for _, spec := range file.Imports {
-			if imported := strings.Trim(spec.Path.Value, `"`); imported == testpgImport || strings.HasPrefix(imported, testpgImport+"/") {
+			imported := strings.Trim(spec.Path.Value, `"`)
+			if source.info == nil && importsBarrier(imported) {
+				return nil, nil, fmt.Errorf("barrier census: %s imports %s outside the typed Go build", path, imported)
+			}
+			if imported == testpgImport || strings.HasPrefix(imported, testpgImport+"/") {
 				wrapped = append(wrapped, fmt.Sprintf("%s:%d: imports internal/testpg, whose helpers forge the runner's mark",
 					path, fset.Position(spec.Pos()).Line))
 			}
@@ -137,7 +258,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if !ok {
 					return true
 				}
-				callee := calleeName(call)
+				callee := calleeName(source.info, call, inStore)
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "MarkRunner" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: marks a held record as the runner's outside store.TransactScoped",
 						path, fset.Position(call.Pos()).Line, function))
@@ -150,7 +271,8 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: waives a held record's barrier (treelock.Held.WaiveForTests), which panics outside a test binary",
 						path, fset.Position(call.Pos()).Line, function))
 				}
-				if index, ok := barrierCalls[callee]; ok {
+				index, takes := barrierCalls[callee]
+				if takes {
 					scope := callee
 					if index >= 0 && index < len(call.Args) {
 						var text bytes.Buffer
@@ -160,13 +282,17 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					}
 					sites = append(sites, lockSite{file: path, function: function, call: callee, scope: scope})
 				}
-				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
+				if takes && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
+				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
+				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
+				// may sit there, as internal/record's fence test puts a read's guard on the context the
+				// read runs under.
+				if !takes && !lifecycleTakes[callee] {
 					return true
 				}
-				if opener := plainOpener(stack); opener != "" {
+				if opener := plainOpener(source.info, stack, inStore); opener != "" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: %s inside a closure %s opens", path,
 						fset.Position(call.Pos()).Line, function, callee, opener))
 				}
@@ -180,7 +306,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 // plainOpener is the plain transaction (plainTransactions) whose closure is the innermost function
 // literal around the last node of stack, or "" where that literal is handed to no plain
 // transaction or there is none.
-func plainOpener(stack []ast.Node) string {
+func plainOpener(info *types.Info, stack []ast.Node, inStore bool) string {
 	for i := len(stack) - 2; i >= 0; i-- {
 		literal, ok := stack[i].(*ast.FuncLit)
 		if !ok {
@@ -193,7 +319,7 @@ func plainOpener(stack []ast.Node) string {
 		if !ok {
 			return ""
 		}
-		if name := calleeName(call); plainTransactions[name] && slices.Contains(call.Args, ast.Expr(literal)) {
+		if name := calleeName(info, call, inStore); plainTransactions[name] && slices.Contains(call.Args, ast.Expr(literal)) {
 			return name
 		}
 		return ""
@@ -239,7 +365,7 @@ var wantLockSites = []string{
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/repositories.go workflowRuntime.refreshLive store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/repositories.go workflowRuntime.refreshLive store.ReadScoped(treelock.Exclusive())",
 	"internal/daemon/supervisor.go supervision.countLateFinal store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/wait.go workflowRuntime.waitHolds store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())",
@@ -254,9 +380,10 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/issue_release.go Store.issueRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/issue_suspend.go Store.IssueSuspension TransactScoped(treelock.Exclusive())",
+	"internal/store/issue_release.go Store.issueRelease transactScoped(treelock.Exclusive())",
+	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
+	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.CheckLaunch TransactScoped(treelock.Exclusive())",
@@ -268,7 +395,7 @@ var wantLockSites = []string{
 	"internal/store/workspace_no_reader_notice.go ReopenNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/workspace_release.go EndNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/workspace_release.go Store.ConfirmPodRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow TransactScoped(treelock.Exclusive())",
+	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow ReadScoped(treelock.Exclusive())",
 	"internal/store/workspace_release.go Store.UsePodReleaseConfirmation TransactScoped(treelock.Exclusive())",
 	"internal/treelifecycle/lifecycle.go BindWork treelock.RequireTrees(treelock.RequireTrees)",
 	"internal/treelifecycle/lifecycle.go CheckReservation treelock.RequireTrees(treelock.RequireTrees)",

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -54,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -416,7 +418,8 @@ func (b *built) connected(token claim.Token) bool {
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+			_ func() bool) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
@@ -489,9 +492,10 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
 	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped, held)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
@@ -1503,7 +1507,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // so every launch on a repository reads its default branch from a stand-in rather than from
 // github.com, and a test that sets no rest of its own for the owed admission pass gets
 // testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
-// last pass rather than two seconds of the wall clock after it.
+// last pass rather than two seconds of the wall clock after it. sqlcheck.Process sees every
+// statement the daemon's store sends, beside any tracer the test sets (overrides.storeTracer), so
+// the test binary fails where the daemon reads tree state project-wide under a tree scope.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time of its own: a loaded machine makes the boot slow, and a bound of the helper's
@@ -1530,6 +1536,11 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	o = bootEnviron(cfg, o)
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
+	}
+	if o.storeTracer == nil {
+		o.storeTracer = sqlcheck.Process
+	} else {
+		o.storeTracer = multitracer.New(o.storeTracer, sqlcheck.Process)
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
@@ -2710,6 +2721,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	}
 	consumer := "legion-go-" + cfg.Project + "-dispatch"
 	testwait.Eventually(t, "intake pulling from the durable Dispatch consumer", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the daemon exited before its intake pulled from %s: %v", consumer, err)
+		default:
+		}
 		durable, err := stream.Consumer(context.Background(), consumer)
 		if err != nil {
 			return false
