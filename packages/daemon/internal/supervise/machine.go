@@ -4464,9 +4464,17 @@ func (m *Machine) rereadOver(ctx context.Context) {
 }
 
 // evictableLocked is whether the machine may leave the supervisor: over, owing no write, saving
-// nothing, owing no reread and running no goroutine. The caller holds mu.
+// nothing, owing no reread, owing no boot relaunch and running no goroutine. The caller holds mu.
+//
+// A claim the boot released (ReleaseUnfinishedLaunch) is queued with the boot's relaunch owed
+// (Claim.OwedBootRelaunch), and it is over where its issue left the workflow for good while the
+// daemon was down, as a phase retro that runs on after its issue's close does. The boot relaunches
+// it through this machine (internal/daemon's launchUnfinished), which judges the start again where
+// that relaunch ends, so the machine stays until the mark ends: at the launch's first write, which
+// is not over, or at a refusal, a stop or a failure, which leaves the claim over and lets it go.
 func (m *Machine) evictableLocked() bool {
-	return ClaimOver(&m.claim) && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return ClaimOver(&m.claim) && !m.claim.OwedBootRelaunch() && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" &&
+		m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
