@@ -199,6 +199,15 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 //     answer's caller; ErrNotActive where the token was revoked between the two answers;
 //     ErrKeyMismatch where the fresh answer names another key; and ErrBrokerUnreachable where the
 //     fresh answer also runs out on its way, after two introspections and not three.
+//   - A holder's own step between VerifyHeld and Recheck is held to the answer its caller was
+//     decided on, which VerifyHeld hands over, and not to what the cache holds. A step that ends a
+//     nanosecond short of that answer's deadline admits the caller on the one introspection, the
+//     token revoked meanwhile, a cache that retains no answer included, and Recheck answers that
+//     deadline as the instant the caller's answer ends. One that reaches it has the broker asked
+//     once more, the proof not checked again: the fresh answer's caller until the fresh deadline,
+//     ErrNotActive, ErrKeyMismatch and ErrBrokerUnreachable as for the replay store. Where Verify
+//     asked again already, a step that reaches the fresh answer's deadline is ErrBrokerUnreachable
+//     after two introspections, not three.
 //
 // Controls, each failing its row: counting the validity from the answer's arrival keeps the answer
 // past the send plus three seconds (the first row) and admits the late waiter; counting it from a
@@ -212,7 +221,11 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 // flight a third introspection; deriving the deadline from Options.Now in place of the elapsed
 // clock ends the answer at the wall clock's step forward; serving a hit with the reading taken
 // after its lookup, whatever its deadline, refuses the request whose lookup waited
-// ErrBrokerUnreachable, its answer ran out, after one introspection.
+// ErrBrokerUnreachable, its answer ran out, after one introspection; Recheck checking no deadline
+// admits the first answer's caller on one introspection in every row whose step reaches it, the
+// revoked one included; Recheck asking the cache in place of reading the answer it was handed
+// costs the uncached row a second introspection; Recheck asking again where Verify did costs the
+// step after it a third introspection.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
@@ -595,6 +608,93 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 			}
 		})
 	}
+
+	// The rows of a holder's own step between VerifyHeld and Recheck, such as Dispatch's tie of the
+	// session the caller names: the first answer holds three seconds, and what the broker says by
+	// the end of the step (meanwhile) is its answer to a second introspection.
+	revoke := func(r *deadlineRig, token, _ string) { r.broker.Says(token, ciphertoken.Introspection{}) }
+	for _, row := range []struct {
+		name      string
+		step      time.Duration
+		meanwhile func(r *deadlineRig, token, jkt string)
+		// want is Recheck's error, nil where it admits the caller of session.
+		want    error
+		session string
+		// until is the reading on mono at which the answer that admitted the caller ends, which
+		// Recheck answers as an instant on the verifier's clock.
+		until          time.Duration
+		introspections int64
+		// uncached leaves the verifier a cache that retains no answer, so only the answer
+		// VerifyHeld handed over can admit the caller without a second introspection.
+		uncached bool
+	}{
+		{name: "a nanosecond short of the deadline, the token revoked meanwhile", step: 3*time.Second - time.Nanosecond,
+			meanwhile: revoke, session: "ses_a1b2c3", until: 3 * time.Second, introspections: 1},
+		{name: "a nanosecond short of the deadline, no answer cached", step: 3*time.Second - time.Nanosecond,
+			meanwhile: revoke, session: "ses_a1b2c3", until: 3 * time.Second, introspections: 1, uncached: true},
+		{name: "to the deadline, the broker asked again", step: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, jkt string) { r.broker.Says(token, fresh(jkt)) },
+			session:   "ses_fresh", until: 6 * time.Second, introspections: 2},
+		{name: "to the deadline, the token revoked meanwhile", step: 3 * time.Second,
+			meanwhile: revoke, want: ciphertoken.ErrNotActive, introspections: 2},
+		{name: "to the deadline, the next answer bound to another key", step: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, _ string) { r.broker.Says(token, fresh(thief.jkt)) },
+			want:      ciphertoken.ErrKeyMismatch, introspections: 2},
+		{name: "to the deadline, the next answer running out on its way", step: 3 * time.Second,
+			meanwhile: func(r *deadlineRig, token, jkt string) {
+				r.broker.Says(token, fresh(jkt))
+				r.arriveAfter(3 * time.Second)
+			},
+			want: ciphertoken.ErrBrokerUnreachable, introspections: 2},
+	} {
+		t.Run("a holder step after the proof running "+row.name, func(t *testing.T) {
+			r := newDeadlineRig(t)
+			if row.uncached {
+				ciphertoken.SetCacheCapacity(r.verifier, 0)
+			}
+			caller := newSigner(t)
+			const token = "a-token-whose-holder-takes-a-step"
+			began := r.clock.now()
+			r.broker.Says(token, answerFor(caller.jkt, 3))
+			request := caller.at(resourcePath, token)
+			verified, err := r.verifier.VerifyHeld(t.Context(), request)
+			if err != nil {
+				t.Fatalf("VerifyHeld before the step: %v", err)
+			}
+			r.mono.advance(row.step)
+			row.meanwhile(r, token, caller.jkt)
+			decided, until, err := r.verifier.Recheck(t.Context(), request, verified)
+			switch {
+			case row.want == nil && (err != nil || decided.Session != row.session || !until.Equal(began.Add(row.until))):
+				t.Fatalf("Recheck after a step %s = %+v until %s, %v; want the caller of %s admitted until %s", row.name, decided, until, err, row.session, began.Add(row.until))
+			case row.want != nil && !errors.Is(err, row.want):
+				t.Fatalf("Recheck after a step %s = %+v, %v; want %v", row.name, decided, err, row.want)
+			case r.broker.Count() != row.introspections:
+				t.Fatalf("Recheck after a step %s cost %d introspections in all, want %d: an answer that ran out during the step is asked for once more, and only once", row.name, r.broker.Count(), row.introspections)
+			}
+		})
+	}
+	t.Run("a holder step after a proof whose replay store waited to the deadline", func(t *testing.T) {
+		var r *deadlineRig
+		caller := newSigner(t)
+		const token = "a-token-asked-again-before-its-holder-step"
+		r = newDeadlineRig(t, func(o *ciphertoken.Options) {
+			o.Replay = slowReplay{DPoPReplayStorage: o.Replay, wait: func() {
+				r.mono.advance(3 * time.Second)
+				r.broker.Says(token, fresh(caller.jkt))
+			}}
+		})
+		r.broker.Says(token, answerFor(caller.jkt, 3))
+		request := caller.at(resourcePath, token)
+		verified, err := r.verifier.VerifyHeld(t.Context(), request)
+		if err != nil || verified.Caller.Session != "ses_fresh" {
+			t.Fatalf("VerifyHeld with the replay store answering at the deadline = %+v, %v; want the fresh answer's caller", verified.Caller, err)
+		}
+		r.mono.advance(3 * time.Second)
+		if _, _, err := r.verifier.Recheck(t.Context(), request, verified); !unavailable(err) || r.broker.Count() != 2 {
+			t.Fatalf("Recheck after a step to the fresh answer's deadline = %v after %d introspections, want ErrBrokerUnreachable after 2: a request asks the broker again at most once", err, r.broker.Count())
+		}
+	})
 }
 
 // TestOneIntrospectionIsInFlightForEachToken: requests arriving at once with one cold token

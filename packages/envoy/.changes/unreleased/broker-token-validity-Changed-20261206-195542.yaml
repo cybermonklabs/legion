@@ -5,13 +5,15 @@ body: |-
   they sent that introspection: at most eight seconds, whatever the answer's `exp` and
   `not_held_until` say. The deadline is checked for the request that opened the introspection, for
   each request that waited on it, for each cached use, and again after the proof's replay record
-  or the NATS hold row is read. An answer that names no `valid_for`, as every answer of a broker
+  or the NATS hold row is read, and in Dispatch after the request records its session's person.
+  An answer that names no `valid_for`, as every answer of a broker
   built before it does, or names a count outside 0 to 8, admits nobody and is answered as a broker
   that could not be reached: Dispatch answers 503 `BROKER_UNAVAILABLE`, the listener 503 with no
   code ("the secrets broker cannot be reached; try again in a minute", `Retry-After` 1 unless the
   broker named a wait), and the NATS auth service `broker_unreachable`. So is an answer that ran
-  out before admission, though Dispatch and the listener first ask the broker once more for an
-  answer that ran out while the proof's replay record was written. An answer of 0 is an expired
+  out before admission, though Dispatch and the listener first ask the broker once more, at most
+  once a request, for an answer that ran out while the proof's replay record was written, or, in
+  Dispatch, while the session's person was recorded. An answer of 0 is an expired
   token, or, where the person's not-held deadline has passed, the existing deadline-passed
   refusal. The broker that writes `valid_for` must be deployed before this
   release. The verifier's answer cache now holds 44,000 answers, and Dispatch and the listener

@@ -558,34 +558,82 @@ func Presented(r *http.Request) (string, bool) {
 // proof verified against, or the request is ErrKeyMismatch. A fresh answer that is not live is
 // refused as live refuses it, so a token revoked meanwhile is refused; one that ran out at its own
 // check, an introspection slower than its validity, is Exhausted's ErrBrokerUnreachable, with the
-// proof spent. Verify asks again at most once within a request.
+// proof spent. A request asks the broker again at most once, here or in Recheck.
 //
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live, bound to the key whose proof verified, and whose answer's deadline had not come
 // once that proof did.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	verified, err := v.VerifyHeld(ctx, r)
+	return verified.Caller, err
+}
+
+// Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
+// holder that runs a step of its own before it admits the caller, to hold that step to the
+// answer's deadline (Recheck).
+type Verified struct {
+	Caller Caller
+	kept   timedAnswer
+	// askedAgain says Verify already asked the broker a second time, once the proof was spent.
+	askedAgain bool
+}
+
+// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
+// admitting it, such as Dispatch's record of the session the caller names
+// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
+// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
+func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
 	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Verified{}, err
 	}
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, kept.answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, kept.answer.Thumbprint)
+		return Verified{}, v.refused(err, signed, kept.answer.Thumbprint)
 	}
 	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
 	// time never does. So this check fails only for an answer that ran out while the proof was
 	// checked (errRanOut).
 	if err := kept.check(v.elapsed()); err == nil {
-		return caller, nil
+		return Verified{Caller: caller, kept: kept}, nil
 	}
 	_, fresh, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Verified{}, err
 	}
 	if fresh.answer.Thumbprint != kept.answer.Thumbprint {
-		return Caller{}, ErrKeyMismatch
+		return Verified{}, ErrKeyMismatch
 	}
-	return caller, nil
+	return Verified{Caller: caller, kept: fresh, askedAgain: true}, nil
+}
+
+// Recheck holds verified, a caller VerifyHeld decided, to the deadline of the answer it was decided
+// on, once the holder's own step has run: while that deadline has not come, it answers the caller
+// and asks nothing. Once it has, the answer ran out during the step, and Recheck asks the broker
+// once more, through live with the same spend, as Verify does once the proof is spent: it answers
+// the caller of a fresh live answer that names the key the proof verified against,
+// ErrKeyMismatch for another key, and live's refusals otherwise, so a token revoked during the
+// step is refused. The proof is not checked again. Where Verify already asked again, the request
+// asks no third time, and an answer that ran out during the step is Exhausted's
+// ErrBrokerUnreachable. With the caller it answers the instant, on Options.Now's clock, at which
+// the answer that admitted it stops holding, as KeptUntil reads it, for a connection the request
+// opens to count from that answer rather than from whatever the cache holds by then.
+func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verified) (Caller, time.Time, error) {
+	err := verified.kept.check(v.elapsed())
+	if err == nil {
+		return verified.Caller, v.began.Add(verified.kept.deadline), nil
+	}
+	if verified.askedAgain {
+		return Caller{}, time.Time{}, err
+	}
+	_, fresh, caller, err := v.live(ctx, r, true)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	if fresh.answer.Thumbprint != verified.kept.answer.Thumbprint {
+		return Caller{}, time.Time{}, ErrKeyMismatch
+	}
+	return caller, v.began.Add(fresh.deadline), nil
 }
 
 // LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, held to
@@ -663,9 +711,9 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 // answer, whether from an introspection or from the flight's own cache hit, is checked against the
 // fresh reading each caller takes after resuming from the flight; one that ran out by then is
 // never asked for again within the request (Exhausted). Only this package's own reading of the
-// answer runs between that reading and the check, and it waits on nothing. Verify alone calls live
-// a second time in a request, once, for an answer that passed this check and ran out while its
-// proof was checked; that second answer is held to this same check.
+// answer runs between that reading and the check, and it waits on nothing. Only Verify, or Recheck
+// after a holder's own step, calls live a second time in a request, once, for an answer that passed
+// this check and ran out since; that second answer is held to this same check.
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {

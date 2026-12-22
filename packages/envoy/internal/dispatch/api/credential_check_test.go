@@ -919,13 +919,16 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	}
 
 	keptEnd := opened.Add(brokerAnswerHolds())
+	// Each check returns before either clock moves again: the verifier reads its clock before and
+	// after its cache lookup, so a clock moved to keptEnd between the two would turn the check's hit
+	// into a miss, and the check, not the request, would open the token's flight.
 	for at := opened.Add(check); at.Before(keptEnd); at = at.Add(check) {
 		awaitArmedAt(t, fake, "the socket's check that reads the kept answer", at)
-		before := cacheClock.reads.Load()
+		checked := rig.served.heartbeatChecks.Load()
 		cacheClock.fake.Set(at)
 		fake.Set(at)
-		waitUntil(t, "the socket's check to read the verifier's clock", func() bool {
-			return cacheClock.reads.Load() > before
+		waitUntil(t, "the socket's check that reads the kept answer to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
 		})
 	}
 	asked := rig.broker.Count()
@@ -1463,13 +1466,15 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		askedBefore := rig.broker.Count()
 		keptEnd := opened.Add(brokerAnswerHolds())
 
+		// Each check returns before either clock moves again, as in
+		// TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer.
 		for at := opened.Add(check); at.Before(keptEnd); at = at.Add(check) {
 			awaitArmedAt(t, fake, "the socket's cache-hit check", at)
-			before := cacheClock.reads.Load()
+			checked := rig.served.heartbeatChecks.Load()
 			cacheClock.fake.Set(at)
 			fake.Set(at)
-			waitUntil(t, "the socket's cache-hit check to read the verifier's clock", func() bool {
-				return cacheClock.reads.Load() > before
+			waitUntil(t, "the socket's cache-hit check to return", func() bool {
+				return rig.served.heartbeatChecks.Load() > checked
 			})
 		}
 
