@@ -517,6 +517,12 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	if isolation(options) != isolation(s.options) || access(options) != access(s.options) {
 		return ErrJoinOfOtherOptions
 	}
+	// A raw join can send statements the typed opener cannot classify.
+	if own, _ := s.tx.(*storeTx); own != nil && own.writeTracker != nil {
+		if _, typed := pool.(typedBegins); !typed {
+			*own.writeTracker = true
+		}
+	}
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
