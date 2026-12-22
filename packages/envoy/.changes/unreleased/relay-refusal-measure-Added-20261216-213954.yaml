@@ -5,8 +5,8 @@ body: |-
   for each stored message the session answered nak at least once: when a later
   frame of it is answered done (end `done`), when the relay ends the message
   itself (end `role_kept_lane` for a role message copied to its role's kept
-  lane and acknowledged, `edge_withheld` for an edge frame acknowledged
-  undelivered, `too_large` for a frame too large to relay, acknowledged), or
+  lane and acknowledged, or `edge_withheld` for an edge frame acknowledged
+  undelivered), or
   when the session leaves this listener's relay (end names the reason:
   `session_not_ours`, `session_gone`, `binding_lost` or `listener_stopping`).
   End `done` is the listener's view: the client also answers done when it gives
