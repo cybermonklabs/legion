@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
@@ -63,14 +65,14 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 		}
 	}
 	undoable(true)
-	requireCommandStatus(t, "another signed-in person cannot undo", dispatchRequest(t, w.bob, http.MethodPut, path+"/reversal", nil, ""), http.StatusNotFound)
+	requireCommandStatus(t, "another signed-in person cannot undo", reverseCommand(w.bob, path), http.StatusNotFound)
 	w.unchanged(t, after)
-	undo := dispatchRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "")
+	undo := reverseCommand(w.alice, path)
 	requireCommandStatus(t, "undo one's own command", undo, http.StatusOK)
 	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
 	reversed := w.issues(t)
 	undoable(false)
-	again := dispatchRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "")
+	again := reverseCommand(w.alice, path)
 	requireCommandStatus(t, "repeat reversal", again, http.StatusOK)
 	if !bytes.Equal(undo.Body.Bytes(), again.Body.Bytes()) {
 		t.Fatalf("repeated Undo changed its receipt: first %s; again %s", undo.Body, again.Body)
@@ -331,7 +333,18 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 				w.alice.ServeHTTP(res, req)
 				responses <- res
 			}()
-			waitForDatabaseLocks(t, holder, 1)
+			testwait.Until(t, "the signed-in review to reach its plan frame", func() (int, bool) {
+				select {
+				case early := <-responses:
+					t.Fatalf("review answered before reaching its frame: HTTP %d %s", early.Code, early.Body)
+				default:
+				}
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting == 1
+			})
 			if tc.revoke != "" {
 				if tag, err := holder.Exec(ctx, tc.revoke, commandWitnessAlice); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("change the reviewer's sign-in: %s (%v)", tag, err)
@@ -376,8 +389,7 @@ func TestSignedCookieCommandUndo(t *testing.T) {
 	e4IssueTitle(t, w.alice, issue, "", "Published chart")
 
 	browser := newCookieCommandWitness(t, w.db)
-	res := httptest.NewRecorder()
-	browser.alice.ServeHTTP(res, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+	res := reverseCommand(browser.alice, path)
 	requireCommandStatus(t, "reverse a landed issue edit with a current signed cookie", res, http.StatusOK)
 	undo := decodeBody[goingplan.Undo](t, res)
 	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
@@ -385,4 +397,61 @@ func TestSignedCookieCommandUndo(t *testing.T) {
 		t.Fatalf("Undo did not reverse the landed title: %s", res.Body)
 	}
 	e4IssueTitle(t, browser.alice, issue, "", "Unpublished chart")
+}
+
+func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the setup row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+	before := w.issues(t)
+	requireCommandStatus(t, "JSON null is not a bodyless reversal", dispatchRequest(t, w.alice,
+		http.MethodPut, path+"/reversal", json.RawMessage("null"), ""), http.StatusBadRequest)
+	w.unchanged(t, before)
+
+	ctx := t.Context()
+	holder, err := w.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select key from issues where key = $1 for no key update`, issue); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { responses <- reverseCommand(w.alice, path) }()
+	}
+	testwait.Until(t, "both reversals to queue behind the issue lock", func() (int, bool) {
+		select {
+		case early := <-responses:
+			t.Fatalf("reversal answered before reaching its lock: HTTP %d %s", early.Code, early.Body)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 2
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, second := awaitResponse(t, responses), awaitResponse(t, responses)
+	requireCommandStatus(t, "first concurrent reversal", first, http.StatusOK)
+	requireCommandStatus(t, "second concurrent reversal", second, http.StatusOK)
+	if !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) {
+		t.Fatalf("concurrent reversals returned different receipts: %s vs %s", first.Body, second.Body)
+	}
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
+	var edits int
+	if err := w.db.Pool.QueryRow(ctx, `select count(*) from events
+		where issue_key = $1 and type = 'issue.updated' and actor->'act'->>'run' = $2`, issue, plan.Run).
+		Scan(&edits); err != nil || edits != 2 {
+		t.Fatalf("want one original edit and one reversal, got %d command edits (%v)", edits, err)
+	}
 }

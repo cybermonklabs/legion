@@ -239,6 +239,12 @@ func applyCommandRows(t *testing.T, client agentwire.Client, runID string, want 
 	}
 }
 
+func reverseCommand(handler http.Handler, path string) *httptest.ResponseRecorder {
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
+	return res
+}
+
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	t.Parallel()
 	t.Run("ordered_split_with_selective_approval_and_real_reversal", func(t *testing.T) {
@@ -312,7 +318,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			and type = 'issue.updated' order by seq desc limit 1`, first).Scan(&editor); err != nil || editor != commandWitnessBob {
 			t.Fatalf("the later edit was not recorded as Bob's: actor=%q err=%v", editor, err)
 		}
-		res = dispatchRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "")
+		res = reverseCommand(w.alice, path)
 		requireCommandStatus(t, "Undo via PUT /api/v2/going-runs/{id}/reversal", res, http.StatusOK)
 		outcome := decodeBody[struct {
 			Lines []struct {
