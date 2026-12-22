@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -186,6 +187,19 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Logf("/healthz with every GitHub read failed: %d %s", answer.status, answer.body)
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
+	}
+	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source", func() ([]logtest.Line, bool) {
+		lines := process.logLines(logLine("dispatch architecture: scheduled source", "repo", "acme/arch"))
+		return lines, len(lines) > 0
+	})
+	var scheduled struct {
+		PassAt   time.Time `json:"pass_at"`
+		Project  string    `json:"project"`
+		Requests int       `json:"github_requests"`
+	}
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0].Raw), &scheduled) != nil ||
+		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
+		t.Fatalf("Dispatch logged %s for the architecture pass; want one structured source line for ARCH with one GitHub request", rawLines(lines))
 	}
 	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
 	// unread head, the delivery settings' deploy repository, and the architecture source's
