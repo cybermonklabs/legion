@@ -227,6 +227,10 @@ type Task struct {
 	PullRepo           string
 	PullNumber         int64
 	AttestationTargets []string
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
 	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
 	// the zero Key and an empty State). At the step before the merge it is the departing run's
@@ -688,6 +692,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.
