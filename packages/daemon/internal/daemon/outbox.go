@@ -3118,9 +3118,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root (the operator's or the controller's
 // suspension until that holder's resume, or the operator's, lifts it; the daemon's until its next
-// start; one its own exit suspended, which the row's own attempt resumes by rule, wakeForDelivery),
-// or the architect of a catch-up's own issue suspended while that issue is in the workflow, which
-// its next start, or the resume that lifts a hold over it, starts again — the row is held for it;
+// start; one its own exit suspended, which the row's own attempt resumes by rule, wakeForDelivery;
+// a project release's, which nothing resumes before the daemon's next boot, bootStartComing), or
+// the architect of a catch-up's own issue suspended while that issue is in the workflow, which its
+// next start, or the resume that lifts a hold over it, starts again — the row is held for it;
 // once nobody will hold that role for this notice — the claim has failed or retired, or its tree
 // lingers or has closed — the row finishes
 // undelivered with one log line. So does a row whose architect cannot be resolved from the record
@@ -3413,14 +3414,18 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
 	}
-	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
-	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
-	// below), so it is written on its issue and alerted here, before the wake and the fence, while
-	// the row keeps waiting for the architect and reaches it once its claim resumes. A tree root's
-	// architect its own exit suspended is written for too. The wake below can start it again, where
-	// a wake reaches its issue and no pause or queued start holds it, but the rule can refuse that
-	// resume, as it can a queued start, and nothing then brings the architect back, so the telling
-	// waits on neither.
+	// A telling of a held refresh to an architect whose claim is suspended other than by the idle
+	// release can wait for as long as the hold goes on, behind every earlier notice to that
+	// architect (the fence below), so it is written on its issue and alerted here, before the wake
+	// and the fence, while the row keeps waiting for the architect and reaches it once its claim
+	// resumes. That holds for an architect a project release stopped: nothing resumes it before the
+	// daemon's next boot, and that boot starts it only in the wake pacing's turn and only where its
+	// issue still runs it, leaving any other to its tree's promotion or re-admission, to its stopped
+	// task's restart, or stopped where its issue has left the workflow (bootStartComing), so the
+	// telling waits on none of them. That holds too for a tree root's architect its own exit
+	// suspended: the wake below can start it again, where a wake reaches its issue and no pause or
+	// queued start holds it, but the rule can refuse that resume, as it can a queued start, and
+	// nothing then brings the architect back, so the telling waits on neither.
 	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
 			return err

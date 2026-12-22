@@ -1585,7 +1585,8 @@ The architect cannot take the notice in each of these cases:
 - The delivery to the owner fails.
 
 - The owner's claim is suspended other than by the idle release, in a tree that does not linger.
-  The owner's own notice then keeps waiting, and reaches the owner when its claim resumes.
+  The owner's own notice then keeps waiting, and reaches the owner when its claim resumes. Before
+  the daemon's next boot, nothing resumes an owner that a project release stopped.
   A tree root's architect that its own exit suspended is written for too: the delivery can start it
   again and tell it, where a wake reaches its issue and no pause or queued start holds it, but that
   start can be refused or not come.

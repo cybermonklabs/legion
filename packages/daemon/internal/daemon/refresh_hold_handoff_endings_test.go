@@ -452,9 +452,10 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAhead
 // same owner while a project's pause holds its resume; the same owner whose recorded session
 // another claim holds, so that the rule refuses the resume the wake asks (supervise's
 // resumeRefusal), and the same again with a start of it queued, which that refusal keeps queued;
-// and an owner the controller or the daemon suspended, which the delivery never resumes. The pause
-// stands in the supervisor's Deps.Paused alone: a notice row does not run while an open pause names
-// its project, so the attempt is one leased before the pause. The operator's suspension is
+// and an owner the controller, the daemon or a project release suspended, which the delivery never
+// resumes. The pause stands in the supervisor's Deps.Paused alone: a notice row does not run while
+// an open pause names its project, so the attempt is one leased before the pause. The operator's
+// suspension is
 // TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAheadOfTheFence's.
 func TestAHeldRefreshTellsASuspendedRootByAMessageAndAnAlertWhateverItsWakeDoes(t *testing.T) {
 	t.Parallel()
@@ -472,6 +473,7 @@ func TestAHeldRefreshTellsASuspendedRootByAMessageAndAnAlertWhateverItsWakeDoes(
 		{name: "its own exit, while the project is paused", by: supervise.SuspendedByExit, paused: true},
 		{name: "the controller", by: supervise.SuspendedByController},
 		{name: "the daemon", by: supervise.SuspendedByDaemon},
+		{name: "a project release", by: supervise.SuspendedByProjectRelease},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
