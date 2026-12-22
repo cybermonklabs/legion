@@ -567,10 +567,19 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
 // held since its launch, its turn and its session as they were. A pane whose process exited
-// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
-// new daemon launches its claim again, and relaunched comes up in that launch.
+// (exit), or whose process the stopped daemon let go (letGo: the end of its session, a stop or a
+// close), and that no later launch brought up (attach), has no shim, so it connects nothing: the
+// new daemon launches its claim again where its desired state asks it to, and relaunched comes up
+// in that launch. Which panes the daemon let go is read before the boot, so a launch the boot makes
+// is no pane of the daemon before it.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
+	for _, c := range r.claims {
+		if !c.exited.Load() && r.letGo(c.token) {
+			c.closeConn()
+			c.exited.Store(true)
+		}
+	}
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
@@ -578,6 +587,29 @@ func (r *stepRecordsRig) reboot() {
 			c.reconnect()
 		}
 	}
+}
+
+// letGo is whether the daemon let go of the process of token's latest launch: after the claim's
+// last Spawn or Resume the runtime was asked to stop that process — the end of its session, which
+// keeps the session and leaves the claim queued (supervise's endNow) — or to release the claim (a
+// stop or a close, supervise's end), and the store records no process of the claim. The pane is
+// gone then, as a tmux pane its stop killed is.
+func (r *stepRecordsRig) letGo(token claim.Token) bool {
+	r.t.Helper()
+	calls := r.rt.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		switch call := calls[i]; {
+		case (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token:
+			return false
+		case call.Method == "Stop" && call.Locator.Claim == token, call.Method == "Release" && call.Released.Claim == token:
+			stored, found, err := r.st.ReadClaim(context.Background(), token)
+			if err != nil {
+				r.t.Fatalf("read the claim %s: %v", token, err)
+			}
+			return found && stored.Locator == nil
+		}
+	}
+	return false
 }
 
 // plan is the planner taking its task, answering, writing its plan to Dispatch and completing.

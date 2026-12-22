@@ -107,6 +107,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the broker registration's incarnation record, which the daemon reads to pace rewrites; no reader-facing surface carries it"},
 	{Field: "State", Column: ColumnAgents, Keys: []string{"state", "inTurn"},
 		Reason: "where the claim stands in its life, which every decision about a worker starts from: one of the four claim words, and whether its agent is in a turn"},
+	{Field: "Over", Column: ColumnWithheld,
+		Reason: "the store's over mark of the claim's row, which the supervisor reads to let the machine of a claim that is over leave it; the claim's state and its issue's status, both served, say the same"},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts", "launchFailures"},
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -324,14 +323,15 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 }
 
 // waitTreeCleaned waits for the cleanup of the walk's tree, which the end of its linger began
-// (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The outbox closes the
-// tree after that end is applied: it ends the session of every claim of the tree, each end
-// through the runtime's release of the claim, and the confirmation follows the last of them and
-// the runtime's release of the tree (store.CleanupReservedTree). So a test that acts at the
-// linger's end, a stop of the daemon among its acts, acts at any point of that close. Once the
-// cleanup is confirmed, each pane of the tree is gone, as the runtime's release stopped its
-// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of an
-// over claim, and would refuse the hello of its pane.
+// (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The end of the linger
+// ends the session of every claim of the tree: the runtime stops its process, the session is kept
+// and the claim is left queued (supervise's endNow), and its issue being done, the claim is over.
+// A claim that still ran at the tree's close is released by the runtime there (supervise's end),
+// and the confirmation follows the runtime's release of the tree (store.CleanupReservedTree). So a
+// test that acts at the linger's end, a stop of the daemon among its acts, acts at any point of
+// those ends. Once the cleanup is confirmed, the daemon has let go of the process of each claim of
+// the tree (letGo), so its pane is gone and a restart reconnects none of them (reboot): the daemon
+// knows no boot token of a claim that records no process, and would refuse the hello of its pane.
 func (r *stepRecordsRig) waitTreeCleaned() {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
@@ -346,8 +346,9 @@ func (r *stepRecordsRig) waitTreeCleaned() {
 		if c.tree != r.key {
 			continue
 		}
-		if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool { return call.Method == "Release" && call.Released.Claim == c.token }) {
-			r.t.Fatalf("the cleanup of the tree of %s was confirmed with no release of %s by the runtime", r.key, c.token)
+		if !r.letGo(c.token) {
+			r.t.Fatalf("the cleanup of the tree of %s was confirmed while the daemon still holds the process of %s: since its last launch "+
+				"the runtime was asked for no stop and no release of it, or the store still records a process of it", r.key, c.token)
 		}
 		c.closeConn()
 		c.exited.Store(true)

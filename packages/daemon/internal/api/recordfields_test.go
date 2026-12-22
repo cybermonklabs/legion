@@ -121,6 +121,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		Enrollment:           &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
 		PodSessionRegistered: podUID + "/5",
 		State:                supervise.StateFailed,
+		Over:                 true,
 		Budgets:              supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
 		LaunchFailureTimes:   []time.Time{at.Add(-40 * time.Minute), at.Add(-20 * time.Minute)},
 		Readmissions:         supervise.Readmissions{"LEGION-208": 7},
