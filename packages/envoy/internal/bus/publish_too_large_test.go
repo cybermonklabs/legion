@@ -252,8 +252,19 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	// carries a 64-digit digest of its content (StoredMsgID, MsgIDKey), and the check counts that
 	// id as the publish does, beside the relay's headers: the envelope at the bound is published,
 	// and the one a byte past it is refused, by the check and by the publish in the same words.
-	for _, key := range []string{"legion-outbox:1", "legion-outbox:1:1795017600000000"} {
-		t.Run("an envelope stored under "+key+"'s Nats-Msg-Id", func(t *testing.T) {
+	// Under the two keys the daemon writes the relay's headers are the larger reserve; under the
+	// third, an outbox key long enough that its id outgrows them, the id's header is the bound, so
+	// a check that left the stored id uncounted would let the envelope one byte past it through.
+	for _, row := range []struct {
+		name, key    string
+		headerBounds bool
+	}{
+		{"legion-outbox:1", "legion-outbox:1", false},
+		{"legion-outbox:1:1795017600000000", "legion-outbox:1:1795017600000000", false},
+		{"a 316-byte outbox key", "legion-outbox:1:" + strings.Repeat("9", 300), true},
+	} {
+		key := row.key
+		t.Run("an envelope stored under "+row.name+"'s Nats-Msg-Id", func(t *testing.T) {
 			outbox := func(payload string) contracts.Envelope {
 				item := sizeEnvelope(topic, payload)
 				item.Source = "agent"
@@ -267,7 +278,11 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
 				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
 			}
-			bound := max(MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)}), reserved)
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			if (header > reserved) != row.headerBounds {
+				t.Fatalf("UNKNOWN: under %q the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve: %v", key, header, reserved, row.headerBounds)
+			}
+			bound := max(header, reserved)
 			fixed := encodedSize(t, outbox("p")) - 1
 			atBound, pastBound := outbox(strings.Repeat("p", rig.maxPayload-bound-fixed)), outbox(strings.Repeat("p", rig.maxPayload-bound-fixed+1))
 			checked := rig.client.TooLargeToPublish(pastBound)
