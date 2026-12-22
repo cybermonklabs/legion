@@ -226,6 +226,16 @@ func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
 }
 
+// IsPerson reports whether the credential is the person themselves: it holds the person scope
+// (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
+// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// decision. A browser's cookie, a personal token holding person and a person-scoped broker token
+// are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
+// write is a person's own, rather than one made for them, reads this.
+func (c *Credential) IsPerson() bool {
+	return c.Holds(ScopePerson) && !c.PersonPod
+}
+
 // browserCredential is a person's own cookie: it holds every scope and names no agent that acted
 // for them. Every browser caller shares this one value, on the dashboard's hottest path, so nothing
 // writes it or appends to its Scopes.
