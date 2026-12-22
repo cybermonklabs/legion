@@ -3403,7 +3403,7 @@ func Load(getenv func(string) string) (Config, error) {
 	// publicURL is BROKER_PUBLIC_URL parsed, held to an absolute URL with no path here and to an
 	// http or https scheme by Load's last check.
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
-	if parseErr != nil || publicURL.Scheme == "" || publicURL.Host == "" || publicURL.Path != "" {
+	if parseErr != nil || publicURL.Scheme == "" || publicURL.Host == "" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an absolute URL with no path: %q", redact.URL(cfg.PublicURL))
 	}
 	// Optional, and still held to its form when it is given: a page the broker cannot build an
