@@ -8,8 +8,9 @@ package api
 // refused `WAIT_ID_INVALID` (400) under entry 20261218082831, and ends the wait of the requesting
 // claim whose whole id it names and never another claim's: the daemon reads that wait by the claim
 // and the id together, and joins a claim and a wait id in no key that could read as another
-// claim's. A parallel retro beside a merge declares a wait on its own run, and that wait holds
-// neither the merge nor the issue's close. The request and response shapes stay the same.
+// claim's. A retro of no phase (beside the merge or after the close) declares a wait on its own
+// retro run; its wait holds neither the merge nor the close, and its time reaches the retro's agent
+// while that run is open. The request and response shapes stay the same.
 const waitTimeAndIdTakenContract = 20261222015927
 
 func init() {
