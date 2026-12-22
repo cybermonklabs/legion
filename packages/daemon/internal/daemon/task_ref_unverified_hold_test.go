@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,34 +52,22 @@ func readdUnverified(t *testing.T, rig *taskBranchRig, tasks []plannedTask, id, 
 	}
 }
 
-func unverifiedHoldNotices(t *testing.T, rig *taskBranchRig, branch string) []string {
-	t.Helper()
-	var held []string
-	for _, n := range queuedPayloadsOf[record.Notice](t, rig, record.OutboxKindNotice) {
-		if n.Kind == record.TaskJoinFailedNotice && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, branch) {
-			held = append(held, n.Reason)
-		}
-	}
-	return held
-}
-
-// A re-added task whose ref registration could not read waits while GitHub shows a reason not to
-// move the ref. Each reason that does not end on its own tells the architect once: an earlier pull
-// request still open on the ref, and a comparison GitHub answers only in part, as unkept commits do.
-//
-// The fault it catches is a hold nobody hears of: the row retries for ever while the architect saw
-// only the ref listed as unverified at registration. Its control is the unkept-commits case, which
-// told the architect before this test.
-func TestAnUnverifiedReaddedRefTellsTheArchitectOfEachHold(t *testing.T) {
+// A readable re-add must not silently move its earlier tip or leave the architect without a
+// notice when the work is not known to be kept. The unreadable ref controls that a failed
+// GitHub read still leaves the branch row pending and sends no notice.
+func TestAnUnverifiedReaddedRefStartsInPlaceAndNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		pull      string
-		truncated bool
+		name       string
+		pull       string
+		truncated  bool
+		unreadable bool
+		want       string
 	}{
-		{name: "control: unkept commits, earlier pull request closed", pull: "closed"},
-		{name: "earlier pull request still open", pull: "open"},
-		{name: "comparison answered in part", truncated: true},
+		{name: "unkept commits, earlier pull request closed", pull: "closed"},
+		{name: "earlier pull request still open", pull: "open", want: "#43"},
+		{name: "comparison answered in part", truncated: true, want: "GitHub did not show a complete list"},
+		{name: "GitHub cannot read the ref", unreadable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,6 +79,10 @@ func TestAnUnverifiedReaddedRefTellsTheArchitectOfEachHold(t *testing.T) {
 			old := rig.github.Commit(t, branch, map[string]string{"b.txt": "b's own work\n"}, "b's own work")
 			gitHub := taskRefReuseHandler(t, rig, tc.truncated)
 			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if tc.unreadable && r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+branch {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return true
+				}
 				if tc.pull != "" && r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls" && r.URL.Query().Get("head") == "acme:"+branch {
 					_, _ = fmt.Fprintf(w, `[{"number":43,"state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, tc.pull, branch, old)
 					return true
@@ -106,20 +97,36 @@ func TestAnUnverifiedReaddedRefTellsTheArchitectOfEachHold(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var errs []string
-			for range 2 {
-				if err := rig.execute(row); err == nil {
-					t.Fatalf("the start of b over unverified history finished, want it held (tip %s)", old)
-				} else {
-					errs = append(errs, err.Error())
+			result := rig.execute(row)
+			if tc.unreadable {
+				if !githubAnswered(result, http.StatusServiceUnavailable) || !taskBranchRowPending(t, rig, row) {
+					t.Fatalf("branch preparation = %v, want GitHub's 503 and a pending row", result)
 				}
+			} else if result != nil || taskBranchRowPending(t, rig, row) {
+				t.Fatalf("branch preparation = %v, want the row finished", result)
 			}
 			if got := rig.github.Head(t, branch); got != old {
-				t.Fatalf("%s moved to %s while unverified, want it left at %s", branch, got, old)
+				t.Fatalf("%s moved to %s, want it left at %s", branch, got, old)
 			}
-			if notices := unverifiedHoldNotices(t, rig, branch); len(notices) != 1 {
-				t.Fatalf("architect notices naming %s = %d %q, want exactly 1; the row answered %q",
-					branch, len(notices), notices, slices.Compact(errs))
+			var notices []record.Notice
+			for _, notice := range queuedPayloadsOf[record.Notice](t, rig, record.OutboxKindNotice) {
+				if notice.Kind == record.TaskRefKeptNotice || notice.Kind == record.TaskJoinFailedNotice {
+					notices = append(notices, notice)
+				}
+			}
+			if tc.unreadable {
+				if len(notices) != 0 {
+					t.Fatalf("notices during the outage = %+v, want none", notices)
+				}
+				return
+			}
+			want := tc.want
+			if want == "" {
+				want = "It keeps these commits: " + old
+			}
+			if len(notices) != 1 || notices[0].Kind != record.TaskRefKeptNotice || notices[0].Role != claim.RoleArchitect ||
+				!strings.Contains(notices[0].Reason, branch) || !strings.Contains(notices[0].Reason, want) {
+				t.Fatalf("notices = %+v, want one for the architect naming %s and %q", notices, branch, want)
 			}
 		})
 	}

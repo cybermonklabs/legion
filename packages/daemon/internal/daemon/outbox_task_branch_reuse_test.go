@@ -241,8 +241,8 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				t.Fatalf("prepare the branch after GitHub answers: %v", startErr)
 			}
 			check(planwords.DefaultTask, 1, false)
-			if err := rig.execute(readdedRow); err != nil {
-				t.Fatalf("replay the branch start: %v", err)
+			if taskBranchRowPending(t, rig, readdedRow) {
+				t.Fatalf("branch row %d is still pending after the start", readdedRow)
 			}
 			wantHead, wantUpdates := old, int32(0)
 			if tc.kept && !tc.openAfterRecovery {
@@ -333,6 +333,15 @@ func taskBranchQueuedRow(t *testing.T, rig *taskBranchRig, kind record.OutboxKin
 	}
 	t.Fatalf("read the one %s row for task %s: %v", kind, task, err)
 	return 0
+}
+
+func taskBranchRowPending(t *testing.T, rig *taskBranchRig, id int64) bool {
+	t.Helper()
+	var pending bool
+	if err := rig.pool.QueryRow(t.Context(), `select exists (select from outbox where id = $1)`, id).Scan(&pending); err != nil {
+		t.Fatalf("read whether branch row %d is pending: %v", id, err)
+	}
+	return pending
 }
 
 // A push before preparation must not be reset, even if its commits are independent
