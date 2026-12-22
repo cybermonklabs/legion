@@ -616,9 +616,14 @@ test("a worker claims its own reply address and waits for its own transcript wri
     reattachWorkerDirectReplyTarget(scout.id, owner);
     expect(directTarget === revived).toBe(true);
     registrationRefused = true;
-    await expect(onWorkerThread({ kind: "direct-address" })).rejects.toThrow(
-      "broker refused the alias"
+    // Await the reply before the assertion, as the first address request does: inside
+    // `expect(...).rejects`, Bun held the worker's reply until the wait's deadline once the
+    // relay's own `expect` calls had run on the main thread.
+    const refusal = await onWorkerThread({ kind: "direct-address" }).then(
+      (address) => `resolved with ${JSON.stringify(address)}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
+    expect(refusal).toBe("broker refused the alias");
     recordEnvoySession({
       previousKey: A.file,
       sessionFile: undefined,
