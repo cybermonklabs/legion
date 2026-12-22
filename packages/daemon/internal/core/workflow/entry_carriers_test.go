@@ -35,6 +35,20 @@ func entrySignedAccepting(gen int64, unproved string) State {
 	})
 }
 
+// entryTwoAcceptances is entryAccepting on a line that names the owner's acceptance twice (P08):
+// the implementer, an acceptance at place 2, the reviewer at 3, and the acceptance at 4 before the
+// merge at 5, task a standing at the second, its reviewer's row at 3 completed. The owner signed the
+// first acceptance off earlier in this generation, and that mark, whose reason is unproved, stands.
+func entryTwoAcceptances(unproved string) State {
+	return with(entryAccepting(), func(s *State) {
+		line := besideMergeLine()
+		s.Tasks[0].Line, s.Tasks[0].At = []LineStep{line[0], line[2], line[1], line[2], line[3]}, 4
+		s.Runs = []Run{run(3, Reviewer, cReviewer, 1), {Task: "a", Place: 4, Role: Architect, Claim: owner}}
+		s.Rows[0].Place = 3
+		s.SignOffs = []SignOffMark{{Task: "a", Place: 2, Generation: 3, SignedAt: 150, Unproved: unproved}}
+	})
+}
+
 // entrySerialAtRetro is task a of LEG-7 at its retro, place 4 of signOffLine (the implementer, the
 // reviewer, the owner's acceptance, the retro, the merge at 5), the implementer's second entry given
 // there, past its owner's acceptance; its own pull request #12 open at h2. The retro's report moves
@@ -139,13 +153,16 @@ func marksOf(s State) []SignOffMark {
 // task's acceptance place, whatever its generation, and the merger's start it owes carries the
 // credit of that mark, right before that start: a current proved mark gives the start its
 // supervise priority, a current unproved mark gives it the reason the start logs once and no
-// priority, and a stale mark gives nothing. A take of a merge already made and a stacked merge with
-// no worker consume the mark and credit nothing. S4's direct sign-off puts its own mark in the
-// step, which the entry it makes consumes in the same step, leaving no mark to save; a sign-off
-// whose move stops before the merge keeps its mark for the entry. A busy entry (D4) consumes the
-// entering task's mark at its entry and credits its held start; the agent's release credits nothing
-// again. Planted faults it catches: a consume on the start only, unproved priority, a credit after
-// the start, a mark left for a later entry, and a credit given again at the release.
+// priority, and a stale mark gives nothing. A line that names the acceptance twice (P08) consumes
+// the mark of the last acceptance before the merge, the one whose sign-off releases it, and keeps
+// the earlier one. A take of a merge already made and a stacked merge with no worker consume the
+// mark and credit nothing. S4's direct sign-off puts its own mark in the step, which the entry it
+// makes consumes in the same step, leaving no mark to save; a sign-off whose move stops before the
+// merge keeps its mark for the entry. A busy entry (D4) consumes the entering task's mark at its
+// entry and credits its held start; the agent's release credits nothing again. Planted faults it
+// catches: a consume on the start only, unproved priority, a credit after the start, a mark left
+// for a later entry, the first acceptance's mark consumed in place of the last, and a credit given
+// again at the release.
 func TestMergeEntryConsumesTheExactSignOff(t *testing.T) {
 	t.Parallel()
 	const reason = "the records prove neither that an earlier release's sign-off is owed nor that a move into merging used it"
@@ -195,6 +212,10 @@ func TestMergeEntryConsumesTheExactSignOff(t *testing.T) {
 		{name: "a busy merge consumes the entering task's mark at its entry and credits its held start",
 			start: entryBusyMerge(), event: NewSignOff(300, "b"), task: "b",
 			credit: SignOffCredit{Proved: true}, starts: EffectAwaitAgent, marks: []SignOffMark{}},
+		{name: "a line of two acceptances consumes the last one's mark and keeps the earlier one",
+			start: entryTwoAcceptances(reason), event: NewSignOff(300, "a"), task: "a",
+			credit: SignOffCredit{Proved: true}, starts: EffectOweTask,
+			marks: []SignOffMark{{Task: "a", Place: 2, Generation: 3, SignedAt: 150, Unproved: reason}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

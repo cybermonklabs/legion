@@ -82,8 +82,9 @@ func SelectMergeEntry(s State, task string, startsMerger bool) (State, SignOffCr
 	return st.s, credit, retro
 }
 
-// enterMerge reads t.At and t.Line to find the merge entered and the task's acceptance, if any.
-// It removes that acceptance's mark and synthetic completion. Only an entry that owes a merger
+// enterMerge reads t.At and t.Line to find the merge entered and the task's acceptance, if any: the
+// last acceptance before the merge, the one whose sign-off releases it where a line names more than
+// one. It removes that acceptance's mark and synthetic completion. Only an entry that owes a merger
 // start gets credit, and only from a mark of State.Generation: priority if proved, otherwise the
 // unproved reason. It reserves the retro on t when the line has no serial retro and t.RetroOpened
 // is false. It emits nothing itself, so the caller can put that retro after the start and before
@@ -94,11 +95,15 @@ func (st *stepping) enterMerge(t *Task, startsMerger bool) (SignOffCredit, Retro
 		return SignOffCredit{}, RetroBesideMerge{}
 	}
 	var credit SignOffCredit
-	if i := slices.IndexFunc(t.Line, func(s LineStep) bool { return s.Phase == Accepting }); i >= 0 {
-		mark := st.clearAcceptance(t.ID, int64(i)+1, t.Line[i].Role)
+	for i := t.At - 2; i >= 0; i-- {
+		if t.Line[i].Phase != Accepting {
+			continue
+		}
+		mark := st.clearAcceptance(t.ID, i+1, t.Line[i].Role)
 		if startsMerger && mark.Place != 0 && mark.Generation == st.s.Generation {
 			credit = SignOffCredit{Proved: mark.Unproved == "", Unproved: mark.Unproved}
 		}
+		break
 	}
 	if t.RetroOpened || slices.ContainsFunc(t.Line, func(s LineStep) bool { return s.Phase == Retro }) {
 		return credit, RetroBesideMerge{}
