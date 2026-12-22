@@ -66,7 +66,7 @@ export async function goToRow(page: Page, index: number): Promise<void> {
 }
 
 /** The Snooze the reader reaches for one question: the head's, of the pane its row opens -
- *  beside the list from 1280 px, in place of it below - since a short row carries none. */
+ *  beside the list from the split width, in place of it below - since a short row carries none. */
 export async function rowSnooze(page: Page, askId: string): Promise<Locator> {
   return (await askControls(page, askId)).locator("[data-inbox-snooze]");
 }

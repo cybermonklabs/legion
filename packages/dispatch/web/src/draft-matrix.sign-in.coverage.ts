@@ -83,6 +83,8 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[4],
   }),
   ...answers("AppShell | - | form | (inboxBarOnPhone) ? …", { reason: REASONS[4] }),
+  // The Inbox's middle widths take an 8 px top inset (`inboxTightHead`): a class of `<main>`.
+  ...answers("AppShell | - | form | (inboxTightHead) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | ((isCompactViewport || issueFrame) && navigationOpen) ? …", {
     reason: REASONS[4],
   }),

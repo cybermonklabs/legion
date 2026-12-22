@@ -21,8 +21,8 @@ import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { handTo } from "./hand-on";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -136,13 +136,14 @@ test("a person hands an ask to another person and it moves between the two Inbox
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list: that is where she presses the control. Bob reads above it, where the card is the
-    // reading column's, which is the second surface this row drives it on.
+    // Alice reads her list beside the column with the sidebar docked, where every band draws its
+    // heading, and presses the control below the split width, where the row she opens is read in
+    // place of the list. Bob reads beside the column, where the card is the reading column's,
+    // which is the second surface this row drives it on.
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await alice.newPage();
     const aliceAgents = await alice.newPage();
     const bobAgents = await bob.newPage();
@@ -176,6 +177,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // opens, which names nobody's turn while it waits on her: a question of the reader's own is
     // hers to answer. The hand-on is her own write, so the view then reads her
     // next question, as the column does, and she goes back to the list from there.
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(handOnControl(rowCard)).toHaveCount(1);
@@ -184,6 +186,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     // 3. Without a reload, the row leaves her list and enters his, and every count beside it
     // follows: the band's own, the Blocked on you control's, and the per-person number on the

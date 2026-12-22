@@ -3,9 +3,10 @@
  * with: the page under a history the test chooses, the rows it lists, the address it writes, and
  * a window width the test can move while it is mounted.
  */
-import { spyOn } from "bun:test";
+import { afterEach, beforeEach, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -17,10 +18,30 @@ import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { READING_PANE_QUERY } from "../shell/useDialog";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_SPLIT_WIDTH,
+  INBOX_TIGHT_HEAD_QUERY,
+} from "../shell/useDialog";
 import { Inbox } from "./Inbox";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+
+/** Opens the selection bar's More selection actions, where the phone layout's bar keeps the
+ *  actions its line has no room for, and answers where they are drawn. */
+export async function openSelectionActions(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  return within(screen.getByRole("dialog", { name: "More selection actions" }));
+}
+
+/** Where the selection bar's action `name` is drawn: in the bar's own line where the bar draws it
+ *  there, else in its More selection actions, which this opens. */
+export async function selectionActions(user: UserEvent, name: string) {
+  const inLine =
+    screen.queryAllByRole("button", { name }).length > 0 ||
+    screen.queryAllByLabelText(name).length > 0;
+  return inLine ? screen : await openSelectionActions(user);
+}
 
 export function inboxIssue(
   id: string,
@@ -89,6 +110,24 @@ export function RouteProbe() {
   );
 }
 
+/** The address `RouteProbe` shows less the reading column's own pick (`item`): what a row about
+ *  the list's narrowings reads, since from the split width the column writes the row it shows
+ *  into the address beside them. */
+export function filterAddress(): string {
+  return (screen.getByTestId("location").textContent ?? "")
+    .replace(/([?&])item=[^&]*(&|$)/, (_, before: string, after: string) =>
+      after === "&" ? before : ""
+    )
+    .replace(/\?$/, "");
+}
+
+/** The page drawn only on the Inbox's own path, as the app's routes draw it: a Back that leaves
+ *  for another page unmounts it. */
+function OnlyOnInboxPath({ children }: { children: ReactNode }): ReactNode {
+  const { pathname } = usePageAddress();
+  return pathname === "/" ? children : null;
+}
+
 /** One entry of the history `renderInbox` starts from: a path, or a location with its state. */
 type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
 
@@ -118,7 +157,9 @@ function DrawerHostedInbox(): ReactNode {
  *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
  *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
  *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
- *  where it lands in the page; every other test draws no `main`. */
+ *  where it lands in the page; every other test draws no `main`. `routed` draws the page only
+ *  on the Inbox's own path, as the app's routes do, for a test whose Back leaves for another
+ *  page: there the reading column would otherwise go on writing its pick into the address. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
@@ -127,6 +168,7 @@ export function renderInbox(
     commits,
     main = false,
     pane = true,
+    routed = false,
     runtime,
   }: {
     beside?: ReactNode;
@@ -134,6 +176,7 @@ export function renderInbox(
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
+    routed?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {
@@ -143,7 +186,8 @@ export function renderInbox(
     new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>
       {page}
@@ -190,7 +234,9 @@ export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-/** happy-dom answers `matchMedia` from the dimensions of its window. */
+/** happy-dom answers `matchMedia` from the dimensions of its window, and a resize sends `change`
+ *  at once to each query list it moves, so a page still drawn redraws in its other layout: take
+ *  the page away (`cleanup`) before the returned restore runs. */
 export function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number; height?: number }): void };
@@ -201,7 +247,54 @@ export function setInboxViewport(size: { width: number; height?: number }): () =
   return () => window_.happyDOM.setViewport(was);
 }
 
-/** The reading column is drawn from 1280 px. */
+/** A window 2 px below the split width of 1024 px, inside the phone layout: where the Inbox page
+ *  reads a row the reader opens in place of the list. */
+export const PHONE_LAYOUT_WIDTH = INBOX_SPLIT_WIDTH - 2;
+
+/** Draws every row of the calling file in the phone layout unless the row sets its own width:
+ *  happy-dom's own window is 1024 px, the split width, where the page draws its reading column. */
+export function inPhoneLayoutByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+  });
+  // The page goes first: the window's move back would redraw it outside the row.
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+/** Draws every row of the calling file beside the reading column at 1440 px unless the row sets
+ *  its own width: the width main drew its column at, where the head stands 16 px over the columns.
+ *  happy-dom's own 1024 px is the split width, whose tight head stands 8 px over them
+ *  (`INBOX_TIGHT_HEAD_QUERY`). */
+export function inColumnsByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = widenToReadingPane();
+  });
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+/** Answers, for every row of the calling file, the issue and comment reads of the row the
+ *  reading column picks by itself: at happy-dom's own 1024 px, the split width, the page draws
+ *  the column, which selects the first row it can show and reads its issue. A row that reads
+ *  either itself spies it again over these. */
+export function columnPickReadsByDefault(): void {
+  let reads: { mockRestore(): void }[] = [];
+  beforeEach(() => {
+    reads = [mockIssueReads(), mockCommentThreadReads([])];
+  });
+  afterEach(() => {
+    for (const read of reads) read.mockRestore();
+  });
+}
+
+/** The reading column is drawn from the split width, 1024 px. */
 export function widenToReadingPane(): () => void {
   return setInboxViewport({ width: 1440 });
 }
@@ -212,6 +305,8 @@ export function widenToReadingPane(): () => void {
  *  This is the stub `__tests__/responsive-shell.test.tsx` installs - one object per query,
  *  answering `matches` for the query it was asked - with the one addition a move needs: it keeps
  *  the listeners `useMediaQuery` registers, so `setWidth` delivers the `change` a browser sends.
+ *  The Inbox's phone layout query matches below the split width of 1024 px, and its tight-head
+ *  query from there to 1279 px.
  */
 export function movableReadingPaneWidth(width: number): {
   restore: () => void;
@@ -228,7 +323,10 @@ export function movableReadingPaneWidth(width: number): {
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === READING_PANE_QUERY && now >= 1280;
+        return (
+          (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
+          (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
+        );
       },
       media: query,
       onchange: null,

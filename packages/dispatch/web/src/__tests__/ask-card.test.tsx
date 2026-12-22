@@ -3307,8 +3307,10 @@ test("a document ask links its project and document page", async () => {
   );
 
   try {
-    await screen.findByText("CORE · Design notes");
-    expect(screen.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
+    // The list's own row: from the split width the reading column beside it shows the row too.
+    const list = within(await screen.findByTestId("inbox-list"));
+    await list.findByText("CORE · Design notes");
+    expect(list.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-1"
     );
