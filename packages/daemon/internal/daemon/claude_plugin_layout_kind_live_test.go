@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -173,7 +174,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		t.Fatal(err)
 	}
 	r.storeDSN = testDSN(t)
-	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
+	if r.st, err = testpg.OpenStore(r.ctx, r.storeDSN); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.st.Close)
@@ -309,10 +310,12 @@ func (r *layoutCaptureRun) boot(name, image string) {
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort), streamListen: upgradeSocketListen(r.streamSocket, r.streamPort),
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github,
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
-			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+			held func() bool) (runtime.Runtime, error) {
 			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
+				opts.ProjectReleaseHolds = held
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())

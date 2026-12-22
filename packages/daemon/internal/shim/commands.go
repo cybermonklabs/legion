@@ -135,15 +135,18 @@ func (s *shim) openWorkspace(budget time.Duration) (opened openedWorkspace, done
 	if dir == "" {
 		return openedWorkspace{}, nil, errors.New("worker-shim: LEGION_WORKSPACE is not set; no workspace to read")
 	}
+	return openWorkspaceAt(s.commands, s.clock, s.children.Starter(), dir, s.cfg.Env, budget)
+}
+
+func openWorkspaceAt(ctx context.Context, clock Clock, start procgroup.Starter, dir string, env []string, budget time.Duration) (openedWorkspace, context.CancelFunc, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
 	}
-	ctx, cancel := s.clock.WithTimeout(s.commands, budget)
+	ctx, cancel := clock.WithTimeout(ctx, budget)
 	started := time.Now()
-	start := s.children.Starter()
 	runIn := func(at string, args ...string) (string, error) {
-		return workspace.RunCommand(ctx, start, budget, started, s.cfg.Env, at, nil, args)
+		return workspace.RunCommand(ctx, start, budget, started, env, at, nil, args)
 	}
 	return openedWorkspace{dir: dir, jj: jj, runIn: runIn}, cancel, nil
 }

@@ -54,8 +54,8 @@ type allowance struct {
 // second such call, a missing one, and a call in a function of the same name in another package
 // all fail the guard.
 var allowances = []allowance{
-	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
-	// the transitional session forms; its text methods send their callers' statements.
+	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and the pooled
+	// session form (pg.Session); its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
 	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
 	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
@@ -69,22 +69,35 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
-	{"internal/store", "(*Pool).acquire", "R2", 1},
+	// A dialled connection (pg.Dial) and the session store's (pg.SessionStoreConn) begin on their own
+	// connection, which no pool holds; a dialled connection also sends the one statement PostgreSQL
+	// runs only outside a transaction (store's concurrently, below).
+	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
+	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
+	// A pooled session's transaction begins on the session's connection, once; each later begin is
+	// an outcome read of a commit whose reply was lost, on the pool.
+	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 2},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
-	// A migration commits with its schema_version row on the connection acquire took. A lost reply
+	// A migration commits with its schema_version row on its session's connection. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
 	// The migration registers no hook.
-	{"internal/store", "(*Store).apply", "R1", 1},
-	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
-	{"internal/store", "releaseMigrationConn", "R3", 2},
-	// The session-lock operations send through a pinned connection or a transaction.
+	{"internal/platform/pg", "(*Session).Migrate", "R1", 1},
+	{"internal/platform/pg", "(*Pool).applyMigration", "R3", 2},
+	{"internal/platform/pg", "widenSchemaVersion", "R3", 2},
+	{"internal/platform/pg", "versionRecorded", "R3", 1},
+	{"internal/platform/pg", "SchemaVersionExists", "R3", 1},
+	// The session-lock operations send through a pinned connection or a transaction; a session's
+	// end frees its locks, then runs DISCARD ALL and pgx's DeallocateAll on a migration's connection
+	// before it goes back.
 	{"internal/platform/pg", "TryLock", "R3", 1},
 	{"internal/platform/pg", "Unlock", "R3", 1},
-	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
-	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	{"internal/platform/pg", "(*Session).TryLock", "R3", 1},
+	{"internal/platform/pg", "(*Session).Unlock", "R3", 1},
+	{"internal/platform/pg", "(*Session).end", "R3", 3},
 	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
 	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
 	// only outside a transaction, on the build's own connection. Its other statements run in
@@ -94,13 +107,13 @@ var allowances = []allowance{
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
 var excludedPackages = map[string]string{
-	// The session database is one *pgx.Conn that the CLI and the launcher hold, with no second
-	// connection on which Transact could read a lost commit's outcome. The client runs a transaction
-	// again only on a server connection it could not repair and only before it sent COMMIT, where
-	// nothing of the transaction can have committed, and on a lost COMMIT it closes the connection
-	// and returns the error, running nothing again: the launcher's keeper reads that error as a save
-	// that may have landed, which a later refusal that the row moved to it adopts, and an import run
-	// again answers Identical.
+	// The session database is one connection that the CLI and the launcher hold
+	// (pg.SessionStoreConn), with no second connection on which Transact could read a lost commit's
+	// outcome. The client runs a transaction again only on a server connection it could not repair
+	// and only before it sent COMMIT, where nothing of the transaction can have committed, and on a
+	// lost COMMIT it closes the connection and returns the error, running nothing again: the
+	// launcher's keeper reads that error as a save that may have landed, which a later refusal that
+	// the row moved to it adopts, and an import run again answers Identical.
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
@@ -267,8 +280,8 @@ func typedTx(loaded []*packages.Package) (*types.Interface, error) {
 // expression, such as r.Context() (bodyContexts). Such a call runs outside the commit scope, so a
 // hook it registers panics, a wake it sends comes before the commit, and a transaction it opens is
 // its own. A body is every function literal of a transaction body's type (isBodyType), whatever
-// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as serializedTx, or a
-// variable; and decl itself when it declares a function the module names where a body goes
+// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as the outbox's settling,
+// or a variable; and decl itself when it declares a function the module names where a body goes
 // (namedBodies), such as store.ReadOnly(ctx, pool, "read claims", readClaims).
 func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) []token.Pos {
 	var found []token.Pos
@@ -392,16 +405,13 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
-// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
-// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
-// context with its hooks or its value added, so the context it answers is still in the body's
-// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
-// here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
+// intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its handlers
+// (intake.NoteRecorded). Each takes a context first and answers, as its first result, that context
+// with its hooks or its value added, so the context it answers is still in the body's commit
+// scope. A derivation no body uses is not admitted: the body that first needs one names it here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
-	modulePath + "/internal/intake.beforeNextFact",
 	modulePath + "/internal/intake.withRecording",
 }
 

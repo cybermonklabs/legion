@@ -9,19 +9,45 @@ checkpoint=typecheck_app_checkpoint/app.tsbuildinfo
 test -s "packages/dispatch/$checkpoint"
 chmod u+w "packages/dispatch/$checkpoint"
 
-patch --batch --forward --fuzz=0 -p1 < "$fault" ||
-  { echo "planted fault $fault does not apply to this tree" >&2; exit 1; }
+if ! changed=$(LC_ALL=C patch --batch --forward --fuzz=0 -p1 < "$fault"); then
+  printf '%s\n' "$changed"
+  echo "planted fault $fault does not apply to this tree" >&2
+  exit 1
+fi
+printf '%s\n' "$changed"
+
+check_e2e=false
+while IFS= read -r line; do
+  case "$line" in
+    "patching file packages/dispatch/e2e/"*.ts|"patching file packages/dispatch/e2e/"*.tsx)
+      check_e2e=true
+      break
+      ;;
+  esac
+done <<< "$changed"
 
 status=0
 started=$SECONDS
 echo "type-checking planted fault $fault"
-(cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit --tsBuildInfoFile "$checkpoint") || status=$?
+if ! (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit --tsBuildInfoFile "$checkpoint"); then
+  echo "planted fault $fault leaves a tree the app program does not type-check" >&2
+  status=1
+fi
+if "$check_e2e"; then
+  echo "type-checking e2e patch $fault"
+  if ! (
+    cd packages/dispatch
+    mv typecheck_declarations .tsbuild &&
+      chmod -R u+w .tsbuild &&
+      bun x --bun tsc -p e2e/tsconfig.json --noEmit
+  ); then
+    echo "planted fault $fault leaves a tree the e2e program does not type-check" >&2
+    status=1
+  fi
+fi
 printf 'type-check of %s took %d s\n' "$fault" "$((SECONDS - started))"
 
 patch --batch --reverse --fuzz=0 -p1 < "$fault" ||
   { echo "planted fault $fault applied but does not reverse" >&2; exit 1; }
-if ((status != 0)); then
-  echo "planted fault $fault leaves a tree the app program does not type-check" >&2
-  exit 1
-fi
+if ((status != 0)); then exit "$status"; fi
 echo "planted fault $fault applies, type-checks and reverses"

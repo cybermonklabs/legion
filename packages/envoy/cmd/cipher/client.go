@@ -103,10 +103,15 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
 	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
-		Timeout:   leasetime.RenewClientTimeout,
+		Timeout:   clientTimeout,
 		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
 	})}
 }
+
+// clientTimeout is newClient's whole-call timeout, leasetime.RenewClientTimeout. It is a variable
+// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PEER_PATIENCE) can give a
+// stand-in broker in a loaded test process a longer budget; no other code sets it.
+var clientTimeout = leasetime.RenewClientTimeout
 
 // tlsTimeouts is the record agent-secrets writes to its standard error when a call of one of its
 // clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client

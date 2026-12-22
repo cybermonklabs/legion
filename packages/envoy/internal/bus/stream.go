@@ -32,8 +32,8 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // election all keep it. The stream's Created time is no identity: a restore changes it, and after
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
-// key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
+// of its own apart from one belonging to a stream that was restored. It is the library's
 // key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
 // against the one identity.
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
@@ -339,6 +339,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
+
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
 // (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
@@ -545,7 +548,7 @@ func SessionReplies(sessionID string) string {
 // relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
 // a second of silence, says something still subscribes the subject, and whose no-responders says
 // nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
-// and the rest, cmd/listener/session_relay.go): the probe carries none of those, since a message on
+// and the rest, RelayFrameHeader): the probe carries none of those, since a message on
 // the relay subject that carried them would be read as a frame and move the session's resume point
 // past the messages it stands for. Every subscriber of a relay subject that stands for a session -
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -

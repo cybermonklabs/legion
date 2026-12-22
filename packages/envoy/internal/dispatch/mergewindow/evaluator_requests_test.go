@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -33,7 +34,7 @@ type requestRecorder struct {
 
 func (r *requestRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := http.DefaultTransport.RoundTrip(request)
-	seen := seenRequest{method: request.Method, path: request.URL.EscapedPath(),
+	seen := seenRequest{method: request.Method, path: githubtest.Path(request.URL.EscapedPath()),
 		token: strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")}
 	if response != nil {
 		seen.status = response.StatusCode

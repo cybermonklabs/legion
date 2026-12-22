@@ -1454,3 +1454,9 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 })
+
+var _ = AddAgentTokenCalls(map[string]agentTokenCall{
+	"GET /api/v1/me/agent-tokens":        listBothTokens,
+	"POST /api/v1/me/agent-tokens":       mintBothTokens,
+	"PATCH /api/v1/me/agent-tokens/{id}": patchTheWritingToken,
+})
