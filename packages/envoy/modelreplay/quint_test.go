@@ -3,6 +3,7 @@ package modelreplay
 import (
 	"fmt"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,6 +62,52 @@ func TestFindQuintRefusesVersionNotPinnedInTheDeclaredRow(t *testing.T) {
 	_, err = findQuint(t.Context())
 	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {
 		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", actual, err, actual, pinned)
+	}
+}
+
+// A Bazel test must find its root marker inside its runfiles. A plain Go test or a model's
+// nested Go test in a scratch tree can find the marker outside them.
+func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
+	// Not parallel: it sets TEST_SRCDIR and changes the working directory.
+	top := t.TempDir()
+	mkdir := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	found := func() string {
+		t.Helper()
+		root, err := repoRoot()
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return root
+	}
+	write(t, filepath.Join(top, rootMarker), "")
+	runfiles := filepath.Join(top, "bazel-out", "bin", "packages", "envoy", "modelreplay", "fixturelock", "fixturelock_test_", "fixturelock_test.runfiles")
+	t.Chdir(mkdir(filepath.Join(runfiles, "_main", "packages", "envoy", "modelreplay", "fixturelock")))
+
+	t.Setenv("TEST_SRCDIR", "")
+	if got := found(); got != top {
+		t.Fatalf("control, TEST_SRCDIR unset: repoRoot = %q, want %q", got, top)
+	}
+	t.Setenv("TEST_SRCDIR", runfiles)
+	if got := found(); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "TEST_SRCDIR "+runfiles) {
+		t.Fatalf("runfiles without the marker: repoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
+	}
+	mainTree := filepath.Join(runfiles, "_main")
+	write(t, filepath.Join(mainTree, rootMarker), "")
+	if got := found(); got != mainTree {
+		t.Fatalf("runfiles with the marker: repoRoot = %q, want %q", got, mainTree)
+	}
+
+	tree := filepath.Join(top, "tmp", "legion-models-1", "tree-1")
+	write(t, filepath.Join(tree, rootMarker), "")
+	t.Chdir(mkdir(filepath.Join(tree, "packages", "envoy", "modelreplay", "fixturelock")))
+	if got := found(); got != tree {
+		t.Fatalf("scratch tree outside TEST_SRCDIR %s: repoRoot = %q, want %q", runfiles, got, tree)
 	}
 }
 

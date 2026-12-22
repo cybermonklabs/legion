@@ -135,11 +135,15 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
+// repoRoot walks up from the package until it finds the root marker. In Bazel runfiles the walk
+// stops at TEST_SRCDIR so a missing declared marker cannot be read from the live checkout.
 func repoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, rootMarker)); err == nil {
 			return dir, nil
@@ -147,6 +151,9 @@ func repoRoot() (string, error) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", fmt.Errorf("cannot find %s above the test package up to TEST_SRCDIR %s", rootMarker, top)
+		}
 		if parent == dir {
 			return "", fmt.Errorf("cannot find %s above the test package", rootMarker)
 		}
@@ -154,7 +161,21 @@ func repoRoot() (string, error) {
 	}
 }
 
-// readQuintPins reads the two <name> <version> <digest> rows that Bazel fetched with the tools.
+// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
+// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
+}
+
+// readQuintPins reads the two <name> <version> <digest> rows declared with the tools.
 func readQuintPins() (version, evaluator string, err error) {
 	version, err = readQuintRow("QUINT_ROW", "quint")
 	if err != nil {

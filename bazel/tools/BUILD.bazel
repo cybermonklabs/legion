@@ -325,6 +325,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
     name = "sqruff",
     repository = "sqruff",
     target = "sqruff",
@@ -408,6 +414,7 @@ _PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
+        "shfmt": ["shfmt"],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
