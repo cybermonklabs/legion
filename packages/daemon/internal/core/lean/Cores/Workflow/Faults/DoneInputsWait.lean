@@ -14,9 +14,9 @@ raised; every task else as W1 holds it.
 
 `refutes` reads clause 23 of `valid_report_advances` (`ReturnsInputs`, LEGION's decision of 2026-12-16 16:46Z): `a`,
 done and not on main by its own pull request, is revocable, so the answer is the settle of a stepping in which `a` was
-entered at its implementation step with its pass raised (`InputReturn`, `entry_keeps`), and the settle keeps the pass of
-a task that implements and does not wait for attestation (`settle_keeps_pass`). `a`'s pass is then 1, where the plant
-leaves it 0. `waits_differs` is the control: at W1 the plant and the copy answer differently.
+entered at its implementation step with its pass raised (`InputReturn`, `entry_keeps`). The settle emits no join
+for `a`, so its pass stays 1 (`settle_keeps_pass`), where the plant leaves it 0. `waits_differs` is the control:
+at W1 the plant and the copy answer differently.
 -/
 
 namespace Workflow.Faults.DoneInputsWait
@@ -97,7 +97,14 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt]
     rcases hwait with hw | hw <;> rw [hw] <;> decide +kernel
-  have hkeep := settle_keeps_pass pre hN 0 himpA hwA
+  have hkeep := (settle_keeps_pass pre hN 0 himpA hwA).2 (by
+    intro ⟨f, hf, hk, ht⟩
+    have hEffects := congrArg Prod.snd hS
+    rw [← hEffects] at hf
+    have hId : (pre.s.tasks.getD 0 default).id = "a" := by
+      rw [SettleFrame.getD_id hids 0]; decide +kernel
+    exact (by decide +kernel : ¬ ∃ e ∈ waitedOut.2, e.kind = EffectJoin ∧ e.join.task = "a")
+      ⟨f, List.mem_of_mem_drop hf, hk, ht.trans hId⟩)
   have hout : (waitedOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS
   rw [hkeep, hpt, hp, hpass0] at hout

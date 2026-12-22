@@ -226,6 +226,13 @@ there. -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
+/-- The current, accepted extra attestation can return one of its named failed inputs. -/
+def AuxiliaryReturnEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  ∃ run read, CheckedAuxiliaryCallback s r run read ∧
+    auxiliaryInputsCurrent s (taskOf s.tasks run.task).1 run.place read = true ∧
+    ValidAuxiliaryResult s r run read ∧ task ∈ (auxiliaryReportResult s r run read).1 ∧
+    ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs, the tasks its settle moves on and the sign-offs that settle's
 rounds move (INFRA-6532 S4: a report's settle is the attestation settle, each of whose rounds runs the sign-off pass); a
@@ -246,22 +253,20 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
       InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
     e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
-    e.kind = EventRetry ∧ RetryEntry s task place
+    e.kind = EventRetry ∧ RetryEntry s e.retryTask task place ∨
+    e.kind = EventReport ∧ AuxiliaryReturnEntry s e.report task place
 
-/-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-`settlePass` and a `Settle`'s `returnLacking` call): a taken report, a `Settle`, or a sign-off (INFRA-6532 S4: the
-sign-off event runs the attestation settle, `settleAttestations`, whose every round runs the sign-off pass and the
-attestation pass), where the plan attests and does not linger, of a task that implements nothing, at its first
-attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
-exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
-task ids are distinct, where it fixes the whole answer, the sign-off event's statement
-`SignOffEvent.SignOffApplied`, and at a taken report the report statement `ValidReportAdvancesRule`, which states a
-taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does
-for a `Settle`). -/
-def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
+/-- The join either comes from a settle at the named place on a task's line, or follows the
+refusal of a stale listed read at the reported task's exact rejoin place. The settle can move
+a task before rejoining it, so its input task need not already stand at the join's place. -/
+def JoinedByEvent (s : State) (e : Event) (j : Join) : Prop :=
+  ((e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
     s.attests = true ∧ s.lingers = false ∧
-    ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+    ∃ t ∈ s.tasks, t.id = j.task ∧ (stepAt t j.place).2 = true ∧ (stepAt t j.place).1.role = j.role) ∨
+  (e.kind = EventReport ∧ (∃ code, StaleReadRejoins s e.report code) ∧
+    let t := Case.task s e.report
+    j.task = t.id ∧ j.place = rejoinTaskPlace s t ∧ (stepAt t j.place).2 = true ∧
+      j.role = (stepAt t j.place).1.role)
 
 /-! ## The task of an id -/
 

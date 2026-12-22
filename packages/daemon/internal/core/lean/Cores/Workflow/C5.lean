@@ -124,12 +124,23 @@ def NamesStart (s : State) (effs : List Effect) (episode : Core.EffectID) (subje
   w.episode ≠ 0 ∧ (w ∈ s.agentWaiters ∨ HeldIn effs w) ∧ episode = w.episode ∧
     subject = startSubject s.issue w.task w.place w.role
 
+/-- An accepted extra-attestation callback names its own auxiliary owed run. The stale arm stops
+that run without moving the task, and the current arm closes it as delivered (`completeAuxiliary`). -/
+def AuxiliaryStepCause (s : State) (e : Event) (o : Owed) (current : Bool) : Prop :=
+  e.kind = EventReport ∧
+    ∃ run read, CheckedAuxiliaryCallback s e.report run read ∧
+      o.auxiliary = true ∧ o.task = run.task ∧ o.place = run.place ∧ o.role = run.role ∧
+      o.claim = run.claim ∧ o.entry = run.entry ∧
+      auxiliaryInputsCurrent s (taskOf s.tasks run.task).1 run.place read = current ∧
+      (current = true → ValidAuxiliaryResult s e.report run read)
+
 def StepCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
   ∃ o ∈ s.owed,
     f.close = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                 episode := o.effect, outcome := f.close.outcome } ∧
     (f.close.outcome = Core.Delivered ∧ e.kind = EventDelivered ∧ o.effect = e.effect ∨
-     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true)
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true ∨
+     f.close.outcome = Core.Delivered ∧ AuxiliaryStepCause s e o true)
 
 /-- The events at which a held start can end in `started`: an agent-available fact of the state's
 generation, or the start's own work point. -/
@@ -207,10 +218,13 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
        ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
            g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
            C5Frames.RoleNamed s o.task o.place o.role ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e g.join) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
-        AttestWaitCause s e o) ∨
+        AttestWaitCause s e o ∨
+        AuxiliaryStepCause s e o false ∧ ∃ g ∈ effs,
+          g.kind = EffectEndStep ∧ g.step.auxiliary = true ∧ g.step.result = ResultStopped ∧
+          g.step.task = o.task ∧ g.step.place = o.place ∧ g.step.role = o.role ∧ g.step.entry = o.entry) ∨
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o ∨
      f.moot.by_ = Core.NoLongerWanted ∧ LeaveCause s e o)
 
@@ -1524,7 +1538,8 @@ macro "start_pass" : tactic => `(tactic| (
         exact hXw _ _ x hx))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
-    {row : Row} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t row pr) := by
+    {row : Row} {pr : PullRequest} {unread : Bool} (h : Ok s e A st) :
+    Ok s e A (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 
@@ -1632,7 +1647,17 @@ theorem Ok.finishRounds {st : Stepping} : ∀ {n : Nat}, Ok s e A st → Ok s e 
     · exact h1
     · exact Ok.finishRounds h1
 
-theorem Ok.finishAttested {st : Stepping} (h : Ok s e A st) : Ok s e A (finishAttested st) := Ok.finishRounds h
+theorem Ok.issueFinalDecision {st : Stepping} (h : Ok s e A st) : Ok s e A (issueFinalDecision st) := by
+  unfold issueFinalDecision
+  dsimp only
+  split
+  · exact h
+  · split <;> exact ok_emit' h (by decide)
+
+theorem Ok.finishAttested {st : Stepping} (h : Ok s e A st) : Ok s e A (finishAttested st) := by
+  rcases SettleFrame.finishAttested_cases st with ⟨-, he⟩ | ⟨-, he⟩
+  · rw [he]; exact Ok.finishRounds h
+  · rw [he]; exact (Ok.finishRounds h).issueFinalDecision
 
 theorem Ok.mergeAttested {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (mergeAttested st ti).2 := by
   show OkP s e A _
@@ -1650,7 +1675,7 @@ def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
           g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
           C5Frames.RoleNamed s o.task o.place o.role ∨
-        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e g.join) ∨
         MergeTakeCause s tail o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -2186,11 +2211,13 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
   · exact ok_update h (C5Frames.lines_putTask h.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
 
-/-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
-(`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
-theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) (ha : s.attests = true)
-    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
+/-- A rejoin answers for the task's withdrawn work when its exact join has an event cause. -/
+private theorem Ok.rejoinAttester_of {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (cause : let T := st.s.tasks.getD ti default
+      let p := rejoinTaskPlace st.s T
+      ∀ j : Join, j.task = T.id → j.place = p → j.role = (stepAt T p).1.role →
+        (stepAt T p).2 = true → C5Frames.JoinedByEvent s e j) :
+    Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
@@ -2198,22 +2225,10 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : implements (st.s.tasks.getD ti default) = false ∧
-        (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
-      revert hg
-      cases implements (st.s.tasks.getD ti default) <;>
-        cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
-    have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
-      refine ⟨hev, ha, hl, ?_⟩
-      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
-      · exfalso
-        have h2 := hg'.2
-        generalize st.s.tasks.getD ti default = T at hnil h2
-        unfold stepAt firstAttesting at h2
-        simp [hnil] at h2
-      · refine ⟨original, ho, hid, ?_, ?_⟩
-        · unfold implements; rw [hline]; exact hg'.1
-        · unfold stepAt firstAttesting; rw [hline]; exact hg'.2
+    have hg' : (stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace st.s (st.s.tasks.getD ti default))).2 = true := by
+      have hn : (!(stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace st.s (st.s.tasks.getD ti default))).2) ≠ true := hg
+      cases hb : (stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace st.s (st.s.tasks.getD ti default))).2 <;>
+        simp [hb] at hn ⊢
     refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
         (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
@@ -2239,10 +2254,36 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
     case hw =>
       intro o _ hmo
       exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
-        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
+        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, cause _ rfl rfl rfl hg'⟩⟩⟩
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
+
+theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff)
+    (ha : s.attests = true) (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
+  apply h.rejoinAttester_of
+  intro j hid hp hr hValid
+  refine Or.inl ⟨hev, ha, hl, ?_⟩
+  rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hId, hline, -, -⟩
+  · unfold stepAt at hValid
+    simp [hnil] at hValid
+  · refine ⟨original, ho, hId.trans hid.symm, ?_, ?_⟩
+    · rw [hp]
+      unfold stepAt
+      rw [hline]
+      exact hValid
+    · rw [hp]
+      unfold stepAt
+      rw [hline]
+      exact hr.symm
+
+private theorem Ok.rejoinStaleRead {t : Core.Time} {code : String} (he : e.kind = EventReport)
+    (hRead : StaleReadRejoins s e.report code) :
+    Ok s e A (rejoinAttester { s, effects := [], «at» := t } (Case.index s e.report)) := by
+  refine (ok_init t he).rejoinAttester_of ?_
+  intro j hid hp hr hValid
+  exact Or.inr ⟨he, ⟨code, hRead⟩, hid, hp, by rw [hp]; exact hValid, by rw [hp]; exact hr⟩
 
 /-! ## The failed input an `owe_task` carries -/
 
@@ -2877,8 +2918,14 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
-        fun _ => SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hW.2 n)⟩
+    · rename_i hIdle
+      exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
+        fun _ => SettleFrame.rejoin_step hxi' (hW.2 n) (Or.inr (SettleFrame.idle_rejoin_implements hIdle))⟩
+    split
+    · rename_i hStale
+      simp only [Bool.and_eq_true, beq_iff_eq] at hStale
+      exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
+        fun _ => SettleFrame.rejoin_step_of hxi' (hW.2 n) (Or.inr ⟨hStale.1.2, hStale.1.1, hStale.2⟩)⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2904,7 +2951,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | exact Ok.moveOn hx hmv
       | exact Ok.acceptedMove (Ok.moveOn hx hmv)
       | exact hxi'.skip
-      | exact SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hS n)
+      | exact SettleFrame.rejoin_step hxi' (hS n) (Or.inl hw)
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
       | exact (SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)).acceptedMove
           hxi'.len _ _
@@ -3118,12 +3165,16 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
-      (Serves s r ∧
-        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
+    AuxiliaryRoute s r ∨ (InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
+      (Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+        ((taskIndex s.tasks (scopeTask s r)).2 = false ∨ ¬ PendingAuxiliaryMerger s r ∧
+          (Case.task s r).state = TaskPassed))) ∨
       AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
-      Taken s r := by
+      Taken s r) := by
+  by_cases hAux : AuxiliaryRoute s r
+  · exact Or.inl hAux
+  right
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
   have hF : Fresh s r := Int64.not_lt.mp h0
@@ -3139,10 +3190,23 @@ theorem report_cases (s : State) (r : Report) :
   rcases hS with hS | hS | hS
   · exact Or.inr (Or.inl hS)
   · exact Or.inr (Or.inr (Or.inl hS))
-  by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
-  simp only [not_or, Bool.not_eq_false] at hx
-  have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases ha : r.role = Architect
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inl ha⟩)))
+  have hno : NoAuxiliaryReport s r := by
+    cases hx : exactReportRun s.runs r with
+    | none => simp [NoAuxiliaryReport, hx]
+    | some run =>
+      cases hr : run.auxiliaryRead with
+      | none => simp [NoAuxiliaryReport, hx, hr]
+      | some read => exact (hAux ⟨hS, ha, Or.inl ⟨run, read, hx, hr⟩⟩).elim
+  by_cases hf : (taskIndex s.tasks (scopeTask s r)).2 = false
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inl hf⟩⟩)))
+  have hfound : (taskIndex s.tasks (scopeTask s r)).2 = true := by simpa using hf
+  have hnoPending : ¬ PendingAuxiliaryMerger s r :=
+    fun hp => hAux ⟨hS, ha, Or.inr ⟨hno, hfound, hp⟩⟩
+  by_cases hp : (Case.task s r).state = TaskPassed
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inr ⟨hnoPending, hp⟩⟩⟩)))
+  have hO : OfTask s r := ⟨hS, ha, hfound, hp, hno, hnoPending⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hwd : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r := by
@@ -3190,11 +3254,13 @@ theorem good_refuse {st : Stepping} {status : Int64} {code w : String} {unspent 
 theorem good_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : Ok s e A st) :
     Good s e (refuseSpent st r code w).2 := good_refuse (ok_spend h)
 
-theorem good_refShape {t : Core.Time} {r : Report} {out : State × List Effect} (he : e.kind = EventReport) (h : RefShape s t r out) :
+theorem good_refShape {t : Core.Time} {out : State × List Effect} (he : e.kind = EventReport)
+    (h : RefShape s t e.report out) :
     Good s e out.2 := by
-  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, hRead, rfl⟩
   · exact good_refuseSpent (ok_init t he)
   · exact good_refuse (ok_init t he)
+  · exact good_refuse (Ok.rejoinStaleRead he hRead)
 
 theorem paired_closes {issue outcome : String} {L : Core.EffectID} {l : List Owed} :
     Paired s (emitted (closeOf issue outcome) L l) := by
@@ -3342,6 +3408,75 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   rcases hw _ (WaitsFrame.getD_mem hi) hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
   · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨ha, hl, t0, ht0, hid0, hs0, Or.inl hw0, by rw [hat]⟩))⟩
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
+
+private theorem tellInputHead_applied (st : Stepping) (id source verdict head : String) :
+    (tellInputHead st id source verdict head).s.applied = st.s.applied := by
+  unfold tellInputHead
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) rfl ?_
+  intro _ _ p hp
+  dsimp only
+  repeat' split
+  all_goals exact hp
+
+private theorem returnInput_applied (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (carried : Handoff) :
+    (returnInput st id place why carried).s.applied = st.s.applied := by
+  unfold returnInput
+  simp only [Id.run_bind]
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) ?_ ?_
+  · change (enter _ _ true carried "" default).s.applied = st.s.applied
+    refine (enter_append _ _ true carried "" default).1.trans ?_
+    obtain ⟨_, _, _, he, -⟩ := leftFrom_eq st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
+    simp only [he]
+  · intro f _ p hp
+    dsimp only
+    split
+    · split
+      · exact (keeps_setAgentWaitFailure p f.id why).applied.trans hp
+      · exact hp
+    · exact hp
+
+/-- An extra-attestation callback either refuses before spending or records its key once. -/
+theorem completeAuxiliary_applied (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Report) :
+    (∃ status code words, completeAuxiliary st run read r = refuse st status code words) ∨
+      (completeAuxiliary st run read r).1.applied =
+        putApplied st.s.applied { key := r.key, report := r.body } := by
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · right
+    simp only [endAuxiliary, emit_eq, mootOwed_eq, spend]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  right
+  refine forIn_inv (fun p : Stepping => p.s.applied =
+    putApplied st.s.applied { key := r.key, report := r.body }) ?_ ?_
+  · simp only [endAuxiliary, emit_eq, closeOwed_eq, spend]
+  · intro input _ p hp
+    have told (xs : List Attestation) (verdict : String) :
+        (tellInputHead { p with s.evidence := xs } input.key input.head verdict read.head).s.applied =
+          putApplied st.s.applied { key := r.key, report := r.body } :=
+      (tellInputHead_applied _ _ _ _ _).trans hp
+    dsimp only
+    split
+    · split
+      · split
+        · split
+          · exact (Workflow.waitVerifying_frame _ _).2.1.trans (told _ _)
+          · exact (returnInput_applied _ _ _ _ _).trans (told _ _)
+        · exact told _ _
+      · exact hp
+    · exact hp
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
@@ -4982,11 +5117,34 @@ theorem noOpen_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : �
   · rw [hf]
     exact (show EffectRefuse ≠ EffectOpen by decide)
 
+private theorem noOpen_rejoinAttester {st : Stepping} (ti : Nat)
+    (h : ∀ f ∈ st.effects, f.kind ≠ EffectOpen) :
+    ∀ f ∈ (rejoinAttester st ti).effects, f.kind ≠ EffectOpen := by
+  unfold rejoinAttester
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
+  split
+  · exact h
+  · split
+    · rw [(waitVerifying_frame _ _).2.2.2]
+      exact h
+    · intro f hf
+      simp only [emit_eq, mootOwed_eq, List.mem_append, List.mem_singleton] at hf
+      rcases hf with (hf | hf) | rfl
+      · exact h f hf
+      · rw [(mem_emitted_moot hf).1]
+        decide
+      · decide
+
 theorem noOpen_refShape {s : State} {t : Core.Time} {r : Report} {out : State × List Effect} (h : RefShape s t r out) :
     ∀ f ∈ out.2, f.kind ≠ EffectOpen := by
-  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, _, rfl⟩
   · exact noOpen_refuseSpent (by simp)
   · exact noOpen_refuse
+  · intro f hf
+    simp only [refuse, emit_eq, List.mem_append, List.mem_singleton] at hf
+    rcases hf with hf | rfl
+    · exact noOpen_rejoinAttester _ (by simp) f hf
+    · decide
 
 /-- Rule 3's answer to a report that serves no run: a refusal, unspent, whichever its code. -/
 theorem servesNoRun_shape {s : State} {t : Core.Time} {T : Task} {r : Report} :
@@ -5106,9 +5264,9 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
     exact ⟨u, hu, h1, h2, hw, fun o ho => hall o (List.mem_append_left _ ho)⟩
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
-    refine ⟨u, hu, h1, h2, hw, fun o ho ht hp hr => ?_⟩
+    refine ⟨u, hu, h1, h2, hw, fun o ho hn ht hp hr => ?_⟩
     rcases List.mem_append.1 ho with ho | ho
-    · exact hall o ho ht hp hr
+    · exact hall o ho hn ht hp hr
     · rw [List.mem_singleton.1 ho] at ht hp hr ⊢
       rcases caseChecked_mem s r with h0 | hm
       · exfalso

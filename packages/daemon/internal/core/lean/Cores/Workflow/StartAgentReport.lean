@@ -123,9 +123,11 @@ theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
     · exact h
   · obtain ⟨w, hw⟩ := report_stalePlace (t := at_) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
-  · rcases report_later (t := at_) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := at_) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact keeps_refuseSpent _ _ _ _ h
     · rw [hw]; exact keeps_refuse _ _ _ _ h
+    · rw [hw]
+      exact keeps_refuse _ _ _ _ (calm_keeps (rejoin_calm _ _) h)
   · obtain ⟨X, hX, hout⟩ := C5Reach.report_takenAt (t := at_) hc
     rw [hout]
     exact settleAttestations_keeps X (reachAt_keeps hc hX h)

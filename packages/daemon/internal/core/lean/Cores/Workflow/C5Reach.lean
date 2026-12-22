@@ -1,7 +1,7 @@
 import Cores.Workflow.C5Frames
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
-import Cores.Workflow.Rows.Return
+import Cores.Workflow.Rows.ReturnRule
 
 /-! # C5Reach: what rule 17 does with a taken report, with the task it moves
 
@@ -53,7 +53,7 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
       Pre s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Pre s t r st →
-      Pre s t r (tellPullRequestAtAnotherHead st T row pr)
+      Pre s t r (tellPullRequestAtAnotherHead st T row pr r.gitHubUnread)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. -/
@@ -754,15 +754,10 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
-  · have hP : P = st := by
-      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
-      rw [hra] at this
-      exact this
-    subst hP
-    simp only [Bool.false_eq_true, ↓reduceIte]
+  · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals repeat' (first
-      | with_reducible exact h
+      | with_reducible exact hr
       | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
       | with_reducible refine forIn_keep' (fun q : Stepping => Waits s r q.s.tasks) ?_ ?_
       | (intro _ _ q hq; exact hq)
@@ -851,42 +846,13 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
     rw [hws]
     exact hE.trans h0
 
-theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids st.s.tasks).Nodup) :
+theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) :
     ids (returnAttested st ti c).2.s.tasks = ids st.s.tasks := by
-  by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-      (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
-    simp only [Id.run_pure, hg, ↓reduceIte]
-  by_cases hf : (failedFor st ti).length == 0
-  · unfold Workflow.returnAttested
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [failedFor] at hf
-    simp only [hf, ↓reduceIte]
-    rfl
-  have hg' := Bool.of_not_eq_true hg
-  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
-  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
-  have hf' : failedFor st ti ≠ [] := by
-    intro hn; rw [hn] at hf; exact hf rfl
-  have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
-    (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  have htells : ids (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks =
-      ids st.s.tasks := by
-    unfold failedTells
-    refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
-      (SettleFrame.frame_waitAttestation st ti).1.2.2.1 fun _ _ q hq => ?_
-    show ids (tellInputHead q _ _ _ _).s.tasks = _
-    rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
-    exact hq
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold keeping every task's id
-  · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
-      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _ htells
-  · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
-    exact forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) htells fun a ha' q hq =>
-      (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
+  by_cases hi : ti < st.s.tasks.length
+  · exact (Rows.ReturnRule.returnAttested_reporter st ti c hi).1
+  · have hDefault : st.s.tasks.getD ti default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hi)]
+    simp [returnAttested, hDefault, show stepAt (default : Task) 0 = (default, false) by decide]
 
 theorem found_at {l : List Task} {i : Nat} (hi : i < l.length) : (taskIndex l (l.getD i default).id).2 = true := by
   have hm : l.getD i default ∈ l := by
@@ -925,19 +891,21 @@ set_option backward.split false in
 theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
     ids (returnWork st ti rt c reason n w).s.tasks = ids st.s.tasks := by
-  have hr := ids_returnAttested st ti c hN
+  have hr := ids_returnAttested st ti c
   unfold returnWork
   dsimp only [Id.run, pure, bind]
   generalize hra : returnAttested st ti c = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
-  · have hP : P = st := by
-      have := returnAttested_false (c := c) (st := st) (ti := ti) (by rw [hra])
-      rw [hra] at this
-      exact this
-    subst hP
+  · have hLen : P.s.tasks.length = st.s.tasks.length := by
+      simpa only [ids, List.length_map] using congrArg List.length hr
+    have hiP : ti < P.s.tasks.length := hLen.symm ▸ hti
+    have hNP : (ids P.s.tasks).Nodup := hr.symm ▸ hN
     simp only [Bool.false_eq_true, ↓reduceIte]
+    trans ids P.s.tasks
+    swap
+    · exact hr
     repeat' split
     all_goals repeat' (first
       | with_reducible rfl
@@ -945,8 +913,8 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (intro _ _ q hq; exact hq)
       | with_reducible refine Eq.trans (ids_enter ?_ ?_) ?_
       | (with_reducible refine ids_put ?_ ?_; id_same)
-      | (with_reducible refine found_put ?_ hti; id_same)
-      | (with_reducible refine nodup_put ?_ hN; id_same)
+      | (with_reducible refine found_put ?_ hiP; id_same)
+      | (with_reducible refine nodup_put ?_ hNP; id_same)
       | simp only [emit_tasks, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr

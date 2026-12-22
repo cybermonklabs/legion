@@ -50,7 +50,8 @@ theorem keeps_mergerCompleted {st : Stepping} (h : ProgressEntry.Keeps P st) (ta
   exact keeps_emit (h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)) _
 
 theorem keeps_tellPullRequestAtAnotherHead {st : Stepping} (h : ProgressEntry.Keeps P st) (T : Task)
-    (row : Row) (pr : PullRequest) : ProgressEntry.Keeps P (tellPullRequestAtAnotherHead st T row pr) := by
+    (row : Row) (pr : PullRequest) (unread : Bool) :
+    ProgressEntry.Keeps P (tellPullRequestAtAnotherHead st T row pr unread) := by
   unfold tellPullRequestAtAnotherHead
   exact keeps_emit h _
 
@@ -104,9 +105,10 @@ theorem invAt_refuseSpent {st : Stepping} (h : ProgressEntry.Keeps P st) {r : Re
 
 theorem invAt_refShape {s : State} {t : Core.Time} {r : Report} {out : State × List Effect} (h : InvAt P s)
     (hs : RefShape s t r out) (hp : IdsPositive out.2) : InvAt P out.1 := by
-  rcases hs with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases hs with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, -, rfl⟩
   · exact invAt_refuseSpent (ProgressEntry.Keeps.start h) hp
   · exact invAt_refuse (ProgressEntry.Keeps.start h) hp
+  · exact invAt_refuse (ProgressEntry.rejoinAttester_keeps (ProgressEntry.Keeps.start h) _) hp
 
 /-! ## The run a report behind its entry owes again -/
 
@@ -208,7 +210,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ task entry hk => keeps_mergerCompleted hk task r entry) (fun _ f hk => keeps_emit hk f)
     (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
-    (fun _ T row pr hk => keeps_tellPullRequestAtAnotherHead hk T row pr) hp
+    (fun _ T row pr hk => keeps_tellPullRequestAtAnotherHead hk T row pr r.gitHubUnread) hp
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   unfold takenWith
   refine ProgressEntry.closeOwed_keeps_runs ?_ _ _ ?_
@@ -220,7 +222,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   · exfalso
     by_cases h0e : (Case.entry s r).entry = 0
     · exact hne (hm.2.trans h0e)
-    · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.symm, hm.1.1.2.symm, hm.2.symm⟩
+    · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.2.symm, hm.1.1.2.symm, hm.2.symm⟩
 
 /-- **A report keeps the invariant within a fact.** -/
 theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)

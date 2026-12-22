@@ -9,8 +9,8 @@ as well as `c`. `skipOut` is that answer: the copy's answer at the same state wi
 step of that answer reads but the filter, with `a`'s pull request then marked merged again.
 
 `refutes` reads clause 23: `a` is not revocable, so its return leaves the stepping as it was (`InputReturn`'s first
-case), `c`'s entry writes no other task (`RevokeRules.entry_others`), and the settle keeps `a`'s pass
-(`RevokeRules.settle_keeps_pass`): `a`'s pass stays 0, where the plant raises it to 1. `skip_differs` is the control.
+case), `c`'s entry writes no other task (`RevokeRules.entry_others`), and the settle emits no join for `a`, so its pass
+stays 0 (`RevokeRules.settle_keeps_pass`), where the plant raises it to 1. `skip_differs` is the control.
 -/
 
 namespace Workflow.Faults.RevokeOnMain
@@ -83,7 +83,14 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
     rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel
-  have hkeep := settle_keeps_pass pre hN 0 himpA hwA
+  have hkeep := (settle_keeps_pass pre hN 0 himpA hwA).2 (by
+    intro ⟨f, hf, hk, ht⟩
+    have hEffects := congrArg Prod.snd hS
+    rw [← hEffects] at hf
+    have hId : (pre.s.tasks.getD 0 default).id = "a" := by
+      rw [SettleFrame.getD_id hids 0]; decide +kernel
+    exact (by decide +kernel : ¬ ∃ e ∈ skipOut.2, e.kind = EffectJoin ∧ e.join.task = "a")
+      ⟨f, List.mem_of_mem_drop hf, hk, ht.trans hId⟩)
   have hout : (skipOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS
   rw [hkeep, hpt, h0, LeavesFor_tasks, hpass1] at hout

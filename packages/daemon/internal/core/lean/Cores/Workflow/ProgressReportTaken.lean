@@ -26,7 +26,7 @@ theorem Pre.keeps_of
     (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hrows : ∀ st rows, K st → K { st with s.rows := rows })
     (hlate : ∀ st ti entry c row, K st → K (tellLateReview st ti entry c row))
-    (hpr : ∀ st T row pr, K st → K (tellPullRequestAtAnotherHead st T row pr))
+    (hpr : ∀ st T row pr, K st → K (tellPullRequestAtAnotherHead st T row pr r.gitHubUnread))
     {st : Stepping} (h : Pre s t r st) : K st := by
   induction h with
   | base row h => subst h; exact hbase row

@@ -17,11 +17,11 @@ set_option linter.unusedSimpArgs false
 
 /-- What `rejectedAttestation` writes: only evidence; nothing where it returns no work; and, where `t`'s own pull
 request has not merged to main (LEGION 2026-12-17 22:52Z: no rejection returns a task whose own pull request merged to
-main), no evidence and a return for a task that implements or a step that attests nothing. -/
+main), no new evidence and a return for a step that attests nothing or only its own work. -/
 theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (rejectedAttestation st t row).2 ∧
     ((rejectedAttestation st t row).1 = false → (rejectedAttestation st t row).2 = st) ∧
-    (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+    (onMain t = false → (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) →
       rejectedAttestation st t row = (true, st)) := by
   unfold rejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
@@ -30,18 +30,13 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => absurd hm (by simp [h])⟩
   split
   · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
-  rename_i hi
-  split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hn
-  have hcontra : ¬ (implements t = true ∨ attestedInputs st.s t t.«at» = []) := by
-    rintro (h | h)
-    · exact hi h
-    · exact hn (by simp only [h, List.length_nil, beq_self_eq_true])
+  have hcontra : ¬ (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) := by
+    rintro (h | h) <;> exact hn (by simp [h])
   split
   · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+        (onMain t = false → (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) →
           d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
@@ -114,60 +109,34 @@ theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound 
 
 /-! ## A return of failed inputs -/
 
-/--
-What `returnAttested` answers. The three readings `Proofs.lean` needs of its answer: it returns
-nothing on a plan that does not attest, on an implementing task, or where the step attests no input;
-it returns on an attesting plan's non-implementing task that attests inputs wherever some input failed,
-whatever state each failed input is in (LEGION's decision of 2026-12-16 16:46Z: no failure of inputs
-falls to `returnPlace`, so the task never runs again at the same failing head); and where no input
-failed it returns nothing and leaves the step as it was, so the failure falls to `returnPlace`
-(LEGION's decision of 2026-12-16 11:25Z).
--/
+/-- The failed inputs of the reporter's current run. -/
+abbrev failedFor (st : Stepping) (ti : Nat) : List String :=
+  let t := st.s.tasks.getD ti default
+  failedInputs st.s t t.«at» (entryRun st.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry
+
+/-- An empty failure list keeps the stepping. At a step with failures the answer says whether
+only other work failed, even when the reporter itself implements. -/
 theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     let T := st.s.tasks.getD ti default
-    let failed := failedInputs st.s T T.«at»
-      (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
-    ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
-      returnAttested st ti c = (false, st)) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed ≠ [] →
-      (returnAttested st ti c).1 = true) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
-      returnAttested st ti c = (false, st)) := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
-  refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩
-  · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-        (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true := by
-      rcases h with h | h | h
-      · simp only [h, Bool.not_false, Bool.true_or]
-      · simp only [h, Bool.or_true, Bool.true_or]
-      · simp only [h, List.length_nil, beq_self_eq_true, Bool.or_true]
-    simp only [hg, ↓reduceIte]
-    rfl
-  all_goals
-    have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-        (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = false := by
-      have hl : ((attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) =
+    (failedFor st ti = [] → returnAttested st ti c = (false, st)) ∧
+    ((stepAt T T.«at»).2 = true → failedFor st ti ≠ [] →
+      (returnAttested st ti c).1 = !((failedFor st ti).headD "" == T.id)) := by
+  let T := st.s.tasks.getD ti default
+  rcases hs : stepAt T T.«at» with ⟨step, ok⟩
+  have hs' : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = (step, ok) := hs
+  simp only [returnAttested, Id.run_bind, Id.run_pure, hs', failedFor]
+  cases ok
+  · simp
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    constructor
+    · intro hz
+      simp [hz]
+    · intro _ hn
+      have hz : ((failedInputs st.s T T.«at» (entryRun st.s.runs T.id T.«at» step.role).1.entry).length == 0) =
           false := by
-        simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-        exact hne
-      simp only [ha, hi, hl, Bool.not_true, Bool.or_self, Bool.false_or]
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-  · have hfe : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-        false := by
-      simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-      exact hfn
-    simp only [hfe, Bool.false_eq_true, ↓reduceIte]
-    rfl
-  · have hfe : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-        true := by
-      simp only [hf, List.length_nil, beq_self_eq_true]
-    simp only [hfe, ↓reduceIte]
-    rfl
+        simpa only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] using hn
+      simp only [hz, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
+      rfl
 
 /-- info: 'Workflow.rejectedAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejectedAttestation_shape
@@ -343,7 +312,7 @@ theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
 
 /-- The starts `waitAttestation` withdraws: those owed at the task's place and role. -/
 abbrev waitMatch (t : Task) : Owed → Bool :=
-  fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
+  fun o => !o.auxiliary && o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
 
 /-- `waitAttestation` whole: where the task does not yet wait for its attestation, the starts owed at its place and
 role are withdrawn (their moots emitted, entry superseded), its occupant is forgotten and it waits; else nothing

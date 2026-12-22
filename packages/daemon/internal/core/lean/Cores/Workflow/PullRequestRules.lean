@@ -129,9 +129,15 @@ def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Tas
     (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
-/-- doc.go:809, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
-and Place, with the words of `words_held.go` for row's Commit and p's pull request; it takes the id LastEffect+1
-(doc.go:17). -/
+/-- A webhook notice asks the owner to check the live head; it does not offer a carry. -/
+def missingWords (s : State) (T : Task) (row : Row) (pr : PullRequest) : String :=
+  let builtIn := CaseRules.phaseOf T == Implementing
+  let worker := if builtIn && s.implementer != "" then s.implementer else CaseRules.stepClaim s T T.«at»
+  pullRequestAtAnotherHeadWords s.issue T.id row pr (if worker == "" then row.claim else worker) builtIn false
+
+/-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
+and Place, with the words of `words_held.go` for row and p's pull request (`missingWords`); it takes the id
+LastEffect+1 (doc.go:17). -/
 def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
   { (default : Effect) with
     id := s.lastEffect + 1, kind := EffectNotice
@@ -303,8 +309,37 @@ theorem endingOf_implementing (s : State) (T : Task) (row : Row) (entry : Run) :
         { (default : StepRecord) with
           task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim, entry := entry.entry,
           record := row.record, commit := row.commit }) := by
-  unfold endingOf phaseFinished
-  simp [Implementing, Reviewing]
+  unfold endingOf
+  simp [h]
+
+/-- An implementation's completion is taken only where the task stands in implementing or at a custom step. -/
+theorem stands_of_completion {T : Task} {stands : Phase} {verdict : String}
+    (h : implementationCompletion T stands verdict = true) : stands = Implementing ∨ stands = StepPhase := by
+  cases h1 : stands == Implementing
+  · cases h2 : stands == StepPhase
+    · unfold implementationCompletion at h
+      simp [h1, h2] at h
+    · exact Or.inr (beq_iff_eq.mp h2)
+  · exact Or.inl (beq_iff_eq.mp h1)
+
+/-- A judged task stands in implementing or at a custom step. -/
+theorem judged_stands {T : Task} {row : Row} (h : Judged T row) :
+    CaseRules.phaseOf T = Implementing ∨ CaseRules.phaseOf T = StepPhase :=
+  stands_of_completion h.1
+
+/-- Where T stands in implementing or at a custom step, the copy's `handoffOf` gives the word `carried` names. -/
+theorem handoffOf_held {T : Task} (hs : CaseRules.phaseOf T = Implementing ∨ CaseRules.phaseOf T = StepPhase) :
+    handoffOf (CaseRules.phaseOf T) =
+      (if CaseRules.phaseOf T = Implementing then "implement" else "",
+        if CaseRules.phaseOf T = Implementing then Implementer else "") := by
+  rcases hs with h | h <;> rw [h] <;>
+    first | decide | simp [handoffOf, Implementing, StepPhase, Planning, Testing, Reviewing]
+
+/-- The copy's words of notice (pull-request-missing) are `missingWords`. -/
+theorem heldHeadWords_eq (s : State) (T : Task) (row : Row) (pr : PullRequest) :
+    heldHeadWords s T row pr = missingWords s T row pr := by
+  unfold heldHeadWords missingWords
+  rw [CaseRules.standing_rule, CaseRules.claimOf_rule]
 
 theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove pr = true := by
   unfold LetsMove letsImplementationMove
@@ -767,6 +802,63 @@ theorem covers_closed_after_hold :
     ((step held (closedEvent "h9")).2.getD 2 default).step.result = ResultFailed ∧
     step { held with lingers := true } (closedEvent "h9") =
       (recorded { held with lingers := true } (closedEvent "h9").pullRequest, []) := by
+  decide +kernel
+
+/-- Task `a`'s line with a custom step at place 2 (the phase step) of the role `builder`, of the implementation type
+where `implements`. -/
+def customLine (implements : Bool) : List LineStep :=
+  [Witness.stepOf Planning Planner "p", Witness.stepOf StepPhase "builder" "b" implements,
+   Witness.stepOf Testing Tester "t"]
+
+/-- Task `a` running at its custom step (place 2), each step to it entered once; the step's row holds a completion at
+`h9` with the Verdict `verdict`; its pull request is open at `h2`. -/
+def customAt (implements : Bool) (verdict : String) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
+    tasks := [{ Witness.task with line := customLine implements, «at» := 2 }],
+    runs := [Witness.run 1 Planner "p" 1, Witness.run 2 "builder" "b" 1],
+    rows := [{ (default : Row) with
+      task := "a", place := 2, role := "builder", claim := "b", commit := "h9", record := "rec", verdict }] }
+
+/-- Task `a` and the row of its custom step, of `customAt`. -/
+def customTask (implements : Bool) (verdict : String) : Task := (customAt implements verdict).tasks.getD 0 default
+def customRow (implements : Bool) (verdict : String) : Row :=
+  stepRow (customAt implements verdict) (customTask implements verdict)
+
+/-- Task `a`'s own pull request event at `head`, told where `tells`: Own, since it has the Repo and Number of
+`customAt`'s PullRequest. -/
+def customEvent (implements : Bool) (verdict head : String) (tells : Bool) : Event :=
+  NewPullRequest 300 { task := "a", tells, pullRequest := { (customAt implements verdict).pullRequest with head } }
+
+/-- Main's replacement for legion #11578 (`held.go:31-38`), at a custom step that implements, its row's Verdict pass:
+T is judged, so the pull request at row's Commit moves `a` on from its custom step (2) to testing (3) as a report's
+move does (`moved`), carrying row's report under no word. At another head, told, the pull request open, Owner is told
+with the step's words (`missingWords`), not the implementer's. The same row failed, or the same step not of the
+implementation type, is not judged: the pull request is recorded and nothing more changes. -/
+theorem covers_custom_step :
+    Judged (customTask true VerdictPass) (customRow true VerdictPass) ∧
+    step (customAt true VerdictPass) (customEvent true VerdictPass "h9" false) =
+      moved (customAt true VerdictPass) 300 (customEvent true VerdictPass "h9" false).pullRequest 0
+        (customTask true VerdictPass) (customRow true VerdictPass) ∧
+    (step (customAt true VerdictPass) (customEvent true VerdictPass "h9" false)).1.tasks.map (·.«at») = [3] ∧
+    (carried (customTask true VerdictPass) (customRow true VerdictPass)).word = "" ∧
+    step (customAt true VerdictPass) (customEvent true VerdictPass "h7" true) =
+      ({ recorded (customAt true VerdictPass) (customEvent true VerdictPass "h7" true).pullRequest with
+          lastEffect := (customAt true VerdictPass).lastEffect + 1 },
+        [missing (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
+          (customEvent true VerdictPass "h7" true).pullRequest.pullRequest]) ∧
+    missingWords (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
+        (customEvent true VerdictPass "h7" true).pullRequest.pullRequest ≠
+      pullRequestAtAnotherHeadWords "L-7" "a" (customRow true VerdictPass)
+        (customEvent true VerdictPass "h7" true).pullRequest.pullRequest
+        (customAt true VerdictPass).implementer true false ∧
+    ¬ Judged (customTask true VerdictFail) (customRow true VerdictFail) ∧
+    step (customAt true VerdictFail) (customEvent true VerdictFail "h9" false) =
+      (recorded (customAt true VerdictFail) (customEvent true VerdictFail "h9" false).pullRequest, []) ∧
+    ¬ Judged (customTask false VerdictPass) (customRow false VerdictPass) ∧
+    step (customAt false VerdictPass) (customEvent false VerdictPass "h9" false) =
+      (recorded (customAt false VerdictPass) (customEvent false VerdictPass "h9" false).pullRequest, []) := by
   decide +kernel
 
 end PullRequestRules

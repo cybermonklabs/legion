@@ -863,7 +863,7 @@ theorem KeepsStarts.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   repeat' keeps_step
 
 theorem KeepsStarts.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' keeps_step
 
@@ -1055,8 +1055,55 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
+private theorem keptBy_completeAuxiliary {s : State} {a x : Stepping} {run : Run}
+    {read : AuxiliaryRead} {r : Report} (h : KeepsStarts a x)
+    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue) :
+    KeptBy s (completeAuxiliary x run read r) := by
+  have ended {p : Stepping} {w : StepRecord} (hp : KeepsStarts a p) :
+      KeepsStarts a (endAuxiliary p w) := KeepsStarts.emit (KeepsStarts.mk hp rfl rfl rfl)
+  have returned {p : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+      (hp : KeepsStarts a p) : KeepsStarts a (returnInput p id place why c) := by
+    unfold Workflow.returnInput
+    dsimp only
+    exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+      (KeepsStarts.mk (KeepsStarts.leftFrom hp) rfl rfl rfl)))
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact keptBy_refuse h hw hi
+  split
+  · exact keptBy_refuse h hw hi
+  split
+  · exact keptBy_refuse h hw hi
+  split
+  · exact keptBy_refuse h hw hi
+  split
+  · exact keptBy_of (ended (KeepsStarts.mootOwed (KeepsStarts.spend h))) hw hi
+  split
+  · exact keptBy_refuse h hw hi
+  split
+  · exact keptBy_refuse h hw hi
+  refine keptBy_of (forIn_inv (KeepsStarts a) (ended (KeepsStarts.closeOwed (KeepsStarts.spend h))) ?_) hw hi
+  intro input _ p hp
+  have evidence (xs : List Attestation) : KeepsStarts a { p with s.evidence := xs } :=
+    KeepsStarts.mk hp rfl rfl rfl
+  dsimp only
+  split
+  · split
+    · have told := KeepsStarts.tellInputHead (evidence _)
+      split
+      · split
+        · exact KeepsStarts.waitVerifying told
+        · exact returned told
+      · exact told
+    · exact evidence _
+  · exact evidence _
+
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]; exact keptBy_completeAuxiliary (KeepsStarts.refl _) rfl rfl
+    · rw [he]; exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_invalidReturnTo h]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_noRun h]
@@ -1086,11 +1133,13 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]
       exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
     · rw [hw]
       exact keptBy_refuse (KeepsStarts.refl _) rfl
+    · rw [hw]
+      exact keptBy_refuse (KeepsStarts.rejoinAttester (KeepsStarts.refl _)) rfl
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     rw [hout]
     exact keptBy_of (KeepsStarts.settleAttestations (reachAt_keepsStarts hR)) rfl

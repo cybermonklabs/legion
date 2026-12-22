@@ -7780,8 +7780,17 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom non-implementation passes despite a closed pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
-		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", nil},
-		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", nil},
+		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			own := s.PullRequest
+			s.PullRequest.Head = e.Report.Commit
+			next, effects := workflow.Step(s, e)
+			next.PullRequest = own
+			return next, effects
+		}},
+		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			e.Report.GitHubUnread = false
+			return workflow.Step(s, e)
+		}},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -7963,6 +7972,20 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		if err != nil || d != nil {
 			t.Fatalf("Go and Lean differ: %v, %v", d, err)
 		}
+		firstPhase := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			s.Tasks = slices.Clone(s.Tasks)
+			line := s.Tasks[0].Line
+			s.Tasks[0].Line = slices.Clone(line)
+			s.Tasks[0].Line[2].Implements = false
+			next, effects := workflow.Step(s, e)
+			next.Tasks[0].Line = line
+			return next, effects
+		}
+		d, err = compareWithLean(leancopy.Copy, firstPhase, s, []workflow.Event{event}, nil)
+		if err != nil || d == nil || d.event != 0 {
+			t.Fatalf("comparison must catch the first-phase return: %v, %v", d, err)
+		}
+		t.Logf("comparison caught the plant: %v", d)
 		s.Tasks[0].Line[2].Implements = false
 		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
 			func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {

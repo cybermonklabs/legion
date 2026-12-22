@@ -861,7 +861,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
-        "Cores.Workflow.Rows.Return",
+        "Cores.Workflow.Rows.ReturnRule",
     ],
     "Cores.Workflow.C5Settle": [
         "Cores.Workflow.C5",
@@ -1272,6 +1272,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnSol",
     ],
     "Cores.Workflow.Faults.ReviewReportRefused": [
+        "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.Faults.ReviewReturnExactRefused": [
@@ -1287,7 +1288,7 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReviewReturnSol": [
         "Cores.Workflow.Rows.Fixtures",
-        "Cores.Workflow.Rows.ReturnRule",
+        "Cores.Workflow.Rows.ReturnWhole",
     ],
     "Cores.Workflow.Faults.ReviewReturnWholeSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
@@ -1803,6 +1804,7 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.RoundRules",
+        "Cores.Workflow.Rows.ReturnRule",
     ],
     "Cores.Workflow.ProofsAttest": [
         "Cores.Workflow.ProofsBase",
@@ -1897,7 +1899,9 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.ReturnRule": [
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.Rows.StartsExact",
     ],
     "Cores.Workflow.Rows.ReturnWhole": [
         "Cores.Workflow.Rows.EnterExact",

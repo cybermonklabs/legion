@@ -343,8 +343,8 @@ theorem Lw.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Lw.spend {st : Stepping} {r : Report} (h : Lw W st) : Lw W (spend st r) := h
 
-theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Lw W st) :
-    Lw W (tellPullRequestAtAnotherHead st t row pr) := by
+theorem Lw.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    {unread : Bool} (h : Lw W st) : Lw W (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' lw_step
 
@@ -635,9 +635,49 @@ theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Lw.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact lw_ite iha ihb
 
+private theorem lwKept_completeAuxiliary {s : State} {st : Stepping} {run : Run}
+    {read : AuxiliaryRead} {r : Report} (h : Lw s.lostWorkers st) :
+    LwKept s (completeAuxiliary st run read r) := by
+  have ended {p : Stepping} {w : StepRecord} (hp : Lw s.lostWorkers p) :
+      Lw s.lostWorkers (endAuxiliary p w) := lw_emit hp
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact lwKept_refuse h
+  split
+  · exact lwKept_refuse h
+  split
+  · exact lwKept_refuse h
+  split
+  · exact lwKept_refuse h
+  split
+  · exact lwKept_of (ended (Lw.mootOwed (Lw.spend h)))
+  split
+  · exact lwKept_refuse h
+  split
+  · exact lwKept_refuse h
+  apply lwKept_of
+  refine forIn_inv (Lw s.lostWorkers) (ended (Lw.closeOwed (Lw.spend h))) ?_
+  intro input _ p hp
+  have evidence (xs : List Attestation) : Lw s.lostWorkers { p with s.evidence := xs } := hp
+  dsimp only
+  split
+  · split
+    · have told := Lw.tellInputHead (evidence _)
+      split
+      · split
+        · exact Lw.waitVerifying told
+        · exact Lw.returnInput told
+      · exact told
+    · exact evidence _
+  · exact evidence _
+
 theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (report s t r) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]; exact lwKept_completeAuxiliary h0
+    · rw [he]; exact lwKept_refuse h0
   · rw [report_invalidReturnTo h]; exact lwKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -662,9 +702,10 @@ theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (repor
     exact lwKept_refuse (lw_ite (lw_ite (lw_emit h0) (Lw.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact lwKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact lwKept_refuse (Lw.spend h0)
     · rw [hw]; exact lwKept_refuse h0
+    · rw [hw]; exact lwKept_refuse (Lw.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact lwKept_of (Lw.settleAttestations hR.lw)

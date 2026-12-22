@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+import Cores.Workflow.DoneOnlyWalk
 
 /-!
 # ReviewReportRefused: the reviewer's `badInput`, refuted by clause 23 of `valid_report_advances`
@@ -10,10 +11,8 @@ children, waiting for its agent), other needs, and moves every owed start to pla
 `badInput` below is `Workflow.step` except at `returnInputsCase` and its tester's fail of `d` (`inputsFailReport`),
 where it makes that change to the copy's answer. Clause 23 (`ReturnsInputs`) refuses it: the answer is the settle of a
 stepping in which each revocable failed input is entered again at its last implementing place (`InputReturns`,
-`Entry`), and an entry keeps the entered task's needs (`entry_task_kept`). The settle then leaves the input as it is,
-done, or waiting for a verifying with nothing else changed (`RepeatedHold.eq_of_not_ordinary`), since it implements,
-does not wait for its attestation and has no owner's acceptance on its line (`settle_moves_frame`,
-`stepAt_not_accepting`). So the input keeps the needs it had, where `badInput` gives it `["unrelated"]`.
+`Entry`), and an entry keeps the entered task's needs (`entry_task_kept`). The settle preserves the task's shape
+(`KeepsDone.settleAttestations`), including those needs, where `badInput` gives it `["unrelated"]`.
 
 `bad_input_facts` is the control: the report is a valid attesting fail that clause 23 reads, the copy keeps `a`'s
 needs, and the plant changes them.
@@ -145,39 +144,13 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   rw [hk] at hkept
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs']
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel
-  obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame pre hN
   have hout : (badOut.1.tasks.getD 0 default).needs = ((settleAttestations pre).s.tasks.getD 0 default).needs :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).needs) hS
-  rw [hbad] at hout
-  rw [hpt] at hj
-  obtain ⟨hneeds, hline, hwait⟩ := hkept
-  have hn : ¬ ((s1.tasks.getD 0 default).wait = WaitAttestation ∨ implements (s1.tasks.getD 0 default) = false) := by
-    rintro (hw | hi)
-    · rcases hwait with h | h
-      · rw [h] at hw
-        exact absurd hw (by decide +kernel)
-      · rw [h] at hw
-        exact absurd hw (by decide)
-    · unfold implements at hi
-      rw [hline] at hi
-      exact absurd hi (by decide +kernel)
-  rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | hhold
-  · rw [h1, hneeds] at hout
-    exact absurd hout (by decide +kernel)
-  · rw [h1] at hout
-    dsimp only at hout
-    rw [hneeds] at hout
-    exact absurd hout (by decide +kernel)
-  · rcases hp with hp | hp | hp
-    · exact hn (Or.inl hp)
-    · exact hn (Or.inr hp)
-    · obtain ⟨-, -, hph⟩ := hp
-      exact stepAt_not_accepting (by rw [hline]; decide +kernel) _ hph
-  · have h1 := hhold.eq_of_not_ordinary (by rw [hpt]; exact hn)
-    rw [h1, hpt] at hout
-    dsimp only at hout
-    rw [hneeds] at hout
-    exact absurd hout (by decide +kernel)
+  have hs := (DoneOnly.KeepsDone.settleAttestations (DoneOnly.KeepsDone.refl pre hN)).task 0
+  have hSettleNeeds := (DoneOnly.shape_eq hs.1).2.1
+  have hNeeds := hkept.1
+  rw [hbad, hSettleNeeds, hpt, hNeeds] at hout
+  exact absurd hout (by decide +kernel)
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>

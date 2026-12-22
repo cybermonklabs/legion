@@ -126,17 +126,6 @@ theorem moveOn_wait_any (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w :
     rw [hT, ((SettleFrame.passAttested_frame x j).2 hb hj).1]
     decide
 
-/-- A rejoin of a task that implements leaves the stepping as it was. -/
-theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true)
-    (c : Bool := false) : rejoinAttester x n c = x := by
-  unfold rejoinAttester
-  dsimp only [Id.run, pure, bind]
-  generalize x.s.tasks.getD n default = T at hi ⊢
-  generalize stepAt T (firstAttesting T) = p
-  obtain ⟨step, ok⟩ := p
-  dsimp only
-  simp [hi]
-
 /-- A step that writes at most the task at `n` (`Frame`) writes no wait for a verifying at another index. -/
 theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠ n)
     (hw : (y.s.tasks.getD m default).wait = WaitVerifying) : (x.s.tasks.getD m default).wait = WaitVerifying := by
@@ -195,13 +184,11 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
             rcases hxQ n hk with h | h
             · exact Or.inl h
             · rw [hv] at h; exact absurd h (by decide)
-          cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
+          cases hok : (stepAt (x.s.tasks.getD n default) (rejoinPlace (x.s.tasks.getD n default))).2
           · exact hsame (rejoin_noop x n hok)
-          cases hi : implements (x.s.tasks.getD n default)
-          · obtain ⟨h1, -⟩ := rejoin_exact x n hxl hi hok hv c
+          · obtain ⟨h1, -⟩ := rejoin_exact_at x n hxl hok hv c
             rw [h1] at hk
             exact absurd hk (by show WaitJoin ≠ WaitVerifying; decide)
-          · exact hsame (rejoin_implements x n hi c)
         · rcases hxQ k (waits_frame hF hkn hk) with h | h
           · exact Or.inl h
           · rw [hv] at h; exact absurd h (by decide)

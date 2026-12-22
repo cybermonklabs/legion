@@ -1380,26 +1380,33 @@ theorem worker_rule (s : State) (t : Task) (r : Report) : copyWorker s t r = wor
       unfold stepClaim
       cases stepOf t (rolePlaceOf t r.role) <;> rfl
 
-/-- The latest run or row is read at the selected place; only an absent place uses the
-issue-wide latest run of the role. -/
-def entryAtPlace (s : State) (t : Task) (role : String) (p : Int64) : Option Run :=
-  if p = 0 then latestOfRole s.runs role else runThere s.runs t.id p role
+/-- At place zero, the report reads its own run and the row that run belongs to. -/
+def entryAtPlace (s : State) (t : Task) (r : Report) (p : Int64) : Option Run :=
+  if p = 0 then ownRunOf s r t else runThere s.runs t.id p r.role
 
-def rowAtPlace (s : State) (t : Task) (role : String) (p : Int64) : Row :=
-  match (if p = 0 then entryAtPlace s t role p else none) with
-  | some e => rowThere s.rows e.task e.place role
-  | none => rowThere s.rows t.id p role
+def checkedAtPlace (s : State) (t : Task) (r : Report) (p : Int64) : Option Run :=
+  if p = 0 then latestOfRole s.runs r.role else entryAtPlace s t r p
 
-def workerAtPlace (s : State) (t : Task) (role : String) (p : Int64) : String :=
-  match entryAtPlace s t role p with
+def rowAtPlace (s : State) (t : Task) (r : Report) (p : Int64) : Row :=
+  match (if p = 0 then entryAtPlace s t r p else none) with
+  | some e => rowThere s.rows e.task e.place r.role
+  | none => rowThere s.rows t.id p r.role
+
+def workerAtPlace (s : State) (t : Task) (r : Report) (p : Int64) : String :=
+  if p = 0 then ((checkedAtPlace s t r p).map Run.claim).getD ""
+  else match entryAtPlace s t r p with
   | some e => e.claim
   | none => stepClaim s t p
 
-theorem entryAtPlace_rule (s : State) (t : Task) (role : String) (p : Int64) :
-    (if (p == 0) = true then roleEntryRun s.runs role else
-      ((entryRun s.runs t.id p role).1, (entryRun s.runs t.id p role).2)) =
-      ((entryAtPlace s t role p).getD default, (entryAtPlace s t role p).isSome) := by
-  by_cases h : p = 0 <;> simp [entryAtPlace, h, entryRun_rule, roleEntryRun_rule]
+theorem entryAtPlace_rule (s : State) (t : Task) (r : Report) (p : Int64) :
+    (if (p == 0) = true then ownRunOn s r t.id else entryRun s.runs t.id p r.role) =
+      ((entryAtPlace s t r p).getD default, (entryAtPlace s t r p).isSome) := by
+  by_cases h : p = 0 <;> simp [entryAtPlace, h, entryRun_rule, ownRunOn_rule]
+
+theorem checkedAtPlace_rule (s : State) (t : Task) (r : Report) (p : Int64) :
+    (if (p == 0) = true then roleEntryRun s.runs r.role else entryRun s.runs t.id p r.role) =
+      ((checkedAtPlace s t r p).getD default, (checkedAtPlace s t r p).isSome) := by
+  by_cases h : p = 0 <;> simp [checkedAtPlace, entryAtPlace, h, entryRun_rule, roleEntryRun_rule]
 
 /-! ## The late review (doc.go:490-494)
 

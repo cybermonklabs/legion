@@ -373,8 +373,8 @@ theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Rf.spend {st : Stepping} {r : Report} (h : Rf X G st) : Rf X G (spend st r) := h
 
-theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Rf X G st) :
-    Rf X G (tellPullRequestAtAnotherHead st t row pr) := by
+theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    {unread : Bool} (h : Rf X G st) : Rf X G (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' rf_step
 
@@ -665,11 +665,54 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
+private theorem Rf.endAuxiliary {st : Stepping} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (endAuxiliary st w) := by
+  unfold endAuxiliary
+  exact rf_emit ⟨List.filter_sublist.trans h.1, h.2⟩
+
+private theorem runsKept_completeAuxiliary {s : State} {st : Stepping} {run : Run}
+    {read : AuxiliaryRead} {r : Report} (h : Rf s.openRuns s.generation st) :
+    RunsKept s (completeAuxiliary st run read r) := by
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact runsKept_refuse h
+  split
+  · exact runsKept_refuse h
+  split
+  · exact runsKept_refuse h
+  split
+  · exact runsKept_refuse h
+  split
+  · exact runsKept_of (Rf.endAuxiliary (Rf.mootOwed (Rf.spend h)))
+  split
+  · exact runsKept_refuse h
+  split
+  · exact runsKept_refuse h
+  apply runsKept_of
+  apply rf_forIn (Rf.endAuxiliary (Rf.closeOwed (Rf.spend h)))
+  intro input _ p hp
+  have he (evidence : List Attestation) : Rf s.openRuns s.generation { p with s.evidence := evidence } := hp
+  dsimp only [RfStep]
+  split
+  · split
+    · have ht := Rf.tellInputHead (he _)
+      split
+      · split
+        · exact Rf.waitVerifying ht
+        · exact Rf.returnInput ht
+      · exact ht
+    · exact he _
+  · exact he _
+
 /-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
 entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]; exact runsKept_completeAuxiliary h0
+    · rw [he]; exact runsKept_refuse h0
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -694,9 +737,10 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     exact runsKept_refuse (rf_ite (rf_ite (rf_emit h0) (Rf.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact runsKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
+    · rw [hw]; exact runsKept_refuse (Rf.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact runsKept_of (Rf.settleAttestations hR.rf)

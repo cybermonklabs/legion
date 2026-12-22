@@ -198,11 +198,13 @@ theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]
     exact pastOut_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]
       exact pastOut_refuseSpent hk
     · rw [hw]
       exact pastOut_refuse hk
+    · rw [hw]
+      exact pastOut_refuse (KeepsPast.rejoinAttester hk)
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     rw [hout]
     exact pastOut_of (KeepsPast.settleAttestations

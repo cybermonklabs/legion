@@ -168,7 +168,7 @@ from every state with distinct task ids. -/
 
 theorem idsLines_of_shapes {a b : List Task} (h : a.map DoneOnly.shape = b.map DoneOnly.shape) :
     a.map (fun t => (t.id, t.line)) = b.map (fun t => (t.id, t.line)) := by
-  have := congrArg (List.map fun p : String × List String × List LineStep × Option (List String) => (p.1, p.2.2.1)) h
+  have := congrArg (List.map fun p : DoneOnly.TaskShape => (p.1, p.2.2.1)) h
   simpa [List.map_map, Function.comp_def, DoneOnly.shape] using this
 
 /-- No event of the copy's `step` removes a task or changes a task's id or line. -/

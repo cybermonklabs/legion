@@ -76,8 +76,14 @@ theorem selfCovered_control :
 /-! ## Every engine write keeps it -/
 
 /-- What `SelfCovered` reads of a task. -/
-def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
-  (t.id, t.needs, t.line, t.state, t.passedHead)
+def selfView (t : Task) : String × List String × List LineStep × TaskState × String × Option (List String) :=
+  (t.id, t.needs, t.line, t.state, t.passedHead, t.attestationTargets)
+
+theorem shape_of_view {a b : List Task} (h : a.map selfView = b.map selfView) :
+    a.map DoneOnly.shape = b.map DoneOnly.shape := by
+  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String × Option (List String) =>
+    (v.1, v.2.1, v.2.2.1, v.2.2.2.2.2)) h
+  simpa [List.map_map, Function.comp_def, selfView, DoneOnly.shape] using this
 
 theorem ids_of_selfView {a b : List Task} (h : a.map selfView = b.map selfView) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -100,7 +106,7 @@ theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id 
   · rfl
   · have := getD_view h i
     simp only [selfView, Prod.mk.injEq] at this
-    exact this.2.2.2.2
+    exact this.2.2.2.2.1
 
 /-- What a task that implements attests at a place: itself, at an attesting step place not before its last
 implementation, on a plan that attests (`Attest.lean:118-125`). -/

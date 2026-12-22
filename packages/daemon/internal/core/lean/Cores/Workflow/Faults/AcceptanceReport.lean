@@ -66,11 +66,10 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
     return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
   if r.role == Architect then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if let some run := exactReportRun s.runs r then
-    if let some read := run.auxiliaryRead then
-      if run.task != r.task then
-        return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
-      return completeAuxiliary st run read r
+  if let some (run, read) := auxiliaryReportRun s r then
+    if run.task != r.task then
+      return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
+    return completeAuxiliary st run read r
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
@@ -139,6 +138,9 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
+    if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") && staleListedJoin s t &&
+        (joinInputs s.tasks t).2 then
+      st := rejoinAttester st ti
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
   let mut word := word
@@ -195,9 +197,9 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+  else if implementationCompletion t stands r.verdict then
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -246,6 +248,7 @@ def PlantB.step : State → Event → State × List Effect :=
 def PlantC.step : State → Event → State × List Effect :=
   stepWith fun _ _ _ _ reported => reported == Accepting
 
+set_option maxHeartbeats 800000 in
 /-- **The scaffold with the copy's guard is the copy**: `reportWith realGuard` is the copy's `report` and `stepWith
 realGuard` its `step`, so each plant differs from the copy at the rule-10a guard alone. -/
 theorem copy_is_real_guard : reportWith realGuard = report ∧ stepWith realGuard = step := by

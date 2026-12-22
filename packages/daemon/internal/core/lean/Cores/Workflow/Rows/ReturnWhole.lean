@@ -74,19 +74,22 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    let T := st.s.tasks.getD ti default
+    let pre := returnAttested st ti c
     let out := rw st ti rt c reason ended worked
-    let d := (out.s.tasks.getD ti default).«at»
-    let added := out.effects.drop st.effects.length
-    (∀ i, starts i out = starts i st + one T.id i) ∧
-    count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
-      count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
-    st.effects <+: out.effects ∧
-    OpensRight st.s.issue st.s.owner added ∧
-    ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
-      rest.map (fun e => { e with id := 0 }) =
-        [{ (default : Effect) with
-            kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]
+    if pre.1 then HeldSuffix st pre.2 out ti worked else
+      let st := pre.2
+      let T := st.s.tasks.getD ti default
+      let d := (out.s.tasks.getD ti default).«at»
+      let added := out.effects.drop st.effects.length
+      (∀ i, starts i out = starts i st + one T.id i) ∧
+      count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
+        count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
+      st.effects <+: out.effects ∧
+      OpensRight st.s.issue st.s.owner added ∧
+      ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
+        rest.map (fun e => { e with id := 0 }) =
+          [{ (default : Effect) with
+              kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]
 
 /-- Row 5 and R7, whole. -/
 def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
@@ -100,15 +103,18 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    let T := st.s.tasks.getD ti default
+    let pre := returnAttested st ti c
     let out := rw st ti rt c reason ended worked
-    let d := (out.s.tasks.getD ti default).«at»
-    let added := out.effects.drop st.effects.length
-    (∀ i, starts i out = starts i st + one T.id i) ∧
-    count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
-      count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
-    st.effects <+: out.effects ∧
-    OpensRight st.s.issue st.s.owner added
+    if pre.1 then HeldSuffix st pre.2 out ti worked else
+      let st := pre.2
+      let T := st.s.tasks.getD ti default
+      let d := (out.s.tasks.getD ti default).«at»
+      let added := out.effects.drop st.effects.length
+      (∀ i, starts i out = starts i st + one T.id i) ∧
+      count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
+        count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
+      st.effects <+: out.effects ∧
+      OpensRight st.s.issue st.s.owner added
 
 /-- Row 5 and R7 as the third re-check read them. -/
 def ReturnWholeR3 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR3 rw
@@ -123,13 +129,16 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    let T := st.s.tasks.getD ti default
+    let pre := returnAttested st ti c
     let out := rw st ti rt c reason ended worked
-    let d := (out.s.tasks.getD ti default).«at»
-    (∀ i, starts i out = starts i st + one T.id i) ∧
-    count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
-      count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
-    (OpensAfter st.effects → OpensAfter out.effects)
+    if pre.1 then HeldSuffix st pre.2 out ti worked else
+      let st := pre.2
+      let T := st.s.tasks.getD ti default
+      let d := (out.s.tasks.getD ti default).«at»
+      (∀ i, starts i out = starts i st + one T.id i) ∧
+      count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
+        count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
+      (OpensAfter st.effects → OpensAfter out.effects)
 
 /-- Row 5 and R7 as the second re-check read them. -/
 def ReturnWholeR2 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR2 rw
@@ -397,16 +406,31 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 /-! ## The theorem -/
 
 theorem return_exact : ReturnExact returnWork := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only []
+  intro before ti rt c reason ended worked hti0 hfirst0 himp hok hN hsteps hw hwrt
+  dsimp only
+  have hFrame := returnAttested_reporter before ti c hti0
+  dsimp only at hFrame
+  generalize hRet : returnAttested before ti c = pre at hFrame ⊢
+  obtain ⟨held, st⟩ := pre
+  cases held
+  case true => exact returnWork_held ti rt c reason ended worked hRet
+  simp only [Bool.false_eq_true, ↓reduceIte] at hFrame ⊢
+  obtain ⟨hIds, hSelf, -⟩ := hFrame
+  have hti : ti < st.s.tasks.length := by
+    have hn := congrArg List.length hIds
+    simp only [List.length_map] at hn
+    rwa [hn]
+  have hfirst : (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti := by
+    rw [hSelf, Rows.taskIndex_of_ids _ hIds]
+    exact hfirst0
+  rw [← hSelf] at himp hok hN hsteps hw hwrt
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+  have heq := returnWork_after_inputs ti rt c reason ended worked hRet (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
-  have heq' : returnWork st ti rt c reason ended worked =
+  have heq' : returnWork before ti rt c reason ended worked =
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   rw [hL] at heq'
@@ -417,7 +441,7 @@ theorem return_exact : ReturnExact returnWork := by
   let st1 : Stepping := { L with s.tasks := putTask L.s.tasks ti T2 }
   let E := enter st1 T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hout : returnWork before ti rt c reason ended worked = (emit E endE).2 := heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
@@ -503,15 +527,16 @@ theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
+  dsimp only at h' ⊢
+  split at h' ⊢
+  · exact h'
+  · exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnExact_r3
 
-/-- Every start of `l` opened by an open of its episode, and each one `m` adds opened as doc.go words it: every start
-of `l ++ m` is opened by an open of its episode. -/
-theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl : OpensAfter l)
-    (hm : OpensRight issue owner m) : OpensAfter (l ++ m) := by
+/-- Concatenating two effect lists whose starts open immediately keeps that property. -/
+theorem opensAfter_concat {l m : List Effect} (hl : OpensAfter l) (hm : OpensAfter m) : OpensAfter (l ++ m) := by
   intro k e he hk
   by_cases hlt : k < l.length
   · rw [List.getElem?_append_left hlt] at he
@@ -520,22 +545,33 @@ theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl :
     exact ⟨o, by rw [List.getElem?_append_left hlt']; exact ho, h1, h2⟩
   · obtain ⟨n, rfl⟩ : ∃ n, k = l.length + n := ⟨k - l.length, by omega⟩
     rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left] at he
-    obtain ⟨o, ho, hr⟩ := hm n e he hk
-    refine ⟨o, ?_, hr.1, hr.2.1⟩
+    obtain ⟨o, ho, hk', hep⟩ := hm n e he hk
+    refine ⟨o, ?_, hk', hep⟩
     rw [show l.length + n + 1 = l.length + (n + 1) by omega, List.getElem?_append_right (by omega),
       Nat.add_sub_cancel_left]
     exact ho
 
+/-- Every start is opened when the prefix opens its own starts and the suffix opens as worded. -/
+theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl : OpensAfter l)
+    (hm : OpensRight issue owner m) : OpensAfter (l ++ m) := by
+  apply opensAfter_concat hl
+  intro k e he hk
+  obtain ⟨o, ho, hr⟩ := hm k e he hk
+  exact ⟨o, ho, hr.1, hr.2.1⟩
+
 /-- The statement before the exact list implies the statement the second re-check read. -/
 theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 rw := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only [] at h' ⊢
-  generalize rw st ti rt c reason ended worked = out at h' ⊢
-  obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
-  have hdrop : out.effects.drop st.effects.length = m := by rw [← hm, List.drop_left]
-  rw [hdrop] at ho
-  exact ⟨hs, hwr, fun hA => by rw [← hm]; exact opensAfter_append_right hA ho⟩
+  intro before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h' := h before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  dsimp only at h' ⊢
+  split at h' ⊢
+  · exact h'
+  · let pre := (returnAttested before ti c).2
+    generalize rw before ti rt c reason ended worked = out at h' ⊢
+    obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
+    have hdrop : out.effects.drop pre.effects.length = m := by rw [← hm, List.drop_left]
+    rw [hdrop] at ho
+    exact ⟨hs, hwr, fun hA => by rw [← hm]; exact opensAfter_append_right hA ho⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExactR3_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnExactR3_r2

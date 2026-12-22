@@ -514,15 +514,16 @@ theorem _root_.Workflow.SettleKeeps.Kept.returnLacking {a st : Stepping} (h : Se
 
 /-! ## Lowered tasks -/
 
-/-- `Y` is `X` lowered: the same id, needs, line and passed head, and its steps not passed. -/
+/-- The task keeps its plan and passed head when it is lowered. Its steps are no longer passed. -/
 def Lowered (X Y : Task) : Prop :=
-  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧ stepsPassed Y = false
+  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧
+    stepsPassed Y = false ∧ Y.attestationTargets = X.attestationTargets
 
 theorem lowered_implements {X Y : Task} (h : Lowered X Y) : implements Y = implements X := by
   unfold implements; rw [h.2.2.1]
 
 theorem lowered_inputDone {X Y : Task} (h : Lowered X Y) : inputDone Y = false := by
-  have hs := h.2.2.2.2
+  have hs := h.2.2.2.2.1
   have hd : isDone Y = false := by
     unfold stepsPassed at hs
     unfold isDone
@@ -683,20 +684,56 @@ theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b
   unfold reads
   rw [hneeds, visitReads_low h]
 
-theorem attestationNamed_low {a b : List Task} (h : LowerLe a b) (e : Attestation) :
-    attestationNamed b e = attestationNamed a e := by
-  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
-  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
-      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
-      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
+private theorem attestation_at_mark_low {a b : State} (h : LowerLe a.tasks b.tasks) (ha : b.attests = a.attests)
+    (e : Attestation)
+    (hm : (taskOf b.tasks e.task).1.endedUnmerged = (taskOf a.tasks e.task).1.endedUnmerged) :
+    attestationDeclared b e = attestationDeclared a e ∧ attestationNamed b.tasks e = attestationNamed a.tasks e := by
+  obtain ⟨hf, hv⟩ := h.taskOf e.attester
+  have hp : (taskOf b.tasks e.attester).1.id = (taskOf a.tasks e.attester).1.id ∧
+      (taskOf b.tasks e.attester).1.line = (taskOf a.tasks e.attester).1.line ∧
+      (taskOf b.tasks e.attester).1.needs = (taskOf a.tasks e.attester).1.needs ∧
+      (taskOf b.tasks e.attester).1.attestationTargets = (taskOf a.tasks e.attester).1.attestationTargets := by
     rcases hv with he | he | he
+    · rw [he]; exact ⟨rfl, rfl, rfl, rfl⟩
+    · exact ⟨he.1, he.2.2.1, he.2.1, he.2.2.2.2.2⟩
+    · rw [he]; exact ⟨rfl, rfl, rfl, rfl⟩
+  have hline : (taskOf b.tasks e.task).1.line = (taskOf a.tasks e.task).1.line := by
+    rcases (h.taskOf e.task).2 with he | he | he
     · rw [he]
-      exact ⟨rfl, rfl, rfl⟩
-    · exact ⟨he.1, he.2.1, he.2.2.1⟩
+    · exact he.2.2.1
     · rw [he]
-      exact ⟨rfl, rfl, rfl⟩
-  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
-  rw [implementationInputs_low h, implementationInputs_congr_needs hv'.2.1]
+  exact SettleAttest.attestation_head_read_eq e ha hf hp.1 hp.2.1 hp.2.2.2 (h.taskOf e.task).1 hline hm
+
+private theorem marks_low_ready {a b : State} (h : LowerLe a.tasks b.tasks) (t : Task)
+    (hr : (joinInputs b.tasks t).2 = true) : ∀ id ∈ implementationInputs a.tasks t,
+      (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged := by
+  intro id hid
+  have hp := joinInputs_passed b.tasks t hr
+  rw [implementationInputs_low h t] at hp
+  obtain ⟨-, he | he⟩ := h.taskOf_passed id (hp id (List.mem_append_right _ hid))
+  · rw [he]
+  · rw [he] <;> rfl
+
+private theorem skip_head_low {a b : State} (h : LowerLe a.tasks b.tasks) (ha : b.attests = a.attests)
+    (t : Task) (hr : (joinInputs b.tasks t).2 = true) (e : Attestation) :
+    (!(implementationInputs b.tasks t).contains e.task || e.verdict != VerdictPass || reads b.tasks e.attester t.id ||
+      !attestationDeclared b e || !attestationNamed b.tasks e) =
+    (!(implementationInputs a.tasks t).contains e.task || e.verdict != VerdictPass || reads a.tasks e.attester t.id ||
+      !attestationDeclared a e || !attestationNamed a.tasks e) := by
+  rw [implementationInputs_low h, reads_low h]
+  by_cases hi : e.task ∈ implementationInputs a.tasks t
+  · obtain ⟨hd, hn⟩ := attestation_at_mark_low h ha e (marks_low_ready h t hr _ hi)
+    rw [hd, hn]
+  · have hn : (implementationInputs a.tasks t).contains e.task = false :=
+      Bool.eq_false_iff.mpr fun hp => hi (List.contains_iff_mem.mp hp)
+    simp [hn]
+
+private theorem passed_head_low {a b : List Task} (h : LowerLe a b) (id : String) :
+    (taskOf b id).1.passedHead = (taskOf a id).1.passedHead := by
+  rcases (h.taskOf id).2 with he | he | he
+  · rw [he]
+  · exact he.2.2.2.1
+  · rw [he]; rfl
 
 theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
     (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
@@ -720,23 +757,11 @@ theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.t
   · subst hv; rfl
 
 theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
-    (he : sb.evidence = sa.evidence) (t : Task) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
+    (he : sb.evidence = sa.evidence) (ha : sb.attests = sa.attests) (t : Task)
+    (hr : (joinInputs sb.tasks t).2 = true) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
+  have hfound : ∀ id, (taskOf sb.tasks id).2 = (taskOf sa.tasks id).2 := fun id => (ht.taskOf id).1
   unfold neededAttestationHeads
-  rw [implementationInputs_low ht t, he]
-  simp only [reads_low ht, attestationNamed_low ht]
-  congr 3
-  funext x r
-  obtain ⟨hok, hv⟩ := ht.taskOf x.task
-  generalize Workflow.taskOf sb.tasks x.task = p at hok hv
-  generalize Workflow.taskOf sa.tasks x.task = q at hok hv
-  obtain ⟨u, ok⟩ := p
-  obtain ⟨v, ok'⟩ := q
-  dsimp only at hok hv ⊢
-  subst hok
-  rcases hv with hv | hv | hv
-  · rw [hv]
-  · rw [hv.2.2.2.1]
-  · subst hv; rfl
+  simp only [he, skip_head_low ht ha t hr, hfound, passed_head_low ht]
 
 /-- A read's inputs are ready only where the join is. -/
 theorem joinReady_of_readInputs {s : State} {t : Task} (h : (readInputs s t).2 = true) :
@@ -749,20 +774,22 @@ theorem joinReady_of_readInputs {s : State} {t : Task} (h : (readInputs s t).2 =
   · simp
   · intro _; rfl
 
-theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (ha : sb.attests = sa.attests) (t : Task)
     (hr : (joinInputs sb.tasks t).2 = true) : readInputs sb t = readInputs sa t := by
   unfold readInputs
-  rw [joinInputs_low ht t hr, neededAttestationHeads_low ht he t]
+  rw [joinInputs_low ht t hr, neededAttestationHeads_low ht he ha t hr]
 
 /-- Where a read's inputs are ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`. -/
-theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (ha : sb.attests = sa.attests) (t : Task)
     (hr : (readInputs sb t).2 = true) : readStands sb t = readStands sa t := by
   unfold readStands
-  rw [readInputs_low ht he t (joinReady_of_readInputs hr)]
+  rw [readInputs_low ht he ha t (joinReady_of_readInputs hr)]
 
 /-- A pass that is stale on `sb` is stale on `sa` too. -/
 theorem passMoved_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
-    (t : Task) (hm : passMoved sb t = true) : passMoved sa t = true := by
+    (ha : sb.attests = sa.attests) (t : Task) (hm : passMoved sb t = true) : passMoved sa t = true := by
   unfold passMoved at hm ⊢
   simp only [Bool.and_eq_true] at hm ⊢
   obtain ⟨⟨hp, hr⟩, hmove⟩ := hm
@@ -771,11 +798,11 @@ theorem passMoved_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.
     simp only [Bool.and_eq_true] at hr
     exact hr.1.1.1
   refine ⟨⟨hp, ?_⟩, hmove⟩
-  rw [← readStands_low ht he t hready]
+  rw [← readStands_low ht he ha t hready]
   exact hr
 
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
-    (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
+    (ha : sb.attests = sa.attests) (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
   unfold readLacksInput at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
@@ -784,8 +811,8 @@ theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he 
     simp only [Bool.and_eq_true] at h3
     exact h3.1.1.1
   have hj := joinReady_of_readInputs hr
-  refine ⟨⟨⟨h1, inputsDone_low ht t h2⟩, by rw [← readStands_low ht he t hr]; exact h3⟩, ?_⟩
-  rw [← joinedCurrent_low ht t hj, ← containsAttestationHeads_low ht he t]
+  refine ⟨⟨⟨h1, inputsDone_low ht t h2⟩, by rw [← readStands_low ht he ha t hr]; exact h3⟩, ?_⟩
+  rw [← joinedCurrent_low ht t hj, ← containsAttestationHeads_low ht he ha t hj]
   exact h4
 
 /-- A run of the task's id at its place stands exactly where some run names that task and place. -/
@@ -819,14 +846,15 @@ theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
       · simp
 
 theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (ha : sb.attests = sa.attests)
     (hr : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place)
     (t : Task) (h : unreadable sb t = true) : unreadable sa t = true := by
   unfold unreadable at h ⊢
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h ⊢
   obtain ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩ := h
   refine ⟨⟨⟨inputsDone_low ht t h1, ?_⟩, ?_⟩, ?_⟩
-  · rw [← readInputs_low ht he t (joinReady_of_readInputs h2)]; exact h2
-  · rw [← readStands_low ht he t h2]; exact h4
+  · rw [← readInputs_low ht he ha t (joinReady_of_readInputs h2)]; exact h2
+  · rw [← readStands_low ht he ha t h2]; exact h4
   rw [latestRunAt_ran] at h3 ⊢
   rw [List.any_eq_false] at h3 ⊢
   intro r hrm hm
@@ -853,9 +881,9 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
   rcases hE with (hE | ⟨hi, hu⟩) | ⟨hi, hm⟩
-  · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence t hE))
-  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩)
-  · exact Or.inr ⟨hi, passMoved_low h.tasks h.evidence t hm⟩
+  · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence h.attests t hE))
+  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.attests h.runs t hu⟩)
+  · exact Or.inr ⟨hi, passMoved_low h.tasks h.evidence h.attests t hm⟩
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
@@ -866,8 +894,8 @@ theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoi
   obtain ⟨hA, hu⟩ := hl
   refine ⟨hA, ?_⟩
   rcases hu with hu | hm
-  · exact Or.inl (unreadable_low h.tasks h.evidence h.runs t hu)
-  · exact Or.inr (passMoved_low h.tasks h.evidence t hm)
+  · exact Or.inl (unreadable_low h.tasks h.evidence h.attests h.runs t hu)
+  · exact Or.inr (passMoved_low h.tasks h.evidence h.attests t hm)
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
@@ -944,7 +972,8 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       have hpass : Y.pass = X.pass + 1 := by
         have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
         simpa [Rows.key] using this
-      refine Or.inr (Or.inl ⟨⟨hid, hneeds, hline, hpH, stepsPassed_of_state hst⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
+      refine Or.inr (Or.inl ⟨⟨hid, hneeds, hline, hpH, stepsPassed_of_state hst, DoneOnly.shape_targets hsh⟩,
+        fun he => ?_, fun s => no_case ?_ ?_⟩)
       · rw [he] at hpass; exact int64_succ_ne' _ hpass.symm
       · rcases hst with h | h <;> rw [h] <;> decide
       · intro hrun
@@ -953,7 +982,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := (hJ hq hv).1 hok
           subst hYr
-          refine Or.inr (Or.inl ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
+          refine Or.inr (Or.inl ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X, rfl⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
           · have := congrArg Task.pass he
             exact int64_succ_ne' _ this
           · show TaskRunning ≠ TaskPassed; decide

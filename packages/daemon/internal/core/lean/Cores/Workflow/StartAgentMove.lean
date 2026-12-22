@@ -749,33 +749,27 @@ end StartAgentMove
 each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (returnAttested st ti carried).2.s := by
-  have hA := returnAttested_answers st ti carried
-  by_cases hg : st.s.attests = false ∨ implements (st.s.tasks.getD ti default) = true ∨
-      attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = []
-  · rw [hA.1 hg]; exact h
-  simp only [not_or, Bool.not_eq_false, Bool.not_eq_true] at hg
-  obtain ⟨ha, himp, hin⟩ := hg
-  by_cases hf : failedFor st ti = []
-  · rw [hA.2.2 ha himp hin hf]; exact h
-  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s := by
+  have told {q : Stepping} {T : Task} {ids : List String} (hq : AgentInv q.s) :
+      AgentInv (failedTells q T ids).s := by
     unfold failedTells
-    refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
-    intro _ _ q hq
-    exact (fixed_tellInputHead _ _ _ _ _).keeps hq
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold starting nothing
-  · rw [returnAttested_held_trace st ti carried ha himp hin hf hv]
-    exact holdInputs_inv (fun q : Stepping => AgentInv q.s)
-      (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _ hW
-  rw [returnAttested_input_trace st ti carried ha himp hin hf hv, returnInputTrace_loop]
-  refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_
-  intro id _ q hq
-  show AgentInv (returnInputStep q _ _ carried id).s
-  by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
-      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]; exact hq
-  · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]
-    exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
+    refine C5Reach.forIn_keep (fun p : Stepping => AgentInv p.s) hq ?_
+    intro _ _ p hp
+    exact (fixed_tellInputHead _ _ _ _ _).keeps hp
+  have returned {q : Stepping} {ids : List String} {why : FailedInput} (hq : AgentInv q.s) :
+      AgentInv (if aTaskVerifies st.s.tasks then holdInputs q ids else returnInputs q ids why carried).s := by
+    split
+    · exact holdInputs_inv (fun p : Stepping => AgentInv p.s)
+        (fun x j hx => calm_keeps (StartAgentMove.waitVerifying_calm x j) hx) ids q hq
+    · exact returnInputs_keeps q ids why carried hq
+  unfold returnAttested
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact h
+  split
+  · exact h
+  split
+  · exact returned (told (waitAttestation_keeps st ti hti h))
+  · exact returned (told h)
 
 /-- A fail's return keeps the invariant: the failed inputs returned, or the task entered at the place it returns
 to. -/
@@ -783,22 +777,23 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnWork st ti returnTo carried reason ended worked).s := by
   have hR := returnAttested_keeps st ti carried hti h
-  have hF := C5Reach.returnAttested_false (st := st) (ti := ti) (c := carried)
   unfold returnWork
   dsimp only [Id.run, pure, bind]
-  generalize hra : returnAttested st ti carried = p at hR hF ⊢
+  have hIds := C5Reach.ids_returnAttested st ti carried
+  generalize hra : returnAttested st ti carried = p at hR hIds ⊢
   obtain ⟨returned, P⟩ := p
   cases returned
-  · have hP : P = st := hF rfl
-    subst hP
+  · have hLen : P.s.tasks.length = st.s.tasks.length := by
+      simpa only [C5Reach.ids, List.length_map] using congrArg List.length hIds
+    have hiP : ti < P.s.tasks.length := hLen.symm ▸ hti
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · exact h
+    · exact hR
     · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)
-      · rw [C5Reach.leftFrom_tasks]; exact hti
+      · rw [C5Reach.leftFrom_tasks]; exact hiP
       · rw [C5Reach.leftFrom_tasks]
         try rfl
-      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) h).but _
+      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) hR).but _
   · simp only [↓reduceIte]
     split
     · exact keeps_emit _ hR

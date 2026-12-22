@@ -6,6 +6,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.RoundRules
 import Cores.Workflow.GateRules
 import Cores.Workflow.CaseRules
+import Cores.Workflow.Rows.ReturnRule
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -336,8 +337,8 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -372,9 +373,10 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     simp only [Case.late, fc, Bool.true_and] at l3 l4
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy,
-      afterTaken, takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy, afterTaken,
+      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
+    simp only [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
@@ -382,9 +384,10 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy,
-      afterTaken, takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy, afterTaken,
+      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
+    simp only [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk, hlf]
@@ -430,10 +433,11 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 16 (doc.go:570-571): a rating refuses nothing. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → (taskIndex s.tasks (scopeTask s r)).2 = false →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = true →
-    (Case.task s r).state = TaskPassed → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → (taskIndex s.tasks (scopeTask s r)).2 = true →
+    ¬ PendingAuxiliaryMerger s r → (Case.task s r).state = TaskPassed →
+    RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = true →
@@ -1152,7 +1156,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
@@ -1242,10 +1246,9 @@ section Cases
 
 variable (s : State) (t : Core.Time) (r : Report)
 
-/-- Group 5: an implementer's completion the route read no pull request for, open at another head. -/
+/-- Group 5: an implementation completion whose own open pull request is stored at another head. -/
 def HeldImplementation : Prop :=
-  reportImplements s r = true ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
-    s.pullRequest.head ≠ r.commit
+  reportImplements s r = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
 
 /-- Group 2: the round of the reviewer's completion is stuck. -/
 def Stuck : Prop :=
@@ -1265,16 +1268,26 @@ end Cases
 def missingNotice (s : State) (r : Report) : Effect :=
   noticeOf { (default : Notice) with
     to := s.owner, kind := NoticePullRequestMissing, task := (Case.task s r).id, place := (Case.task s r).«at»,
-    why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } s.pullRequest }
+    why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim }
+      s.pullRequest r.gitHubUnread }
+
+private theorem heldWords_row_congr (issue task : String) (a b : Row) (pr : PullRequest)
+    (worker : String) (builtIn unread : Bool) (hrole : a.role = b.role) (hcommit : a.commit = b.commit) :
+    pullRequestAtAnotherHeadWords issue task a pr worker builtIn unread =
+      pullRequestAtAnotherHeadWords issue task b pr worker builtIn unread := by
+  unfold pullRequestAtAnotherHeadWords
+  rw [hrole, hcommit]
 
 theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr : PullRequest) :
-    heldHeadWords x (Case.task s r) (completedRow s t r) pr =
-      heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr := by
+    heldHeadWords x (Case.task s r) (completedRow s t r) pr r.gitHubUnread =
+      heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr r.gitHubUnread := by
   have fields : (completedRow s t r).commit = r.commit ∧ (completedRow s t r).claim = r.claim ∧
       (completedRow s t r).role = (Case.row s r).role := by
     unfold completedRow
     split <;> unfold ratedRow <;> split <;> exact ⟨rfl, rfl, rfl⟩
-  simp only [heldHeadWords, fields.1, fields.2.1, fields.2.2]
+  unfold heldHeadWords
+  simp only [fields.2.1]
+  exact heldWords_row_congr _ _ _ _ _ _ _ _ fields.2.2 fields.1
 
 /-- The report_step effect of a report of a run a move already ended. -/
 def reportStepEffect (s : State) (t : Core.Time) (r : Report) : Effect :=
@@ -1368,7 +1381,15 @@ the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty 
 theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he] at hu ⊢
+      rcases completeAuxiliary_applied { s, effects := [], «at» := t } run read r with
+        ⟨status, code, words, hr⟩ | hs
+      · rw [hr]; exact refuse_last _ _ _ _
+      · rw [hs, appliedOf_putApplied hA] at hu
+        simp at hu
+    · rw [he]; exact refuse_last _ _ _ _
   · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -1388,7 +1409,8 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
+    · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
   · have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
@@ -1498,7 +1520,8 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF']
+    navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF']
     exact ⟨_, rfl⟩
   obtain ⟨w, hw'⟩ := hrep
   rw [hw']
@@ -1528,8 +1551,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF',
-        hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
     exact refused_refuse s t _ _ _
@@ -1542,15 +1565,15 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hnw', hl,
-        hF', hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hnw', hl, hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.false_and]
     exact refused_refuse s t _ _ _
 
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
-  refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
+  refine ⟨fun hS ha => ?_, fun hS ha hno hf => ?_, fun hS ha hno hf hpend hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hwa => ?_, fun hJ hcl hnw hl => ?_, fun hJ hcl hnw hl hRet => ?_, fun hJ hcl hnw hl hRet hF => ?_,
     fun hJ hcl hnw hl hRet hF hAt => ?_, fun hJ hcl hnw hl hRet hF hAt hB => ?_⟩
   -- past the acceptance report guard, its fact goes with Lingers to each reading of `report`
@@ -1562,11 +1585,12 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     exact refused_spent s t r _ _
   -- rule 5: r's scope no task of the state
   · have f0 := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf]
+    navigate [↓ite_serves hS, ↓no_auxiliary_route hno, f0, beq_eq_false_iff_ne.mpr ha, hf]
     exact refused_spent s t r _ _
   -- rule 6: T passed
   · have f0 := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf, beq_iff_eq.mpr hp]
+    navigate [↓ite_serves hS, ↓no_auxiliary_route hno, f0, beq_eq_false_iff_ne.mpr ha, hf,
+      Bool.eq_false_iff.mpr hpend, beq_iff_eq.mpr hp]
     exact refused_spent s t r _ _
   -- rule 10: neither current nor left its phase
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1576,7 +1600,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have fe := hJ.entry_bools
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hl' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := Bool.eq_false_iff.mpr hlf
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl']
+    navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl']
     exact refused_spent s t r _ _
   -- the acceptance report guard (INFRA-3570 S4): the report would write an acceptance's row
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1587,11 +1612,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have hwa' : writesAcceptance s (Case.task s r) (Case.row s r) = true := hwa
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hwa']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hwa']
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hwa']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hwa']
       exact refused_spent s t r _ _
   -- rule 11: the tree lingers
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1601,11 +1628,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have fe := hJ.entry_bools
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
       exact refused_spent s t r _ _
   -- rule 13: the return refused
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1616,11 +1645,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hp, hw⟩ := returnBool hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
   · by_cases hc : Current s r
@@ -1649,8 +1680,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb']
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
             r.body == "") = false := by rw [takes_false hT]; rfl
@@ -1658,8 +1689,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb1, hb2]
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
@@ -1674,8 +1705,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
-          hF', hAt', hb']
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl, hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
             r.body == "") = false := by rw [takes_false hT]; rfl
@@ -1683,8 +1714,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
-          hF', hAt', hb1, hb2]
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl, hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
 
 
@@ -1732,8 +1763,8 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false)
     (hi : reportImplements s r = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (if (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
-        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) (completedRow s t r) s.pullRequest
+      (if (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
+        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) (completedRow s t r) s.pullRequest r.gitHubUnread
       else if appliesImplementation s.pullRequest = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
@@ -2527,8 +2558,13 @@ theorem emitAll_eq (st : Stepping) (es : List Effect) :
 
 theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.attests = false) :
     returnAttested st ti c = (false, st) := by
-  unfold returnAttested
-  simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
+  apply (returnAttested_answers st ti c).1
+  cases hs : failedFor st ti with
+  | nil => rfl
+  | cons id ids =>
+    have hm : id ∈ failedFor st ti := by rw [hs]; exact List.mem_cons_self
+    have hm' := failedInputs_mem st.s (st.s.tasks.getD ti default) _ _ id hm
+    simp [attestedInputs, h] at hm'
 
 theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t :=
   returnTarget_congr rfl rfl
@@ -2549,21 +2585,20 @@ theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = targetOf t r
 theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d).s.tasks = B.s.tasks := by
   unfold LeavesFor; split <;> rfl
 
-/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"), from the
-stepping it leaves its place in (`LeavesFor`). -/
-theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
-    (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
-    let T := st.s.tasks.getD ti default
+/-- The own-return suffix starts from the stepping after the listed input returns. -/
+theorem returnWork_back {st pre : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, pre))
+    (h0 : targetOf (pre.s.tasks.getD ti default) rt ≠ 0) :
+    let T := pre.s.tasks.getD ti default
     let n' := targetOf T rt
     let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
-      (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
+      (emit (enter { LeavesFor pre T n' with s.tasks := pre.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
   dsimp only
   unfold returnWork
   rw [h]
-  have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
+  have h0' : (targetOf (pre.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
   simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
     rfl
 
@@ -3846,7 +3881,7 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
   · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
     rw [afterTaken_implementing hc hl hpl h, takenSt_off_unreviewed ha (by simp [reviewsReportStep, h])]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
   · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
@@ -4405,10 +4440,10 @@ are distinct and no task stands signed off before it (or a hold or the linger ho
 theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hh : HeldImplementation s r) :
     TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [missingNotice s r] := by
-  obtain ⟨h, hg, ho, hd⟩ := hh
+  obtain ⟨h, ho, hd⟩ := hh
   have hc : Case.current s r = true := hv.2
-  have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
-    simp [hg, ho, hd]
+  have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
+    simp [ho, hd]
   have hphase := reportImplements_phases h
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases hphase with h' | h' <;> rw [h'] <;> decide
@@ -4447,11 +4482,11 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.ma
       cases h : appliesImplementation s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
-    have hg : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
-      cases h : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit)
+    have hg : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+      cases h : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit)
       · rfl
       · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
-        exact absurd ⟨hI, h.1.1, h.1.2, h.2⟩ hnh
+        exact absurd ⟨hI, h⟩ hnh
     rw [afterTaken_implementing hc hl hpr hI, takenSt_off_unreviewed ha (by simp [reviewsReportStep, hI])]
     simp only [hg, hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -6871,7 +6906,7 @@ theorem gateShut_iff (st : Stepping) (ti : Nat) : GateShut st ti ↔ (passAttest
 `stepTaken` is the snapshot from which the pass would move. -/
 def GateHolds (s : State) (t : Core.Time) (r : Report) : Prop :=
   (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
   GateShut (stepTaken s t r) (Case.index s r)
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) := by
@@ -6881,7 +6916,7 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) 
 theorem gateHolds_copy {s : State} {t : Core.Time} {r : Report} :
     GateHolds s t r ↔
       (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
-        ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
+        ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
       (passAttested (stepTaken s t r) (Case.index s r)).1 = true := by
   unfold GateHolds
   rw [gateShut_iff]
@@ -7014,7 +7049,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
       (moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
     by_cases hi : reportImplements s r = true
     · obtain ⟨hm, hn⟩ := hmay hi
-      have hnone : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) =
+      have hnone : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) =
           false := by simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hn
       rw [afterTaken_implementing hc hl hpl hi]
       simp only [hm, hnone, Bool.false_eq_true, ↓reduceIte, stepTaken, reviewsReportStep, hi, Bool.not_true,
@@ -7431,8 +7466,8 @@ theorem Al.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h :
 
 theorem Al.spend {st : Stepping} {r : Report} (h : Al L st) : Al L (spend st r) := h
 
-theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : Row} {pr : PullRequest} (h : Al L st) :
-    Al L (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : Row} {pr : PullRequest}
+    {unread : Bool} (h : Al L st) : Al L (tellPullRequestAtAnotherHead st t c pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' al_step
 
@@ -7660,9 +7695,48 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact al_ite iha ihb
 
+private theorem numbered_completeAuxiliary {s : State} {st : Stepping} {run : Run}
+    {read : AuxiliaryRead} {r : Report} (h : Al s.lastEffect st) :
+    Numbered s (completeAuxiliary st run read r) := by
+  have ended {p : Stepping} {w : StepRecord} (hp : Al s.lastEffect p) :
+      Al s.lastEffect (endAuxiliary p w) := al_emit hp
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact ended (Al.mootOwed (Al.spend h))
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  apply al_forIn (ended (Al.closeOwed (Al.spend h)))
+  intro input _ p hp
+  have evidence (xs : List Attestation) : Al s.lastEffect { p with s.evidence := xs } := hp
+  dsimp only
+  split
+  · split
+    · have told := Al.tellInputHead (evidence _)
+      split
+      · split
+        · exact Al.waitVerifying told
+        · exact Al.returnInput told
+      · exact told
+    · exact evidence _
+  · exact evidence _
+
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]; exact numbered_completeAuxiliary h0
+    · rw [he]; exact numbered_refuse h0
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -7687,9 +7761,10 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
     exact numbered_refuse (al_ite (al_ite (al_emit h0) (Al.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact numbered_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
+    · rw [hw]; exact numbered_refuse (Al.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact Al.settleAttestations hR.al
@@ -7845,7 +7920,7 @@ reviewer approves whose attestation of its inputs holds. -/
 def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧
@@ -7954,7 +8029,7 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
   · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
     rw [afterTaken_implementing hc hl hpl h]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     have hb : passBase s t r = takenSt s t r := by
       rcases reportImplements_phases h with h' | h'
@@ -8124,7 +8199,7 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         SettleFrame.RepeatedHold pre out.1.tasks j
+         SettleFrame.RepeatedHold pre out.1.tasks j ∨ SettleFrame.RepeatedStaleJoin pre out m j
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by
@@ -8233,6 +8308,17 @@ theorem takenSt_fields (hc : Case.current s r = true) (ha : s.attests = true) :
   rw [takenSt_attests hc ha]
   exact keepAttestations_fields _ _ _ _
 
+private theorem takenSt_ownArchitect (hc : Case.current s r = true) (ha : s.attests = true) :
+    (takenSt s t r).s.ownArchitect = s.ownArchitect := by
+  have frame (st : Stepping) (kept : List Attestation) :
+      (keepEvidence st kept).s.ownArchitect = st.s.ownArchitect := by
+    unfold keepEvidence
+    refine forIn_yields (fun x : Stepping => x.s.ownArchitect = st.s.ownArchitect) _ ?_ kept st rfl
+    intro _ x hx
+    exact ⟨_, rfl, hx⟩
+  rw [takenSt_attests hc ha, keepAttestations_eq]
+  split <;> exact frame _ _
+
 /-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame as it
 is but for `notices`. -/
 theorem stays_attest_from {notices : List Effect} {X : Stepping} (hv : Valid s r)
@@ -8303,14 +8389,14 @@ theorem stays_told_attest_from {X Y : Stepping} (hv : Valid s r)
 another head. -/
 theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hh : HeldImplementation s r) : StaysAttest s t r (report s t r) [missingNotice s r] := by
-  obtain ⟨h, hg, ho, hd⟩ := hh
+  obtain ⟨h, ho, hd⟩ := hh
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
     · rfl
     · exact absurd ⟨hv.2, h'⟩ hnl
-  have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
-    simp [hg, ho, hd]
+  have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
+    simp [ho, hd]
   obtain ⟨fo, fi, fm, -⟩ := takenSt_fields (t := t) hc ha
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
@@ -8320,15 +8406,15 @@ theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   rw [afterTaken_implementing hc hl hpr h]
   simp only [hg', ↓reduceIte, tellPullRequestAtAnotherHead]
   rw [heldHeadWords_completed]
-  unfold heldHeadWords
-  rw [fo, fi, fm]
+  unfold heldHeadWords claimOf
+  rw [fo, fi, fm, takenSt_ownArchitect hc ha]
   rfl
 
 /-- A valid report on an attesting plan that moves nothing: an implementation held while its pull request can still
 change, a test or step with neither verdict, a review round still open, or a phase with no move. -/
 def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = false ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundOpen ∨
@@ -8354,7 +8440,7 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
       (by simp [reviewsReportStep, h]) ?_
     rw [afterTaken_implementing hc hl
       (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide) h]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -9041,9 +9127,9 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
   have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
+    obtain ⟨hg, hfe, hown⟩ := returnAttested_guards himp hin hf
     unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+    simp only [Id.run_pure, Id.run_bind, hg, hfe, hown, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
@@ -9162,36 +9248,35 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   · rw [hmoves, hl, hYE']
     rfl
 
-/-- A fail that does not return its inputs returns its task, from the given base stepping. -/
-theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
-    (hret : returnAttested B i (carried s t r) = (false, B))
-    (hidx : (taskIndex B.s.tasks (B.s.tasks.getD i default).id).1 = i) (hlt : i < B.s.tasks.length)
-    (hat : (B.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r) :
-    let pre := readStep s t r (rateStep s t r
+/-- The failed reporter returns from the stepping left after processing the listed failures. -/
+theorem returns_from {B pre : Stepping} {i : Nat} {rt : Int64} {reason : String}
+    (hret : returnAttested B i (carried s t r) = (false, pre))
+    (hidx : (taskIndex pre.s.tasks (pre.s.tasks.getD i default).id).1 = i) (hlt : i < pre.s.tasks.length)
+    (hat : (pre.s.tasks.getD i default).«at» ≠ 0) (hi : i = Case.index s r) :
+    let out := readStep s t r (rateStep s t r
       (returnWork B i rt (carried s t r) reason (ended s t r) (worked s t r)))
-    ReturnsFrom B i rt reason s t r pre.s pre.effects := by
+    ReturnsFrom pre i rt reason s t r out.s out.effects := by
   subst i
   unfold ReturnsFrom
   dsimp only
   rw [returnWork_back hret (targetOf_ne rt hat)]
-  let T := B.s.tasks.getD (Case.index s r) default
-  rcases leavesFor_cases B T (targetOf T rt) with hB | hB
+  let T := pre.s.tasks.getD (Case.index s r) default
+  rcases leavesFor_cases pre T (targetOf T rt) with hB | hB
   · rw [hB]
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := pre)
       (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
     unfold preSettle at he
     exact he
   · rw [hB]
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves pre T.id T.«at»)
       (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
     unfold preSettle at he
     exact he
 
-/-- No inputs are returned: the failed task implements, or its step attests no inputs, so `ReturnsFrom` states the
-outcome. A failure of inputs never returns its task by `returnPlace` (LEGION's decision of 2026-12-16 16:46Z), which is
-what kept a task running its step again at the same failing head. -/
+/-- The general return outcome is used for an implementing reporter or a step with no attested
+inputs. The nonimplementing listed-input case also has the more detailed input-return clauses. -/
 def NormalReturnAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   implements (failTask s t r) = true ∨
   attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» = []
@@ -9199,12 +9284,20 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (NormalReturnAttes
   unfold NormalReturnAttest
   infer_instance
 
-/-- The report returns its task from the fail's base, then its attestations settle. -/
+/-- Process listed inputs before either holding the reporter or taking its normal return. -/
 def NormalReturnOutcomeWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   let B := failBase s t r
+  let i := Case.index s r
+  let inputs := returnAttested B i (carried s t r)
   ∃ pre : Stepping, S pre out ∧
-    ReturnsFrom B (Case.index s r) (failRt s r) (failReason s t r) s t r pre.s pre.effects
+    if inputs.1 then
+      let T := B.s.tasks.getD i default
+      ∃ held : Stepping, Rows.ReturnRule.HeldSuffix B inputs.2 held i (worked s t r) ∧
+        (held.s.tasks.getD i default).«at» = T.«at» ∧ (held.s.tasks.getD i default).pass = T.pass ∧
+        (held.s.tasks.getD i default).wait = WaitAttestation ∧ Rows.starts T.id held = Rows.starts T.id B ∧
+        pre = readStep s t r (rateStep s t r held)
+    else ReturnsFrom inputs.2 i (failRt s r) (failReason s t r) s t r pre.s pre.effects
 
 /-- `NormalReturnOutcomeWith` with the copy's settle (`Settles`). -/
 abbrev NormalReturnOutcome := NormalReturnOutcomeWith Settles
@@ -9218,11 +9311,9 @@ theorem failedAttest_at (hf : FailedAttest s t r) : (Case.task s r).«at» ≠ 0
     (by rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide)
     (by rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide))
 
-/-- A fail whose inputs `returnAttested` does not return returns its task from the fail's base, then its attestations
-settle. -/
-theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hf : FailedAttest s t r)
-    (hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) = (false, failBase s t r)) :
+/-- A valid fail takes the precise branch returned by its listed-input prefix, then settles. -/
+theorem normalReturn_of_fail (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
+    (hf : FailedAttest s t r) :
     NormalReturnOutcome s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨_, _, _, _, _, hNT, _⟩ := failBase_frame (t := t) hc ha
@@ -9235,20 +9326,53 @@ theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     show (taskIndex s.tasks (Case.task s r).id).1 = _
     rw [hti]
   have hm := afterTaken_failAttest hv ha hnl hf
+  change NormalReturnOutcomeWith Settles s t r (report s t r)
+  unfold NormalReturnOutcomeWith
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_⟩
-  rw [hm]
+  dsimp only
   have hlenB : Case.index s r < (failBase s t r).s.tasks.length := by
     have := congrArg List.length hids
     simp only [List.length_map] at this
     rw [this]; exact hlt
-  exact returns_from hret hidx hlenB (by rw [getD_at_of_noTaskMoves_base hNT]; exact failedAttest_at hf) rfl
+  let B := failBase s t r
+  let i := Case.index s r
+  have hFrame := Rows.ReturnRule.returnAttested_reporter B i (carried s t r) hlenB
+  dsimp only at hFrame
+  generalize hret : returnAttested B i (carried s t r) = inputPass at hFrame ⊢
+  obtain ⟨held, P⟩ := inputPass
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte] at hFrame ⊢
+    have hlenP : i < P.s.tasks.length := by
+      have hlen := congrArg List.length hFrame.1
+      simp only [List.length_map] at hlen
+      rwa [hlen]
+    have hidxP : (taskIndex P.s.tasks (P.s.tasks.getD i default).id).1 = i := by
+      rw [hFrame.2.1, Rows.taskIndex_of_ids _ hFrame.1]
+      exact hidx
+    have hat : (P.s.tasks.getD i default).«at» ≠ 0 := by
+      rw [hFrame.2.1, getD_at_of_noTaskMoves_base hNT]
+      exact failedAttest_at hf
+    rw [hm]
+    exact returns_from hret hidxP hlenP hat rfl
+  · simp only [↓reduceIte] at hFrame ⊢
+    let H := returnWork B i (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r)
+    have hHeld := Rows.returnWork_held i (failRt s r) (carried s t r) (failReason s t r) (ended s t r)
+      (worked s t r) hret
+    have ht : H.s.tasks = P.s.tasks := by
+      change (returnWork B i _ _ _ _ _).s.tasks = _
+      rw [hHeld]; split <;> rfl
+    have hs : Rows.starts (B.s.tasks.getD i default).id H = Rows.starts (B.s.tasks.getD i default).id P := by
+      change Rows.starts _ (returnWork B i _ _ _ _ _) = _
+      rw [hHeld]
+      split
+      · rfl
+      · rw [Rows.count_emit]
+        simp [Rows.isStart, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    refine ⟨H, hHeld, ?_, ?_, ?_, hs.trans hFrame.2.2, hm⟩ <;> rw [ht, hFrame.2.1]
 
 theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hf : FailedAttest s t r) (hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) := by
-  refine normalReturn_of_ret hv ha hnl hf ?_
-  rcases hn with h | h
-  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inl h))
-  · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inr h))
+    (hf : FailedAttest s t r) (_hn : NormalReturnAttest s t r) : NormalReturnOutcome s t r (report s t r) :=
+  normalReturn_of_fail hv ha hnl hf
 
 /-- A normal return emits the entered task and the run's end. -/
 theorem returnsFrom_ne {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
@@ -9273,12 +9397,9 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (EmptyFailedAttest
 task as any step does: the step the report names, else the first implementing step before it, else its own step
 again. This is LEGION's decision of 2026-12-16 11:25Z. -/
 theorem clause_emptyFailedAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
-    (hf : FailedAttest s t r) (he : EmptyFailedAttest s t r) :
-    NormalReturnOutcome s t r (report s t r) := by
-  have hc : Case.current s r = true := hv.2
-  obtain ⟨-, -, -, -, -, -, katt⟩ := failBase_frame (t := t) hc ha
-  obtain ⟨himp, hin, hfailed⟩ := he
-  exact normalReturn_of_ret hv ha hnl hf ((returnAttested_answers _ _ _).2.2 katt himp hin hfailed)
+    (hf : FailedAttest s t r) (_he : EmptyFailedAttest s t r) :
+    NormalReturnOutcome s t r (report s t r) :=
+  normalReturn_of_fail hv ha hnl hf
 end
 
 
@@ -11324,14 +11445,17 @@ def stands : Phase := phaseOf (task s r)
 /-- The place of the exact reporting run, or the ordinary role place when no such run is selected. -/
 def place : Int64 := selectedPlace s (task s r) r
 
-/-- The latest run at the selected place, or the role's latest run when it has no place. -/
-def entry : Run := (entryAtPlace s (task s r) r.role (place s r)).getD default
+/-- The latest run at the selected place, or the report's own run when its role has no place. -/
+def entry : Run := (entryAtPlace s (task s r) r (place s r)).getD default
 
-/-- The role's row at the selected place, or at its latest run's place when it has no place. -/
-def row : Row := rowAtPlace s (task s r) r.role (place s r)
+/-- The report is checked against the role's newest run at place zero. -/
+abbrev checked : Run := (checkedAtPlace s (task s r) r (place s r)).getD default
+
+/-- The row written is always the report task's own row. -/
+def row : Row := rowAtPlace s (task s r) r (place s r)
 
 /-- The step's worker (doc.go rule 7). -/
-def worker : String := workerAtPlace s (task s r) r.role (place s r)
+def worker : String := workerAtPlace s (task s r) r (place s r)
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -11397,28 +11521,34 @@ theorem place_eq : place s r = Case.place s r := by
 
 theorem entry_eq : entry s r = Case.entry s r := by
   rw [entry, task_eq, place_eq]
-  exact (congrArg Prod.fst (entryAtPlace_rule s (Case.task s r) r.role (Case.place s r))).symm
+  exact (congrArg Prod.fst (entryAtPlace_rule s (Case.task s r) r (Case.place s r))).symm
 
 theorem checked_eq : checked s r = Case.checked s r := by
-  have h := checked_rule s (Case.task s r) r
-  rw [checked, task_eq]
-  exact (congrArg Prod.fst h).symm
+  rw [checked, task_eq, place_eq]
+  exact (congrArg Prod.fst (checkedAtPlace_rule s (Case.task s r) r (Case.place s r))).symm
 
 theorem row_eq : row s r = Case.row s r := by
   unfold row rowAtPlace Case.row
   rw [task_eq, place_eq, Case.entry, Case.entryOf, Case.entryAt, entryAtPlace_rule]
   by_cases h : Case.place s r = 0
-  · cases entryAtPlace s (Case.task s r) r.role (Case.place s r) <;> simp [h, rowAt_rule]
+  · cases entryAtPlace s (Case.task s r) r (Case.place s r) <;> simp [h, rowAt_rule]
   · simp [h, rowAt_rule]
 
 theorem worker_eq : worker s r = Case.worker s r := by
   unfold worker workerAtPlace Case.worker
-  rw [task_eq, place_eq, Case.entry, Case.entryOf, Case.entryAt, entryAtPlace_rule, stepAt_rule, claimOf_rule]
-  cases entryAtPlace s (Case.task s r) r.role (Case.place s r) with
-  | some e => simp
-  | none =>
-    unfold stepClaim
-    cases stepOf (Case.task s r) (Case.place s r) <;> rfl
+  rw [task_eq, place_eq, Case.checked, Case.checkedOf, Case.entryOf, Case.entryAt,
+    entryAtPlace_rule, checkedAtPlace_rule, stepAt_rule, claimOf_rule]
+  by_cases h : Case.place s r = 0
+  · rw [if_pos h, h]
+    cases checkedAtPlace s (Case.task s r) r 0 <;>
+      cases entryAtPlace s (Case.task s r) r 0 <;> simp [stepOf]
+  · rw [if_neg h, show checkedAtPlace s (Case.task s r) r (Case.place s r) =
+        entryAtPlace s (Case.task s r) r (Case.place s r) by simp [checkedAtPlace, h]]
+    cases entryAtPlace s (Case.task s r) r (Case.place s r) with
+    | some e => simp
+    | none =>
+      unfold stepClaim
+      cases stepOf (Case.task s r) (Case.place s r) <;> rfl
 
 theorem reported_eq : reported s r = Case.reported s r := by
   rw [reported, stands_eq, Case.reported, reportedPhase_rule]
@@ -11469,7 +11599,8 @@ def Serves : Prop :=
 def NoRun : Prop := Fresh s r ∧ r.serving = 0 ∧ (taskNamed s.tasks r.task).isSome = true
 
 /-- Past rules 4 to 6 (doc.go:442-445): not the architect, r's scope a task of the state, T not passed. -/
-def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed
+def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed ∧
+  NoAuxiliaryReport s r ∧ ¬ PendingAuxiliaryMerger s r
 
 /-- Rule 7 (doc.go:446-449): on a task of a plan, a worker that is not r.Claim, both named. -/
 def AnotherAuthor : Prop :=
@@ -11478,7 +11609,8 @@ def AnotherAuthor : Prop :=
 /-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
 r.Role whose Entry is above checked's, a start whose run the record does not hold: checked's run is superseded. -/
 def Supersedes : Prop :=
-  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (checked s r).entry
+  ∃ o ∈ s.owed, o.auxiliary = false ∧ o.task = (task s r).id ∧ o.place = place s r ∧
+    o.role = r.role ∧ o.entry > (checked s r).entry
 
 /-- Past rule 7, and not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
@@ -11546,8 +11678,8 @@ def RefusedLater : Prop :=
 
 /-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 15. -/
 def Invalid : Prop :=
-  Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
-  Judged s r ∧ RefusedLater s r
+  Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+    (¬ Found s r ∨ ¬ PendingAuxiliaryMerger s r ∧ (task s r).state = TaskPassed)) ∨ Judged s r ∧ RefusedLater s r
 
 /-- Rule 17: taken. -/
 def Taken : Prop := Judged s r ∧ ¬ RefusedLater s r
@@ -11635,7 +11767,7 @@ merged pull request's head applies whichever branch it merged into, and the revi
 def Passing : Prop :=
   stands s r = Planning ∨ stands s r = Retro ∨
   implementationCompletion (task s r) (stands s r) r.verdict = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     implementationCompletion (task s r) (stands s r) r.verdict = false ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved
@@ -11670,10 +11802,10 @@ def AttestRefused : Prop :=
   Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ WritesAcceptance s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧
     ¬ ForwardFenced s r ∧ AttestationRefused s r
 
-/-- Rule 17 (doc.go:536-538): implementing, GitHubUnread, and the pull request open at another head. -/
+/-- Rule 17: an implementation completion holds if the own open pull request is at another head. -/
 def HeldImplementation : Prop :=
   implementationCompletion (task s r) (stands s r) r.verdict = true ∧
-    r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
+    s.pullRequest.state = PullRequestOpen ∧
     s.pullRequest.head ≠ r.commit
 
 /-- The review round stuck (doc.go:746-755). -/
@@ -11698,8 +11830,10 @@ def DeferredRound : Prop :=
 /-- Clause 10's outcome (`Workflow.InvalidOutcome`), its cases read from doc.go. -/
 def InvalidOutcome (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Serves s r → r.role ≠ Architect → ¬ Found s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Serves s r → r.role ≠ Architect → Found s r → (task s r).state = TaskPassed →
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → ¬ Found s r →
+    RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → Found s r →
+    ¬ PendingAuxiliaryMerger s r → (task s r).state = TaskPassed →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧

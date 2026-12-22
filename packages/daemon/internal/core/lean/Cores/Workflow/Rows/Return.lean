@@ -225,6 +225,34 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
+/-- The listed-only failure has no own-return suffix. Its failed run ends only on entry to the wait. -/
+theorem returnWork_held {st pre : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord) (hret : returnAttested st ti c = (true, pre)) :
+    returnWork st ti rt c reason ended worked =
+      if (st.s.tasks.getD ti default).wait = WaitAttestation then pre
+      else (emit pre { (default : Effect) with
+        kind := EffectEndStep, step := { worked with result := ResultFailed } }).2 := by
+  unfold returnWork
+  simp only [Id.run_bind, hret, id_pure, id_bind, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  by_cases hw : (st.s.tasks.getD ti default).wait = WaitAttestation
+  · simp [hw, id_run]
+  · have hb : ((st.s.tasks.getD ti default).wait == WaitAttestation) = false := beq_eq_false_iff_ne.mpr hw
+    simp [hw, hb, id_run]
+
+/-- An own return adds its suffix after any listed inputs that have already returned or waited. -/
+theorem returnWork_after_inputs {st pre : Stepping} (ti : Nat) (rt : Int64) (c : Handoff)
+    (reason : String) (ended : Notice) (worked : StepRecord)
+    (hret : returnAttested st ti c = (false, pre))
+    (hne : returnPlace (pre.s.tasks.getD ti default) rt ≠ 0) :
+    returnWork st ti rt c reason ended worked =
+      let T := pre.s.tasks.getD ti default
+      let P := returnPlace T rt
+      tailOf (leftFrom pre T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+        { worked with result := ResultFailed, returnedTo := P } := by
+  have hne' : (returnPlace (pre.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
+  unfold returnWork tailOf
+  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+
 /-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
@@ -234,10 +262,8 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
-        { worked with result := ResultFailed, returnedTo := P } := by
-  have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
-  unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+        { worked with result := ResultFailed, returnedTo := P } :=
+  returnWork_after_inputs ti rt c reason ended worked hret hne
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

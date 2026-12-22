@@ -123,7 +123,9 @@ def aPass : Report := { (default : Report) with
   commit := "a2", summary := "fixed", body := "{\"head\":\"a2\"}", record := "rec-a",
   version := 1, session := "s-impl" }
 
-def passedAgainOut : State × List Effect := step doneOut.1 (NewReport 400 aPass)
+def passedAgainOut : State × List Effect :=
+  let s := doneOut.1
+  step { s with pullRequest := { s.pullRequest with task := aPass.task, head := aPass.commit } } (NewReport 400 aPass)
 
 theorem done_again_through_finishAttested :
     (taskIn passedAgainOut.1 "a").state = TaskPassed ∧ (taskIn passedAgainOut.1 "a").passedHead = "a2" ∧

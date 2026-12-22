@@ -352,7 +352,7 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
         simp only [Bool.and_eq_true] at hq
         rw [hti]
         rcases hrej hq.1 with hok | ⟨hv, hh⟩
-        · exact rejoin_noop p i (by rw [hget]; exact hok)
+        · exact rejoin_noop p i (by rw [hget]; simpa [rejoinPlace, not_implements_of_rejoinsUnread hq.1] using hok)
         · rcases rejoin_of_verifying p i hv with he | he
           · exact he
           · rw [he]

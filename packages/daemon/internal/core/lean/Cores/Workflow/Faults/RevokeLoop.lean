@@ -12,9 +12,9 @@ the fail's base by `returnPlaceWork`, `returnWork`'s branch after `returnAtteste
 rerun reads the same heads and fails the same way, so the failure loops with nothing sending `a`'s work back.
 
 `refutes` reads clause 23 of `valid_report_advances`: `a` is revocable, so it is entered again at its implementation step
-with its pass raised (`InputReturn`, `RevokeRules.entry_keeps`), and the settle keeps that pass
+with its pass raised (`InputReturn`, `RevokeRules.entry_keeps`). The settle emits no join for `a` and keeps that pass
 (`RevokeRules.settle_keeps_pass`); `loopOut` leaves it 0. `loop_differs` is the control: the plant runs `t` again and
-leaves `a` done, the copy sends `a` back and holds `t` in its attestation wait.
+leaves `a` done; the copy sends `a` back and holds `t` in its attestation wait.
 -/
 
 namespace Workflow.Faults.RevokeLoop
@@ -110,7 +110,14 @@ theorem refutes : ¬ ValidReportAdvances loops := by
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt]
     rcases hwait with hw | hw <;> rw [hw] <;> decide +kernel
-  have hkeep := settle_keeps_pass pre hN 0 himpA hwA
+  have hkeep := (settle_keeps_pass pre hN 0 himpA hwA).2 (by
+    intro ⟨f, hf, hk, ht⟩
+    have hEffects := congrArg Prod.snd hS
+    rw [← hEffects] at hf
+    have hId : (pre.s.tasks.getD 0 default).id = "a" := by
+      rw [SettleFrame.getD_id hids 0]; decide +kernel
+    exact (by decide +kernel : ¬ ∃ e ∈ loopOut.2, e.kind = EffectJoin ∧ e.join.task = "a")
+      ⟨f, List.mem_of_mem_drop hf, hk, ht.trans hId⟩)
   have hout : (loopOut.1.tasks.getD 0 default).pass = ((settleAttestations pre).s.tasks.getD 0 default).pass :=
     congrArg (fun o : State × List Effect => (o.1.tasks.getD 0 default).pass) hS
   rw [hkeep, hpt, hp, hpass0] at hout

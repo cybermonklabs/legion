@@ -826,6 +826,21 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
+/-- The exact destination and whether the completed place must be replayed after the new read. -/
+@[inline]
+def rejoinRoute (s : State) (t : Task) : Int64 × Bool :=
+  let (first, last) := attestationWindow t
+  let restore := completedFallbackAttester s t first last
+  (if last != 0 && t.«at» <= last && !restore then t.«at» else firstAttestingPlace first last, restore)
+
+abbrev rejoinTaskPlace (s : State) (t : Task) : Int64 := (rejoinRoute s t).1
+
+/-- Store the completed place before entering an earlier attester for a fallback read. -/
+@[inline] def rememberAttestationReplay (t : Task) (restore : Bool) : Task :=
+  if restore then
+    { t with joinedInputs := putInput t.joinedInputs { key := attestationReplayKey t.id, head := toString t.«at» } }
+  else t
+
 /-- Go's `rejoinAttester`: a task at or before its last implementation step rejoins at its
 current step unless only earlier attesters can read listed work and implementation already passed.
 Otherwise it rejoins at its first attester. The rejoin withdraws its owed tasks, ends its carried
@@ -843,18 +858,14 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let (first, last) := attestationWindow t
-  let restore := completedFallbackAttester st.s t first last
-  let place := if last != 0 && t.«at» <= last && !restore then t.«at» else firstAttestingPlace first last
+  let (place, restore) := rejoinRoute st.s t
   let (step, ok) := stepAt t place
   if !ok then
     return st
   if aTaskVerifies st.s.tasks then
     return waitVerifying st ti
   let «from» := standing t
-  if restore then
-    let key := attestationReplayKey t.id
-    t := { t with joinedInputs := putInput t.joinedInputs { key, head := toString t.«at» } }
+  t := rememberAttestationReplay t restore
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1,
                 endedUnmerged := false }
@@ -1272,6 +1283,12 @@ def writesAcceptance (s : State) (t : Task) (row : Row) : Bool :=
   let (step, ok) := stepAt u row.place
   ok && step.phase == Accepting
 
+/-- The exact report run and its extra-attestation read, when both exist. -/
+def auxiliaryReportRun (s : State) (r : Report) : Option (Run × AuxiliaryRead) := do
+  let run ← exactReportRun s.runs r
+  let read ← run.auxiliaryRead
+  return (run, read)
+
 /-- The end of every report the step reads past its refusals: the attestations settle on the stepping. -/
 def report.settleStep (st : Stepping) : State × List Effect :=
   let st := settleAttestations st
@@ -1306,11 +1323,10 @@ def reportBy (placeZeroRun : State → Report → String → Run × Bool) (s : S
     return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
   if r.role == Architect then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
-  if let some run := exactReportRun s.runs r then
-    if let some read := run.auxiliaryRead then
-      if run.task != r.task then
-        return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
-      return completeAuxiliary st run read r
+  if let some (run, read) := auxiliaryReportRun s r then
+    if run.task != r.task then
+      return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
+    return completeAuxiliary st run read r
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)

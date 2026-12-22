@@ -107,6 +107,13 @@ def Keeps3 (a b : State) : Prop := b = { a with tasks := b.tasks, told := b.told
 def Keeps4 (a b : State) : Prop :=
   b = { a with tasks := b.tasks, told := b.told, lastEffect := b.lastEffect, runningAgents := b.runningAgents }
 
+/-- A numbered issue-level effect emitted after a finish makes an additional task done. -/
+def FinishFinalEffect (f : Effect) : Prop :=
+  ∃ before : Stepping,
+    let finished := finishRounds (before.s.tasks.length + 1) before
+    doneTasks before.s.tasks < doneTasks finished.s.tasks ∧
+      f ∈ (issueFinalDecision finished).effects.drop finished.effects.length
+
 /-- doc.go:47, 300-303 and 573-574: what the rounds that make done the tasks whose attestation is complete, and the
 ancestry reads they ask, may write from `X` to `Y`: nothing but the tasks, the told messages, the last effect id and
 the running agents' cache; every told message kept; and effects numbered one after another from `X`'s last, each the
@@ -117,9 +124,9 @@ def RoundsFrame (X Y : Stepping) : Prop :=
   Keeps4 X.s Y.s ∧ Y.«at» = X.«at» ∧ (∀ T ∈ X.s.told, T ∈ Y.s.told) ∧
   ∃ l, Y.effects = X.effects ++ l ∧ Y.s.lastEffect = X.s.lastEffect + Int64.ofNat l.length ∧
     ∀ f ∈ l, f.kind = EffectReadInputs ∨
-      f.kind = EffectTell ∧
+      (f.kind = EffectTell ∧
         (∃ input source head, f.tell.why = inputHeadWords input X.s.issue "passed" head source f.tell.task) ∧
-        ∃ T ∈ Y.s.told, T.kind = ToldInputHead ∧ T ∉ X.s.told
+        ∃ T ∈ Y.s.told, T.kind = ToldInputHead ∧ T ∉ X.s.told) ∨ FinishFinalEffect f
 
 /-! ## What the rounds write -/
 
@@ -152,11 +159,13 @@ def roundsWritten : Nat → Stepping → Stepping
     if doneCount (roundOf X.s X.s.tasks) = doneCount X.s.tasks then roundWritten X
     else roundsWritten n (roundWritten X)
 
-/-- doc.go:47, 300-303, 573-574 and 662-663: what the rounds that make done the tasks whose attestation is complete
-write from `X` to `Y`, whole: `Y` is `X` after the rounds (`roundsWritten`), one more than `X` has tasks, each with
-its tells and reads numbered one after another from `X`'s last effect id; nothing else. The copy's finish is these
-rounds (`SettleAttest.finishAttested_eq`). -/
-def RoundsWrite (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length + 1) X
+/-- The complete finish writes the rounds, then rejudges the issue if they made a task done. -/
+def finishedWritten (X : Stepping) : Stepping :=
+  let R := roundsWritten (X.s.tasks.length + 1) X
+  if doneTasks R.s.tasks > doneTasks X.s.tasks then issueFinalDecision R else R
+
+/-- Every write of the finish, including the final decision after a new done task. -/
+def RoundsWrite (X Y : Stepping) : Prop := Y = finishedWritten X
 
 /-- doc.go:569-574, the merge's gate read on `X` for the task at index `k`: "before it is read, each task whose
 attestation is complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations),
@@ -166,7 +175,7 @@ merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at c
 LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested` asks the read so
 (`mergeAttested_reads`). -/
 def gateRead (X : Stepping) (k : Nat) : Stepping :=
-  let R := roundsWritten (X.s.tasks.length + 1) X
+  let R := finishedWritten X
   if onMain (R.s.tasks.getD k default) then R else queueAttestationRead R R.s (R.s.tasks.getD k default)
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
@@ -298,6 +307,7 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
+    retriesListedInput s t (stepAt t t.«at»).1.role = false ∧
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
@@ -311,6 +321,15 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
   implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
 
+/-- A failed listed input sends the attesting step through its join again once the completion inputs are ready. -/
+def RejoinsListed (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
+    retriesListedInput s t (stepAt t t.«at»).1.role = true ∧ (completionInputs s t t.«at»).2 = true
+
+/-- A running task joined to a former head rejoins once its listed inputs are ready. -/
+def RejoinsStale (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ JoinReady s t ∧ staleListedJoin s t = true
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -323,27 +342,37 @@ instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold Re
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
-/-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
-idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
-waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
-def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
+instance (s : State) (t : Task) : Decidable (RejoinsListed s t) := by unfold RejoinsListed; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsStale s t) := by unfold RejoinsStale; infer_instance
+
+/-- The conditions for a fresh join of the task; `rejoinPlace` chooses its destination. -/
+def Rejoins (s : State) (t : Task) : Prop :=
+  RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t ∨ RejoinsStale s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
 
 theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
 theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
-theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
+theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inl h))
+theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inr (Or.inl h)))
+theorem Rejoins.stale {s : State} {t : Task} (h : RejoinsStale s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inr (Or.inr h)))
 
-/-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. -/
-def Rejoined (t : Task) : Task :=
-  { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1 }
+/-- The place the copy's rejoin enters. -/
+abbrev rejoinPlace := rejoinTaskPlace
 
-/-- The join asked for `t` at its first attesting place, its attempt raised. -/
-def AsksJoin (t : Task) (l : List Effect) : Prop :=
+/-- The task runs at its rejoin place, counts a pass and join attempt, and ends its carried mark. -/
+def Rejoined (s : State) (t : Task) : Task :=
+  { rememberAttestationReplay t (rejoinRoute s t).2 with
+    «at» := rejoinPlace s t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+    joinAttempt := t.joinAttempt + 1, endedUnmerged := false }
+
+/-- The join asked for `t` at its rejoin place, its attempt raised. -/
+def AsksJoin (s : State) (t : Task) (l : List Effect) : Prop :=
   ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧
-    f.join.place = firstAttesting t
+    f.join.place = rejoinPlace s t
 
 /-- `t`'s step ended, passed, carrying its row's claim and record. -/
 def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=

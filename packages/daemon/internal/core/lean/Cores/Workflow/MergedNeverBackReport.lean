@@ -430,9 +430,11 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mout_refuse (km_ite (km_ite (KeepsMerged.emit hk) (KeepsMerged.owe hk)) hk)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, hguard, hw⟩
     · rw [hw]; exact mout_refuseSpent hk
     · rw [hw]; exact mout_refuse hk
+    · rw [hw]
+      exact mout_refuse (KeepsMerged.rejoinAttester hk hguard.offMain)
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
     obtain ⟨r, hr, hk⟩ :=
@@ -549,8 +551,9 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
     (hC : Workflow.Current s r) (hl : Case.late s r = false) (hn : failureNames s r ≠ [])
     (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
-  have hRL : RefusedLater s r := by
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))
+  have hCodes : Case.attestationCode s r ≠ "" ∧
+      Case.attestationCode s r ≠ "ATTESTATION_STALE_READ" ∧
+      Case.attestationCode s r ≠ "ATTESTATION_OLD_HEAD" := by
     have fc : Case.current s r = true := hC
     have hg : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
       revert hn
@@ -567,9 +570,7 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
       rw [← hnames]; exact ⟨hn, hall⟩
     have hM : Case.late s r = false ∧ AttestRules.AllOnMain s
         (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := ⟨hl, hall'⟩
-    show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
-      (Case.late s r) ≠ ""
-    unfold AttestRules.attestCode
+    unfold Case.attestationCode AttestRules.attestCode
     rw [fc]
     repeat' split
     all_goals first
@@ -579,9 +580,13 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
       | exact absurd hall' ‹_›
       | exact absurd hthird ‹_›
       | simp_all
-  rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  have hRL : RefusedLater s r := Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hCodes.1)))))
+  rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, _, hBy, _⟩
   · rw [hw]; unfold Refusal; exact ⟨Or.inr rfl, _, rfl, rfl⟩
   · rw [hw]; unfold Refusal; exact ⟨Or.inl rfl, _, rfl, rfl⟩
+  · rcases hBy.code with hc | hc
+    · exact (hCodes.2.1 (hBy.2.symm.trans hc)).elim
+    · exact (hCodes.2.2 (hBy.2.symm.trans hc)).elim
 
 end MergedNeverBack
 
