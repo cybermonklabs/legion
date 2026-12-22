@@ -44,6 +44,8 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
+	// The store's read of a claim names release_stopped, which the migration after this one adds.
+	applyVersion(t, st, claimsReleaseStoppedVersion)
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,
@@ -68,6 +70,10 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		}
 	}
 
+	// The ways back run newest first, as a rollback runs them: that of release_stopped, then this one's.
+	if err := runWayBack(t, st, wayBackOf(t, claimsReleaseStoppedVersion, "the project release's stop mark")); err != nil {
+		t.Fatalf("run the way back of %d: %v", claimsReleaseStoppedVersion, err)
+	}
 	if err := runWayBack(t, st, wayBackOf(t, endKeptTaskVersion, "the end's kept task")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

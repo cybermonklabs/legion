@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -315,7 +316,7 @@ func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	}
 	for _, c := range r.claims {
 		m, _ := r.sup.Machine(c.Token)
-		m.Wait()
+		testwait.Returns(t, string(c.Token)+"'s machine's decisions in flight to end", m.Wait)
 	}
 	r.wantSpawned(0, 1)
 

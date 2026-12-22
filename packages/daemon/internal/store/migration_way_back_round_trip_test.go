@@ -27,6 +27,7 @@ var sliceRoundTripVersions = []int{
 	idleReleaseRemovedVersion, suspensionRemovedVersion, backstopWakesRemovedVersion,
 	claimSuspensionRemovedVersion, quietReplacementsVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
+	claimsReleaseStoppedVersion,
 }
 
 // deliveryShimRecordVersion is 20261215202014_delivery_shim_record.up.sql, which tests outside its

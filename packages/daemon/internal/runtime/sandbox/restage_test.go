@@ -930,7 +930,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 	held()
 	var moved []runtime.Locator
 	for range 2 {
-		result := <-results
+		result := testwait.Receive(t, "a relaunch", results)
 		if result.err != nil {
 			t.Fatalf("a relaunch failed, which the supervisor would charge: %v", result.err)
 		}

@@ -2440,6 +2440,17 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 	return state, true
 }
 
+// withoutProjectRelease is state with no `projectRelease`, the one key the project release entry
+// added to the state; the routes and the shim frame that entry added are not on this route. The key
+// is a pointer with `omitempty`, absent while the project has recorded no release, so the band
+// reports a move only for a state that carries one. The field is the state's own value, so the
+// state the source answered is left as it was, as withoutPause leaves it.
+func withoutProjectRelease(state State) (State, bool) {
+	moved := state.ProjectRelease != nil
+	state.ProjectRelease = nil
+	return state, moved
+}
+
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
 // every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
@@ -72,6 +73,9 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return SessionClaim{}, false, err
+	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}
@@ -135,6 +139,31 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 	return claims, nil
 }
 
+func (s *Postgres) ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select token, issue, role from claims
+		where project = $1 and not over and issue <> '' and state = $2 and release_stopped order by token`,
+		project, string(supervise.StateQueued))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
+	}
+	defer rows.Close()
+	var claims []SuspendedClaim
+	for rows.Next() {
+		var held SuspendedClaim
+		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
+			return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
+		}
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
+	}
+	return claims, nil
+}
+
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state, its two
@@ -178,6 +207,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$4"),
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), projectKey)
 }
@@ -386,7 +418,9 @@ type RoleHolder struct {
 // state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and that
 // is not over. An over claim, queued on an issue that left the workflow for good, publishes no
 // holder, and the boot republishes no issue for it
-// (RecentClaimIssues). It is what a role-holder publication sends.
+// (RecentClaimIssues). It is what a role-holder publication sends. A claim the project release
+// stopped is queued over the session it kept, so it is in it through that release and the start
+// the daemon's next boot gives it on the same session.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -538,6 +572,9 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
 // The issue-prefix range also includes claims held under another project token.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return nil, err

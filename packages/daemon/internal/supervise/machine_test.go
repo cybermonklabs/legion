@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var liveStates = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
@@ -824,12 +825,13 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 		t.Fatal("resumed while the suspension was still in the runtime")
 	}
 	close(gated.release)
-	for _, done := range []chan error{suspended, delivered} {
-		if err := <-done; err != nil {
-			t.Fatalf("handle: %v", err)
-		}
+	if err := testwait.Receive(t, "the suspension's answer", suspended); err != nil {
+		t.Fatalf("handle: %v", err)
 	}
-	h.m.Wait()
+	if err := testwait.Receive(t, "the delivery's answer", delivered); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.must(RequestSpawn{Claim: testToken})
 
 	methods := h.rt.Methods()
@@ -1071,7 +1073,7 @@ func TestATurnStartReportsTheWorkingClaim(t *testing.T) {
 
 	h.reach(StateReady)
 	h.must(StreamTurnStart{Claim: testToken})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if !slices.Equal(observed, []ClaimState{StateReady, StateWorking}) {
 		t.Fatalf("reported states = %v, want ready then working", observed)

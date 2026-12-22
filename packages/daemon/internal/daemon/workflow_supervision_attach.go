@@ -74,6 +74,7 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }
@@ -102,6 +103,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
 // a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
 // act (outbox.gatewayClass).
+// Before any machine exists, supervision reads the claims that a project release stopped.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -116,6 +118,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.followHead = w.followHead
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.releaseStopped = supervision.releaseStopped
+	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
@@ -151,10 +156,18 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 // attachPodPass wires the pod pass (tickIdle) over a runtime that runs a pod per issue and can say
 // whether it still holds the issue's Sandbox (issuePods). On any other runtime there is no pod to
 // release or close, and the pass stays off.
+//
+// The release passes and a release's teardown read the claims' machines through the outbox's one
+// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
+// every supervised machine (claimStopViews). The passes merge the owed pause stops it reads with
+// the store's stopped rows (pods.IdleView.PauseStops); the teardown reads it again, for owed stops
+// and a decision in flight, just before the transaction that commits the release reads the store's
+// stopped rows itself (outbox.releaseIssue, store.Store.CommitIssueRelease).
 func (w *workflowRuntime) attachPodPass(supervision *supervision) {
 	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
 	if !ok {
 		return
 	}
 	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
+	w.outbox.pauseStopViews = supervision.issueStopViews
 }

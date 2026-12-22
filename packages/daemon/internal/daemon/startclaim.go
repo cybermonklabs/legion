@@ -140,7 +140,7 @@ func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.Out
 	}
 	r.log.Info("outbox start names no agent and must act on a claim whose session is another agent's than the step the issue stands at; waiting for its step's agent start",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
-	return false, routineWaiting{err: wait.Errorf("the %s start on %s waits for the start of its step's agent", payload.Role, issue.Key)}
+	return false, wait.Routine(wait.Errorf("the %s start on %s waits for the start of its step's agent", payload.Role, issue.Key))
 }
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the

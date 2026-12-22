@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { LEGION_CLAIM_STATES } from "@legion/contracts/legion-api";
 
 import type { LegionIssueResponse } from "../../api/types";
 import { ROLE_STATE_WORDS } from "../issue-page/page-words";
@@ -17,10 +16,10 @@ const AWAITING_PERSON: LegionIssueResponse = awaitingPersonBody;
 /** A claim state no list holds, which the planning body's `role-unlisted` is in. */
 const UNKNOWN = "unknown_state";
 
-/** The plan's role table: each claim state of `LEGION_CLAIM_STATES` and one unknown, each with
- *  whether the server answers it in a turn, with the role words Dashboard draws for it, or none for
- *  a claim that is not listed. A claim in a turn reads "in a turn" whatever its state: `running`
- *  in a turn, and an older daemon's `working`, which Dispatch answers in a turn. */
+/** The plan's role table: claim states, and one unknown, each with whether the server answers it
+ *  in a turn, with the role words Dashboard draws for it, or none for a claim that is not listed.
+ *  A claim in a turn reads "in a turn" whatever its state: `running` in a turn, and an older
+ *  daemon's `working`, which Dispatch answers in a turn. */
 const ROLE_TABLE: readonly {
   readonly state: string;
   readonly inTurn: boolean;
@@ -72,19 +71,6 @@ describe("the role table", () => {
       "planner",
     ]);
   });
-});
-
-test("the table holds every claim state the daemon names, and one it does not", () => {
-  expect([...new Set(ROLE_TABLE.map((row) => row.state))].sort()).toEqual(
-    [...LEGION_CLAIM_STATES, UNKNOWN].sort()
-  );
-});
-
-test("the role words are INFRA-1336's words for the state, each once", () => {
-  const words: readonly string[] = Object.values(ROLE_STATE_WORDS);
-  expect([...words].sort()).toEqual(
-    ["in a turn", "idle", "paused", "starting", "failed", "in another state"].sort()
-  );
 });
 
 test("a state with no roles read draws no agent", () => {

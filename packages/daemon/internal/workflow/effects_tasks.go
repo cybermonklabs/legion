@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -412,7 +413,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
+// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
 // StartOrOwe is for the rows they queue, so that what those cases expect is the text production
 // composes. Production code outside this package adds no caller. It reads the issue's phases rows
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -31,6 +32,9 @@ import (
 
 // ownerRig is one owner of success work, run through a faulted pool or store.
 type ownerRig struct {
+	// db is a pool of the owner's database that no fault cuts, on which a test holds the project
+	// barrier while the owner runs (TestEveryTreeWriterTakesTheSharedBarrier).
+	db    *store.Pool
 	fault *testdb.CommitFault
 	// run runs the owner once and answers its failure: the error an owner returns, or the warning
 	// an owner that returns nothing logs in its place.
@@ -205,6 +209,7 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 			phrase = "legion workflow backfill named"
 		}
 		return &ownerRig{
+			db:    direct,
 			fault: fault,
 			run: func(*testing.T) error {
 				var err error
@@ -360,6 +365,7 @@ const cancelLine = "outbox: the release of an issue's pod that no role can use d
 func releaseCancelOwner(t *testing.T) *ownerRig {
 	rig := newCancelRig(t)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: rig.fault,
 		run: func(*testing.T) error {
 			return rig.runner.cancelRelease(context.Background(), rig.issue.Key,
@@ -469,6 +475,7 @@ func newLeftCloseRig(t *testing.T) *leftCloseRig {
 func leftPodCloseOwner(t *testing.T) *ownerRig {
 	rig := newLeftCloseRig(t)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: rig.fault,
 		run: func(*testing.T) error {
 			return rig.runner.checkIssueWorkspace(context.Background(), rig.row, rig.payload)

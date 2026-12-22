@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -570,7 +571,7 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		h.m.mu.Unlock()
-		<-done
+		testwait.Receive(t, "the ask, which waited for the held lock, to return once the lock is free", done)
 		t.Fatal("the ask over a held lock did not return: it waited for the lock")
 	}
 	if reached.calls != 0 || h.claim().UpdateTaskedAt != nil {
@@ -581,18 +582,32 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 }
 
 // An ask to a claim whose session was ended publishes and marks nothing: no process can receive
-// it, whether the end was made by this daemon or restored from the store by a later one.
+// it, whether the end was made by this daemon or restored from the store by a later one. A claim
+// the project release ended is one too: it comes back only at the daemon's next boot
+// (ProjectReleased), so the round passes over it as over any other ended claim
+// (PassedOverByRound).
 func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 	t.Parallel()
-	for _, restart := range []bool{false, true} {
-		t.Run(map[bool]string{false: "ended here", true: "restored ended"}[restart], func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		restart, release bool
+	}{
+		{name: "ended here"},
+		{name: "restored ended", restart: true},
+		{name: "ended by the project release", release: true},
+	} {
+		restart, release := tc.restart, tc.release
+		t.Run(tc.name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
-			h.must(RequestEnd{Claim: h.token})
+			h.must(RequestEnd{Claim: h.token, ProjectRelease: release})
 			if restart {
 				h.restart()
 			}
 			h.wantState(StateQueued)
+			if got := h.claim().ProjectReleased(); got != release {
+				t.Fatalf("ProjectReleased() = %t after the end, want %t", got, release)
+			}
 			h.openUpdate(testRound, testReasons)
 			h.wantRound(testRound)
 

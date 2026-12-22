@@ -316,7 +316,7 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue, rewa
 		}
 		return retry()
 	}
-	if _, stands, err := s.podKeepStands(ctx, d.Issue, pod, group, time.Time{}, clock.now); err != nil || stands {
+	if _, stands, err := s.podKeepStands(ctx, d.Issue, pod, group, time.Time{}, clock); err != nil || stands {
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("supervise: read whether a keep of this issue's pod stands; the daemon tries again", "issue", d.Issue, "pod", pod, "error", err)
 		}

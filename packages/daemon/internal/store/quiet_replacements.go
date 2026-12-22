@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // QuietDue is one issue's quiet replacement row (quiet_replacements): the issue, the pod a wake
@@ -79,6 +80,9 @@ func (s *Store) StartQuietReplacements(ctx context.Context, project string, issu
 func (s *Store) NextQuietDue(ctx context.Context, project string) (time.Time, bool, error) {
 	var next *time.Time
 	if err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `select min(due) from quiet_replacements where project = $1`, project).Scan(&next)
 	}); err != nil {
 		return time.Time{}, false, fmt.Errorf("read the next quiet replacement of %s: %w", project, err)
@@ -93,6 +97,9 @@ func (s *Store) NextQuietDue(ctx context.Context, project string) (time.Time, bo
 func (s *Store) DueQuietReplacements(ctx context.Context, project string, at time.Time) ([]QuietDue, error) {
 	var due []QuietDue
 	if err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select issue, pod, reasons, due, pulls from quiet_replacements
 			where project = $1 and due <= $2 order by issue`, project, at.UTC())
 		if err != nil {

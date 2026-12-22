@@ -7,8 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // This file is the cancel of a release of a pod no claim owns that did not finish
@@ -19,7 +18,7 @@ import (
 // CancelIssueRelease ends a release that did not finish, in one transaction: the mark goes, and the
 // pod stays. The release stopped no role, so nothing is started again.
 //
-// The transaction takes the shared serializer first, as every other writer of the issue's
+// The transaction takes the project barrier first, as every other writer of the issue's
 // lifecycle does (ReleaseIdleIssue, IssueRelease, IssueSuspension), and reads the mark `for
 // update`. A release whose teardown recorded it has taken its pod (ReleaseDecision.PodTaken), and
 // one whose teardown the runtime was authorized to carry out may have taken it
@@ -59,10 +58,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, d
 		return ReleaseCancelled{}, errors.New("cancelling a release needs its project and its issue")
 	}
 	var cancelled ReleaseCancelled
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "cancel issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled = ReleaseCancelled{}
 		var recorded int64
 		var committed bool

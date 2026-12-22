@@ -17,6 +17,9 @@ import {
   LEGION_HELD_REASONS,
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
+  LEGION_PROJECT_RELEASE_ENDERS,
+  LEGION_RELEASE_OUTCOMES,
+  LEGION_RELEASED_CLAIM_ENDS,
   LEGION_WORKFLOW_PHASES,
   LegionActivityRequest,
   LegionAgentActionResponse,
@@ -72,6 +75,7 @@ import {
   LegionProjectP0BoundRequest,
   LegionProjectPauseRequest,
   LegionProjectPauseResponse,
+  LegionProjectReleaseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
   LegionReadyForUpdateRequest,
@@ -372,6 +376,9 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claim.json": LegionOperatorClaimResponse,
   "operator-failed-claim.json": LegionOperatorClaimResponse,
   "operator-claims.json": LegionOperatorClaimsResponse,
+  // `api.ProjectReleaseResponse`: the operator's project release as `POST` and `GET
+  // /legion/v1/operator/project/release` answer it, and as the state's `projectRelease` carries it.
+  "project-release.json": LegionProjectReleaseResponse,
   // One page of the operator's list (contract entry 20261205113131 operator-claims-page), with the
   // `next` cursor of a page after which more claims follow.
   "operator-claims-page.json": LegionOperatorClaimsResponse,
@@ -403,7 +410,9 @@ const schemas: Record<string, z.ZodType> = {
   // with how many held rows it let out, and every refusal. A blank reason is the plain refusal; a
   // pause asked of a daemon that runs no workflow names nothing beside its sentence; the others
   // name the pause that stands for a second pause and for a turn refused while the project is
-  // paused, and the last pause for a resume of a project that runs.
+  // paused, and the last pause for a resume of a project that runs. The project-release entry adds
+  // two refusals: a pause while a release runs (`PROJECT_RELEASING`, naming nothing beside its
+  // sentence) and a release while the project is paused (`PROJECT_PAUSED`, naming the pause).
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
   "project-pause-reason-required.json": LegionErrorResponse,
@@ -411,6 +420,8 @@ const schemas: Record<string, z.ZodType> = {
   "project-pause-refused.json": LegionPauseFailureResponse,
   "project-paused.json": LegionPauseFailureResponse,
   "project-resume-refused.json": LegionPauseFailureResponse,
+  "project-pause-releasing.json": LegionPauseFailureResponse,
+  "project-release-paused.json": LegionPauseFailureResponse,
   // The P0 bound the controller's set and clear left in force (the P0 start's contract entry), each written from
   // what the route itself answers (internal/api's TestP0BoundRouteGoldens): a set of 2 over
   // legion.yaml's 3, a set of none after it, whose bound in force and live bound are null, and the
@@ -453,6 +464,14 @@ const schemas: Record<string, z.ZodType> = {
       z.enum([...LEGION_ROLES, "controller"]),
       z.number().int().nonnegative()
     ),
+  }),
+  // Nor this one: how long a session's claim boot waits for its first turn before it takes its
+  // role's Envoy name itself, written from the daemon's copy of it
+  // (`internal/config/claimbound.go`, ClaimFirstTurnBound), which counts when a claim the project
+  // release stopped holds its role again, so that `packages/pi-shared/src/legion-claim-core.test.ts`
+  // can hold the plugin's own DEFAULT_CLAIM_FIRST_TURN_BOUND_MS — the one source — to it.
+  "claim-first-turn-bound.json": z.strictObject({
+    claimFirstTurnBoundMs: z.number().int().nonnegative(),
   }),
   // Nor this one: the table of answers a plugin parses (`internal/api/answers.go`), one row per
   // response schema. `routes` are the routes that answer it, empty for the refusal body, which
@@ -543,6 +562,16 @@ const schemas: Record<string, z.ZodType> = {
   // cause set is the daemon's, word for word" below. A word the enum does not name fails the
   // parse of this fixture, which is what the gate above reports.
   "failure-causes.json": z.strictObject({ causes: z.array(z.enum(LEGION_FAILURE_CAUSES)) }),
+  // Nor this one: every word of the project release's three finite fields
+  // (`api.ReleaseOutcomes`, `store.ProjectReleaseEndedByBoot`, `api.ReleasedClaimEnds`), written by
+  // `internal/api`'s TestProjectReleaseWordsGolden so that the Go rosters and the three enums are
+  // held to each other by the case "the project release's words are the daemon's, word for word"
+  // below. A word an enum does not name fails the parse of this fixture.
+  "project-release-words.json": z.strictObject({
+    outcomes: z.array(z.enum(LEGION_RELEASE_OUTCOMES)),
+    endedBy: z.array(z.enum(LEGION_PROJECT_RELEASE_ENDERS)),
+    ended: z.array(z.enum(LEGION_RELEASED_CLAIM_ENDS)),
+  }),
   // Nor this one: the code of a completion refused for its phase entry and the words that
   // refusal tells the worker to act on (`StaleEntryCode` and `StaleEntryInstruction` in
   // `internal/intake/facts.go`), written by `internal/api`'s TestStaleEntryInstructionGolden so
@@ -591,7 +620,7 @@ const schemas: Record<string, z.ZodType> = {
     notTakenYet: z.string().min(1),
   }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
-  // request of the route a plugin at contract 168 must send, written by `internal/api`'s
+  // request of the route that carries the rating the retro asks for, written by `internal/api`'s
   // TestHandoffCompleteRequestRatedGolden from Go's own struct. The request schema is strict, so
   // a name of the rating Go writes and the contract does not read fails the gate above, and the
   // case "the rated completion the daemon reads parses under the contract's names" below.
@@ -2483,6 +2512,37 @@ test("a failed claim carries its cause", () => {
 test("the cause set is the daemon's, word for word", () => {
   const written = fixture("failure-causes.json") as { causes: string[] };
   expect(written.causes).toEqual([...LEGION_FAILURE_CAUSES]);
+});
+
+// The project release's `outcome`, `endedBy` and a stopped claim's `ended` are strict enums as
+// well, and the state carries the release, so a Go word with no word here refuses the whole state
+// body at every plugin that reads it. Go writes each roster into one fixture
+// (`internal/api`'s TestProjectReleaseWordsGolden) and this holds each enum to its list, word for
+// word and in the daemon's own order. `ended` keeps eight words the project-release entry admitted
+// and no daemon writes any more: no claim is suspended, `launch_uncertain` or `retired` (the
+// claim-suspension-removed entry), and a value, once a contract admits it, stays admitted. They
+// are named here, so the enum less them is the daemon's roster word for word, and a word the
+// daemon writes again, or one dropped from the enum, fails.
+const releasedClaimEndsNoLongerWritten = [
+  "launch_uncertain",
+  "retired",
+  "unknown",
+  "operator",
+  "controller",
+  "daemon",
+  "exit",
+  "released",
+];
+test("the project release's words are the daemon's, word for word", () => {
+  const ends: readonly string[] = LEGION_RELEASED_CLAIM_ENDS;
+  for (const word of releasedClaimEndsNoLongerWritten) {
+    expect(ends, word).toContain(word);
+  }
+  expect(fixture("project-release-words.json")).toEqual({
+    outcomes: [...LEGION_RELEASE_OUTCOMES],
+    endedBy: [...LEGION_PROJECT_RELEASE_ENDERS],
+    ended: ends.filter((word) => !releasedClaimEndsNoLongerWritten.includes(word)),
+  });
 });
 
 // The rest of contract 75: every field of the claim record and of the issue record is served or
@@ -4745,12 +4805,13 @@ test("the state golden counts the claims the stale-plugin lane has left, and the
 
 // The daemon's Dispatch credential under `dispatch_token_broker` (contract 275): the golden names
 // the daemon's session and the two counts a deployment reads before it removes
-// `dispatch_token_transition_file`, and the time of the last transition launch is null before the
+// `dispatch_token_transition_file`, with whether the live count is complete (contract entry
+// 20261221143320), and the time of the last transition launch is null before the
 // first. The key is not required: a daemon without the setting writes none, and a daemon at this
 // contract leaves it off the state it serves a caller older than 275, whether the caller states
 // its contract or is read from its pod (`api.stateFor`, `withoutDispatchCredential`). No plugin
 // reads a field of it, so each field is optional; what is refused is a count that is not a whole
-// number of launches, or an empty session.
+// number of launches, an empty session, or a completeness that is not a boolean.
 test("the state golden names the daemon's Dispatch credential, and the key may be absent", () => {
   const state = fixture("state.json") as Record<string, unknown>;
   expect(LegionStateResponse.parse(state).dispatchCredential).toEqual({
@@ -4758,6 +4819,7 @@ test("the state golden names the daemon's Dispatch credential, and the key may b
     transitionLaunches: 2,
     lastTransitionLaunchAt: "2126-09-22T09:17:03Z",
     liveLaunchesWithDispatchToken: 3,
+    liveLaunchesComplete: true,
   });
   const credential = state.dispatchCredential as Record<string, unknown>;
   expect(
@@ -4776,6 +4838,7 @@ test("the state golden names the daemon's Dispatch credential, and the key may b
     { ...credential, liveLaunchesWithDispatchToken: -1 },
     { ...credential, transitionLaunches: 1.5 },
     { ...credential, session: "" },
+    { ...credential, liveLaunchesComplete: "true" },
   ]) {
     expect(
       LegionStateResponse.safeParse({ ...state, dispatchCredential: refused }).success
@@ -4974,8 +5037,10 @@ test("the state goldens carry the pause that stands and the last pause, and both
 // describe, and a controller's entry with no session: the actor view is the state's own, whose
 // session the read set names at every path that reaches it. Each refusal names what its code
 // names beside its sentence, and nothing else: the pause that stands, or the last pause. The
-// daemon client reads a refusal through the plain refusal
-// shape, which keeps the code and the sentence of every one of them.
+// daemon client reads a refusal through the plain refusal shape, which keeps the code and the
+// sentence of each, including the two project-release refusals: a pause while a release runs
+// names nothing beside its sentence, and a release while the project is paused names the pause
+// that stands.
 test("the pause goldens answer the pause begun and the pause ended, and each refusal names what its code names", () => {
   const pause = {
     id: 7,
@@ -5015,6 +5080,8 @@ test("the pause goldens answer the pause begun and the pause ended, and each ref
     ["project-pause-refused.json", "PROJECT_ALREADY_PAUSED", { pause }],
     ["project-paused.json", "PROJECT_PAUSED", { pause }],
     ["project-resume-refused.json", "PROJECT_NOT_PAUSED", { lastPause: ended }],
+    ["project-pause-releasing.json", "PROJECT_RELEASING", {}],
+    ["project-release-paused.json", "PROJECT_PAUSED", { pause }],
   ];
   for (const [name, code, named] of refusals) {
     const { code: refusedWith, error, ...rest } = LegionPauseFailureResponse.parse(fixture(name));
@@ -5109,6 +5176,89 @@ test("the state golden counts and lists the intake's open give-ups, and a state 
   }
   first.reason = "a reason no build names";
   expect(LegionStateResponse.safeParse(unnamed).success).toBeFalse();
+});
+
+test("the state reader accepts the project release", () => {
+  const base = fixtureBody("state.json");
+  expect(LegionStateResponse.parse(base).projectRelease).toBeUndefined();
+  const projectRelease = fixture("project-release.json");
+  expect(LegionStateResponse.parse({ ...base, projectRelease }).projectRelease).toEqual(
+    LegionProjectReleaseResponse.parse(projectRelease)
+  );
+});
+
+// The release asks, and stops the claims of, every role its pods run, a role the deployment
+// defines among them, and its entry follows the deployment roles' contract entry, so the daemon
+// declares neither role field an enumeration and this module reads both by the role grammar
+// (`legionStepRole`): a checker asked and a checker's claim stopped are read, and so is the
+// controller's claim stopped. The controller asked, and a name outside the grammar on either
+// field, are refused.
+test("a project release's asked role and stopped claim take any role of the step grammar", () => {
+  const release = (asked: string, stopped: string) => ({
+    result: {
+      sandboxes: [
+        {
+          name: "legion-legion-legion-213",
+          kind: "issue",
+          issue: "LEGION-213",
+          outcome: "waiting",
+          asked: [{ token: `legion-legion-legion-213-${asked}`, role: asked }], // fixture-secret: claim token, not a credential; no client holds it
+        },
+      ],
+      claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
+    },
+  });
+  for (const [asked, stopped] of [
+    ["checker", "checker"],
+    ["implementer", "controller"],
+  ] as const) {
+    expect(
+      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
+      `${asked} asked, ${stopped} stopped`
+    ).toBeTrue();
+  }
+  for (const [asked, stopped] of [
+    ["controller", "checker"],
+    ["Checker", "checker"],
+    ["checker", "Checker"],
+  ] as const) {
+    expect(
+      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
+      `${asked} asked, ${stopped} stopped`
+    ).toBeFalse();
+  }
+});
+
+// Each asked entry on a project release's pod line carries its claim token (`token`), so two
+// agents of one role on one issue are distinct. Every field is optional to the reader, while an
+// empty token is refused.
+test("a project release's asked entry takes an optional non-empty claim token", () => {
+  const release = (asked: unknown[]) => ({
+    result: {
+      sandboxes: [
+        {
+          name: "legion-legion-legion-214",
+          kind: "issue",
+          issue: "LEGION-214",
+          outcome: "waiting",
+          asked,
+        },
+      ],
+      claims: [],
+    },
+  });
+  expect(
+    LegionProjectReleaseResponse.safeParse(
+      release([
+        { token: "legion-legion-legion-214-implementer-1", role: "implementer" }, // fixture-secret: claim token, not a credential; no client holds it
+        { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true }, // fixture-secret: claim token, not a credential; no client holds it
+        { role: "implementer" },
+      ])
+    ).success
+  ).toBeTrue();
+  expect(
+    LegionProjectReleaseResponse.safeParse(release([{ token: "", role: "implementer" }])).success
+  ).toBeFalse();
 });
 
 // A replay or a discard names one record by its id, or a consumer through a stream sequence, and
@@ -5487,6 +5637,8 @@ function stateMessage() {
             new: null,
           },
           { field: "claim", role: "implementer", old: null, new: "launching" },
+          { field: "generation", old: null, new: 1 },
+          { field: "designGate", step: "spec", old: null, new: "closed" },
         ],
       },
       { seq: 42, kind: "admission", admission: state.admission },
@@ -5519,6 +5671,37 @@ test("a state message carries a change, an admission block and a boot", () => {
   }
 });
 
+test("state responses and boot events accept an optional boolean blocker_merge_ends_wait", () => {
+  for (const [name, schema] of [
+    ["state.json", LegionStateResponse],
+    ["observed-state.json", LegionObservedStateResponse],
+  ] as const) {
+    const state = fixture(name) as { settings: Record<string, unknown> };
+    expect(schema.parse(state).settings?.blocker_merge_ends_wait, name).toBeUndefined();
+    for (const enabled of [true, false]) {
+      state.settings.blocker_merge_ends_wait = enabled;
+      expect(schema.parse(state).settings?.blocker_merge_ends_wait, name).toBe(enabled);
+    }
+    state.settings.blocker_merge_ends_wait = "true";
+    expect(schema.safeParse(state).success, name).toBeFalse();
+  }
+
+  const boot = {
+    seq: 1,
+    kind: "boot",
+    schemaVersion: 1,
+    settings: { blocker_merge_ends_wait: true },
+  };
+  const message = { ...stateMessage(), firstSeq: 1, seq: 1, events: [boot] };
+  expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  expect(
+    legionStateMessage.safeParse({
+      ...message,
+      events: [{ ...boot, settings: { blocker_merge_ends_wait: "true" } }],
+    }).success
+  ).toBeFalse();
+});
+
 // A claim's change names its role, since an issue has one claim per role, and no other change
 // names one; a field the state route does not serve at an issue, and a value that is not one of
 // its field's, are refused.
@@ -5545,6 +5728,17 @@ test("a state change names a role exactly for a claim, and a value of its own fi
     legionStateMessage.safeParse(changeMessage({ field: "phase", old: null, new: "planning" }))
       .success
   ).toBeTrue();
+});
+
+test("a state change carries the issue generation as a positive integer", () => {
+  const message = changeMessage({ field: "generation", old: 1, new: 2 });
+  expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  for (const value of [0, -1, 1.5, "2", "open"]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage({ field: "generation", old: 1, new: value }))
+        .success
+    ).toBeFalse();
+  }
 });
 
 // A move between two steps of roles the deployment defines moves no phase, so the step role is the

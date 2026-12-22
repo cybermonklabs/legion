@@ -143,7 +143,9 @@ func meteredStore(t *testing.T, dsn string, tracer pgx.QueryTracer) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(raw.Close)
-	return &Store{pool: NewPool(raw)}
+	metered := &Store{pool: NewPool(raw)}
+	metered.pool.UseProject(testProject)
+	return metered
 }
 
 // newPlanFixture seeds a migrated clone with seeds and seals it (pgplan.Seal).
@@ -553,7 +555,7 @@ func fixtureRows(t *testing.T) []planRow {
 			},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
+					TreeGeneration: 1, Row: 5}, outOfWorkflow, nil)
 				return err
 			},
 		},
@@ -628,7 +630,7 @@ func fixtureRows(t *testing.T) []planRow {
 		// No claim of planIssue records a process, so the call reads the issue's claims once and
 		// records the confirmation.
 		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+			_, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
 				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
 			return err
 		}),
@@ -650,6 +652,10 @@ func fixtureRows(t *testing.T) []planRow {
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
+		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}),
 	}
 }
 

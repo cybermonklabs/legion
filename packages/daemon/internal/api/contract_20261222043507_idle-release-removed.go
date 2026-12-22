@@ -14,7 +14,9 @@ package api
 // pause, one that runs no workflow and keeps no pause service, whose sentence says so. A claim's
 // `suspendedBy` is never `released`: the value stays in its domain, since a value a contract
 // admitted stays admitted, and no daemon at this contract writes it. The stranded move
-// `releasedNoResume` is no longer served.
+// `releasedNoResume` is no longer served. No pause holds a pod after the project's resume, so the
+// project release is refused only while the project is paused (releasePausedFailure), and its
+// refusal carries no `heldPods`, the list the project release entry added to a PauseFailure.
 const idleReleaseRemovedContract = 20261222043507
 
 func init() {

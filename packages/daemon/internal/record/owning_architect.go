@@ -163,11 +163,12 @@ func SessionEnded(state supervise.ClaimState, session string) bool {
 // knows a stop in flight), unless its session has ended (SessionEnded) and no start that brings it
 // work is coming (coming, StartsComing). Nothing starts such an architect before the next start of
 // its role: a listener's wake starts only a tree root's architect, and neither the boot nor a
-// project's resume starts one. So whatever is addressed to it — a notice, a member's news, a
-// worker's report or question, a CI result — would wait with no bound, or be lost with the
-// session's topic: it goes on up to the architect above it, as it did when an end retired the
-// claim. A root's architect stays the end of every walk of its tree, so a root's notices still wait
-// for its next start.
+// project's resume starts one, but for the boot after a project release, which starts each claim
+// the release stopped (RoleClaim.ProjectReleased), so a reader counts that start as coming. So
+// whatever is addressed to any other such architect — a notice, a member's news, a worker's report
+// or question, a CI result — would wait with no bound, or be lost with the session's topic: it goes
+// on up to the architect above it, as it did when an end retired the claim. A root's architect
+// stays the end of every walk of its tree, so a root's notices still wait for its next start.
 func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
 	return holds && (!SessionEnded(state, session) || coming)
 }
@@ -205,12 +206,13 @@ func StartsComing(ctx context.Context, store Store, tx pgx.Tx, project string, t
 // news holders' default, NewsClaims): it reads in tx the architect claims of tree's issues in one
 // statement (Store.RoleClaims), and the queued starts of those whose sessions ended in one more
 // (StartsComing), and answers whether a token's claim holds its role for the walk as the store
-// records it (WalkHolds over supervise.HoldsRole). A token the store holds no claim for holds no
-// role, and neither does one of an issue outside tree, which the read did not cover. project is
-// the claim project token (claim.ProjectToken); an issue whose key makes no claim token has no
-// claim, so it is left out of the read. The daemon's outbox weighs its machines' live view by the
-// same rule (its ownerRuns and liveOwnerRuns), which also passes over a claim whose process a
-// decision in flight is stopping, which no record shows.
+// records it (WalkHolds over supervise.HoldsRole). A claim the project release stopped has the
+// boot's start coming (RoleClaim.ProjectReleased), so its queued starts are not read. A token the
+// store holds no claim for holds no role, and neither does one of an issue outside tree, which the
+// read did not cover. project is the claim project token (claim.ProjectToken); an issue whose key
+// makes no claim token has no claim, so it is left out of the read. The daemon's outbox weighs its
+// machines' live view by the same rule (its ownerRuns and liveOwnerRuns), which also passes over a
+// claim whose process a decision in flight is stopping, which no record shows.
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
 	tokens := make([]claim.Token, 0, len(tree))
 	for key := range tree {
@@ -227,14 +229,14 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 		return c != nil && supervise.HoldsRole(c.State)
 	}
 	coming, err := StartsComing(ctx, store, tx, project, tree, func(token claim.Token) bool {
-		return holds(token) && SessionEnded(held[token].State, held[token].Session)
+		return holds(token) && SessionEnded(held[token].State, held[token].Session) && !held[token].ProjectReleased()
 	})
 	if err != nil {
 		return nil, err
 	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token])
+		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token] || c.ProjectReleased())
 	}, nil
 }
 

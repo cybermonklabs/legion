@@ -1,6 +1,5 @@
-@base-ui/react 1.9.0 with four changes, each in both builds the package loads (.mjs and .js), and
-the first also in the types. All four are this repository's own, made in #8862; no upstream release
-carries them. The bytes below are #8862's patch at 24e89de2, unchanged.
+@base-ui/react 1.9.0 patches both the ESM (.mjs) and CommonJS (.js) builds, and the types where
+noted. The first four changes below are from #8862 at 24e89de2.
 
 Combobox `externalInputElement` (AriaCombobox, ComboboxRoot): a combobox can take a text box the
 page already draws as its input, which takes the list's keys through `dispatchExternalKeyDown` and
@@ -29,6 +28,49 @@ typed as soon as a closed select takes the focus finds its items. Proved at 24e8
 packages/dispatch/web/src/components/MultiSelect.test.tsx (commit 0c08028a92d3); t-popups brings
 Select here.
 
+Combobox outside accessibility (ComboboxPopup, FloatingFocusManager): an untrapped typeable
+Combobox only hides outside content from assistive technology when its root opts into modality.
+Input focus, popup guards, dismissal, Autocomplete and other floating controls keep their
+existing behavior. The popup consumer checks the outside control's exposure and keyboard focus.
+
+diff --git a/combobox/popup/ComboboxPopup.mjs b/combobox/popup/ComboboxPopup.mjs
+--- a/combobox/popup/ComboboxPopup.mjs
++++ b/combobox/popup/ComboboxPopup.mjs
+@@ -46,6 +46,7 @@
+   const inputInsidePopup = store.useState('inputInsidePopup');
+   const inputElement = store.useState('inputElement');
+   const modal = store.useState('modal');
++  const selectionMode = store.useState('selectionMode');
+   const rootId = store.useState('id');
+   const empty = useListEmpty();
+   const popupId = elementProps.id ?? (inputInsidePopup ? getComboboxPopupId(rootId) : undefined);
+@@ -105,6 +106,7 @@
+     context: floatingRootContext,
+     disabled: !mounted,
+     modal: focusManagerModal,
++    hideOutsideWhenUntrapped: modal || selectionMode === 'none',
+     openInteractionType: openMethod,
+     initialFocus: resolvedInitialFocus,
+     returnFocus: resolvedFinalFocus,
+diff --git a/combobox/popup/ComboboxPopup.js b/combobox/popup/ComboboxPopup.js
+--- a/combobox/popup/ComboboxPopup.js
++++ b/combobox/popup/ComboboxPopup.js
+@@ -52,6 +52,7 @@
+   const inputInsidePopup = store.useState('inputInsidePopup');
+   const inputElement = store.useState('inputElement');
+   const modal = store.useState('modal');
++  const selectionMode = store.useState('selectionMode');
+   const rootId = store.useState('id');
+   const empty = (0, _parts.useListEmpty)();
+   const popupId = elementProps.id ?? (inputInsidePopup ? (0, _utils2.getComboboxPopupId)(rootId) : undefined);
+@@ -111,6 +112,7 @@
+     context: floatingRootContext,
+     disabled: !mounted,
+     modal: focusManagerModal,
++    hideOutsideWhenUntrapped: modal || selectionMode === 'none',
+     openInteractionType: openMethod,
+     initialFocus: resolvedInitialFocus,
+     returnFocus: resolvedFinalFocus,
 diff --git a/combobox/root/AriaCombobox.mjs b/combobox/root/AriaCombobox.mjs
 --- a/combobox/root/AriaCombobox.mjs
 +++ b/combobox/root/AriaCombobox.mjs
@@ -599,3 +641,69 @@ diff --git a/select/trigger/SelectTrigger.js b/select/trigger/SelectTrigger.js
      },
      onBlur(event) {
        // If focus is moving into the popup, don't count it as a blur.
+diff --git a/floating-ui-react/components/FloatingFocusManager.mjs b/floating-ui-react/components/FloatingFocusManager.mjs
+--- a/floating-ui-react/components/FloatingFocusManager.mjs
++++ b/floating-ui-react/components/FloatingFocusManager.mjs
+@@ -121,6 +121,7 @@
+     explicitReturnFocus,
+     restoreFocus = false,
+     modal = true,
++    hideOutsideWhenUntrapped = true,
+     closeOnFocusOut = true,
+     openInteractionType = '',
+     nextFocusableElement,
+@@ -141,7 +142,7 @@
+   // A typeable combobox reference (e.g. input/textarea) with `initialFocus={false}`
+   // has different focus semantics: focus is not trapped inside the floating element,
+-  // so in the modal case the guards are not rendered, but `aria-hidden` is still
+-  // applied to the outside nodes.
++  // so the modal guards are not rendered. Outside ARIA hiding is independent.
+   const isUntrappedTypeableCombobox = isTypeableCombobox(domReference) && ignoreInitialFocus;
++  const hideOutside = isUntrappedTypeableCombobox ? hideOutsideWhenUntrapped : modal;
+   const initialFocusRef = useValueAsRef(initialFocus);
+   const returnFocusRef = useValueAsRef(returnFocus);
+@@ -344,3 +345,3 @@
+     const ariaHiddenCleanup = markOthers(insideElements, {
+-      ariaHidden: modal || isUntrappedTypeableCombobox,
++      ariaHidden: hideOutside,
+       mark: false
+@@ -353,4 +354,4 @@
+     };
+-  }, [open, disabled, domReference, floating, modal, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
+-
++  }, [open, disabled, domReference, floating, hideOutside, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
++
+   // Focus the initial element when the floating element opens.
+diff --git a/floating-ui-react/components/FloatingFocusManager.js b/floating-ui-react/components/FloatingFocusManager.js
+--- a/floating-ui-react/components/FloatingFocusManager.js
++++ b/floating-ui-react/components/FloatingFocusManager.js
+@@ -127,6 +127,7 @@
+     explicitReturnFocus,
+     restoreFocus = false,
+     modal = true,
++    hideOutsideWhenUntrapped = true,
+     closeOnFocusOut = true,
+     openInteractionType = '',
+     nextFocusableElement,
+@@ -147,7 +148,7 @@
+   // A typeable combobox reference (e.g. input/textarea) with `initialFocus={false}`
+   // has different focus semantics: focus is not trapped inside the floating element,
+-  // so in the modal case the guards are not rendered, but `aria-hidden` is still
+-  // applied to the outside nodes.
++  // so the modal guards are not rendered. Outside ARIA hiding is independent.
+   const isUntrappedTypeableCombobox = (0, _element.isTypeableCombobox)(domReference) && ignoreInitialFocus;
++  const hideOutside = isUntrappedTypeableCombobox ? hideOutsideWhenUntrapped : modal;
+   const initialFocusRef = (0, _useValueAsRef.useValueAsRef)(initialFocus);
+   const returnFocusRef = (0, _useValueAsRef.useValueAsRef)(returnFocus);
+@@ -350,3 +351,3 @@
+     const ariaHiddenCleanup = (0, _markOthers.markOthers)(insideElements, {
+-      ariaHidden: modal || isUntrappedTypeableCombobox,
++      ariaHidden: hideOutside,
+       mark: false
+@@ -359,4 +360,4 @@
+     };
+-  }, [open, disabled, domReference, floating, modal, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
+-
++  }, [open, disabled, domReference, floating, hideOutside, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
++
+   // Focus the initial element when the floating element opens.

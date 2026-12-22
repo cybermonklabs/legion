@@ -181,9 +181,11 @@ var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/s
 // releases, and a parked child's, whose close queues its workspace check. Each pass queues what
 // main queues, reads each candidate list once, and reads no other claims than the pod's issue's
 // (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
-// its claims. The controls: a read of every claim of the project (store.EveryClaimOfProject), of
-// its live claims (store.LiveClaims) or of a page of its claims (store.ClaimsPage) where each rule
-// reads the pod the runtime holds (runningPod) fails each case.
+// its claims. store.IdlePods reads the live claims, and the idle release may read them for its
+// candidate list alone. The controls: a read of every claim of the project
+// (store.EveryClaimOfProject), of its live claims (store.LiveClaims) or of a page of its claims
+// (store.ClaimsPage) where each rule reads the pod the runtime holds for the issue (livePod) fails
+// each case.
 func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

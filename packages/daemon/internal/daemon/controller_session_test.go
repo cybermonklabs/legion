@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // controllerSessionFile is the transcript every kept controller of these tests records.
@@ -364,7 +365,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
 	}
 	k.ready(m.Claim())
-	m.Wait()
+	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 	prompts := conn.Prompts()
 	if len(prompts) != 1 {
 		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))

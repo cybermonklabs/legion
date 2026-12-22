@@ -80,7 +80,7 @@ type standingFixture func(t *testing.T, rig *podUpdateRig) store.PodReplacement
 func writeStanding(t *testing.T, rig *podUpdateRig, r store.PodReplacement, err error) store.PodReplacement {
 	t.Helper()
 	if err == nil {
-		err = rig.s.supervisor.store.RecordPodReplacement(rig.ctx, podUpdateProject, r)
+		err = rig.s.supervisor.store.RecordPodReplacement(rig.ctx, podUpdateProject, r, false)
 	}
 	if err != nil {
 		t.Fatalf("write the standing record: %v", err)
