@@ -6,8 +6,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A row stored ready, working or idle with a start failure, as a daemon of an earlier release
@@ -30,7 +30,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	const refusal = "launch: start through its authenticated launcher: the shared public leak check could not be installed: the served check could not be run: waitid: no child processes"
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

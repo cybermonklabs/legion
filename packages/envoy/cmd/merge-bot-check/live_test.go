@@ -230,10 +230,22 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			w.Header().Set("Content-Length", "2147483649")
 			w.WriteHeader(http.StatusOK)
 		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
-		// No Content-Length: the flush starts a chunked body, so only the bounded copy can refuse it.
-		{"streamed archive past the disk bound", 1 << 20, func(w http.ResponseWriter, _ *http.Request) {
+		{"cut archive", 0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write(make([]byte, 10))
+		}, 3, "UNKNOWN: GitHub /repos/acme/widgets/actions/artifacts/601/zip: download to a temporary file stopped after 10 bytes: unexpected EOF"},
+		// A chunked body that never ends: 64 MiB, then it stays open until the client goes. Only
+		// the bounded copy stops at the bound; without it the copy waits for more until the
+		// context's deadline.
+		{"endless archive past the disk bound", 1 << 20, func(w http.ResponseWriter, r *http.Request) {
 			w.(http.Flusher).Flush()
-			_, _ = w.Write(make([]byte, 1<<20+1))
+			chunk := make([]byte, 64<<10)
+			for range 1 << 10 {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+			<-r.Context().Done()
 		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,8 +263,10 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 				live(w, r)
 			}))
 			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
 				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
 			}
