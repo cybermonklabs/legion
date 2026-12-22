@@ -5665,7 +5665,8 @@ theorem waits_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Wait
     rw [hm, List.append_assoc]
   · simp at h0
 
-theorem waits_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : WaitsAt i st (rejoinAttester st ti) := by
+theorem waits_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
+    WaitsAt i st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -5745,7 +5746,8 @@ theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keep
   · show b.effects ++ [_] = _
     rw [hm, List.append_assoc]
   · simp at h0
-theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (rejoinAttester st ti) := by
+theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
+    KeepsAt i st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -6578,7 +6580,7 @@ theorem Al.waitVerifying {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitVe
   ok_unfold [Workflow.waitVerifying]
   repeat' al_step
 
-theorem Al.rejoinAttester {st : Stepping} {ti : Nat} (h : Al L st) : Al L (rejoinAttester st ti) := by
+theorem Al.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Al L st) : Al L (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' al_step
 
