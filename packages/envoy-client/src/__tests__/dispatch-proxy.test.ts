@@ -2527,7 +2527,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
-  // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
+  // `dispatch issue-update` with --include-children or --unlink-children.
   changeIssueStatus: "issue-update",
   // Its dry run, which `dispatch issue-update` asks before a close with one of them posts its reason.
   dryRunStatusChange: "issue-update",
