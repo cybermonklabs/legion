@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Auth: authAny,
+		Sight: sightPath,
 		Description: "Read the current Legion controller record for this project. Status_session identifies the registered controller for status writes. " +
 			"Session identifies the controller for P0 writes. Either can be null when no session holds that authority. " +
 			"Written_at is the time session last changed, or null if it has never changed. " +
