@@ -1,7 +1,7 @@
 ---
 title: Dispatch agents
 parent: dispatch-server
-depends_on: {dispatch-posts: build, dispatch-asks: build, dispatch-identity: build, dispatch-lib: build, dispatch-platform: build}
+depends_on: {dispatch-posts: build, dispatch-asks: build, dispatch-identity: build, dispatch-lib: build, dispatch-platform: build, dispatch-projects: build}
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream
