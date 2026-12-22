@@ -38,7 +38,7 @@ func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
 			if tc.status == http.StatusConflict {
 				r.person(http.MethodPatch, path, map[string]any{"parent": other, "status": "backlog"}, http.StatusOK, nil)
 				r.on(other)
-				artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+				artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester"))
 				if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 					t.Fatalf("register plan in %s = %d %s", other, status, body)
 				}

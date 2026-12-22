@@ -704,7 +704,7 @@ func TestATreeWaitingForATakenInChildsPlanIsToldToTheController(t *testing.T) {
 				applyOwnersCall(t, pool, admission, "register-plan", intake.PlanGiven{Issue: loneChild,
 					Generation: child.Generation, GivenBy: architectClaim(t, loneRoot),
 					Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1, Tasks: []plan.Task{{
-						ID: "a", Text: "Implement the child.", Steps: []plan.Step{{Role: "implementer"}},
+						ID: "a", Text: "Implement the child.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}},
 					}}}})
 				inTx(t, pool, func(tx pgx.Tx) {
 					given, err := record.OwnersNewestPlan(t.Context(), record.NewStore(), tx, child)
