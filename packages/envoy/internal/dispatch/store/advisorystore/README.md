@@ -116,6 +116,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-members`
 - `clickhouse-migration`
 - `migration`
+- `github-graphql-slot`
 <!-- end of advisory lock order -->
 
 ## Access reads before a write's locks

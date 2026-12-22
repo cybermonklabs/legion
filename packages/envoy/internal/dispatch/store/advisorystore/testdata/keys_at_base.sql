@@ -541,4 +541,10 @@ rollback;
 select pg_try_advisory_lock(0x5454524550415254) \g /dev/null
 select 'text-tree-partition', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- f4e9cc8c internal/dispatch/store/pool.go:1072, an installation's GraphQL slot in the bulk lane
+select pg_advisory_lock(hashtextextended('dispatch/github/graphql:' || :'installation'::bigint::text || ':' || true::boolean::text, 0)) \g /dev/null
+\echo '# captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)'
+select 'github-graphql-slot', 'exclusive', 'session', 'installation=' || :'installation' || ';bulk=true', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif

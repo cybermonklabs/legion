@@ -250,6 +250,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
+	case &GitHubGraphQLSlot:
+		installation, err := strconv.ParseInt(in["installation"], 10, 64)
+		must(t, err)
+		return LockGitHubGraphQLSlot(installation, in["bulk"] == "true")
 	case &PriorityMembers:
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:

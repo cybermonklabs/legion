@@ -101,3 +101,5 @@ backlink-counts-ask|tried|transaction|ask=00000000-0000-4000-8000-000000000002|a
 # captured at 2823edb399 (internal/dispatch/store/text_tree_partitions.go:455)
 text-tree-partition|exclusive|transaction||advisory|1414812229|1346458196|1|ExclusiveLock
 text-tree-partition|tried|session||advisory|1414812229|1346458196|1|ExclusiveLock
+# captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)
+github-graphql-slot|exclusive|session|installation=4711;bulk=true|advisory|2734363212|2585720141|1|ExclusiveLock

@@ -482,7 +482,10 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
 // lock come first: a pass holds its duty lease on its lease connection across every lock it takes
 // there and only ever tries it, and each deploy write takes its program's lock first in a
-// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys).
+// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). A GitHub
+// installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
+// across its send and the record of GitHub's answer, and takes no other lock while it does
+// (store.Pool.TakeGraphQLSlot).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -543,4 +546,5 @@ var Order = []string{
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
 	Migration.Name,
+	GitHubGraphQLSlot.Name,
 }

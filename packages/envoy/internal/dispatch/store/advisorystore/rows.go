@@ -249,6 +249,9 @@ const (
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
+	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -558,6 +561,13 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	GitHubGraphQLSlot = Row{
+		Name: "github-graphql-slot", Key: single(extendedHash("dispatch/github/graphql:")), Modes: Exclusive, Scopes: Session, Extent: PerEntity,
+		Guards:        "One GitHub installation's GraphQL lane across processes: a query of the targeted or the bulk lane (store.Pool.TakeGraphQLSlot) holds its installation's key on a session of that lane's pool from before it sends until it has recorded GitHub's answer, so each installation runs one query of a lane at a time.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "f4e9cc8c",
+		Statements:    []Statement{{Exclusive, Session, gitHubGraphQLSlotSQL}}, unlockSQL: gitHubGraphQLSlotUnlock,
+	}
 	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
 	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
 	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
@@ -664,7 +674,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
