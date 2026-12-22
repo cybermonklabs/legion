@@ -661,8 +661,11 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
     induction l with
     | nil => rfl
     | cons _ _ ih => simpa using ih
+  have hh : heldAttestationHeads s t = true := by
+    unfold heldAttestationHeads
+    simp [h, hfold]
   unfold containsAttestationHeads
-  simp [h, hfold]
+  rw [hh, Bool.or_true]
 
 /-- A task that reads no implementation input needs no attestation head. -/
 theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :

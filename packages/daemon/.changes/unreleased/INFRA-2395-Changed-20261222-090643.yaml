@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Architects and planners write each plan task’s expected working time in `size` as whole minutes without a unit. The shared rule against unsolicited estimates exempts only this field and applies even when a repository replaces the role prompt. Architects confirm prerequisite merges on GitHub when Legion does not record the prerequisite pull request.'
+time: 2026-12-22T09:06:43Z
+custom:
+    Issue: INFRA-2395
