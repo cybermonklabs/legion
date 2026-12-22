@@ -16,6 +16,8 @@ import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
+import { showReferenceEllipsis } from "./reference-punctuation";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
@@ -160,6 +162,7 @@ export function RefLink({
    *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
   wordsKept?: boolean;
 }): ReactNode {
+  const held = useContext(ReferenceReadsHeld);
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
   // Worded links keep their author's words and make no citation reads. A block of a deleted
@@ -214,14 +217,12 @@ export function RefLink({
           : (label.text ?? text);
   const endsInEllipsis = (drawnText ?? text).endsWith("…");
   useLayoutEffect(() => {
-    const after = anchor?.nextSibling;
-    // One full stop, not the "..." of an ellipsis the author typed after the link.
-    if (!endsInEllipsis || !(after instanceof Text) || !/^\.(?!\.)/u.test(after.data)) {
-      return;
-    }
-    after.deleteData(0, 1);
-    return () => after.insertData(0, ".");
+    if (anchor === undefined || !endsInEllipsis) return;
+    return () => showReferenceEllipsis(anchor, false);
   }, [anchor, endsInEllipsis]);
+  useLayoutEffect(() => {
+    if (anchor !== undefined && endsInEllipsis) showReferenceEllipsis(anchor, true);
+  });
   // The address that failed, not a flag: a plain reference names the latest version, so a version
   // uploaded since gets its own load instead of inheriting the last one's failure.
   const [failedPicture, setFailedPicture] = useState<string>();
@@ -245,7 +246,7 @@ export function RefLink({
   }, [anchor, issueLabel]);
   return (
     <>
-      {picture === undefined || picture === failedPicture ? null : (
+      {held || picture === undefined || picture === failedPicture ? null : (
         <>
           <img
             alt=""

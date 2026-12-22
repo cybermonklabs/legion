@@ -57,6 +57,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
 
@@ -708,6 +709,7 @@ export function useRenderedMarkdown(
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const held = useContext(ReferenceReadsHeld);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
   /** The references the last paint drew its portals from, kept whether or not the caller asks
@@ -859,6 +861,7 @@ export function useRenderedMarkdown(
       setIsFallback(false);
       const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
+      const serializer = held ? engine.heldSerializer : engine.serializer;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         settlePending();
         setAskHosts(
@@ -868,25 +871,27 @@ export function useRenderedMarkdown(
         setAnchors(
           prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
         );
-        const stopHighlighting = drawCodeHighlights(element);
+        const stopHighlighting = held ? undefined : drawCodeHighlights(element);
         // After the highlighter's pass, so a snippet that draws from a kept answer here colours
         // its own lines once (`drawGitHubSnippets`).
-        const stopSnippets = drawGitHubSnippets(element);
-        const stopDiagrams = drawMermaidDiagrams(
-          element,
-          parsed,
-          markdown,
-          (source) => engine.parse(source, softBreaks, rawHtml),
-          openFence
-        );
+        const stopSnippets = held ? undefined : drawGitHubSnippets(element);
+        const stopDiagrams = held
+          ? undefined
+          : drawMermaidDiagrams(
+              element,
+              parsed,
+              markdown,
+              (source) => engine.parse(source, softBreaks, rawHtml),
+              openFence
+            );
         if (cellLines.current === undefined && element.querySelector("table") !== null) {
           // Each table cell's one-line width, which the table rules make its column's narrowest.
           cellLines.current = { element, stop: drawCellLineWidths(element) };
         }
         drawing.current = () => {
-          stopHighlighting();
-          stopSnippets();
-          stopDiagrams();
+          stopHighlighting?.();
+          stopSnippets?.();
+          stopDiagrams?.();
         };
         notifyRendered();
       };
@@ -905,7 +910,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine.serializer, taskComments, beforeAttach);
+          paint(element, parsed, serializer, taskComments, beforeAttach);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -914,7 +919,13 @@ export function useRenderedMarkdown(
         setIsPending(true);
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, engine, taskComments, beforeAttach),
+          replaceInSlices(
+            element,
+            parsed,
+            held ? { ...engine, serializer } : engine,
+            taskComments,
+            beforeAttach
+          ),
           layoutBatch,
           () => {
             running = false;
@@ -950,9 +961,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(parsed, engine, taskComments)
+          ? yield* retained.build(parsed, held ? { ...engine, serializer } : engine, taskComments)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments);
+        if (!inSlices) paint(draft, parsed, serializer, taskComments);
         beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
@@ -1042,6 +1053,7 @@ export function useRenderedMarkdown(
     Card,
     buildInSlices,
     decorate,
+    held,
     host,
     markdown,
     paint,

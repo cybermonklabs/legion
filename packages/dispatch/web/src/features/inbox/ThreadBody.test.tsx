@@ -23,7 +23,15 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  MarginReadTogether,
+  PageReadTogether,
+  usePageReadsPending,
+} from "../refs/reference-reads-together";
+import { commentQuery, useReferenceQuery } from "../refs/reference-target";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -556,6 +564,240 @@ test("an expanded earlier reply waits until it comes into view to read its refer
     expect(batched).toHaveBeenCalledWith(["/api/v1/references/questions?id=earlier&kind=comment"])
   );
   expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+});
+
+const snippetURL = "https://github.com/acme/widgets/blob/main/guide.ts#L1-L3";
+const pullURL = "https://github.com/acme/widgets/pull/42";
+
+function cachedThread(id: string, firstBody: string) {
+  const timing = (at: string) => ({ created_at: `2026-10-12T${at}:00Z`, reply_to: id });
+  return {
+    comment: comment(id, `Root ${id}`),
+    replies: [
+      comment(`${id}-earlier`, firstBody, timing("00:10")),
+      comment(`${id}-middle`, "Already read", timing("00:20")),
+      comment(`${id}-newest`, "Newest", timing("01:00")),
+    ],
+  };
+}
+
+for (const kind of ["snippet", "pull request"] as const) {
+  test(`an offscreen earlier reply holds its GitHub ${kind} preview`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+      metadata: { deadline: Date.now() + 60_000, repositoryId: "30" },
+      snippet: {
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        lines: ["const line = 1;"],
+        path: "guide.ts",
+      },
+    });
+    const pull = spyOn(api, "githubRest").mockResolvedValue(
+      Response.json({ title: "Proposed update" })
+    );
+    restores.push(snippet, pull);
+    spy("getIssue", { closed_at: null });
+    const href = kind === "snippet" ? snippetURL : pullURL;
+    const data = cachedThread("comment-1", href);
+    serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const card = await waitFor(() => {
+      const watched = viewport
+        .observed()
+        .find((entry) => entry.getAttribute("data-inbox-reply") === "comment-1-earlier");
+      if (watched === undefined || watched.querySelector(".dispatch-markdown a") === null) {
+        throw new Error("the watched reply has not painted its link");
+      }
+      return watched;
+    });
+    expect(snippet.mock.calls).toHaveLength(0);
+    expect(pull.mock.calls).toHaveLength(0);
+    await act(async () => viewport.show(card));
+    if (kind === "snippet") {
+      expect(await screen.findByText("const line = 1;")).toBeTruthy();
+      expect(snippet.mock.calls).toHaveLength(1);
+      expect(pull.mock.calls).toHaveLength(0);
+    } else {
+      expect(await screen.findByText("Proposed update")).toBeTruthy();
+      expect(pull.mock.calls).toEqual([["/repos/acme/widgets/issues/42"]]);
+      expect(snippet.mock.calls).toHaveLength(0);
+    }
+  });
+}
+
+test("an offscreen earlier reply does not load a Markdown image until near", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const src = "https://example.test/viewport-image.png";
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `![Viewport diagram](${src})`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const picture = await screen.findByRole("img", { name: "Viewport diagram" });
+  const card = viewport.observed().find((element) => element.contains(picture));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  expect(picture).not.toHaveAttribute("src");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
+  );
+});
+
+function PausedPageReads() {
+  usePageReadsPending(true);
+  return null;
+}
+
+function MarginReferenceRead() {
+  useReferenceQuery(commentQuery("margin"));
+  return null;
+}
+
+for (const paused of [false, true]) {
+  test(`a near reply reads with the page loader ${paused ? "paused" : "unpaused"}`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const batched = answerEarlierReads(() => undefined);
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread("comment-1", "Earlier says #rollout.");
+    serveCommentThread([data.comment, ...data.replies]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const draw = (margin: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PageReadTogether page="/inbox">
+            {paused ? <PausedPageReads /> : null}
+            {margin ? (
+              <MarginReadTogether gathered>
+                <MarginReferenceRead />
+              </MarginReadTogether>
+            ) : null}
+            <ThreadBody thread={commentRow()} />
+          </PageReadTogether>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(draw(false));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const text = await screen.findByText("Earlier says #rollout.");
+    const card = viewport.observed().find((element) => element.contains(text));
+    if (card === undefined) throw new Error("the earlier reply is not watched");
+    await act(async () => {
+      view.rerender(draw(true));
+      viewport.show(card);
+      await nextFrame();
+      await nextFrame();
+    });
+    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
+    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+  });
+}
+
+test("switching between cached threads starts each fold and viewport watch fresh", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  spy("getIssue", { closed_at: null });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const draw = (id: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadBody
+          thread={commentRow({
+            thread_id: id,
+            reply: { ...commentRow().reply, id: `${id}-newest` },
+          })}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  for (const id of ["comment-a", "comment-b"]) {
+    client.setQueryData(["comment", id], cachedThread(id, `Older ${id}`));
+  }
+  const view = render(draw("comment-a"));
+  const user = userEvent.setup();
+  const show = () => screen.getByRole("button", { name: "Show 1 earlier reply" });
+  const observed = (text: HTMLElement) => viewport.observed().find((card) => card.contains(text));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const old = await screen.findByText("Older comment-a");
+  const first = observed(old);
+  if (first === undefined) throw new Error("the first visit did not watch the earlier reply");
+  await act(async () => viewport.show(first));
+  expect(observed(old)).toBeUndefined();
+
+  view.rerender(draw("comment-b"));
+  expect(await screen.findByText("Root comment-b")).toBeTruthy();
+  const bStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  const bEarlierMounted = screen.queryByText("Older comment-b") !== null;
+  if (bStartsClosed) await user.click(show());
+  expect(await screen.findByText("Older comment-b")).toBeTruthy();
+  view.rerender(draw("comment-a"));
+  expect(await screen.findByText("Root comment-a")).toBeTruthy();
+  const aStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  if (aStartsClosed) await user.click(show());
+  const returned = await screen.findByText("Older comment-a");
+
+  expect({
+    aStartsClosed,
+    bEarlierMounted,
+    bStartsClosed,
+    watchesA: observed(returned) !== undefined,
+  }).toEqual({ aStartsClosed: true, bEarlierMounted: false, bStartsClosed: true, watchesA: true });
+});
+
+test("editing an Inbox reply preserves the punctuation beside an ellipsized reference", async () => {
+  const root = comment("comment-1", "Root");
+  const reply = comment("named-reply", "Read #rollout. Before.", { reply_to: root.id });
+  const ask = answeredAsk({
+    id: "named-ask",
+    question: "Extraordinarily long question title ".repeat(14),
+  });
+  spy("getIssue", { closed_at: null });
+  spy("getAsk", askRead(ask));
+  spy("getReferenceQuestions", {
+    document: "spec-1",
+    questions: [{ ask: ask.id, block_id: "rollout", reference: `dispatch://CORE-1/ask/${ask.id}` }],
+  });
+  serveCommentThread([root, reply]);
+  const client = renderCard(commentRow());
+  const link = () =>
+    document.querySelector(
+      '[data-inbox-thread-turn="named-reply"] a[data-dispatch-ref*="named-ask"]'
+    );
+  await waitFor(() => expect(link()?.textContent).toMatch(/…$/));
+  const anchor = link();
+  expect(anchor?.nextSibling?.textContent).toBe(" Before.");
+  const edit = (body: string) =>
+    act(async () => {
+      client.setQueryData(["comment", root.id], { comment: root, replies: [{ ...reply, body }] });
+    });
+  await edit("Read #rollout. After.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toContain("After."));
+  const after = link()?.nextSibling?.textContent;
+  await edit("Read #rollout! Last.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toBe("! Last."));
+  await act(async () => {
+    client.setQueryData(["ask", ask.id], askRead({ ...ask, question: "Short" }));
+  });
+  await waitFor(() => expect(link()?.textContent).toBe("Short"));
+  expect({ after, final: link()?.nextSibling?.textContent, kept: link() === anchor }).toEqual({
+    after: " After.",
+    final: "! Last.",
+    kept: true,
+  });
 });
 
 test("earlier replies coming into view together ask for their question maps in one request", async () => {
@@ -1350,4 +1592,33 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     cleanup();
     column.remove();
   }
+});
+
+test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const ask = answeredAsk({
+    id: "agent-ask",
+    question: "An exceptionally long question title ".repeat(14),
+  });
+  client.setQueryData(["ask", ask.id], askRead(ask));
+  const draw = (trailing: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Read dispatch://CORE-1/ask/agent-ask. ${trailing}.`}
+          preservePaintedNodes
+          softBreaks="line"
+          surface="agent-turn-text"
+          wholeText
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw("Before"));
+  const anchor = await view.findByRole("link", { name: /…$/ });
+  expect(anchor.nextSibling?.textContent).toBe(" Before.");
+  view.rerender(draw("After"));
+  await waitFor(() => expect(anchor.nextSibling?.textContent).toBe(" After."));
+  expect(view.getByRole("link", { name: /…$/ })).toBe(anchor);
 });

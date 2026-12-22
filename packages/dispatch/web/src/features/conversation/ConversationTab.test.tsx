@@ -378,6 +378,59 @@ test("the read mark watches the newest conversation alone, and only while the ta
   }
 });
 
+test("a held Conversation card waits until near to read its GitHub snippet and pull request", async () => {
+  const viewport = installIntersectionObserver();
+  const blob = "https://github.com/acme/conversation/blob/main/file.ts#L1-L3";
+  const pull = "https://github.com/acme/conversation/pull/42";
+  const snippetRead = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "31" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const fromConversation = true;"],
+      path: "file.ts",
+    },
+  });
+  const pullRead = spyOn(api, "githubRest").mockResolvedValue(
+    Response.json({ title: "Conversation pull request" })
+  );
+  const stub = stubLists({
+    messages: [
+      thread(message("snippet", { body: blob, created_at: "2026-09-09T00:00:00Z" })),
+      thread(message("pull", { body: pull, created_at: "2026-09-09T00:00:01Z" })),
+      ...Array.from({ length: 21 }, (_, index) =>
+        thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const [snippet, pullCard] = await waitFor(() => {
+      const snippet = view.container.querySelector('[data-turn="message:snippet"]');
+      const pullCard = view.container.querySelector('[data-turn="message:pull"]');
+      if (snippet === null || pullCard === null) throw new Error("Conversation cards are missing");
+      expect(snippet.querySelector("a")).not.toBeNull();
+      expect(pullCard.querySelector("a")).not.toBeNull();
+      expect(viewport.observed()).toContain(snippet);
+      expect(viewport.observed()).toContain(pullCard);
+      return [snippet, pullCard] as const;
+    });
+    expect(snippetRead).not.toHaveBeenCalled();
+    expect(pullRead).not.toHaveBeenCalled();
+    await act(async () => {
+      viewport.show(snippet);
+      viewport.show(pullCard);
+    });
+    expect(await screen.findByText("const fromConversation = true;")).toBeTruthy();
+    expect(await screen.findByText("Conversation pull request")).toBeTruthy();
+  } finally {
+    view.unmount();
+    stub.restore();
+    viewport.restore();
+    snippetRead.mockRestore();
+    pullRead.mockRestore();
+  }
+});
+
 test("Conversation holds Reply while its composer sends", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Comment>();
