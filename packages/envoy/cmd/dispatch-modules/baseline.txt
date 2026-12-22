@@ -50,6 +50,8 @@ internal/dispatch/legion/legiontest internal/dispatch/model dispatch-module-orde
 internal/dispatch/legion/metrics internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
 internal/dispatch/legion/metrics internal/dispatch/delivery/measures dispatch-module-order-legion INFRA-7505
 internal/dispatch/legionfacts internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
+internal/dispatch/mergebot/mergebotstore internal/dispatch/model dispatch-module-order-deploys INFRA-7505
+internal/dispatch/mergewindow internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/model internal/cipher/oauthwire dispatch-cipher-published-only INFRA-7487
 internal/dispatch/outbox internal/dispatch/graphstore dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/model dispatch-module-order-platform INFRA-7487

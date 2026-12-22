@@ -35,12 +35,12 @@ func replaceFrom(s *Service, room, markdown string, actor model.Actor, condition
 			return "", err
 		}
 	}
-	var stored string
+	var stored Stored
 	err := joinedWrite(s, func(ctx context.Context) (err error) {
 		stored, err = s.ReplaceTextFrom(ctx, room, markdown, actor, precondition, fromPage)
 		return err
 	})
-	return stored, err
+	return stored.Markdown, err
 }
 
 // requireRollRefused fails t unless err is the roll's conflict, which the api answers 409

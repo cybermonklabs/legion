@@ -3,7 +3,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_step_test", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_LAYOUT_SECONDS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -1382,26 +1382,24 @@ bun_script_test(
     tools = ["postgresql_server"],
 )
 
-# The multiprocess job (the full lane), against the harness's Postgres in Docker
-# (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
-# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
-# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
+# The multiprocess job (the full lane) keeps its image provider. When no provider is named,
+# e2e/multiprocess-run.sh uses the declared PostgreSQL tree. It runs the two-builds rows with
+# B serving the previous release's dashboard and the retention build on DISPATCH_E2E_RETENTION_BUILD.
+# Then it runs two concurrent, one-worker dashboard shards, each against its own two-server stack,
+# and signs in across them. Where the
 # job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
 # reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
 # the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
-# leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
-# from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
-# package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
-# dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
+# The leg-prepare:dispatch-host tag keeps the existing Chromium and image preparation for this
+# checkout step. The sandboxed targets :e2e_verified_github and :e2e_multiprocess_witness declare
+# both tools and carry no such tag. This target's data holds the multiprocess specs it selects, so the
 # population index (e2e/population.bzl) gives each the targets that run it:
 # e2e/playwright.config.ts runs the two-process witness file only under
 # DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
 # only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
 # runs does either.
-step_test(
+tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
@@ -1438,13 +1436,14 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = ["postgresql_server"],
 )
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
-# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh): UI and ACCOUNT in the
-# two-process OIDC profile, then CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which
-# gives both servers the stack's JetStream and the Postgres notification relay; each run lists its
-# rows with --list first. Like every browser target here it takes the web app, the server, the
+# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh). The UI and account rows
+# run beside the cache rows on their own stacks. The cache stack uses DISPATCH_E2E_GITHUB_EVENTS=1
+# for JetStream and the Postgres notification relay. The script lists both sets of rows before it
+# starts them. Like every browser target here it takes the web app, the server, the
 # issuer and natsd from Bazel, and with them the webhook listener with its fixturebuckets and the
 # test-only IAP server (the options of _VERIFIED_GITHUB_BUILT, which the command writes out, since
 # web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal). It runs as

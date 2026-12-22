@@ -594,10 +594,9 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 // document service - an upload's, which lists its uploader alone, and a new issue's first version
 // of its seeded spec - and returns the row as the insert will leave it. It is named when it has a
 // summary. It is the version write every other version goes through (queueVersionInsert), run on
-// this ledger whatever context the caller holds: the route that queues a version of its own passes
-// the request's, not the one Join returned. It refuses a ledger no caller joined, and a sealed one
-// (ErrQueueSealed) as Queue does: its insert would run after the statements it was meant to
-// precede, or in no transaction at all.
+// this ledger whatever context the caller holds. It refuses a ledger no caller joined, and a
+// sealed one (ErrQueueSealed) as Queue does: its insert would run after the statements it was
+// meant to precede, or in no transaction at all.
 //
 // The row records what its markdown was rendered from (RenderStampOf), the tree this
 // transaction's own write of the document left where that tree is what markdown came from, so a

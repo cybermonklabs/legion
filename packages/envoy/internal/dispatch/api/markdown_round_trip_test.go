@@ -166,7 +166,8 @@ func replacementRendering(database *store.Store, documentService docs.API, artif
 	defer tx.Rollback(ctx)
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
-	return documentService.ReplaceTextFrom(joined, artifactID, markdown, actor, precondition, false)
+	stored, err := documentService.ReplaceTextFrom(joined, artifactID, markdown, actor, precondition, false)
+	return stored.Markdown, err
 }
 
 // canonicalMintedIDs is markdown with each distinct block id the parse of source minted renamed
