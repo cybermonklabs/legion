@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"time"
 
@@ -250,6 +251,10 @@ type overrides struct {
 	// when due. A test holds selected rows until it has done what it needs done before them,
 	// and releases them by answering false. nil, in production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// listenerTransport wraps the transport that presents the daemon's own broker token to the
+	// listener (listenerCredential.wrap), so a test sees each request the daemon makes of the
+	// listener at the listener's own URL, which a broker token's proof names; nil wraps nothing.
+	listenerTransport func(http.RoundTripper) http.RoundTripper
 	// outboxLaneCount observes the granted permit count in whole-daemon tests.
 	outboxLaneCount func(int)
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to

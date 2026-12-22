@@ -193,6 +193,9 @@ type listenerCredential struct {
 	bearer string
 	// transport, when set, presents the daemon's own broker token on each request in its place.
 	transport http.RoundTripper
+	// wrap is overrides.listenerTransport: a test's seam around transport, which sees each request
+	// the daemon makes of the listener as it goes, at the listener's own URL; nil wraps nothing.
+	wrap func(http.RoundTripper) http.RoundTripper
 }
 
 // listenerCredentialOf is cfg's listener credential: the bearer envoyToken, which envoy_token_file
@@ -278,6 +281,9 @@ func listenerUnanswered(err error) bool {
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
+		if c.wrap != nil {
+			return notify.NewWithTransport(envoyURL, c.wrap(c.transport))
+		}
 		return notify.NewWithTransport(envoyURL, c.transport)
 	}
 	return notify.New(envoyURL, c.bearer)
