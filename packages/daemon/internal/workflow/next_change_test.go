@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -1112,13 +1113,12 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 // with no plan rows, the retro's return names the defect in the implementer's start, and the merge
 // marks it merged, so no next change starts and the issue closes when the rest of the close passes.
 // On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
-// a version that changes it restart a, and that restart's start names the defect again; a version
-// that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
-// the merge leaves it open, and the change after the merge carries it, started once the retro
-// beside the merge reports (an open run holds the change, R22). On that plan with a stopped
-// at its merge, the restart carries the merger's first report for a, and the return out of a's next
-// merge names that report beside the merger's second. No start of another task names a defect
-// carried for a.
+// a version that changes it restart a and name the defect again. A separate version removes a
+// never-started task that carries a defect and gives the carry back. The merge leaves the defect
+// open, and the next change carries it once the retro beside that merge ends. On the plan with a
+// stopped at its merge, the restart carries the merger's first report for a, and the return out
+// of a's next merge names that report beside the merger's second. No start of another task names
+// a defect carried for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
@@ -1244,9 +1244,27 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		lacks(t, "x's implementer", siblings[0].Task, text)
 	})
 
-	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
+	t.Run("a version that removes a task that never started and carries a defect, and keeps another", func(t *testing.T) {
 		t.Parallel()
-		rig, id, _ := returnedFromRetro(t)
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Retro, "retro")
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
+		})
+		seedTasks(t, rig.pool, waitRoot, waitGeneration,
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskStopped})
+		var id int64
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b")); err != nil {
+				return err
+			}
+			var err error
+			id, err = records.PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration, Kind: record.DefectKindDefect,
+				Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: rig.now, CarriedBy: waitGeneration, CarriedTask: "a"})
+			return err
+		})
 		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
@@ -2371,7 +2389,7 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 // openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

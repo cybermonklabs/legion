@@ -181,8 +181,8 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 // steps, in planning. The event of the change's own todo write then comes back. It moves nothing:
 // the hold stands, at the change's generation. Read as a person's todo on a held root, it released
 // the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
-// would without the event: a later version of the plan that replaces the stopped task releases the
-// hold at the same generation, and the root's start of the new task's first step is owed.
+// would without the event: a later version of the plan that gives the stopped task new steps
+// releases the hold at the same generation, and the root's start of the task's first step is owed.
 func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -206,8 +206,9 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 		t.Fatalf("the change's task after the event = %+v, want it still stopped", task)
 	}
 
-	mustTake(t, "a version replacing the stopped task", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1,
-		givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+	kept.ID = plan.DefaultTask
+	mustTake(t, "a version giving the stopped task new steps", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, kept)))
 	released := rig.issue(waitRoot)
 	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Implementing || released.Hold != nil {
 		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
@@ -215,7 +216,7 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	}
 	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
-		t.Fatalf("the implementer's starts of %s = %+v, want the one of the new task's first step at generation %d", waitRoot, starts, changeGeneration)
+		t.Fatalf("the implementer's starts of %s = %+v, want the one of the task's first step at generation %d", waitRoot, starts, changeGeneration)
 	}
 }
 

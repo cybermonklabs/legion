@@ -3229,16 +3229,15 @@ export const dispatchToolSpecs = [
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check's first line lists its branches, if it names any. The output says what " +
-      "Dispatch compared its results with. A before_merge check compares with open and merged " +
-      "pull request heads, limited to its branches if it names any. " +
+      "Dispatch compared its results with. A before_merge check compares with the open and " +
+      "merged heads of the pull requests it applies to. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
-      "request to merge if none is open. A check without branches is not yet due while an open " +
-      "pull request matches another check's branches within that other check's ci_repo scope, " +
-      "if named. A check that names a repository in ci_repo is a check of that repository alone: " +
-      "it compares only with that repository's heads, and without branches it is not yet due " +
-      "only while such a pull request is open there. An after_merge result counts only at a " +
-      "commit that holds the work's merge on the compared branch. A default_branch check names " +
-      "the default branch alone. " +
+      "request to merge if none is open. A check that names branches applies to the pull requests " +
+      "on those branches, and a check that names none to each pull request on a branch that no " +
+      "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
+      "it compares only with that repository's heads. Its answer here also decides when the issue " +
+      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
+      "compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
@@ -3273,9 +3272,9 @@ export const dispatchToolSpecs = [
       `${CHECK_PROVED_BY_CI}: ` +
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
-      "check reads no_head. The derived result at the open pull request of the highest " +
+      "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
+      "request the check does not apply to. Where the issue has no open or merged pull request " +
+      "in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +

@@ -167,10 +167,8 @@ module of that name in the checkout declares its class and test. Then one line o
 when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
-comparison is about. BAZEL names the Bazel command (default: bazel). Its harnesses are
-bazel/coverage-list.test.sh and, for --from-bep and the graph's wrappers,
-bazel/coverage-list-bep.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
+comparison is about. BAZEL names the Bazel command (default: bazel). How to run it on a scheduled
+run is in .github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
 """
 
 import argparse
