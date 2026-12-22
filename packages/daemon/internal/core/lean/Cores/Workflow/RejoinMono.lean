@@ -337,7 +337,7 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
 /-- Where the join of `t` is ready, each task it reads passed. -/
 theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or] at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize joinIds tasks t = L
@@ -391,9 +391,9 @@ theorem joinInputs_same {a b : List Task} (t : Task) (hi : implementationInputs 
     dsimp only at hok hv ⊢
     subst hok
     rcases hv with rfl | rfl <;> rfl
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [hids]
-  dsimp only
+  try dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r

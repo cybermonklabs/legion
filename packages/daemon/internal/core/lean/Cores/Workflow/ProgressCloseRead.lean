@@ -280,7 +280,7 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
     obtain ⟨-, w, hw⟩ := h2 id hid
     rw [hw]
     rfl
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [hids]
   simp only [Id.run]
   congr 1
@@ -322,7 +322,7 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
   have h' : ∀ id ∈ joinIds tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "" :=
     fun id hid => h id (List.mem_filter.mp hid).1
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   simp only [Id.run]
   generalize joinIds tasks t = L at h'
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
@@ -390,7 +390,7 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
 /-- Where the join of `t` is ready, each task it joins passed. -/
 theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or] at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize joinIds tasks t = L
