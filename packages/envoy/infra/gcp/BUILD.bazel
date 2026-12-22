@@ -113,6 +113,7 @@ go_test(
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
+        "dispatch_create_task_pull_request_test.go",
         "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",

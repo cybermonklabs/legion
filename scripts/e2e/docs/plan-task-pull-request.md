@@ -11,7 +11,7 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
   bash scripts/e2e/plan-task-pull-request.sh
 ```
 
-Use a Linux checkout with Go, Git, jj 0.38 or later, jq, awk, Python 3, libpq, and Bun after `bun install` at the repository root.
+Use a Linux checkout with Go, Git, jj 0.38 or later, awk, Python 3, libpq, and Bun after `bun install` at the repository root.
 The script starts its own NATS server or uses the executable named by `LEGION_E2E_NATS_BIN`.
 The PostgreSQL server must run on loopback and offer pgvector.
 The user in `LEGION_TEST_PG_DSN` must be able to create and drop databases.
@@ -21,26 +21,24 @@ See the [hosted runner guide](github-hosted-runner.md#proof-scripts) to download
 
 ## What the checks judge
 
-The control runs first.
-It builds Dispatch with a Go overlay that replaces the block manifest with the one of the reader release before `plan_task.pull_request` first becomes writable, read whole from its pinned commit (`reader_commit` in the script), which the script fetches one commit deep when a shallow checkout lacks it.
-The script refuses a pinned manifest whose version is not the one before the first writer, and the build does not change the checkout's manifest.
-The head run uses the checkout's unmodified Dispatch build and starts only after every control check returns its expected negative result.
+Both runs use the same Dispatch executable from this checkout.
+The control runs first with `DISPATCH_CREATE_TASK_PULL_REQUEST` unset.
+Only after the control passes does the proof start a new process with `DISPATCH_CREATE_TASK_PULL_REQUEST=on`.
 
 Both runs use the issue's registered architect session with the fixture's Dispatch agent token and run the real command-line client under Bun.
-The architect writes `plan.md` with task `t`, the bot's pull request, and the steps `reviewer acceptance:owner`.
+In each run the architect submits `plan.md` with task `t`, the bot's pull request, and the steps `reviewer acceptance:owner`.
 
-- `served-schema`: The control serves the attribute at a version that can read but cannot create it.
-  Head serves the attribute at a version that can create it.
+- `served-schema`: Both processes return schema version 23 from `GET /api/v1/schema/blocks`, with `plan_task.pull_request` declared as a string readable since version 20.
+  The control reports a `creatable_since` above 23; the enabled process reports 23.
 
 - `architect-cli-write`: In the control, the command fails with the attribute's exact write refusal.
-  The issue summary must list the spec but no `plan.md`, and the daemon must hold no plan, task or plan-step rows.
+  The issue summary must list the spec but no `plan.md`, the Dispatch artifact row count for the issue must not change, and the daemon must hold no plan, task or plan-step rows.
   On head, the command succeeds and reading version 1 with `?blocks=true` returns task `t` with the bot's pull request and the requested steps.
 
 - `plan-taken`: On head, Legion records version 1 of the plan and returns task `t` with its two steps.
   The control runs no such check, since it has no plan to register.
 
-- `runs-on-the-pr`: On head only.
-  On head, the reviewer gets the bot's head in a checkout of `deps/x` and attests it.
+- `runs-on-the-pr`: On head, the reviewer gets the bot's head in a checkout of `deps/x` and attests it.
   The owner accepts and the merger merges that pull request.
   No implementer starts and no additional branch or pull request appears.
   `deps/x` still points to the bot's head, which is now an ancestor of `main`.
@@ -55,7 +53,7 @@ The driver plays the roles over Legion's worker stream in a simulated pod, so it
 
 `PLAN_TASK_PULL_REQUEST_EVIDENCE_DIR` sets the output directory.
 With no value, the [live proof harness](lib/live-daemon-proof.md) keeps and prints a fresh directory under `TMPDIR` (or `/tmp`).
-`proof.log` records the checks, their observations and `ok` or `FAIL` for each `run/check`.
+`proof.log` records the executable path and whether creation was enabled for each process, followed by the observations and `ok` or `FAIL` for each `run/check`.
 The root also contains `transcript.log` and `nats.log`.
 Each of `control/` and `head/` contains `daemon.log`, `dispatch.log`, `listener.log` and `architect-cli-write.txt` with the command's exit code and output.
 A failed control stops the driver before the head run.

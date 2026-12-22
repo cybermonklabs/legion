@@ -1,9 +1,7 @@
 /**
  * The block schema as the store holds it, for the specs that move it under a running server:
  * `e2e/graph-store.e2e.ts` and `e2e/schema-switch.multiprocess.e2e.ts`, which apply a supertag
- * migration; `e2e/typed-blocks.e2e.ts`, which stages `plan_role` (`stageType`); and
- * `e2e/task-form.e2e.ts`, which enables creation of `pull_request` for test data and then
- * restores the reader's schema before opening the editor.
+ * migration; and `e2e/typed-blocks.e2e.ts`, which stages `plan_role` (`stageType`).
  *
  * A type is data: one `supertag` node per block type and one `attribute` node per attribute it
  * holds, seeded from `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` by migration

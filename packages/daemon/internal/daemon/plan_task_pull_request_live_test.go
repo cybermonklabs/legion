@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -22,17 +23,16 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 	if natsURL == "" {
 		t.Skip("scripts/e2e/plan-task-pull-request.sh starts the proof's NATS server")
 	}
-	controlBinary := os.Getenv("LEGION_E2E_PR_TASK_CONTROL_DISPATCH")
-	writerVersion, err := strconv.Atoi(os.Getenv("LEGION_E2E_PR_TASK_WRITER_VERSION"))
-	if controlBinary == "" || err != nil || writerVersion < 2 {
-		t.Fatal("the proof script must supply the control Dispatch binary and the first writer's schema version")
-	}
 	checkout := liveCLICheckout(t)
 	evidence := t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		evidence = filepath.Dir(daemonLog)
 	}
-	for _, run := range []struct{ name, binary string }{{"control", controlBinary}, {"head", ""}} {
+	var binary string
+	for _, run := range []struct {
+		name    string
+		enabled bool
+	}{{name: "control"}, {name: "head", enabled: true}} {
 		completed := false
 		passed := t.Run(run.name, func(t *testing.T) {
 			logs := filepath.Join(evidence, run.name)
@@ -42,31 +42,43 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			testnats.Empty(t, natsURL)
 			t.Setenv(liveDaemonLogEnv, filepath.Join(logs, "daemon.log"))
 			listener := startSessionsListener(t, logs, natsURL)
+			env := []string{"ENVOY_URL=" + listener}
+			if run.enabled {
+				env = append(env, createTaskPullRequestOn)
+			}
 			r := newImportedRig(t, importedRigOptions{
 				envoyURL: listener,
 				dispatch: scratchDispatchOptions{
-					natsURL: natsURL, root: checkout, binary: run.binary,
-					log: evidenceFile(t, filepath.Join(logs, "dispatch.log")), env: []string{"ENVOY_URL=" + listener},
+					natsURL: natsURL, root: checkout, env: env,
+					log: evidenceFile(t, filepath.Join(logs, "dispatch.log")),
 				},
 			})
+			if !run.enabled {
+				binary = r.dispatch.binary
+			} else if binary != r.dispatch.binary {
+				t.Fatalf("head Dispatch uses %s, want the same binary as the control: %s", r.dispatch.binary, binary)
+			}
+			t.Logf("Dispatch binary %s; task pull request creation enabled: %t", r.dispatch.binary, run.enabled)
 			t.Logf("issue %s, Dispatch %s, Envoy %s, Legion %s, bot pull request %s at %s", r.key, r.dispatch.base, listener, r.d.base, r.pullRequest(), r.head)
-			control := run.name == "control"
 			r.check(run.name+"/served-schema", func() {
 				schema := readSizeSchema(r.ownerStepsRig)
 				attr := schema.attribute(t, "plan_task", "pull_request")
-				if attr.Kind != "string" || attr.Since < 1 || attr.Since > schema.Version || attr.CreatableSince != writerVersion {
-					t.Fatalf("version %d serves plan_task.pull_request %+v, want a readable string first writable in version %d", schema.Version, attr, writerVersion)
+				if schema.Version != 23 || attr.Kind != "string" || attr.Since != 20 {
+					t.Fatalf("schema %d serves plan_task.pull_request %+v, want schema 23 with a string readable since 20", schema.Version, attr)
 				}
-				if control && schema.Version != writerVersion-1 || !control && schema.Version < writerVersion {
-					t.Fatalf("served version %d, first writer %d, control = %t", schema.Version, writerVersion, control)
+				if run.enabled && attr.CreatableSince != schema.Version {
+					t.Fatalf("schema %d publishes plan_task.pull_request creatable_since=%d with creation enabled, want %d", schema.Version, attr.CreatableSince, schema.Version)
 				}
-				t.Logf("served schema version %d; plan_task.pull_request is readable from %d and writable from %d", schema.Version, attr.Since, writerVersion)
+				if !run.enabled && attr.CreatableSince <= schema.Version {
+					t.Fatalf("schema %d publishes plan_task.pull_request creatable_since=%d with creation disabled, want a later version", schema.Version, attr.CreatableSince)
+				}
+				t.Logf("served schema version %d; plan_task.pull_request since=%d creatable_since=%d", schema.Version, attr.Since, attr.CreatableSince)
 			})
 			var artifact string
 			r.check(run.name+"/architect-cli-write", func() {
-				artifact = writePullRequestPlan(r, checkout, logs, control)
+				artifact = writePullRequestPlan(r, checkout, logs, !run.enabled)
 			})
-			if !control {
+			if run.enabled {
 				r.check(run.name+"/plan-taken", func() {
 					t.Logf("register_plan = 200 %s", r.planTaken(artifact, "t", []string{"reviewer", "acceptance:owner"}))
 				})
@@ -83,14 +95,26 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 	}
 }
 
-// writePullRequestPlan is the architect's write of reviewPullRequestPlan through the real CLI
-// (architectWritesPlan), kept in logs/architect-cli-write.txt. The control's build refuses the
-// attribute: the command fails with its write refusal, and the issue lists its spec, no plan.md,
-// and the daemon holds no plan rows. The head's build takes it (planWrittenAt), and the id of
-// plan.md is the answer.
+// writePullRequestPlan keeps the architect's CLI write in logs/architect-cli-write.txt.
+// The control refuses the attribute and leaves no artifact or plan rows. The enabled run
+// takes it and returns the id of plan.md (planWrittenAt).
 func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) string {
 	t := r.t
 	t.Helper()
+	var artifacts int
+	var conn *pgx.Conn
+	if control {
+		var err error
+		conn, err = pgx.Connect(t.Context(), r.dispatch.database)
+		if err != nil {
+			t.Fatalf("connect to scratch Dispatch: %v", err)
+		}
+		defer conn.Close(t.Context())
+		artifacts = sizeArtifactCount(t, conn, r.key)
+		if artifacts == 0 {
+			t.Fatalf("scratch Dispatch holds no artifact rows for %s before the write, want at least its spec", r.key)
+		}
+	}
 	printed, code, documents := r.architectWritesPlan(checkout, t.TempDir(), r.reviewPullRequestPlan())
 	if err := os.WriteFile(filepath.Join(logs, "architect-cli-write.txt"), fmt.Appendf(nil, "exit %d\n%s", code, printed), 0o600); err != nil {
 		t.Fatal(err)
@@ -111,9 +135,12 @@ func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) s
 	if slices.ContainsFunc(documents, func(document issueDocument) bool { return document.Slug == "plan-md" }) {
 		t.Fatalf("the refused write left a plan.md among the documents of %s: %+v", r.key, documents)
 	}
+	if after := sizeArtifactCount(t, conn, r.key); after != artifacts {
+		t.Fatalf("the refused write changed the Dispatch artifact count for %s from %d to %d", r.key, artifacts, after)
+	}
 	if rows := r.planRows(); rows != 0 {
 		t.Fatalf("the daemon holds %d plan rows of %s after the refused write, want none", rows, r.key)
 	}
-	t.Logf("Dispatch lists the issue's spec and no plan.md; the daemon holds no plan, task or step rows")
+	t.Logf("Dispatch lists the issue's spec and no plan.md; the artifact count stayed at %d and the daemon holds no plan, task or step rows", artifacts)
 	return ""
 }

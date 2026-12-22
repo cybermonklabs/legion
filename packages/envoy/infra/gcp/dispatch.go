@@ -361,6 +361,10 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// CreateTaskPullRequest renders DISPATCH_CREATE_TASK_PULL_REQUEST=on on the Dispatch
+	// container so it can create the pull_request attribute on plan tasks. False leaves the
+	// variable unset and does not affect reads of stored values. Refused with clusterOnly.
+	CreateTaskPullRequest bool `pulumi:"createTaskPullRequest,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
 	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
 	// refuses to start without the setting can reach a stack that already renders it.
@@ -1293,6 +1297,7 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	createTaskPullRequest                       bool
 	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
@@ -1567,6 +1572,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"createTaskPullRequest", args.CreateTaskPullRequest},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -2862,6 +2868,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.createTaskPullRequest = args.CreateTaskPullRequest
 	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

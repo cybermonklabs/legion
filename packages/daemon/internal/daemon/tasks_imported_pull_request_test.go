@@ -25,6 +25,8 @@ import (
 // importedBranch is the head branch of the bot's pull request, which no Legion run makes.
 const importedBranch = "deps/x"
 
+const createTaskPullRequestOn = "DISPATCH_CREATE_TASK_PULL_REQUEST=on"
+
 // importedRig is the tasks rig of an issue whose task names pull request number, open on
 // importedBranch at head, which the bot pushed before the daemon booted.
 type importedRig struct {
@@ -48,8 +50,6 @@ type importedRigOptions struct {
 // importedBranch and opens its pull request. With options.imported, Dispatch holds the walk's issue
 // as one it opened for that pull request: its creator is Dispatch's actor of such issues and its
 // one link is the pull request's import URL (pullrequestissue), as INFRA-4843's open writes them.
-// The scratch Dispatch creates plan_task.pull_request, so the architect's plan names P through
-// Dispatch's own write.
 func newImportedRig(t *testing.T, options importedRigOptions) *importedRig {
 	t.Helper()
 	natsURL := options.dispatch.natsURL
@@ -234,7 +234,10 @@ func (r *importedRig) reviewAndMergePullRequest() {
 // branch is never written or reset, and Legion opens no pull request; Dispatch's step records of t
 // name P.
 func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
-	r := newImportedRig(t, importedRigOptions{imported: true})
+	r := newImportedRig(t, importedRigOptions{
+		imported: true,
+		dispatch: scratchDispatchOptions{env: []string{createTaskPullRequestOn}},
+	})
 	artifact := r.document("plan.md", r.reviewPullRequestPlan())
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of a task whose work is %s = %d %s, want 200", r.pullRequest(), status, body)
@@ -247,7 +250,10 @@ func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
 // no implementer and no step of its own, and the owner's acceptance moves t to its merge, which
 // merges P.
 func TestAPullRequestTaskThatNoStepAttestsRunsAsWritten(t *testing.T) {
-	r := newImportedRig(t, importedRigOptions{imported: true})
+	r := newImportedRig(t, importedRigOptions{
+		imported: true,
+		dispatch: scratchDispatchOptions{env: []string{createTaskPullRequestOn}},
+	})
 	artifact := r.document("plan.md", fmt.Sprintf(":::plan_task{#t pull_request=%q steps=\"acceptance:owner\"}\nAccept and merge the bot's update.\n:::\n", r.pullRequest()))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of a task whose work is %s with no attesting step = %d %s, want 200", r.pullRequest(), status, body)

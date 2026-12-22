@@ -2221,6 +2221,12 @@ False leaves the variable unset and existing pods unchanged; `clusterOnly` refus
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
 
+`createTaskPullRequest` lets Dispatch create the `pull_request` attribute on a plan task.
+When true, it renders `DISPATCH_CREATE_TASK_PULL_REQUEST=on` on the `envoy-dispatch` container alone in every mode that runs Dispatch.
+False or unset renders no variable; `clusterOnly` refuses true because it runs no Dispatch.
+Enable it only with a Dispatch image that reads the setting and Legion daemons that can run tasks with a stored `pull_request`.
+Turning it off replaces the app's pods, disables creation of the attribute, and leaves stored values readable.
+
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
