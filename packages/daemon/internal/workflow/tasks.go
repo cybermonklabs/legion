@@ -106,9 +106,9 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // (ReturnFromChildren).
 //
 // At first-phase promotion the run's plan node is written once, after the first task's status and
-// before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
-// and the architect is told once, after that start (noticeFor), so the rows read status, node,
-// start, notice for every plan; a promotion that starts no task writes neither.
+// before its start (writePlanOn), holding each task of the plan as that start left it (walksOf).
+// The architect is told once, after that start (noticeFor). If only step-less references start,
+// the plan is written without a parent step or notice. A promotion that starts nothing writes neither.
 // Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
 // start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
 // it writes the issue and its status (arrive's tasksStanding).
@@ -150,6 +150,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// opening holds until the first task of this promotion has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
+	var startedReference bool
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
@@ -196,6 +197,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				}
 			}
 			if len(stored.Steps[id]) == 0 {
+				startedReference = true
 				continue
 			}
 		}
@@ -297,6 +299,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
 			return err
 		}
+	}
+	if opening && startedReference {
+		return e.writePlanOn(ctx, tx, written, stored)
 	}
 	return nil
 }

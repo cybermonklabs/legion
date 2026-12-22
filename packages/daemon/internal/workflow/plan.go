@@ -370,12 +370,12 @@ func listed(words []string, conjunction string) string {
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
 // walk of each task of its plan (walksOf over record.Store.Plan), where the run's work starts: at
 // the run's move out of admitted (startReady at the gate's opening, which queues it on the walks
-// of the plan as the first task it starts left them, after that task's status, writePlanOn; and
-// transition's TriggerGateOpened for a run with no plan rows), after the first step has settled the
-// plan (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation
-// in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
-// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
-// writes nothing (recordsSteps), and reads no walk.
+// of the plan as the first task it starts left them, after that task's status, or after starting
+// step-less references alone; and transition's TriggerGateOpened for a run with no plan rows),
+// after the first step has settled the plan (planFirstStep), and at a hand-over's carry, which
+// re-admits an orphan at a new generation in the phase it ran in elsewhere (admit's readmit), so
+// that run never leaves admitted, after the carry has written its plan rows (record.Store.CarryPlan).
+// A record key that is no issue key writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil

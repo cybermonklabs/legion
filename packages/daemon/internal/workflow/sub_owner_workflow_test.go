@@ -148,6 +148,9 @@ func TestBoundReferenceStartsWithoutAParentLine(t *testing.T) {
 	if rows["f"].Branch != "" {
 		t.Fatal("a step-less bound reference was assigned a branch")
 	}
+	if got := planWrites(t, pool, issue.Key); len(got) != 1 {
+		t.Fatalf("promotion with a runnable neighbor queued %d plan records, want one", len(got))
+	}
 }
 
 func TestAnIssuePublishesItsPlanWhenOnlyItsBoundReferenceStarts(t *testing.T) {
