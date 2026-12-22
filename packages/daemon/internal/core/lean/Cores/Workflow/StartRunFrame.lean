@@ -532,10 +532,20 @@ theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' rf_step
 
-theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+private theorem Rf.returnInput0 {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
   repeat' rf_step
+
+/-- The return, marked or not (`returnInput`'s `mark`): the receipt writes the evidence alone, which `Rf` does not read. -/
+theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {mark : Bool}
+    (h : Rf X G st) : Rf X G (returnInput st id place why c mark) := by
+  cases mark
+  · exact Rf.returnInput0 h
+  · rw [show returnInput st id place why c true = { returnInput st id place why c with
+        s.evidence := markReturned (returnInput st id place why c).s.evidence (returnInput st id place why c).s.tasks
+          id why.task why.place } from rfl]
+    exact Rf.returnInput0 h
 
 theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInputs st ids base c) := by

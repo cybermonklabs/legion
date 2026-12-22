@@ -5044,9 +5044,7 @@ theorem keepEvidence_evidence (st : Stepping) (kept : List Attestation) :
   refine forIn_invariant kept st _ (fun st' => EvidenceOnly st st') ⟨rfl, rfl⟩ ?_
   rintro a st' ⟨he, hs⟩
   refine ⟨he, ?_⟩
-  show ({ st'.s with evidence := putAttestation st'.s.evidence (stampFail st'.s.tasks a) } : State) = _
-  rw [hs]
-  rfl
+  exact congrArg (fun z : State => { z with evidence := putAttestation st'.s.evidence (stampFail st'.s.tasks a) }) hs
 
 /-- An attesting plan's taken step: rule 17's, but for the evidence it keeps and `T`'s joined head and inputs. -/
 theorem keepAttestations_taken1 (s : State) (t : Core.Time) (r : Report) :

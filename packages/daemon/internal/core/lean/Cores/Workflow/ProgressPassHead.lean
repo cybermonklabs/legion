@@ -976,10 +976,33 @@ theorem Ph.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Repor
 theorem Ph.recordReport {st : Stepping} {t : Task} {row : Row} {entry : Run} {r : Report} (h : Ph st) :
     Ph (recordReport st t row entry r) := h
 
-theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+private theorem Ph.returnInput0 {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
   repeat' ph_step
+
+/-- The receipt a return writes (`markReturned`) changes the found fail's receipt alone, so its verdict and read head,
+which the rule reads, stand. -/
+theorem good_markReturned {ev : List Attestation} {ts : List Task} {input attester : String} {place : Int64}
+    (h : ∀ x ∈ ev, Good x) : ∀ x ∈ markReturned ev ts input attester place, Good x := by
+  unfold markReturned
+  rcases hE : evidenceOf ev input attester place with ⟨a, ok⟩
+  cases ok
+  · simpa [hE] using h
+  · have hf := DoneOnly.evidenceOf_found (ev := ev) (a := input) (b := attester) (p := place) (by rw [hE])
+    rw [hE] at hf
+    simp only [hE, ↓reduceIte]
+    exact good_put h (h a hf.1)
+
+/-- The return, marked or not (`returnInput`'s `mark`): the marked one writes the receipt (`good_markReturned`). -/
+theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {mark : Bool}
+    (h : Ph st) : Ph (returnInput st id place why c mark) := by
+  cases mark
+  · exact Ph.returnInput0 h
+  · rw [show returnInput st id place why c true = { returnInput st id place why c with
+        s.evidence := markReturned (returnInput st id place why c).s.evidence (returnInput st id place why c).s.tasks
+          id why.task why.place } from rfl]
+    exact good_markReturned (Ph.returnInput0 h)
 
 theorem Ph.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInputs st ids base c) := by
