@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Needs git, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 # The memory and disk defaults come from the runs of this script that took them, 2026-12-14 to 2026-12-20.
@@ -48,8 +48,8 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE)
-      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE' ;;
+    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_TEST_NATS_SERVER_*)
+      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_NATS_SERVER_*' ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -152,7 +152,7 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
 # those inputs alone, so every project's client reads the same one, outside the project's prefix.
-prepush_strace=null nats_server=null
+prepush_strace=null nats_server=null jj=null
 # daemon_go_shared <object> <file> <build> [arg…]: prints "<generation> <sha256>" of <object>, a copy
 # every run of the same inputs reads, so the Job fetches it from the bucket and not through the
 # cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
@@ -212,9 +212,9 @@ if [ "$dry" = false ]; then
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
-  # ci-tools.sh reads the nats-server row of .github/ci-tools.yaml with PyYAML.
-  [ "$nats" = false ] || python3 -c 'import yaml' 2>/dev/null ||
-    refuse 'reading the nats-server row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it, or pass --no-nats'
+  # ci-tools.sh reads the jj and nats-server rows of .github/ci-tools.yaml with PyYAML.
+  python3 -c 'import yaml' 2>/dev/null ||
+    refuse 'reading the jj and nats-server rows of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
@@ -246,6 +246,23 @@ if [ "$dry" = false ]; then
   strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
+  # The Job's jj is the one the tested tree's .github/ci-tools.yaml pins (its jj row), as
+  # .github/actions/install-jj installs it on CI: fixturegit.PinnedJJ tests the jj whose bytes have
+  # that row's digest, and the worker image's own jj can be another release. The row's digest is the
+  # binary's, which ci_tools_fetch holds the fetch to; the bucket keeps one copy per digest. The
+  # build nodes are x86_64, so the row is jj on any client.
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
+    refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
+  jj_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest jj' "$root/.github/scripts/ci-tools.sh") ||
+    refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
+  # shellcheck disable=SC2016 # the words the bash it starts expands
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh") ||
+    refuse "no copy of jj at $jj_object"
+  read -r jj_gen jj_sha <<<"$jj_copy"
+  [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
+  jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
   # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
   # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
   if [ "$nats" = true ]; then
@@ -265,7 +282,7 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace,nats_server:$nats_server}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none

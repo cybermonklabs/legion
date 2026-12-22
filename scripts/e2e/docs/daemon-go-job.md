@@ -6,6 +6,7 @@ Do not send private bytes to that workflow.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
+The default image, the worker image of the release the template's `# Worker image release` line names, offers pgvector 0.8.7, the pgvector CI's Postgres offers, which Dispatch's vector migration tests need.
 The test role is a superuser.
 As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
 The server allows at most 1,255 connections and 10 prepared transactions.
@@ -35,6 +36,10 @@ dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.s
   gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
     "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
 ```
+
+The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), as `.github/actions/install-jj` does on CI, so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
+The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.
+It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
@@ -72,7 +77,9 @@ The client prints the count and list, or `Go module cache misses: not reported` 
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
-The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
+The pod has no Docker, so where the tested tree holds `packages/envoy/internal/testnats/cmd/natsimage`, the runner builds that NATS image helper and sets `LEGION_TEST_NATS_IMAGE_HELPER` to it and `LEGION_TEST_NATS_SERVER_<release>` to that nats-server, so a test of a nats-server release itself (`testnats.StartContainer`) runs the release binary as a process.
+The 2.15.4 tarball's nats-server is byte for byte the one the `nats:2.15.4` image of `.github/ci-images.yaml` carries.
+The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row and, unless `--no-nats` is set, the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
 Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
 Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
@@ -85,7 +92,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_TEST_NATS_SERVER_*`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).

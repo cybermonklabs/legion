@@ -100,6 +100,23 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
+  # The jj the tested tree's .github/ci-tools.yaml pins, which the client copied into the bucket,
+  # goes first on PATH, as .github/actions/install-jj puts it first on CI's: fixturegit.PinnedJJ
+  # tests the jj on PATH whose bytes have that row's digest, and the worker image's own jj can be
+  # another release. It is on PATH only once the copy has the digest the client read.
+  local jj
+  jj=$(jq -c '.jj // empty' "$config")
+  if [ -n "$jj" ]; then
+    mkdir -p "$scratch/jj"
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$jj")" "$(jq -r '.generation' <<<"$jj")" "$(jq -r '.sha256' <<<"$jj")" "$scratch/jj/jj.part"; then
+      echo "the jj copy is not the binary of sha256 $(jq -r '.sha256' <<<"$jj") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/jj/jj.part"
+    mv -f "$scratch/jj/jj.part" "$scratch/jj/jj"
+    export PATH="$scratch/jj:$PATH"
+    echo "jj: $("$scratch/jj/jj" --version), the copy at $(jq -r '.object' <<<"$jj")"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
@@ -153,6 +170,19 @@ daemon_go_main() {
     reported_port "$out/nats.log" 'Starting http monitor on [^ ]*:' port || { cat "$out/nats.log" >&2; return 3; }
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
+    # The tests of a nats-server release itself (testnats.StartContainer) start it through the
+    # image helper. This pod has no Docker, so the runner builds the tested tree's helper and names
+    # it the release binary above, which the helper then runs as a process: the release tarball's
+    # nats-server, the bytes that release's image carries.
+    if [ -d packages/envoy/internal/testnats/cmd/natsimage ]; then
+      local release
+      release=$("$scratch/bin/nats-server" --version)
+      release=${release##* v}
+      go -C packages/envoy build -o "$scratch/bin/natsimage" ./internal/testnats/cmd/natsimage || return 3
+      export LEGION_TEST_NATS_IMAGE_HELPER="$scratch/bin/natsimage"
+      export "LEGION_TEST_NATS_SERVER_${release//./_}=$scratch/bin/nats-server"
+      echo "NATS image helper: $scratch/bin/natsimage, running nats-server $release as a process"
+    fi
   fi
   while IFS= read -r step; do
     n=$((n + 1))
