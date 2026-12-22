@@ -2637,7 +2637,8 @@ export class DispatchClient {
   }
 
   /** `GET /api/v1/agents/{session_id}/answers`: what people wrote that Dispatch delivered to the
-   *  session since `since` (72 hours ago when unset), newest first. With `maxChars` the server
+   *  session since `since` (72 hours ago when unset), newest first. Dispatch omits posts from
+   *  projects the caller cannot read. With `maxChars` the server
    *  stops after the item whose text takes the running sum of text lengths past it, so the body
    *  stays about that size plus one item. `signal` aborts the request beside the client's own
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
