@@ -22,6 +22,11 @@ Use the existing test repository. The driver creates an issue and a pull request
 Run each case in a new private output directory.
 Set `STAGING_RUN_BUILD_COMMIT` from the deployed staging build receipt and `STAGING_RUN_CARRIER_COMMIT` to the merged change that supplies the behavior. The driver checks both commits against `origin/main`.
 
+For a pre-merge run, use `STAGING_RUN_TARGET=single-node` and the rig's loopback Dispatch origin, scratch token, project and private test repository.
+Run the driver from the clean checkout used to build the rig.
+Set the build commit to that checkout's head and the carrier commit to the draft that supplies the check.
+The driver requires that the build contains the carrier, but does not require that the draft is already on `main`.
+
 1. Run `bun scripts/skill-scenarios/staging-check-run.ts prepare <dir> <case>` from `packages/pi-legion`. Use `outside` for the transient job, `regression` for the planted code fault, `ordinary` for an unrelated commit, and `merge` for a forward merge of `main`.
 2. Run `trigger <dir>` on the same script. For the CI cases, it verifies the review is open at the pull request head and adds an issue-specific label that starts the failing job. For the tester cases, keep the merge from completing until the trigger; the driver reads the earlier pass and the open merge step before it pushes the selected Git change.
 3. Run `capture <dir>` for `ordinary` or `merge`, `capture <dir> <failed-workflow-run-id>` for `outside`, or `capture <dir> <failed-workflow-run-id> <passing-workflow-run-id>` for `regression`.

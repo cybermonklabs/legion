@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { writeRepositoryFixture } from "./staging-check-fixture";
+import { destinations } from "./staging-check-run";
 import { probe, workflow } from "./staging-check-state";
 import { readBashCalls } from "./staging-check-transcript";
 import { assertFix, assertRerun } from "./staging-checks";
@@ -209,6 +210,27 @@ test("a pure main merge cannot create a new testing round", () => {
 });
 
 const scratch = temporaryDirectories("staging-check-fixture");
+
+test("a pre-merge run binds its loopback Dispatch and GitHub test repository", () => {
+  const env = {
+    STAGING_RUN_TARGET: "single-node",
+    STAGING_RUN_DISPATCH_URL: "http://127.0.0.1:1234",
+    STAGING_RUN_REPOSITORY: "fixture/legion-smoke",
+  };
+  expect(destinations(env)).toEqual({
+    mode: "single-node",
+    origin: env.STAGING_RUN_DISPATCH_URL,
+    repo: env.STAGING_RUN_REPOSITORY,
+  });
+  for (const url of ["http://192.0.2.1:1234", "http://127.0.0.1:1234/other"]) {
+    expect(() => destinations({ ...env, STAGING_RUN_DISPATCH_URL: url })).toThrow(
+      "explicit-single-node-dispatch-origin-required"
+    );
+  }
+  expect(() => destinations({ ...env, STAGING_RUN_TARGET: "staging" })).toThrow(
+    "explicit-staging-dispatch-origin-required"
+  );
+});
 
 test(
   "the staged shell procedure runs on a real checkout and rejects the planted input",

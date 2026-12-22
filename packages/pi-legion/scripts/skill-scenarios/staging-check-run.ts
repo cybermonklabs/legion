@@ -23,7 +23,7 @@ const root = resolve(import.meta.dir, "../../../..");
 const runner = join(root, "scripts/e2e/staging-run.ts");
 
 function cmd(argv: string[], cwd = root) {
-  const result = Bun.spawnSync(argv, {
+  const result = Bun.spawnSync(argv[0] === "gh" ? ["timeout", "120", ...argv] : argv, {
     cwd,
     stdin: "ignore",
     env: {
@@ -44,21 +44,33 @@ function operate(runDir: string, command: string, ...args: string[]) {
   return cmd(["bun", runner, command, "--run-dir", runDir, ...args]);
 }
 
-// Credentials come from the staging identity and the shared runner. Before even trying them,
-// ensure the two destinations are explicitly configured and the Dispatch host is a staging host.
-function destinations() {
-  const origin = new URL(process.env.STAGING_RUN_DISPATCH_URL ?? "");
+type Destination = {
+  mode: "staging" | "single-node";
+  origin: string;
+  repo: string;
+};
+
+export function destinations(env: NodeJS.ProcessEnv = process.env): Destination {
+  const mode = env.STAGING_RUN_TARGET ?? "staging";
+  if (mode !== "staging" && mode !== "single-node") {
+    throw new Error("expected-a-real-github-test-target");
+  }
+  const origin = new URL(env.STAGING_RUN_DISPATCH_URL ?? "");
+  const local = mode === "single-node";
   if (
-    origin.protocol !== "https:" ||
     origin.origin !== origin.href.slice(0, -1) ||
-    !origin.hostname.split(".").includes("staging")
-  )
-    throw new Error("explicit-staging-dispatch-origin-required");
-  const repo = repoName.parse(process.env.STAGING_RUN_REPOSITORY);
+    (local
+      ? origin.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(origin.hostname)
+      : origin.protocol !== "https:" || !origin.hostname.split(".").includes("staging"))
+  ) {
+    throw new Error(`explicit-${mode}-dispatch-origin-required`);
+  }
+  const repo = repoName.parse(env.STAGING_RUN_REPOSITORY);
   const words = repo.split("/")[1]?.split("-") ?? [];
-  if (!words.includes("staging") || words.at(-1) !== "sandbox")
+  if (!local && (!words.includes("staging") || words.at(-1) !== "sandbox")) {
     throw new Error("explicit-staging-sandbox-repository-required");
-  return { origin: origin.origin, repo };
+  }
+  return { mode, origin: origin.origin, repo };
 }
 
 function validatePrivateRepo(repo: string) {
@@ -76,12 +88,15 @@ function save(dir: string, value: State) {
   );
 }
 
-function prepare(kind: Fixture, dir: string, origin: string, repo: string) {
-  // These are the deployed staging build and the check's merged carrier, from the staging receipt.
+function prepare(kind: Fixture, dir: string, { mode, origin, repo }: Destination) {
   const build = commitId.parse(process.env.STAGING_RUN_BUILD_COMMIT);
   const carrier = commitId.parse(process.env.STAGING_RUN_CARRIER_COMMIT);
   cmd(["git", "merge-base", "--is-ancestor", carrier, build]);
-  cmd(["git", "merge-base", "--is-ancestor", build, "origin/main"]);
+  if (mode === "staging") {
+    cmd(["git", "merge-base", "--is-ancestor", build, "origin/main"]);
+  } else if (cmd(["git", "rev-parse", "HEAD"]) !== build || cmd(["git", "status", "--porcelain"])) {
+    throw new Error("single-node-fixture-needs-the-clean-pinned-build-checkout");
+  }
   validatePrivateRepo(repo);
   const docs = mkdtempSync(join(dirname(dir), ".judge-"));
   const tree = join(dir, "checkout");
@@ -318,8 +333,9 @@ if (import.meta.main) {
     )
       throw new Error(usage);
     const dir = resolve(location);
-    const { origin, repo } = destinations();
-    if (action === "prepare") prepare(z.enum(cases).parse(option), dir, origin, repo);
+    const target = destinations();
+    const { origin, repo } = target;
+    if (action === "prepare") prepare(z.enum(cases).parse(option), dir, target);
     else {
       if (
         action === "cleanup" &&
