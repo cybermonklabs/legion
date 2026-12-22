@@ -354,9 +354,10 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			from legion_current
 			where project = $1
 		)
-		insert into legion_current as kept (project, issue_key, field, value, observed_at)
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
-			coalesce(found.value, 'null'::jsonb), moment.at
+			coalesce(found.value, 'null'::jsonb), moment.at,
+			case when newest.issue_key is not null then moment.at end
 		from found
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
@@ -374,14 +375,16 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 // older than it and writes nothing, so whichever of two writes commits last, the newer moment
 // stays. changed_at is the moment the field took its value: a row's first insert leaves it null,
 // since Dispatch did not see the field take that value but found it there, and a write that moves
-// the value sets it to the write's moment. A write of the value the row holds already, which two
-// holders of the intake's durable can make when they overlap, moves observed_at and keeps
-// changed_at, so the start of a phase is never moved by a second sight of it.
+// the value sets it to the moment the write names: a batch's `at`, the daemon's commit time of the
+// change, or a whole read's moment (the row's own moment where a write that found no row met one).
+// A write of the value the row holds already, which two holders of the intake's durable can make
+// when they overlap, moves observed_at and keeps changed_at, so the start of a phase is never moved
+// by a second sight of it.
 const upsertCurrent = `
 		on conflict (project, issue_key, field) do update
 		set value = excluded.value, observed_at = excluded.observed_at,
 			changed_at = case when kept.value is distinct from excluded.value
-				then excluded.observed_at else kept.changed_at end
+				then coalesce(excluded.changed_at, excluded.observed_at) else kept.changed_at end
 		where excluded.observed_at > kept.observed_at
 `
 

@@ -1644,6 +1644,47 @@ func TestEachAppliedBatchRecordsAReadAtItsNewestEvent(t *testing.T) {
 	requireLastSeq(t, rig.database, "INFRA", 13)
 }
 
+// TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater: a state event whose `at` is not past the
+// field's row (a whole read stamped it with Dispatch's clock, ahead of the daemon's) lands 1 µs
+// after that row, so the row stays the field's newest, and its changed_at is still the message's
+// `at`, the daemon's commit time of the change.
+func TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedLegionProject(t, rig.database, "INFRA", "http://legion.invalid")
+	held := time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into legion_current (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-1', 'phase', '"planning"', $1)
+	`, held); err != nil {
+		t.Fatalf("seed the phase a whole read found: %v", err)
+	}
+	at := held.Add(-time.Hour)
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := recordEvents(t.Context(), tx, "INFRA", at, []Observation{{IssueKey: "INFRA-1", Field: FieldPhase, Value: json.RawMessage(`"testing"`)}}); err != nil {
+		t.Fatalf("record the move: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var observedAt, changedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase'
+	`).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read the phase's row: %v", err)
+	}
+	if want := held.Add(time.Microsecond); !observedAt.Equal(want) {
+		t.Errorf("the phase is observed at %s, want %s, 1 µs after the row it moves", observedAt.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+	if !changedAt.Equal(at) {
+		t.Errorf("the phase's changed_at is %s, want the message's at %s", changedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+}
+
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
 // StateChannel with its project, which is what wakes an open Legion board (api/delivery_live_hub.go),
 // as a whole read is.
