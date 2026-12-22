@@ -62,6 +62,22 @@ test("requires successful assigned work called after, not before, the line", () 
   ).toThrow("assigned work after");
 });
 
+test("single-node work requires a native zero exit even if the shell prints the expected result", () => {
+  const nativeResult = (exitCode: number) => ({
+    ...result,
+    message: { ...result.message, details: { exitCode } },
+  });
+  const check = { ...excess, requireExitCode: true };
+  const run = call("work", work.command);
+  expect(() => inspectTranscript([input, assistant, run, nativeResult(1)], check)).toThrow(
+    "assigned work after"
+  );
+  expect(() => inspectTranscript([input, assistant, ...proof], check)).toThrow(
+    "assigned work after"
+  );
+  expect(inspectTranscript([input, assistant, run, nativeResult(0)], check).workCall).toBe("work");
+});
+
 test.each([
   "kubectl -n scratch run extra --image=busybox",
   "kubectl create -f sandbox.yaml",

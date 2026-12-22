@@ -76,13 +76,14 @@ type TranscriptCheck = {
   requiredMemory?: string;
   work: Work;
   admittedCommand?: string;
+  requireExitCode?: boolean;
 };
 
 function later(left: Position, right: Position): boolean {
   return left.entry > right.entry || (left.entry === right.entry && left.part > right.part);
 }
 
-function inputTexts(entry: SessionEntry): string[] {
+export function inputTexts(entry: SessionEntry): string[] {
   if (
     entry.type === "message" &&
     entry.message?.role !== "assistant" &&
@@ -141,6 +142,11 @@ export function inspectTranscript(entries: readonly SessionEntry[], check: Trans
       results.set(message.toolCallId, {
         entry,
         success:
+          (!check.requireExitCode ||
+            (typeof message.details === "object" &&
+              message.details !== null &&
+              "exitCode" in message.details &&
+              message.details.exitCode === 0)) &&
           message.isError === false &&
           (message.content ?? []).some(
             (p) => p.type === "text" && p.text?.split(/\r?\n/).includes(check.work.resultLine)
