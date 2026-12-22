@@ -1314,6 +1314,69 @@ test("opening from a trigger below the viewport brings the trigger and panel int
   }
 });
 
+test("opening from below the viewport reveals the trigger above the fixed Review sheet", async () => {
+  const user = userEvent.setup();
+  const view = render(<FlooredPanel focusOnOpen parts />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const layout = { height: 900, pageEnd: 1000, top: 1600 };
+  const laid = layOutWindow(trigger, layout, true);
+  const style = document.documentElement.style;
+  const previousPadding = style.getPropertyValue("scroll-padding-bottom");
+  const previousPriority = style.getPropertyPriority("scroll-padding-bottom");
+  // The issue route reserves 5rem (80px at the default font size) above the fixed Review sheet.
+  const sheetHeight = 80;
+  const reviewSheet = document.createElement("div");
+  reviewSheet.style.position = "fixed";
+  reviewSheet.style.inset = "auto 0 0";
+  reviewSheet.style.height = `${sheetHeight}px`;
+  reviewSheet.getBoundingClientRect = () =>
+    new DOMRect(0, layout.height - sheetHeight, window.innerWidth, sheetHeight);
+
+  try {
+    style.setProperty("scroll-padding-bottom", `${sheetHeight}px`);
+    document.body.append(reviewSheet);
+    const reviewTop = reviewSheet.getBoundingClientRect().top;
+
+    // A nonzero scroll to the bare viewport edge passes the old visibility check while the
+    // fixed sheet still covers the trigger. The page can also scroll far enough to clear it.
+    const toViewport = trigger.getBoundingClientRect().bottom - window.innerHeight;
+    window.scrollBy(0, toViewport);
+    expect(window.scrollY).toBeGreaterThan(0);
+    expect(trigger.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(trigger.getBoundingClientRect().bottom).toBeGreaterThan(reviewTop);
+    window.scrollBy(0, sheetHeight);
+    expect(trigger.getBoundingClientRect().bottom).toBeLessThanOrEqual(reviewTop);
+    window.scrollBy(0, -window.scrollY);
+
+    trigger.focus({ preventScroll: true });
+    expect(trigger).toHaveFocus();
+    expect(trigger.getBoundingClientRect().top).toBeGreaterThan(window.innerHeight);
+    await user.keyboard("{Enter}");
+
+    const panel = screen.getByRole("dialog", { name: "Labels" });
+    expect(within(panel).getByRole("textbox", { name: "Search labels" })).toHaveFocus();
+    const anchorBox = trigger.getBoundingClientRect();
+    const panelBox = panel.getBoundingClientRect();
+    const reading = `panel ${panelBox.top}–${panelBox.bottom}, trigger ${anchorBox.top}–${anchorBox.bottom}, Review sheet starts at ${reviewTop}, page scroll ${window.scrollY}`;
+    expect(panelBox.height, reading).toBeGreaterThan(0);
+    expect(panelBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(panelBox.bottom, reading).toBeLessThanOrEqual(reviewTop);
+    expect(panelBox.bottom <= anchorBox.top || panelBox.top >= anchorBox.bottom, reading).toBe(true);
+    expect(anchorBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(anchorBox.bottom, reading).toBeLessThanOrEqual(window.innerHeight);
+    expect(anchorBox.bottom, reading).toBeLessThanOrEqual(reviewTop);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Labels" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    style.setProperty("scroll-padding-bottom", previousPadding, previousPriority);
+    reviewSheet.remove();
+    laid.restore();
+    view.unmount();
+  }
+});
+
 function SplitFocusPanel({ separate }: { separate: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
