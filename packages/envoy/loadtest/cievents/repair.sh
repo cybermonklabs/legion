@@ -26,7 +26,13 @@ TAIL=90m
 # stops before any traffic: the 35-minute preflight of the step's query time.
 EXPLAIN_ONLY=0
 EXPLAIN_RUNS=${EXPLAIN_RUNS:-3}
-USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only]"
+# --d7-bench runs --explain-only's EXPLAIN of today's view, then stops Dispatch and measures plan
+# D7's bounded-marks candidate over the same seed (ci-repair-sim d7bench, its flags in D7_FLAGS):
+# the benchmark POLL authorized on INFRA-3663. It exits 0 when every verdict passed, 1 when one
+# failed, 2 when one is UNKNOWN.
+D7_BENCH=0
+D7_FLAGS=${D7_FLAGS:-}
+USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only] [--d7-bench]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --phases)
@@ -40,6 +46,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --explain-only) EXPLAIN_ONLY=1 ;;
+    --d7-bench) EXPLAIN_ONLY=1 D7_BENCH=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
@@ -299,6 +306,24 @@ ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), 
 if [ "$EXPLAIN_ONLY" = 1 ]; then
   explain_only
   mark explained
+  [ "$D7_BENCH" = 1 ] || exit 0
+  # The benchmark owns the database from here: Dispatch's own passes and the stand-in stop.
+  kill "$DPID" "$RUNNER" 2> /dev/null || :
+  wait "$DPID" "$RUNNER" 2> /dev/null || :
+  mkdir -p "$OUT/d7bench"
+  # shellcheck disable=SC2086 # D7_FLAGS is a list of flags
+  "$DATA/bin/sim" d7bench -database "$DATABASE" -out "$OUT/d7bench" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
+    -view-source "$ENVOY/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql" $D7_FLAGS 2>&1 | tee "$OUT/d7bench.log" |
+    grep --line-buffered '^d7bench:' || :
+  mark d7bench
+  [ -s "$OUT/d7bench/d7bench.json" ] || unknown "d7bench wrote no report; see $OUT/d7bench.log"
+  VERDICTS=$(jq -r '[.verdicts[].verdict] | join(" ")' "$OUT/d7bench/d7bench.json")
+  echo "d7bench verdicts: $VERDICTS"
+  case " $VERDICTS " in
+    *" FAIL "*) failed "a d7bench verdict failed" ;;
+    *" UNKNOWN "*) unknown "a d7bench verdict is UNKNOWN" ;;
+  esac
+  echo "PASS: every d7bench verdict passed"
   exit 0
 fi
 "$DATA/bin/sim" explain -database "$DATABASE" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \

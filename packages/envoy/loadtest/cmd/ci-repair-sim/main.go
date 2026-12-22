@@ -8,6 +8,7 @@
 //	ci-repair-sim seed [flags]            30 days of the CI record, the askable heads, given-up rows
 //	ci-repair-sim explain [flags]         the repair step's query over the record, EXPLAIN ANALYZE
 //	ci-repair-sim report [flags]          report.json and report.md from a run's files
+//	ci-repair-sim d7bench [flags]         plan D7's bounded-marks candidate measured over the seed
 package main
 
 import (
@@ -36,7 +37,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ci-repair-sim keygen|run|seed|explain|query|report [flags]")
+		return errors.New("usage: ci-repair-sim keygen|run|seed|explain|query|report|d7bench [flags]")
 	}
 	switch args[0] {
 	case "keygen":
@@ -51,8 +52,10 @@ func run(ctx context.Context, args []string) error {
 		return queryCmd(args[1:], os.Stdout)
 	case "report":
 		return reportCmd(args[1:])
+	case "d7bench":
+		return d7benchCmd(ctx, args[1:])
 	}
-	return fmt.Errorf("unknown command %q: want keygen, run, seed, explain, query or report", args[0])
+	return fmt.Errorf("unknown command %q: want keygen, run, seed, explain, query, report or d7bench", args[0])
 }
 
 // keygen writes a new 2048-bit RSA key in PKCS1 PEM to -out, as GitHub's "Generate a private key"

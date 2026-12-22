@@ -4,6 +4,7 @@ go_library(
     name = "ci-repair-sim_lib",
     srcs = [
         "bodies.go",
+        "d7bench.go",
         "explain.go",
         "main.go",
         "progress.go",
@@ -17,7 +18,10 @@ go_library(
         "standin.go",
         "world.go",
     ],
-    embedsrcs = ["ci-busiest-hour.json"],
+    embedsrcs = [
+        "ci-busiest-hour.json",
+        "d7bench_candidate.sql",
+    ],
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/ci-repair-sim",
     visibility = ["//visibility:private"],
     deps = [
