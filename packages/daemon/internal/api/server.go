@@ -313,6 +313,8 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
+	// ConfirmReportedMerge reads GitHub and applies the existing merge fact if the answer matches.
+	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
 	// completion's HANDOFF_NO_PULL_REQUEST remedy name after -R for the implementer of issue's task
 	// on branch (workflow.Engine.WorkingCopyArg): the directory the working copy line of that task's
@@ -526,7 +528,8 @@ type server struct {
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
-	handoffCompleted func(issue, task string)
+	handoffCompleted     func(issue, task string)
+	confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
@@ -655,6 +658,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
 		handoffCompleted:         opts.HandoffCompleted,
+		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,

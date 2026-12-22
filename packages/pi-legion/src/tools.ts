@@ -712,6 +712,7 @@ function toolSchema(pi: PiApi): unknown {
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
+    merged_pull_request: phaseOp.merged_pull_request,
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,

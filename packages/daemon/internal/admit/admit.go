@@ -565,7 +565,7 @@ func afterCommit(ctx context.Context, fn func()) {
 // the controller whatever the slots: with every slot taken, it is the only wake a tree waiting on a
 // refused root claim gets, since only the controller's recheck of that claim moves it, and it is
 // the turn that posts the day's report. So a tick whose slots reading failed (tickRead's unread)
-// wakes the controller all the same, with its three lists and no reading.
+// wakes the controller with its lists and no slots reading.
 func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
@@ -583,7 +583,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
+		Blocked: read.blocked, Silent: read.silent, StalledMerges: read.stalledMerges, Slots: read.slots}, a.project, a.now())
 	return err
 }
 
@@ -1154,15 +1154,13 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	return nil
 }
 
-// tickReading is what the tick controller notice carries beside the open capabilities: the three
-// lists tickRead reads, and the project's slots reading (slotsReading), nil where a read of the
-// reading failed, with that read's error in unread.
 type tickReading struct {
-	held    []record.HeldIssue
-	blocked []record.BlockedIssue
-	silent  []record.SilentIssue
-	slots   *record.SlotsReading
-	unread  error
+	held          []record.HeldIssue
+	blocked       []record.BlockedIssue
+	silent        []record.SilentIssue
+	stalledMerges []record.StalledMerge
+	slots         *record.SlotsReading
+	unread        error
 }
 
 // tickRead is what the tick controller notice carries beside the open capabilities: every issue
@@ -1194,14 +1192,10 @@ type tickReading struct {
 // read took them before the judgement added to them, so its tree gates are the gates the blocked
 // list is judged from and nothing is read twice in this one transaction.
 //
-// The slots reading beside the three lists is assembled from that same judgement of the line and
-// those same two lists (slotsReading), so the reading the controller is told and the lists it is
-// told beside it are one reading of one record.
-//
 // The reading's reads run under a savepoint of the tick's transaction (tx.Begin), released once
 // they are read. A failed statement aborts the transaction it runs in, so where a read of the
 // reading fails the savepoint is rolled back, which leaves the transaction as the promotion left
-// it, and tickRead answers the three lists with no reading and that error (unread): the tick's
+// it, and tickRead answers the lists with no slots reading and that error (unread): the tick's
 // promotion, its wake and its fact then commit as they would without the reading. A savepoint
 // that does not open, roll back or release leaves the transaction in a state tickRead cannot tell,
 // so that error is tickRead's own and the fact rolls back, as TransactWith rolls back a
@@ -1215,9 +1209,13 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
+	stalled, err := a.stalledMerges(ctx, tx, judged.issues)
+	if err != nil {
+		return tickReading{}, err
+	}
 	block := judged.admission(a.cap).Block
 	a.logUnclassified(block.Held, judged.issues)
-	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent}
+	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent, stalledMerges: stalled}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)

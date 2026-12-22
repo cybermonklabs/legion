@@ -126,6 +126,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  A merger report is a request to read GitHub, not merge evidence on its own.
+  The read and GitHub's delivery apply the same merge fact.
+  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 
