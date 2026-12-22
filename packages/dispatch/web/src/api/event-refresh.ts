@@ -824,11 +824,17 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
   );
 }
 
-/** The unfiltered Inbox can gain a row when an ask opens. Other ask changes can only move
- *  a row already in that list. An event without an ask id has to refresh the whole list. */
+/** Limit wording and metadata writes to the row they can change. State, recipient and approval
+ *  writes can change which questions the reader sees, so they keep the full-list refresh. */
 function inboxAskEventTarget(event: DispatchEvent): RefreshTarget {
-  if (event.type === "ask.opened") return { queryKey: inboxKey };
-  const id = askEventId(event);
+  const rowOnly =
+    (event.type === "ask.edited" && event.payload.kind === "question") ||
+    event.type === "ask.anchor_refreshed" ||
+    event.type === "ask.follower_added" ||
+    event.type === "ask.follower_removed" ||
+    event.type === "ask.rewriting" ||
+    event.type === "ask.rewrite_failed";
+  const id = rowOnly ? askEventId(event) : undefined;
   return id === undefined ? { queryKey: inboxKey } : inboxRowOfAsk(id);
 }
 
@@ -2079,9 +2085,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    // Amending or settling a request can also move the gate on other questions on its issue.
+    // Settling a request can also move the approval gate on other questions on its issue.
     const inbox =
-      event.type !== "ask.opened" && approvalGateMoved
+      event.type === "ask.resolved" && approvalGateMoved
         ? inboxRowsOf(key)
         : inboxAskEventTarget(event);
     targets.push(inbox, ASK_COUNTS);
