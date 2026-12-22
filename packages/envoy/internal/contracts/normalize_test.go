@@ -2088,9 +2088,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-// githubBodyEvent is a webhook of event (a review submitted, a comment on a pull request or on a
+// githubBodyFixture is a webhook of event (a review submitted, a comment on a pull request or on a
 // line of its diff, a pull request edited, an issue opened) whose body is text.
-func githubBodyEvent(event, text string) map[string]any {
+func githubBodyFixture(event, text string) map[string]any {
 	user := map[string]any{"login": "author"}
 	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
 		"html_url": "https://github.com/example-org/example-repo/pull/42"}
@@ -2152,7 +2152,7 @@ func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
 			t.Parallel()
 			text := runesOf(tt.runes)
 			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyEvent(tt.event, text),
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyFixture(tt.event, text),
 			}).Payload)
 			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
 				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)

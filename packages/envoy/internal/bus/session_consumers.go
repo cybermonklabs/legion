@@ -1683,8 +1683,8 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 	}
 }
 
-// passedOverBy counts pending messages on each dropped filter. A GitHub wildcard that still
-// covers every non-CI kind passes over only the CI part not kept by an explicit follow.
+// passedOverBy counts pending messages on each dropped filter. A narrowed GitHub wildcard that
+// still covers all ordinary kinds passes over only separately named kinds it no longer follows.
 // A lost connection aborts the change so the caller counts again before changing the filter.
 func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
@@ -1698,11 +1698,11 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 		if subject == "" || kept(subject) {
 			continue
 		}
-		ci := contracts.GithubCIOnlyFromWildcard(subject)
-		if len(ci) != 0 && !slices.ContainsFunc(contracts.GithubTopicWithoutCI(subject), func(filter string) bool {
+		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
+		if len(namedOnly) != 0 && !slices.ContainsFunc(contracts.GithubSessionTopics(subject), func(filter string) bool {
 			return !kept(filter)
 		}) {
-			for _, part := range ci {
+			for _, part := range namedOnly {
 				if kept(part) {
 					continue
 				}
@@ -1727,7 +1727,7 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 	return passedOver, nil
 }
 
-// The retained filters are disjoint, so a surviving CI message is subtracted at most once.
+// The retained filters are disjoint, so a surviving message is subtracted at most once.
 func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
 	pending, err := s.pendingOn(ctx, name, subject, from)
 	for _, filter := range filters {
