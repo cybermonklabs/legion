@@ -136,6 +136,15 @@ func logged(log *testlog.Buffer, message string, fields ...string) int {
 	}
 	return n
 }
+
+func unknownAfterStatusTimeout(err error) *outcomeUnknownError {
+	var unknown *outcomeUnknownError
+	if errors.As(err, &unknown) && errors.Is(unknown.status, context.DeadlineExceeded) {
+		return unknown
+	}
+	return nil
+}
+
 func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -151,10 +160,10 @@ func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 
 	got := returned(t, done)
 	switch {
-	case errors.Is(got.err, ErrCommitOutcomeUnknown):
+	case unknownAfterStatusTimeout(got.err) != nil:
 		testwait.Eventually(t, "the committed transaction's hook to run", func() bool { return rig.hooks.Load() == 1 })
 	case got.err != nil:
-		t.Fatalf("Transact = %v, want nil: the store says the transaction committed", got.err)
+		t.Fatalf("Transact = %v, want a confirmed commit or a status read timeout", got.err)
 	}
 	rig.wantHooks(t, 1)
 	took, bound := got.at.Sub(cancelled), CommitSettleBound+500*time.Millisecond
@@ -174,10 +183,10 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	testdb.Met(t, fired)
 
 	got := returned(t, done)
-	var unknown *outcomeUnknownError
+	unknown := unknownAfterStatusTimeout(got.err)
 	var aborted *notCommittedError
 	switch {
-	case errors.As(got.err, &unknown):
+	case unknown != nil:
 		// If the first status read timed out, the watcher can still confirm the abort.
 		transaction := "transaction=" + unknown.xid + " "
 		status := testwait.Until(t, "the watcher to record the outcome of transaction "+unknown.xid, func() (string, bool) {
@@ -194,7 +203,7 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 			t.Fatalf("the watcher recorded transaction %s as %s, want aborted", unknown.xid, status)
 		}
 	case !errors.As(got.err, &aborted):
-		t.Fatalf("Transact = %v, want an aborted or unknown commit outcome", got.err)
+		t.Fatalf("Transact = %v, want a confirmed abort or a status read timeout", got.err)
 	}
 	rig.wantHooks(t, 0)
 	if n := rig.rows(t); n != 0 {
@@ -453,7 +462,6 @@ func TestAnUnknownOutcomeRunsItsUncertaintyHooksBeforeTransactReturns(t *testing
 func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	insert := func(ctx context.Context, tx pgx.Tx, id int) error {
 		_, err := insertProbe(ctx, tx, id)
 		return err
@@ -480,6 +488,8 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		// Judge the hook on the attempt whose first status read answers. A cut
 		// transaction whose outcome is unknown can have committed its probe.
 		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
+			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, time.Second))
+			defer stop()
 			probeID++
 			var attemptUnsure atomic.Int32
 			var fired <-chan struct{}
@@ -494,7 +504,7 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 				testdb.Met(t, fired)
 			}
 			unsure = attemptUnsure.Load()
-			return row.cut == 0 || !errors.Is(err, ErrCommitOutcomeUnknown)
+			return row.cut == 0 || unknownAfterStatusTimeout(err) == nil
 		})
 		switch {
 		case errors.Is(err, ErrCommitOutcomeUnknown):
@@ -543,7 +553,12 @@ func measureHeldOutcomeRead(t *testing.T, attempt func(*testing.T) bool) {
 	t.Helper()
 	testwait.Eventually(t, "a status read to reach the COMMIT whose reply is withheld", func() bool {
 		measured := false
-		ok := t.Run("attempt", func(t *testing.T) { measured = attempt(t) })
+		ok := t.Run("attempt", func(t *testing.T) {
+			measured = attempt(t)
+			if !measured {
+				t.Skip("status read timed out before the COMMIT reply was held; retrying")
+			}
+		})
 		return measured || !ok
 	})
 }
