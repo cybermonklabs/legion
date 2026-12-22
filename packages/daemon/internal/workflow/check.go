@@ -1051,13 +1051,12 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
-	// A controller can pause verification without stopping the tree, and a tree admission reopened
-	// for its members runs though its root stands at done (record.TreeRunning).
+	// A reopened tree is still serving its members, not waiting for cleanup.
 	reopened, err := record.TreeRunning(ctx, e.store, tx, root, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
-	rootStopped := root.Phase == phase.Done && !reopened
+	rootStopped := record.Stopped(root) && !reopened
 	stoppedMember := rootStopped && issue.Tree == root.Key && issue.Key != root.Key
 	if len(openChecks) == 0 && (issue.Phase != phase.Verifying || stoppedMember) {
 		podFree := true

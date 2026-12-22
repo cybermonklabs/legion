@@ -70,7 +70,7 @@ func (e *Engine) RecordLabelledChild(ctx context.Context, tx pgx.Tx, fact intake
 	if err := e.recordChild(ctx, tx, *ancestor, fact); err != nil {
 		return true, err
 	}
-	if !record.ClosedRoot(*ancestor) {
+	if !record.Stopped(*ancestor) {
 		return true, nil
 	}
 	child, err := e.store.Issue(ctx, tx, fact.Key)

@@ -435,14 +435,14 @@ func TestALabelAddedToAChildKeepsItInItsTree(t *testing.T) {
 				return
 			}
 			if got.Tree != root || got.Phase != phase.Done || got.Generation != 1 || got.Status != "todo" {
-				t.Fatalf("labeled child of a parked tree = %#v, want it to keep waiting in %s's tree", got, root)
+				t.Fatalf("labeled child = %#v, want it to wait in %s's tree until the old cleanup finishes", got, root)
 			}
 			assertSlots(t, pool, nil)
 		})
 	}
 }
 
-// A parked root must get its own todo before a waiting child re-enters the tree.
+// If the tree has never had a lifecycle, the root's own admission opens its first epoch.
 func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

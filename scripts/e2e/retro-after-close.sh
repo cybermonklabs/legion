@@ -50,17 +50,17 @@
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
 #  21. todo-waits-for-closed-trees-last-retro: the child stays in T's tree and waits for its retro.
-#      Its report lets T's architect retire and completes cleanup before reopening the tree.
+#      The tree closes an hour after the report. The driver advances that hour before checking re-entry.
 #  12. root-closed-after-park: root R2 run into implementing, parked in icebox, which closes its
 #      tree and retires its claims, then closed done -> implementer resumed in its kept session,
 #      retro completes; R2's architect woken for the finding.
-#  22. woken-root-stops: R2's woken architect ends its turn after R2's last retro reports,
-#      and the tree's close retires the architect.
+#  22. woken-root-stops: R2's woken architect ends its turn, and the close due an hour after the
+#      last retro retires it once the driver advances that hour.
 #  13. triaged-root-closed: root R3 run into implementing, parked in triage, which closes its tree
 #      and retires its claims, then closed done -> implementer relaunched in its kept session in a
 #      reopened tree lifecycle, retro completes.
 #  23. last-retro-report-reopens-tree-for-child: R4's child's request waits for its retro report
-#      and the tree's cleanup; the child then starts without a new generation of R4.
+#      and the cleanup an hour later; the child then starts without a new generation of R4.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.

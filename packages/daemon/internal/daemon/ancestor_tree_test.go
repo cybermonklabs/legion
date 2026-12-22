@@ -532,8 +532,8 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 }
 
-// A parked ancestor owns the new child even if another tree runs above it.
-func TestALabelledChildWaitsForItsNearestParkedRoot(t *testing.T) {
+// The nearest recorded ancestor supplies the new child's tree, even if that tree has never opened.
+func TestALabelledChildStaysWithItsNearestParkedRoot(t *testing.T) {
 	t.Parallel()
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"
 	for _, tc := range []struct {
@@ -555,7 +555,7 @@ func TestALabelledChildWaitsForItsNearestParkedRoot(t *testing.T) {
 			}
 			if slotted, issue := line.slotted(child); slotted || issue == nil || issue.Status != "todo" || issue.Tree != parked ||
 				intake.ParentKey(issue.Parent) != tc.under || line.waiting(child) {
-				t.Fatalf("%s slotted %v, waiting %v, recorded %#v; want it in %s under %s, waiting for its parked tree",
+				t.Fatalf("%s slotted %v, waiting %v, recorded %#v; want it in %s under %s before that tree's first lifecycle",
 					child, slotted, line.waiting(child), issue, parked, tc.under)
 			}
 		})

@@ -775,7 +775,7 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
 		t.Fatalf("hold the pod: %v", err)
 	}
-	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve the cleanup = %+v, %t, %v", lifecycle, reserved, err)
 	}

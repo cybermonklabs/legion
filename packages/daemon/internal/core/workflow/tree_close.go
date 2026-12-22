@@ -36,23 +36,13 @@ type ChildRequest string
 const (
 	// ChildRequestInTree starts the work in the child's tree, which is live.
 	ChildRequestInTree ChildRequest = "in_tree"
-	// ChildRequestReopensTree opens the child's tree again under its root's generation and starts
-	// the work there: the root closed, and it runs none of its own tasks again.
+	// ChildRequestReopensTree starts the child in a new lifecycle without a new run of the root.
 	ChildRequestReopensTree ChildRequest = "reopens_tree"
-	// ChildRequestWaitsForRoot keeps the request until the root's tree runs again: the root is
-	// parked, or waits for its own todo, and a parked root's tree runs nothing (R36).
-	ChildRequestWaitsForRoot ChildRequest = "waits_for_root"
 )
 
-// ChildRequestOf decides where a request on a child starts its work, from whether its tree is live
-// and whether its root closed: it left the workflow at done, or Dispatch reopened it to a status
-// that is no park and no todo (R41's reopen of the necessary ancestors).
-func ChildRequestOf(treeLive, rootClosed bool) ChildRequest {
-	switch {
-	case treeLive:
+func ChildRequestOf(treeLive bool) ChildRequest {
+	if treeLive {
 		return ChildRequestInTree
-	case rootClosed:
-		return ChildRequestReopensTree
 	}
-	return ChildRequestWaitsForRoot
+	return ChildRequestReopensTree
 }

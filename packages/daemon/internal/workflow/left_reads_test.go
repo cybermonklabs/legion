@@ -44,7 +44,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 		mergedRoot(t, rig)
 		root := rig.issue(waitRoot)
 		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.engine.openCheck(ctx, tx, root, record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}, false)
+			return rig.engine.openCheck(ctx, tx, root, record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge})
 		})
 		if checks, reads := openCheckCount(rig, waitRoot), rig.rows(waitRoot, string(record.OutboxKindCloseRead)); checks != 1 || reads != 1 {
 			t.Fatalf("before the leave %s holds %d open production checks and %d close_read rows, want one of each", waitRoot, checks, reads)

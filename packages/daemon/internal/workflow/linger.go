@@ -210,7 +210,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.stopTree(ctx, tx, issue, status, plan, by); err != nil {
+		if err := e.stopTree(ctx, tx, issue, status, plan, by, true, nil); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -403,6 +403,9 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if err := e.openChecksIfMerged(ctx, tx, issue, merges, paths); err != nil {
+		return err
+	}
+	if err := e.closeReopenedTreeIfEmpty(ctx, tx, *root, members, issue.Key); err != nil {
 		return err
 	}
 	// This departure may be the last one any merged ancestor of the issue waited for, and not
@@ -1129,10 +1132,19 @@ func InWorkflow(issue record.Issue) bool {
 // retro's agent, and each checking worker as the checking worker; a member's issue did not close,
 // so its claims are told nothing. What it spares is what keeps the tree's close for later
 // (closeTreeIfDue).
-func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
-	members, err := e.treeMembers(ctx, tx, root)
-	if err != nil {
-		return err
+func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, rootLeaving bool, members []record.Issue) error {
+	if root.TreeReopenedEpoch != 0 {
+		if err := e.store.MarkTreeReopened(ctx, tx, root.Key, 0); err != nil {
+			return err
+		}
+		root.TreeReopenedEpoch = 0
+	}
+	if members == nil {
+		var err error
+		members, err = e.treeMembers(ctx, tx, root)
+		if err != nil {
+			return err
+		}
 	}
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil {
@@ -1145,10 +1157,10 @@ func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, sta
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
-	rootRetros := slices.Clone(spared[root.Key])
-	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
-	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
-		return err
+	if rootLeaving {
+		if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
+			return err
+		}
 	}
 	for _, member := range members {
 		// A check that already outlives this close keeps its worker reachable too. Its idle
@@ -1181,6 +1193,9 @@ func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, sta
 			return err
 		}
 	}
+	if !rootLeaving {
+		return nil
+	}
 	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
 		return err
 	}
@@ -1209,21 +1224,37 @@ func (e *Engine) closeTreeIfDue(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.closeTree(ctx, tx, root)
 }
 
+// The last member's leave stops the reopened tree but must not close the root's own work again.
+func (e *Engine) closeReopenedTreeIfEmpty(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, leaving string) error {
+	if root.TreeReopenedEpoch == 0 || !record.Stopped(root) {
+		return nil
+	}
+	for _, member := range members {
+		if member.Key != root.Key && member.Key != leaving && record.InWorkflow(member) {
+			return nil
+		}
+	}
+	running, err := record.TreeRunning(ctx, e.store, tx, root, e.cfg.Steps)
+	if err != nil || !running {
+		return err
+	}
+	if err := e.stopTree(ctx, tx, root, root.Status, retroClosePlan{}, "", false, members); err != nil {
+		return err
+	}
+	return e.closeTreeIfDue(ctx, tx, root)
+}
+
 // closeReopenedTree stops and closes the tree reopened for the members of root, which
 // closed, at root's next done or park (status, moved by by): root stands at phase done and leaves
 // no second time, so this is that tree's one stop. Its mark goes in the same fact
 // (record.Issue.TreeReopenedEpoch), so the tree reads as closed at once rather than when the close's
 // rows reserve its cleanup. The run's retro is owed as at any close (retroAtClose).
 func (e *Engine) closeReopenedTree(ctx context.Context, tx pgx.Tx, root record.Issue, status, by string) error {
-	if err := e.store.MarkTreeReopened(ctx, tx, root.Key, 0); err != nil {
-		return err
-	}
-	root.TreeReopenedEpoch = 0
 	plan, err := e.retroAtClose(ctx, tx, root, status)
 	if err != nil {
 		return err
 	}
-	if err := e.stopTree(ctx, tx, root, status, plan, by); err != nil {
+	if err := e.stopTree(ctx, tx, root, status, plan, by, true, nil); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, root, status); err != nil {

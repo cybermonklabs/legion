@@ -2039,20 +2039,15 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGat
 // by its lifecycle, but nothing hands that tree's work to the daemon, so the mark stands until the
 // label is back and the members come back then.
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
+	return root.MembersOwed && root.HandedOver && !Stopped(root) && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
 		TreeRuns(root, lifecycle, gate)
 }
 
-// treeLive is TreeLive over the facts of one root already in hand: its tree's lifecycle and its
-// own design gate. It is the one statement of the rule; the pass that judges many trees reads it
-// through liveRoots and the one that judges a single root through TreeLive, so no reader of
-// "this tree is live" can answer differently from another. A root at phase done has closed or
-// parked its tree, whose lifecycle stays open while a retro or a check delays the close; it is
-// live only where admission reopened it for its members' work (reopenedRuns). A parked
-// verification changes the status without ending the root's phase.
+// The old lifecycle can outlast a stop while a retro or a check uses it. Only a member's
+// request can make that stopped root's tree live again.
 func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	switch {
-	case root.Phase == phase.Done:
+	case Stopped(root):
 		return reopenedRuns(root, lifecycle)
 	case root.AwaitingPerson():
 		return true
@@ -2060,19 +2055,14 @@ func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle, gate)
 }
 
-// reopenedRuns says whether the tree of root, which stands at phase done, runs again for its
-// members: admission reopened it (Issue.TreeReopenedEpoch) and its lifecycle stands open under
-// the workflow at that epoch. A root's first close opens no epoch, and its close of a reopened
-// tree clears the mark (workflow's leave), so no close reads as a reopen.
+// A stopped root's tree runs for its members only at the epoch recorded when it reopened.
 func reopenedRuns(root Issue, lifecycle treelifecycle.Lifecycle) bool {
 	return root.TreeReopenedEpoch != 0 && lifecycle.OpenUnderWorkflow() && lifecycle.Epoch == root.TreeReopenedEpoch
 }
 
 // TreeLive says whether root's tree is live: its lifecycle stands open under the workflow's own
-// authority and the root is in its phases, or the root closed and the workflow reopened its tree for
-// its members (reopenedRuns), or the root waits in the line for its tree to be opened, or it waits
-// on a person with its architect live. A todo child of a live tree joins that tree even if its
-// Dispatch parent has no Legion record.
+// authority and its root runs, or it has reopened for its members. A todo child joins a live
+// tree even if its Dispatch parent has no Legion record.
 //
 // The lifecycle is what says a tree runs, not the slot rows: a slot now counts one issue the
 // daemon has started, so a tree runs with every one of its issues waiting for a slot, and a
@@ -2083,10 +2073,11 @@ func reopenedRuns(root Issue, lifecycle treelifecycle.Lifecycle) bool {
 // opened is live, so that a todo child recorded under it joins the tree its promotion opens,
 // and runs nothing yet. steps are the design-gate steps the deployment gates.
 func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if root.Phase == phase.Done && root.TreeReopenedEpoch == 0 {
-		return false, nil
-	}
-	if root.AwaitingPerson() {
+	if Stopped(root) {
+		if root.TreeReopenedEpoch == 0 {
+			return false, nil
+		}
+	} else if root.AwaitingPerson() {
 		return true, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -2101,17 +2092,19 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // closed tree was reopened for its members (reopenedRuns), and the root is not itself waiting in
 // the line for that tree to be opened (QueuedRoot).
 //
-// The old lifecycle can remain open while the root is stopped or queued for its next run.
-// Boot resume, stranded-claim detection and root status protection must not treat it as running.
+// This is tree liveness, not permission to run a stopped root's own work.
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return lifecycle.OpenUnderWorkflow() && (root.Phase != phase.Done || reopenedRuns(root, lifecycle)) && !QueuedRoot(root, lifecycle, gate)
+	if Stopped(root) {
+		return reopenedRuns(root, lifecycle)
+	}
+	return lifecycle.OpenUnderWorkflow() && !QueuedRoot(root, lifecycle, gate)
 }
 
 // TreeRunning is TreeRuns for a caller holding one root and no facts of a pass: it reads that
 // root's tree lifecycle and its design gate, and asks the one rule. steps are the design-gate
 // steps the deployment gates.
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Phase == phase.Done && root.TreeReopenedEpoch == 0 {
+	if !claim.IsTreeRoot(root.Key, root.Tree) || Stopped(root) && root.TreeReopenedEpoch == 0 {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)

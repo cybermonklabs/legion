@@ -1369,11 +1369,10 @@ from that branch. Setting a done root back to `todo` starts one next change of i
 merged, and runs its tree as a new generation, from its architect, only where a person confirmed
 that its work never merged ([the close](#the-close)).
 
-A request for new work on a closed child stays with its own tree. When the root closed as `done`,
-Dispatch reopens the child's ancestors and Legion's next admission pass reopens the same tree.
-The child's next change starts there without starting another run of the root. The next close or
-park of the root stops and closes the tree again. A child of a parked root waits for the root to
-return to `todo`.
+A request for new work on a closed child stays in its own tree. Dispatch reopens any closed
+ancestors. Even if the root stays parked, Legion reopens the tree after cleanup and starts the
+child’s work without restarting the root’s tasks. The tree closes when its last member leaves
+the workflow, or if the root is closed or parked again.
 
 ## The retro after a close
 

@@ -370,11 +370,21 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// A merged run still needs its checks. Dispatch's status authority does not record a check pass.
-// Only Dispatch decides a marked child close. Its reopen gate does not let the daemon undo it.
+// Dispatch's reopen gate refuses the daemon's undo of a marked child close.
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	controller := controllerStatusWrite(fact)
-	if fact.Status == record.DoneStatus && fact.Parent != "" && fact.StatusRights {
+	canSetBack := fact.Status != record.DoneStatus || fact.Parent == "" || !fact.StatusRights
+	if fact.Status == record.DoneStatus && !fact.DaemonActor && !fact.PersonsOwnStatus() &&
+		(controller || fact.StatusSession() != "") {
+		request, err := e.personsOpenRequest(ctx, tx, issue)
+		if err != nil {
+			return false, err
+		}
+		if request != nil {
+			return true, e.keepPersonsRequest(ctx, tx, issue, fact, request, canSetBack)
+		}
+	}
+	if !canSetBack {
 		return false, nil
 	}
 	if !record.OutOfWorkflow(fact.Status) || fact.PersonsOwnStatus() ||
@@ -414,10 +424,24 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		issue.Status = fact.Status
-		return true, e.keepStatus(ctx, tx, issue, fact)
+		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+			return true, err
+		}
+		if issue.TreeReopenedEpoch == 0 {
+			return true, nil
+		}
+		if err := e.stopTree(ctx, tx, issue, fact.Status, retroClosePlan{}, "", false, nil); err != nil {
+			return true, err
+		}
+		return true, e.closeTreeIfDue(ctx, tx, issue)
 	case record.VerificationParked(issue) && fact.Status == "todo" && (controller || fact.StatusSession() == ""):
 		if _, err := e.observeVerifyingStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
+		}
+		if issue.TreeReopenedEpoch != 0 {
+			if err := e.store.MarkTreeReopened(ctx, tx, issue.Key, 0); err != nil {
+				return false, err
+			}
 		}
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
@@ -427,7 +451,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 // A running tree may have no occupied slot; a root still awaiting its first slot is not running.
 func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	session := fact.StatusSession()
-	if session == "" || fact.StatusRights || controllerStatusWrite(fact) || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if session == "" || fact.StatusRights || controllerStatusWrite(fact) || fact.Parent != "" ||
+		!claim.IsTreeRoot(issue.Key, issue.Tree) || record.Stopped(issue) {
 		return false, nil
 	}
 	running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)

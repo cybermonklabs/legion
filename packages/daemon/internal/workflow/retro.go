@@ -1003,13 +1003,10 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 // at the report would retire the architect and reserve the lifecycle's cleanup before that wake
 // came, and the wake would then reopen the lifecycle with nothing left to close it. So the end
 // queues that close due once the hour has passed (record.TreeClose with RetrosEnded,
-// closeAfterRetros), which writes it then unless a retro of the tree is open again. A tree with a
-// retro or a production check the close waits on still open (checksTheCloseWaitsOn), whose root
-// is in the workflow, or whose closed root admission reopened it for its members
-// (record.TreeRunning), is left as it is: the end of that retro, the close of that check, or the
-// root's next done or park closes it.
+// closeAfterRetros). Another open retro or production check still holds cleanup. If the tree
+// runs again for its members, the last member's leave can close it instead.
 func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro, ended time.Time) error {
-	if len(open) > 0 || root.Phase != phase.Done {
+	if len(open) > 0 || !record.Stopped(root) {
 		return nil
 	}
 	if reopened, err := record.TreeRunning(ctx, e.store, tx, root, e.cfg.Steps); err != nil || reopened {

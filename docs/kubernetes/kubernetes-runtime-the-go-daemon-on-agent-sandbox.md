@@ -101,9 +101,8 @@ A change of parent can move a parked member and its descendants to a different l
 The move queues suspensions for claims still in the old tree, and a launch waits if a claim of the issue still runs there.
 The claims keep their sessions.
 
-A request on a closed child of a done root waits for admission to reopen the same tree at a new epoch.
+A request on a closed child can reopen the same tree at a new epoch after cleanup, even if its root is parked.
 The launch recreates any Sandbox that cleanup deleted, provisions the workspace from the child's branch and resumes the recorded session.
-A request on a child of a parked root waits for the root's own `todo`.
 
 Before the daemon opens its store, so before any schema write, image probe or reconcile, it checks that Agent Sandbox is installed and refuses a namespace that holds a Sandbox of its project whose pod template is neither of the containers its labels allow
 — for an issue's (`legion.dev/issue`), the one `roles` container or, from the layout before contract 39, exactly the six role containers;

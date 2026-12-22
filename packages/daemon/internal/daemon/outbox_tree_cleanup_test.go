@@ -208,7 +208,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			}
 
 			// Seed the legacy root before confirming cleanup of its former tree.
-			lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", root.Key, root.Generation)
+			lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", root.Key, root.Generation, record.OutOfWorkflowStatuses)
 			if err != nil || !reserved {
 				t.Fatalf("reserve the old tree's cleanup = %v, %v", reserved, err)
 			}
@@ -880,8 +880,8 @@ type reserveThen struct {
 	then func()
 }
 
-func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
-	lifecycle, reserved, err := s.Store.ReserveWorkflowTreeCleanup(ctx, project, tree, rootGeneration)
+func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64, outOfWorkflow []string) (treelifecycle.Lifecycle, bool, error) {
+	lifecycle, reserved, err := s.Store.ReserveWorkflowTreeCleanup(ctx, project, tree, rootGeneration, outOfWorkflow)
 	if then := s.then; then != nil {
 		s.then = nil
 		then()

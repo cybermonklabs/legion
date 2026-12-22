@@ -85,8 +85,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The `legion` label hands an issue to Legion without taking over the rest of its Dispatch project.
   A labelled issue under a recorded ancestor joins the nearest recorded ancestor's tree, even if its immediate parent is unrecorded.
   A request on a recorded child stays in its tree, whether or not the child carries the label.
-  If its root closed, Dispatch reopens the necessary ancestors and the daemon opens the tree after cleanup, without rerunning the root's tasks.
-  If its root is parked, the request waits for the root's own `todo`.
+  Dispatch reopens closed ancestors. The workflow reopens a stopped tree after cleanup for the child's request, even if its root stays parked.
+  The last member to leave closes the tree again; reopening does not restart the root's tasks.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.

@@ -371,19 +371,10 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owners are the workers of the issue's steps that take work (OpenStepsOf: each
-// running step that is not held and is no architect's) on an issue in the
-// workflow whose tree is running — this generation of it, by the one rule every reader of that
-// question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the
-// workflow, its root is in the workflow, and its root is not itself waiting in the line for the
-// tree to be opened. A closed tree's claims stay suspended until re-admission runs the tree
-// again, and a queued root's members are started by the promotion that opens the tree, which
-// gives each mid-phase member its own start (admit's startMidPhaseMembers): a start queued for
-// such an owner instead would re-point the claim at a tree with no lifecycle, and would put the
-// member in the line's first part ahead of its own root. It is the lifecycle rather than the
-// root's row because a row says the daemon has started that one issue and nothing about the
-// tree: a root that arrived from another tree carries one while the tree of its own has still to
-// be opened (record.KeepsSlot).
+// A suspended phase worker can resume only while its issue is in the workflow and its tree
+// runs. That includes members of a tree reopened under a stopped root, but not the root itself.
+// A queued root's promotion starts its members: a boot resume before that would create work
+// for a tree with no open lifecycle and let its members start ahead of that root.
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
 // root whose pull request merged into another issue's branch stands in merging, since that merge
 // moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
@@ -412,18 +403,14 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
+		if record.Stopped(issue) || len(OpenStepsOf(issue)) == 0 {
 			continue
 		}
 		root, ok := byKey[issue.Tree]
 		if !ok {
 			continue
 		}
-		// The tree must be running — this generation of it, by the one rule every reader of that
-		// question asks (record.TreeRuns, read here through record.RunningRoots): the workflow has
-		// opened its lifecycle and not closed it, the root is in the workflow, and the root is not
-		// itself waiting in the line for the tree to be opened, whose architect's first task comes
-		// with its promotion.
+		// A queued root's members wait for the tree's promotion before they can resume.
 		if _, runs := owners.running[root.Key]; !runs {
 			continue
 		}

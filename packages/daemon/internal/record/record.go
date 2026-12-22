@@ -617,18 +617,9 @@ func ParkedRoot(root Issue) bool {
 	return root.Status == "backlog" || root.Status == "icebox"
 }
 
-// A paused verification keeps its generation without closing the tree.
+// Only a stopped root of the named generation can be closed by its queued cleanup.
 func (i Issue) TreeClosedAt(generation uint64) bool {
-	return i.Phase == phase.Done && i.Generation == generation
-}
-
-// ClosedRoot says whether root closed its tree rather than parked it: it stands at phase done
-// with the status done, or with a status that is no park and no todo of its own, as Dispatch's
-// reopen of the necessary ancestors leaves it (R41). A request on a member of such a tree opens
-// the tree again under the root's generation (workflow core's ChildRequestOf), where a parked
-// root's tree waits for the root's own todo.
-func ClosedRoot(root Issue) bool {
-	return root.Phase == phase.Done && root.Status != "todo" && (root.Status == DoneStatus || !OutOfWorkflow(root.Status))
+	return Stopped(i) && i.Generation == generation
 }
 
 // Readmittable says whether a todo on this record starts a new generation of its tree: it is a

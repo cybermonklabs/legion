@@ -261,7 +261,7 @@ GROUPS = [
         "TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume",
         "TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk",
         "TestARootArchitectWithAQueuedRetroWakeIsNotSuspended",
-        "TestALabelledChildWaitsForItsNearestParkedRoot",
+        "TestALabelledChildStaysWithItsNearestParkedRoot",
         "TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt",
         "TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired",
         "TestARoundOverAGonePodIsEndedAgainAfterARestart",

@@ -243,25 +243,23 @@ func checkFirstChildAfterItsTreesCleanup(t *testing.T, parent string, file func(
 	assertSlots(t, pool, []record.Slot{{Issue: mnwChild, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestATodoEventRecordsALabelledChildWhileItsRootIsParked(t *testing.T) {
+func TestATodoEventStartsALabelledChildWithoutUnparkingItsRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	mnwRootAtDone(t, pool, "backlog", false, false)
 	before := mnwLifecycle(t, pool)
 	mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
-	got := issue(t, pool, mnwChild)
-	if got.Tree != mnwRoot || got.Phase != phase.Admitted || got.Status != "todo" {
-		t.Fatalf("filed child of a parked root = %+v, want admitted todo in %s", got, mnwRoot)
-	}
-	if lifecycle := mnwLifecycle(t, pool); lifecycle.OpenUnderWorkflow() || lifecycle.Epoch != before.Epoch {
-		t.Fatalf("parked root's lifecycle = %+v, want closed epoch %d", lifecycle, before.Epoch)
-	}
-	assertSlots(t, pool, nil)
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 	if got := issue(t, pool, mnwChild); got.Tree != mnwRoot || got.Phase != phase.Planning {
-		t.Fatalf("child after its root's todo = %+v, want planning in %s", got, mnwRoot)
+		t.Fatalf("child of a parked root = %+v, want planning in %s", got, mnwRoot)
 	}
+	if root := issue(t, pool, mnwRoot); root.Status != "backlog" || root.Phase != phase.Done || root.Generation != 1 || architectStarts(t, pool, mnwRoot) != 0 {
+		t.Fatalf("root after its child's start = %+v, want backlog at done with no new work", root)
+	}
+	if lifecycle := mnwLifecycle(t, pool); !lifecycle.OpenUnderWorkflow() || lifecycle.Epoch != before.Epoch+1 {
+		t.Fatalf("parked root's lifecycle = %+v, want open at epoch %d", lifecycle, before.Epoch+1)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: mnwChild, Index: 0, AdmittedAt: fixedNow}})
 }
 
 // A child the boot read records that waits on an unfinished Dispatch issue is recorded admitted and

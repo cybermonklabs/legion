@@ -199,22 +199,15 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			continue
 		}
 		issue, ok := recorded[c.Issue]
-		if !ok {
+		if !ok || issue.Key == issue.Tree && record.Stopped(issue) {
 			continue
 		}
 		root, ok := recorded[issue.Tree]
 		if !ok || root.AwaitingPerson() {
 			continue
 		}
-		// The tree must be running — this generation of it, by the one rule every reader of that
-		// question asks (record.TreeRuns): the workflow has opened its lifecycle and not closed
-		// it, the root is in the workflow, and the root is not itself waiting in the line for the
-		// tree to be opened. A root that waits there — one that never ran, a re-admitted one, one
-		// re-admitted before its close reserved the cleanup, whose ended run's
-		// lifecycle still stands open — is live for the ancestry hold's purposes (record.TreeLive)
-		// but runs nothing yet, and its architect's task comes with its promotion, so nothing of it
-		// is stranded. Nor is anything of a root waiting on a person, whose architect its answer
-		// resumes.
+		// A queued root's architect gets its task with promotion. A tree reopened for members
+		// can strand a child, but not the stopped root.
 		if _, runs := running[root.Key]; !runs {
 			continue
 		}

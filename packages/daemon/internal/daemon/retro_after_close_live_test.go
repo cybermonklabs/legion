@@ -39,9 +39,8 @@
 // given and the claims the runtime launched, and three tables through SQL: run_retros, for an
 // issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
 // as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
-// reserved (treeCleanup), and outbox, for the linger_close rows that name the end of a
-// tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
-// tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
+// reserved (treeCleanup), and outbox, for the close due an hour after the last retro
+// (expectRetroCloseWindow), the close it brings due (passHourAfterRetros), and for a retro phase's start
 // row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
 // branch's change of the Dispatch stand-in (dispatch_board_test.go), which the script's negative
 // control lays over main with it (scripts/e2e/docs/retro-after-close.md).
@@ -54,6 +53,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -837,8 +837,7 @@ func (r *retroLive) memberOpenAtRootClose() {
 	r.completesRetro(c, agent, taskMark{}, 4)
 }
 
-// The child's request must not end T's last retro. Its report lets T's architect retire and
-// completes cleanup so the child can re-enter.
+// The child's request does not end T's last retro or skip the hour before cleanup.
 func (r *retroLive) todoWaitsForClosedTreesLastRetro() {
 	c := r.lastMember
 	if c == "" {
@@ -857,8 +856,11 @@ func (r *retroLive) todoWaitsForClosedTreesLastRetro() {
 	epoch := r.lifecycleEpoch(r.tree)
 	r.childRequestWaitsForRetro(c, r.tree)
 	r.reportLastChildRetro(c)
+	r.waitState(token, supervise.StateSuspended)
+	r.expectRetroCloseWindow(r.tree)
+	r.passHourAfterRetros(r.tree)
 	r.waitState(token, supervise.StateRetired)
-	r.until("T's tree opens again after the last retro report", retroWait, func() bool {
+	r.until("T's tree opens again after the retro's cleanup window", retroWait*3, func() bool {
 		return r.lifecycleEpoch(r.tree) == epoch+1
 	})
 	r.root.end()
@@ -875,8 +877,8 @@ func (r *retroLive) rootClosedAfterPark() {
 	r.parkedRootClosed(r.r2, "icebox", true)
 }
 
-// R2's architect wakes for a finding while the retro is still open. Once that retro reports and
-// the architect finishes its turn, the tree's close retires the architect.
+// The finding can still wake R2's architect after the last retro ended. The close retires it
+// only after the window for that wake expires.
 func (r *retroLive) wokenRootStops() {
 	token := r.token(r.r2, claim.RoleArchitect)
 	r.mu.Lock()
@@ -886,7 +888,9 @@ func (r *retroLive) wokenRootStops() {
 		r.fail("no process of %s is held by the driver", token)
 	}
 	woken.endTurn()
-	r.until(string(token)+" retired after its tree's last retro reported", retroWait*3, func() bool {
+	r.expectRetroCloseWindow(r.r2)
+	r.passHourAfterRetros(r.r2)
+	r.until(string(token)+" retired once the close after its last retro was due", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateRetired)
 	})
 	held := r.d.claim(token)
@@ -902,8 +906,7 @@ func (r *retroLive) triagedRootClosed() {
 	r.parkedRootClosed(r.r3, "triage", false)
 }
 
-// R4's closed tree must finish its last retro and release its resources before opening a
-// new epoch for the child's request. The root has no new run of its own.
+// R4's child only re-enters after the wake window and cleanup of the prior epoch.
 func (r *retroLive) lastRetroReportReopensTreeForChild() {
 	root := r.r4
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
@@ -937,6 +940,11 @@ func (r *retroLive) lastRetroReportReopensTreeForChild() {
 	oldRoot, oldChild := r.d.state().Issues[root], r.d.state().Issues[c]
 	r.childRequestWaitsForRetro(c, root)
 	r.reportLastChildRetro(c)
+	r.expectRetroCloseWindow(root)
+	if got := r.d.state().Issues[c]; got.Tree != root || got.Phase != phase.Done || got.Generation != oldChild.Generation {
+		r.fail("%s after the retro report = %+v; its request must still wait for the old epoch's cleanup", c, got)
+	}
+	r.passHourAfterRetros(root)
 	r.until("the child's tree reopening after old cleanup", retroWait*3, func() bool {
 		state := r.d.state()
 		child, rootIssue := state.Issues[c], state.Issues[root]
@@ -1024,12 +1032,12 @@ func (r *retroLive) parkedRootClosed(root, status string, withArchitect bool) {
 		return
 	}
 	finding := r.publishFinding(root, architect.token, agent)
-	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
 	r.completesRetro(root, agent, mark, 4)
 	if _, open := r.retrosAfterClose(root); open != 0 {
 		r.fail("%s's run_retros rows hold %d open retros after its report, want none: the report ended the tree's last open retro", root, open)
 	}
 	r.note("read back: the retro's report ended the last open retro of %s's tree", root)
+	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
 }
 
 // ---- the processes the driver plays --------------------------------------------------------------
@@ -2123,6 +2131,46 @@ func (r *retroLive) treeCleanup(root string) (bool, int64) {
 		r.fail("read the lifecycle of %s: %v", root, err)
 	}
 	return started, epoch
+}
+
+func (r *retroLive) expectRetroCloseWindow(root string) {
+	r.t.Helper()
+	var due, ended time.Time
+	r.until("the close queued after the last retro of "+root, retroWait, func() bool {
+		err := r.st.Pool().QueryRow(r.t.Context(), `select next_at, (payload->>'retrosEnded')::timestamptz from outbox
+			where issue = $1 and kind = 'linger_close' and payload->>'retrosEnded' is not null
+			order by (payload->>'retrosEnded')::timestamptz desc limit 1`, root).Scan(&due, &ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			r.fail("read the close queued after %s's last retro: %v", root, err)
+		}
+		return true
+	})
+	if after := due.Sub(ended); (after - time.Hour).Abs() > time.Second {
+		r.fail("the close of %s is due %s after its retro ended, want an hour", root, after)
+	}
+	if started, _ := r.treeCleanup(root); started {
+		r.fail("cleanup of %s was reserved before the hour after its retro elapsed", root)
+	}
+}
+
+// Move the recorded retro end and the queued close's copy together: a due row alone still
+// waits until the hour after the end it names.
+func (r *retroLive) passHourAfterRetros(root string) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update run_retros set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update outbox set next_at = now(), payload = jsonb_set(payload, '{retrosEnded}',
+			to_jsonb(to_char(((payload->>'retrosEnded')::timestamptz - interval '61 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+			where issue = $1 and kind = 'linger_close' and payload->>'retrosEnded' is not null`, root)
+		return err
+	}); err != nil {
+		r.fail("bring the close after %s's retro due: %v", root, err)
+	}
 }
 
 // queuedRetroStarts is how many supervise start rows of issue's retro phase the outbox still

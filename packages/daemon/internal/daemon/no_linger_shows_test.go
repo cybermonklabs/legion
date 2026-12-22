@@ -154,7 +154,7 @@ func closeNoLingerRoot(rig *childArchitectRig) record.Issue {
 	rig.apply("root-done", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed",
 		Status: record.DoneStatus, PersonActor: "operator", HandedOver: true, Title: "root", Rank: "U"})
 	root := readIssue(t, rig.pool, doorRoot)
-	if root == nil || !root.Left() || root.Status != record.DoneStatus {
+	if root == nil || record.InWorkflow(*root) || root.Status != record.DoneStatus {
 		t.Fatalf("the root after done = %+v, want it out of the workflow at done", root)
 	}
 	return *root

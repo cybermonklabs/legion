@@ -744,7 +744,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	if err := st.PutClaim(ctx, bound); err != nil {
 		t.Fatalf("retire the own claim %s: %v", own.Token, err)
 	}
-	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve the cleanup of %s = reserved %t, %v", rootIssue, reserved, err)
 	}

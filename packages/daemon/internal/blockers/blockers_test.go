@@ -200,8 +200,8 @@ func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 		{Key: "LEGION-12", Tree: "LEGION-10", Parent: &parent, Phase: phase.Admitted, Status: "todo"},
 	}
 	facts := record.LineFacts{ChildWaits: map[string]record.ChildWait{parent: {Parent: parent, Open: []record.OpenChild{
-		{Key: "LEGION-11", Status: "todo", Released: true, Cycle: parent},
-		{Key: "LEGION-12", Status: "todo", Released: true},
+		{Key: "LEGION-11", Status: "todo", InWorkflow: true, Cycle: parent},
+		{Key: "LEGION-12", Status: "todo", InWorkflow: true},
 	}}}}
 	want := []record.BlockedIssue{
 		{Issue: "LEGION-10", BlockedBy: []string{"LEGION-11", "LEGION-12"}},

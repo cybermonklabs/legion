@@ -850,8 +850,8 @@ type Issue struct {
 	// Absent where the record holds no rank, and on an issue the workflow does not record.
 	Rank     string `json:"rank,omitempty"`
 	RootRank string `json:"rootRank,omitempty"`
-	// TreeRuns reports record.TreeRuns on recorded roots. The root's phase must not have ended,
-	// its lifecycle must stand open under the workflow, and it must not be queued to reopen it.
+	// TreeRuns reports lifecycle liveness on a recorded root, including a stopped root whose
+	// tree reopened for its members.
 	// A recorded false differs from omission for non-roots and callers below gateBasisContract.
 	TreeRuns *bool `json:"treeRuns,omitempty"`
 	// Repo is the repository (owner/name) the issue targets and DefaultBranch that repository's

@@ -21,21 +21,18 @@ func TestATreeClosesAtOnceUnlessARetroOrACheckStillWorksInIt(t *testing.T) {
 	}
 }
 
-// A request on a child never makes it a root: it runs in its live tree, reopens the tree of a
-// closed root, or waits for a parked root's return.
+// A child starts in its own tree whether or not the tree needs to reopen.
 func TestARequestOnAChildStaysInItsOwnTree(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		treeLive, rootClosed bool
-		want                 ChildRequest
+		treeLive bool
+		want     ChildRequest
 	}{
-		{true, false, ChildRequestInTree},
-		{true, true, ChildRequestInTree},
-		{false, true, ChildRequestReopensTree},
-		{false, false, ChildRequestWaitsForRoot},
+		{true, ChildRequestInTree},
+		{false, ChildRequestReopensTree},
 	} {
-		if got := ChildRequestOf(c.treeLive, c.rootClosed); got != c.want {
-			t.Errorf("ChildRequestOf(tree live %t, root closed %t) = %q, want %q", c.treeLive, c.rootClosed, got, c.want)
+		if got := ChildRequestOf(c.treeLive); got != c.want {
+			t.Errorf("ChildRequestOf(tree live %t) = %q, want %q", c.treeLive, got, c.want)
 		}
 	}
 }

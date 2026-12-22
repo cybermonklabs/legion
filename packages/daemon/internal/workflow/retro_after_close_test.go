@@ -2172,7 +2172,7 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its root's generation 1", request)
 		}
 	}
-	lifecycle, reserved, err := releaseStore(t, pool).ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].RootGeneration)
+	lifecycle, reserved, err := releaseStore(t, pool).ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].RootGeneration, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("the reservation of the tree's cleanup for its tree_close row = %+v, reserved %t, %v; want it reserved", lifecycle, reserved, err)
 	}

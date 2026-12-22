@@ -57,7 +57,7 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	store := migratedStore(t)
 	ctx := context.Background()
 	openClosedTree(t, store)
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved || lifecycle.Epoch != 1 {
 		t.Fatalf("reserve before any claim = %+v, reserved %t, err %v", lifecycle, reserved, err)
 	}
@@ -88,7 +88,7 @@ func TestAStaleCloseDoesNotReserveTheEpochAChildReopened(t *testing.T) {
 	st := migratedStore(t)
 	ctx := t.Context()
 	openClosedTree(t, st)
-	first, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	first, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved || first.Epoch != 1 {
 		t.Fatalf("reserve the old epoch = %+v, reserved %t, %v", first, reserved, err)
 	}
@@ -103,7 +103,7 @@ func TestAStaleCloseDoesNotReserveTheEpochAChildReopened(t *testing.T) {
 		}); err != nil {
 		t.Fatal(err)
 	}
-	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || reserved {
+	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses); err != nil || reserved {
 		t.Fatalf("reserve a stale close after reopen = %t, %v; want no reservation", reserved, err)
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -111,7 +111,7 @@ func TestAStaleCloseDoesNotReserveTheEpochAChildReopened(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	next, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	next, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved || next.Epoch != 2 {
 		t.Fatalf("reserve after the root closes again = %+v, reserved %t, %v; want epoch 2", next, reserved, err)
 	}
@@ -126,7 +126,7 @@ func TestACloseOfAGenerationTheRootNeverClosedAtReservesNothing(t *testing.T) {
 	ctx := context.Background()
 	openClosedTree(t, store)
 	for _, generation := range []uint64{0, 2, 1 << 63} {
-		if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, generation); err != nil || reserved {
+		if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, generation, record.OutOfWorkflowStatuses); err != nil || reserved {
 			t.Fatalf("reserve at generation %d = %+v, reserved %t, err %v; want nothing reserved and no error", generation, lifecycle, reserved, err)
 		}
 	}
@@ -162,7 +162,7 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	agent := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
 
-	if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || reserved {
+	if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses); err != nil || reserved {
 		t.Fatalf("reserve with a retro of the tree open = %+v, reserved %t, err %v; want nothing reserved and no error", lifecycle, reserved, err)
 	}
 	bound, err := store.AdmitClaim(ctx, agent)
@@ -171,7 +171,7 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 
 	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved || lifecycle.Epoch != 1 {
 		t.Fatalf("reserve once the retro ended = %+v, reserved %t, err %v; want epoch 1 reserved", lifecycle, reserved, err)
 	}
@@ -192,11 +192,11 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedClosedRoot(t, store, 1)
-	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
+	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
 		t.Fatalf("workflow reserve against operator tree: reserved %t, err %v", reserved, err)
 	}
 	// A zero generation is not an authority tag: the workflow entry point reserves nothing.
-	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 0); err != nil || reserved {
+	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 0, record.OutOfWorkflowStatuses); err != nil || reserved {
 		t.Fatalf("workflow reserve with generation 0: reserved %t, err %v", reserved, err)
 	}
 	// Nor can a physical cleanup run without an explicit reserved epoch.
@@ -257,7 +257,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	store := migratedStore(t)
 	ctx := context.Background()
 	openClosedTree(t, store)
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = %+v, reserved %t, err %v", lifecycle, reserved, err)
 	}
@@ -270,7 +270,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	if _, err := restarted.AdmitClaim(ctx, claim); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("delayed child claim after restart = %v, want the reservation's wait", err)
 	}
-	retry, resumed, err := restarted.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	retry, resumed, err := restarted.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !resumed || retry.Epoch != lifecycle.Epoch {
 		t.Fatalf("reservation retry after restart = %+v, resumed %t, err %v", retry, resumed, err)
 	}
@@ -292,7 +292,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err != nil || first.TreeEpoch != 1 {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
@@ -335,7 +335,7 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 		ctx := context.Background()
 		openClosedTree(t, store)
 		holdSerializerThenLock(t, store, lifecycleRow, func() error {
-			_, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+			_, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 			if err == nil && !reserved {
 				return errors.New("reserved nothing")
 			}
@@ -346,7 +346,7 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 		store := migratedStore(t)
 		ctx := context.Background()
 		openClosedTree(t, store)
-		lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+		lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 		if err != nil || !reserved {
 			t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 		}
@@ -367,7 +367,7 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	store := migratedStore(t)
 	ctx := context.Background()
 	openClosedTree(t, store)
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
@@ -561,7 +561,7 @@ func TestAWorkflowCloseOfATreeNeverOpenedReservesNothing(t *testing.T) {
 	store := migratedStore(t)
 	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1,
 		Status: "backlog", Rank: "A", LastDispatchSeq: 1, HandedOver: true})
-	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1, record.OutOfWorkflowStatuses)
 	if err != nil || reserved {
 		t.Fatalf("ReserveWorkflowTreeCleanup of a tree never opened = %+v, %t, %v; want nothing reserved and no error", lifecycle, reserved, err)
 	}

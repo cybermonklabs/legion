@@ -99,11 +99,84 @@ func TestAChildRequestReopensItsClosedTreeOnce(t *testing.T) {
 				})
 			}
 			apply("child-request-replayed")
-			if tc.rootStatus == "backlog" {
-				check(5, 1, phase.Done, false)
-			} else {
-				check(6, 2, phase.Admitted, true)
+			check(6, 2, phase.Admitted, true)
+		})
+	}
+}
+
+func TestTheLastMemberClosesAReopenedTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		at           phase.Phase
+		epoch        uint64
+	}{
+		{"closed", "in_progress", phase.Done, 2},
+		{"parked", "backlog", phase.Done, 2},
+		{"paused verification", "backlog", phase.Verifying, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const root, first, last = "LEGION-208", "LEGION-209", "LEGION-210"
+			ctx := t.Context()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			records := record.NewStore()
+			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+				DefaultBranch: "main", Phase: tc.at, Status: tc.status, HandedOver: true, Generation: 4})
+			for _, key := range []string{first, last} {
+				seedIssue(t, pool, record.Issue{Key: key, Tree: root, Parent: new(root), Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+					DefaultBranch: "main", Phase: phase.Done, Status: "done", Generation: 5, LastDispatchSeq: 8})
 			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+					return err
+				}
+				if tc.at == phase.Done {
+					if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+						return err
+					}
+					if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root, 1); err != nil {
+						return err
+					}
+				}
+				for _, key := range []string{first, last} {
+					if err := records.ConfirmNeverMerged(ctx, tx, key); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			move := func(key, to string, seq int64) {
+				t.Helper()
+				fact := intake.DispatchIssue{Key: key, Parent: root, Status: to, Seq: seq, Type: "issue.updated",
+					ResolvedRepo: "acme/widgets", PersonActor: "person", StatusChanged: true}
+				if _, err := intake.ApplyFact(ctx, pool, "dispatch", key+"-"+to, fact, engine); err != nil {
+					t.Fatalf("move %s to %s: %v", key, to, err)
+				}
+			}
+			check := func(epoch uint64, closes bool) {
+				t.Helper()
+				got := storedIssue(t, pool, root)
+				if got.TreeReopenedEpoch != epoch || got.Phase != tc.at || got.Status != tc.status || got.Generation != 4 || got.TreeRun() != 4 {
+					t.Fatalf("root after the member's move = %+v, want its original status and generation, reopen mark %d", got, epoch)
+				}
+				var queued, started bool
+				if err := pool.QueryRow(ctx, `select
+					exists (select 1 from outbox where issue = $1 and payload->>'op' = 'tree_close' and payload->>'linger' = '4'),
+					exists (select 1 from outbox where issue = $1 and payload->>'op' = 'start')`, root).Scan(&queued, &started); err != nil {
+					t.Fatal(err)
+				}
+				if queued != closes || started {
+					t.Fatalf("root's work queued a tree close: %t, queued a start: %t; want close %t and no start", queued, started, closes)
+				}
+			}
+			move(first, "todo", 9)
+			move(last, "todo", 9)
+			check(tc.epoch, false)
+			move(first, "done", 10)
+			check(tc.epoch, false)
+			move(last, "done", 10)
+			check(0, true)
 		})
 	}
 }

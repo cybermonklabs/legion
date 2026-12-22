@@ -248,8 +248,7 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 	return observed, nil
 }
 
-// RequestInPlace opens a closed child's tree if cleanup permits it. A parked root needs its
-// own todo; a closed root's own request still belongs to admission.
+// A member can reopen a stopped tree, but only admission starts a new run of its root.
 func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return !issue.Readmittable(), nil
@@ -270,8 +269,8 @@ func (e *Engine) reopenChildTree(ctx context.Context, tx pgx.Tx, root record.Iss
 	if err != nil {
 		return false, err
 	}
-	// An open retro or check can still be using the resources of the closing epoch.
-	if !found || !prior.CleanupStarted {
+	// A verification pause leaves its epoch open. An actual close must finish cleanup first.
+	if !found || !prior.CleanupStarted && !(record.VerificationParked(root) && prior.OpenUnderWorkflow()) {
 		return false, nil
 	}
 	lifecycle, err := e.store.OpenTreeLifecycle(ctx, tx, project, root.Tree, treelifecycle.AuthorityWorkflow)
@@ -289,10 +288,10 @@ func (e *Engine) reopenChildTree(ctx context.Context, tx pgx.Tx, root record.Iss
 }
 
 // ResumeRequestsAfterCleanup runs inside the transaction that confirmed the old epoch's cleanup.
-// Only a pending member request can open a new epoch; a parked root must get its own todo.
+// Only a pending member request can open a new epoch for a stopped root.
 func (e *Engine) ResumeRequestsAfterCleanup(ctx context.Context, tx pgx.Tx, tree string) error {
 	root, err := e.store.Issue(ctx, tx, tree)
-	if err != nil || root == nil || !record.ClosedRoot(*root) {
+	if err != nil || root == nil || !record.Stopped(*root) {
 		return err
 	}
 	members, err := e.store.TreeIssues(ctx, tx, tree)
@@ -354,20 +353,18 @@ func (e *Engine) ResumeRequestsAfterCleanup(ctx context.Context, tx pgx.Tx, tree
 	return nil
 }
 
-// ChildRequestPlace is where a request on child, a member of a tree, starts its work, as the
-// workflow core decides it (coreworkflow.ChildRequestOf) from whether the tree is live
-// (record.TreeLive) and whether its root closed (record.ClosedRoot), with the root's record, nil
-// where the record holds none, which waits as a parked root's tree does.
+// ChildRequestPlace leaves a request in its own tree. Opening a new epoch requires a recorded
+// root whose own work has stopped.
 func (e *Engine) ChildRequestPlace(ctx context.Context, tx pgx.Tx, child record.Issue) (coreworkflow.ChildRequest, *record.Issue, error) {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
-		return coreworkflow.ChildRequestWaitsForRoot, nil, err
+		return "", nil, err
 	}
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil {
-		return coreworkflow.ChildRequestWaitsForRoot, nil, err
+	if err != nil || !live && !record.Stopped(*root) {
+		return "", root, err
 	}
-	return coreworkflow.ChildRequestOf(live, record.ClosedRoot(*root)), root, nil
+	return coreworkflow.ChildRequestOf(live), root, nil
 }
 
 // A child that cannot start keeps the request and its Dispatch observation together.

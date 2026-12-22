@@ -167,7 +167,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 			t.Fatalf("open the lifecycle of %s: %v", tree, err)
 		}
 	}
-	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootKey, 1)
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootKey, 1, record.OutOfWorkflowStatuses)
 	if err != nil || !reserved {
 		t.Fatalf("reserve the old tree's cleanup = %+v, %t, %v; want it reserved", lifecycle, reserved, err)
 	}

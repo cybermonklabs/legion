@@ -184,7 +184,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // agent an idle release took, and the root architect a finding of it wakes, could not come back
 // while the retro runs. The end of that retro closes the tree again, and its tree_close reserves
 // the cleanup then.
-func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
+func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64, outOfWorkflow []string) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
 	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -217,9 +217,9 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
 		// A delayed close names the old generation even after a child reopens its tree.
-		if err := tx.QueryRow(ctx, `select generation, phase = 'done' and tree_reopened_epoch is distinct from $2,
+		if err := tx.QueryRow(ctx, `select generation, (phase = 'done' or status = any($3)) and tree_reopened_epoch is distinct from $2,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree, epoch).Scan(&generation, &closed, &retroOpen); err != nil {
+			from issues where key = $1 for update`, tree, epoch, outOfWorkflow).Scan(&generation, &closed, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
 		if uint64(generation) != rootGeneration || !closed || retroOpen {
