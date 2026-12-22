@@ -1248,7 +1248,15 @@ const SHAPE_HELD =
   "This version of Dispatch can show this description but not edit it, because it holds content that this version cannot create.";
 
 test("a writer's description holding a requirement with a list is drawn whole, read-only, under the line, and nothing is written", async () => {
-  const { editor, onSave, scope } = described(LISTED, true, undefined, undefined, undefined, undefined, readerManifest);
+  const { editor, onSave, scope } = described(
+    LISTED,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readerManifest
+  );
   await waitFor(() => expect(scope.queryByText(SHAPE_HELD)).not.toBeNull());
   const { box } = await editor();
   await waitFor(() => expect(box.getAttribute("contenteditable")).toBe("false"));
@@ -1302,7 +1310,15 @@ test("a writer's paragraph-only description under that manifest is still edited 
 });
 
 test("a reader's description holding a list shows every word, and no line", async () => {
-  const { editor, scope } = described(LISTED, false, undefined, undefined, undefined, undefined, readerManifest);
+  const { editor, scope } = described(
+    LISTED,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readerManifest
+  );
   const { box } = await editor();
   expect(box.textContent).toContain(LATE);
   expect(box.getAttribute("contenteditable")).toBe("false");
