@@ -279,25 +279,34 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	// Registered before the daemon starts, so it runs once the daemon has stopped.
 	t.Cleanup(func() { sweepIssueCreateArm(t, in, arm.namespace, evidence) })
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
-	// The stand-in drives a launch's script on any turn of its session, prompted or not. The
-	// architect's turn comes from a kept message to its role topic, which the listener holds for
-	// the architect's first holder, so the probe takes no turn of the seeded task or the daemon's
-	// own wakes on trust; the controller's comes from the start message the daemon gives every
-	// controller it launches (ControllerStartMessage).
+	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
+	// controller's only once the architect has finished its own: a turn of the controller's before
+	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
+	// call. Each script's turn comes from a kept message to its launch's role topic, which the
+	// listener holds for that role's first holder, so the probe takes no turn of the seeded task or
+	// the daemon's own wakes on trust: the architect's now, the controller's once the architect is
+	// done.
+	awaitScript := func(what string, token claim.Token, bound time.Duration) {
+		r.await(what, bound, func() bool {
+			// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
+			for _, token := range []claim.Token{architect, controller} {
+				if c, found := firstMessageRecordedClaim(t, r, token); found && c.State == supervise.StateFailed {
+					t.Fatalf("%s failed before its scripted calls: %s (%s)", token, c.Failure, c.FailureCause)
+				}
+			}
+			return standin.finished(token)
+		})
+	}
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
 		"Run the issue-create probe.", nil, "issue-create-"+issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the architect's turn: %v", err)
 	}
-
-	r.await("the architect's and the controller's scripted calls", 30*time.Minute, func() bool {
-		// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
-		for _, token := range []claim.Token{architect, controller} {
-			if c, found := firstMessageRecordedClaim(t, r, token); found && c.State == supervise.StateFailed {
-				t.Fatalf("%s failed before its scripted calls: %s (%s)", token, c.Failure, c.FailureCause)
-			}
-		}
-		return standin.finished(architect) && standin.finished(controller)
-	})
+	awaitScript("the architect's scripted calls", architect, 30*time.Minute)
+	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(controller),
+		"Run the issue-create probe.", nil, "issue-create-controller-"+issue, rigLaunchSession); err != nil {
+		t.Fatalf("publish the controller's turn: %v", err)
+	}
+	awaitScript("the controller's scripted calls", controller, 10*time.Minute)
 	architectClaim, _ := firstMessageRecordedClaim(t, r, architect)
 	controllerClaim, _ := firstMessageRecordedClaim(t, r, controller)
 	issueCreatePods(t, r, client, arm.namespace, in.controllerPod, architectClaim, controllerClaim)
@@ -894,12 +903,11 @@ type issueCreateScript struct {
 	results  map[string]issueCreateStepResult
 	finished bool
 	failure  string
-	done     chan struct{}
 }
 
 // issueCreateStandin is the one model endpoint every pod of an arm reaches. It attributes each
-// Messages request to the launch whose system prompt names it first (ownTopic), answers that
-// launch's turns with its script's next call, and every other request with a turn that ends.
+// Messages request to its launch (launch), answers that launch's turns with its script's next
+// call, and every other request with a turn that ends.
 type issueCreateStandin struct {
 	url string
 
@@ -922,11 +930,11 @@ func serveIssueCreateStandin(t *testing.T, host, file string) *issueCreateStandi
 }
 
 // script gives token's launch its calls, the first after the launch after has finished its own
-// where after is set.
+// where after is set: a turn of token's before then ends with no call.
 func (s *issueCreateStandin) script(token claim.Token, role string, after claim.Token, steps []issueCreateStep) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.scripts[string(token)] = &issueCreateScript{role: role, after: after, steps: steps, results: map[string]issueCreateStepResult{}, done: make(chan struct{})}
+	s.scripts[string(token)] = &issueCreateScript{role: role, after: after, steps: steps, results: map[string]issueCreateStepResult{}}
 }
 
 func (s *issueCreateStandin) finished(token claim.Token) bool {
@@ -998,22 +1006,8 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		s.note(kind, "", "")
 		return
 	}
-	token := ownTopic(m.systemText(), func(token string) bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		_, ok := s.scripts[token]
-		return ok
-	})
-	step, wait, call := s.next(token, m, false)
-	if wait != nil {
-		// A launch that waits on another holds its turn open until that one finishes, and after
-		// ten minutes makes its call all the same, which the front's record then shows overlapping.
-		select {
-		case <-wait:
-		case <-time.After(10 * time.Minute):
-		}
-		step, _, call = s.next(token, m, true)
-	}
+	token := s.launch(m)
+	step, call := s.next(token, m)
 	if call == "" {
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("The issue-create probe's turn is done."))
 		s.note(kind, token, "")
@@ -1023,15 +1017,37 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	s.note(kind, token, step.id)
 }
 
+// launch is the launch m is from: the one whose own role topic its system prompt names first
+// (ownTopic), and otherwise the project's controller where m's conversation holds the start
+// message the daemon gives each controller it launches as its session's first turn
+// (ControllerStartMessage). The controller's addressing names no role topic of its own
+// (controllerSpawnSpec), and no other launch is sent that message.
+func (s *issueCreateStandin) launch(m roleProfileMessages) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
+		return token
+	}
+	if !strings.Contains(m.userText(), ControllerStartMessage) {
+		return ""
+	}
+	for token := range s.scripts {
+		if claim.Token(token).IsController() {
+			return token
+		}
+	}
+	return ""
+}
+
 // next reads the results of token's script that m carries and answers its next call: the step and
-// the tool it calls, "" where the script has no call left or the request offers no shell tool, and
-// the channel to wait on first where the script waits on another launch that has not finished.
-func (s *issueCreateStandin) next(token string, m roleProfileMessages, waited bool) (issueCreateStep, <-chan struct{}, string) {
+// the tool it calls, "" where the script has no call left, the request offers no shell tool, or
+// the script waits on another launch that has not finished its own.
+func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCreateStep, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	script := s.scripts[token]
 	if script == nil || script.finished || len(m.Tools) == 0 {
-		return issueCreateStep{}, nil, ""
+		return issueCreateStep{}, ""
 	}
 	for _, step := range script.steps {
 		text, isError, has := m.toolResult(step.id)
@@ -1043,27 +1059,25 @@ func (s *issueCreateStandin) next(token string, m roleProfileMessages, waited bo
 			}
 			continue
 		}
-		if waiting := s.scripts[string(script.after)]; !waited && script.after != "" && waiting != nil && !waiting.finished {
-			return step, waiting.done, ""
+		if waiting := s.scripts[string(script.after)]; waiting != nil && !waiting.finished {
+			return issueCreateStep{}, ""
 		}
 		names := m.toolNames()
 		at := slices.IndexFunc(names, func(name string) bool { return strings.TrimLeft(name, "_") == "bash" })
 		if at < 0 {
 			script.failure = fmt.Sprintf("the %s's request offers no bash tool: %v", script.role, names)
 			script.finished = true
-			close(script.done)
-			return issueCreateStep{}, nil, ""
+			return issueCreateStep{}, ""
 		}
 		result := script.results[step.id]
 		if result.Sent.IsZero() {
 			result.Command, result.Sent = step.command, time.Now()
 			script.results[step.id] = result
 		}
-		return step, nil, names[at]
+		return step, names[at]
 	}
 	script.finished = true
-	close(script.done)
-	return issueCreateStep{}, nil, ""
+	return issueCreateStep{}, ""
 }
 
 // note writes one line of what the stand-in answered: no body, so no prompt or credential.
