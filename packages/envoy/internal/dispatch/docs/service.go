@@ -93,11 +93,14 @@ type Deps struct {
 	// delays of their own: the time left to a mark's TTL, and the delay settleAfter's caller hands
 	// it (SettleNow's 0). Zero or less means DefaultSettle, 2 s. The timer runs on Clock, so with a
 	// fake Clock a settlement runs only once the test moves the fake past its delay.
-	Settle            time.Duration
-	MarkWait          time.Duration
-	UnrecordedMarkTTL time.Duration
-	MaxLiveRooms      int
-	MaxDocConnections int
+	Settle time.Duration
+	// SettlementResumePeriod overrides the resumption cadence in tests only. Zero keeps
+	// SettlementResumeInterval. It does not change how old a pending settlement must be.
+	SettlementResumePeriod time.Duration
+	MarkWait               time.Duration
+	UnrecordedMarkTTL      time.Duration
+	MaxLiveRooms           int
+	MaxDocConnections      int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
 	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
@@ -249,10 +252,11 @@ type Service struct {
 	origins     text.Origins
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
-	formGate          atomic.Pointer[FormGate]
-	settle            time.Duration
-	markWait          time.Duration
-	unrecordedMarkTTL time.Duration
+	formGate               atomic.Pointer[FormGate]
+	settle                 time.Duration
+	settlementResumePeriod time.Duration
+	markWait               time.Duration
+	unrecordedMarkTTL      time.Duration
 	// editNoticeQuiet is Deps.EditNoticeQuiet, with its default applied.
 	editNoticeQuiet time.Duration
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
@@ -1219,30 +1223,31 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:             deps.Store,
-		persistence:       persist,
-		processID:         processID,
-		events:            deps.Events,
-		identity:          deps.Identity,
-		origins:           deps.Origins,
-		settle:            settle,
-		markWait:          markWait,
-		now:               time.Now,
-		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		unrecordedMarkTTL: unrecordedMarkTTL,
-		editNoticeQuiet:   editNoticeQuiet,
-		clock:             serviceClock,
-		excerptClock:      deps.Clock,
-		shutdownDrain:     deps.ShutdownDrainDeadline,
-		buildCommit:       deps.BuildCommit,
-		markingRule:       refs.BlockIndexMarkingRule,
-		blockIndexBound:   blockIndexBound,
-		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
-		connectionCap:     connectionCap,
-		maxPendingItems:   maxUpdateItems,
-		logger:            deps.Logger,
+		store:                  deps.Store,
+		persistence:            persist,
+		processID:              processID,
+		events:                 deps.Events,
+		identity:               deps.Identity,
+		origins:                deps.Origins,
+		settle:                 settle,
+		settlementResumePeriod: deps.SettlementResumePeriod,
+		markWait:               markWait,
+		now:                    time.Now,
+		markTimer:              markTimerOn(deps.Clock),
+		timers:                 make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:      unrecordedMarkTTL,
+		editNoticeQuiet:        editNoticeQuiet,
+		clock:                  serviceClock,
+		excerptClock:           deps.Clock,
+		shutdownDrain:          deps.ShutdownDrainDeadline,
+		buildCommit:            deps.BuildCommit,
+		markingRule:            refs.BlockIndexMarkingRule,
+		blockIndexBound:        blockIndexBound,
+		reads:                  newDocumentReads(readBudget),
+		roomCap:                roomCap,
+		connectionCap:          connectionCap,
+		maxPendingItems:        maxUpdateItems,
+		logger:                 deps.Logger,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

@@ -35,16 +35,20 @@ const settlementResumeBatch = 50
 const settlementResumptionLease = "settlement-resumption"
 
 // RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every SettlementResumeInterval,
-// until ctx ends (resumeOwedSettlements). Each pass runs under settlementResumptionLease for the
-// period SettlementResumeInterval (duty.RunLeased), so one of the envoy-dispatch processes serving
-// the database runs it per period, in that process, and the next pass may run in another. A
-// document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
-// reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
+// at most settlementResumeBatch of them in a pass, at start and every period until ctx ends.
+// Each pass runs under settlementResumptionLease, so only one process runs it per period.
+// Production uses SettlementResumeInterval; tests can select a cadence without changing the age
+// threshold or the deadlines on lease statements. A document nobody opens can still settle
+// whether or not its issue is closed: its ask blocks reach the open asks, or are saved resolved
+// on a closed issue.
 // It picks untried documents first and then the oldest tried_at, recording each try in
 // doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
+	period := s.settlementResumePeriod
+	if period <= 0 {
+		period = SettlementResumeInterval
+	}
+	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, period, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
 			s.log().Error("dispatch: resume owed document settlements", "error", err)
 		}
