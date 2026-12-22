@@ -1,0 +1,42 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The sleep rule of the TypeScript tests. Each package that holds a test file in its scope has the
+# test sleep_rule, which sleep_rule.bzl declares, and which reads these files;
+# //packages/test-fixtures:typecheck type-checks the checks.
+exports_files(
+    [
+        "bun-sleep-allowlist.json",
+        "check-package.ts",
+        "check-policy.ts",
+        "list.ts",
+        "listed.ts",
+        "no-test-sleep.grit",
+        "plugin.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The Bun list's policy (check-policy.ts): its form, its fixed boundary and the list at the change
+# base, @sleep_rule_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the
+# key holds the base's list, not the base's commit id. It reads no test file.
+bun_script_test(
+    name = "policy",
+    size = "small",
+    command = [
+        "bun",
+        "packages/test-fixtures/sleep-rule/check-policy.ts",
+    ],
+    data = [
+        "bun-sleep-allowlist.json",
+        "check-policy.ts",
+        "list.ts",
+        "@sleep_rule_base//:base",
+    ],
+    directory = "",
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @sleep_rule_base//:base)"},
+    install = False,
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
