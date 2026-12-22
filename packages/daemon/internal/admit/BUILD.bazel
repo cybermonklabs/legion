@@ -90,6 +90,7 @@ go_test(
         "committed_lines_test.go",
         "conflict_keeps_phase_test.go",
         "controller_wake_test.go",
+        "converge_entry_review_test.go",
         "converge_entry_test.go",
         "cyber_policy_hold_test.go",
         "daemon_built_fact_test.go",
