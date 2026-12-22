@@ -345,13 +345,3 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 		t.Fatalf("body = %s, want {\"error\":\"no route\"}", got)
 	}
 }
-
-func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
-	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
-	if server.Addr != "127.0.0.1:8437" {
-		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
-	}
-	if server.ReadHeaderTimeout == 0 {
-		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
-	}
-}

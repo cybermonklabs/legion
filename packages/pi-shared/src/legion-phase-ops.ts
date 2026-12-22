@@ -326,6 +326,14 @@ export const PhaseOpArguments = z.discriminatedUnion(
           error: "failed_tasks must name distinct implementation inputs",
         })
         .optional(),
+      merged_pull_request: z
+        .strictObject({
+          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+          number: z.number().int().positive(),
+          head: z.string().regex(COMMIT_ID_PATTERN),
+          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
+        })
+        .optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
       // (PLAN_RATING_INPUT, the contract's `legionPlanRatingLoneField`): one without the other is
@@ -623,11 +631,12 @@ export function legionToolDescription(host: {
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, and the completion of the phase retro, which a run that started before this release keeps before the merge, send the commit the working copy stands on, and the daemon refuses a report on any of them (HANDOFF_REPORT_UNEXPECTED); a phase you left, completed with no report, sends that commit too. It " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the deployment or of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
+    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -1273,6 +1282,29 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
+  if (args.merged_pull_request !== undefined) {
+    if (
+      claim.role !== "merger" ||
+      namesCheck(args) ||
+      args.verdict !== undefined ||
+      args.report !== undefined ||
+      args.wake_at !== undefined ||
+      args.failed_tasks !== undefined ||
+      rating !== undefined
+    ) {
+      throw new Error(
+        "Only the merger may report a merged_pull_request. Send only summary and merged_pull_request."
+      );
+    }
+    const { repo, number, head, merge_commit: mergeCommit } = args.merged_pull_request;
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: "",
+      commit: head,
+      mergedPullRequest: { repo, number, mergeCommit },
+    });
+  }
   // Only the explicit field selects a look report. No record read chooses the call or adds a
   // handoff to it; the daemon checks the named check, its role, the look id and its last-look
   // state. A report that gives no look_id is sent as it is, so the daemon's own answer

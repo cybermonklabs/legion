@@ -48,7 +48,9 @@ func drawnAt(t *testing.T, experiment string) string {
 // stateNarrowings, that they compose, and the value strip of a capability row's `source` beside
 // them. It stands no member of the line of the kind 132 added, whose value strip
 // waiting_on_issue_test.go proves, and the pause's other key, `lastPause`, is the last-pause
-// fixture's. What the gate-basis band is, gate_basis_wire_test.go reads.
+// fixture's. What the quiet-time band is measured on in finer grain — both halves on each member
+// of one tree, and neither on an issue whose tree has left the workflow — is quiet_time_test.go's
+// state of its own, and what the gate-basis band is, gate_basis_wire_test.go's.
 
 // issueViews is every issue of a state body, decoded as the plugin's reader sees it, by key.
 func issueViews(t *testing.T, body []byte) map[string]map[string]any {
