@@ -682,7 +682,7 @@ theorem waits_enterMember {x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c :
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   split
-  · split <;> simpa only [emit_tasks, tellEnded_tasks, mootOwed_tasks, mootAgentMember_tasks'] using h
+  · split <;> simpa only [emit_tasks, tellEnded_tasks, clearSignOff_tasks, mootOwed_tasks, mootAgentMember_tasks'] using h
   · split
     · split <;> simpa only [tellEnded_tasks, waitMember_tasks, mootOwed_tasks] using h
     · exact waits_enterReady h
