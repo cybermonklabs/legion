@@ -402,6 +402,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+    "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
@@ -474,6 +475,7 @@ go_test(
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -568,7 +570,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -990,6 +991,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
@@ -1021,6 +1023,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
