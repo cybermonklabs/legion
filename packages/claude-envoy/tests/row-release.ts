@@ -4,7 +4,6 @@
 import { afterAll, afterEach } from "bun:test"
 import { readFileSync } from "node:fs"
 import { messageFor } from "@legion/envoy-client/errors"
-import { releaseAll } from "@legion/envoy-client/test/envoy-stack"
 import { parseProcStat } from "@legion/test-fixtures/process-end"
 import { settled } from "@legion/test-fixtures/wait"
 
@@ -26,10 +25,10 @@ const held = new WeakMap<Release[], Held>()
 
 /**
  * The list each row of the calling file adds its releases to, each as soon as what it releases
- * exists, and the `afterEach` that runs them through `releaseAll`, the last added first. Call it
- * at the file's module scope above every other hook of the file: the row-deadline preload marks
- * the end of a row's body right before the first `afterEach` alone, so only a wait there counts
- * from the row's end, and a wait in a later one has lost the time the hooks before it took
+ * exists, and the `afterEach` that runs them through `releaseTogether`. Call it at the file's
+ * module scope above every other hook of the file: the row-deadline preload marks the end of a
+ * row's body right before the first `afterEach` alone, so only a wait there counts from the row's
+ * end, and a wait in a later one has lost the time the hooks before it took
  * (`@legion/test-fixtures/row-deadline`). A release's failure is thrown there, unless the file
  * hands the list to `reportReleaseFailures`.
  */
@@ -39,13 +38,35 @@ export function rowReleases(): Release[] {
     const report = held.get(releases)
     if (report !== undefined) report.skipped.push(...report.row.splice(0))
     try {
-      await releaseAll(releases, "the row's releases")
+      await releaseTogether(releases)
     } catch (error) {
       if (report === undefined) throw error
       report.row.push(error)
     }
   })
   return releases
+}
+
+/**
+ * Starts every release `releases` holds at once, the last added first, and empties the list. Each
+ * waits on its own fact until the row's deadline: one after another, a release whose fact never
+ * came (a server that does not exit) would use the whole window and leave each release after it
+ * a timer of 0 ms to race, which a loaded machine loses. Once all have ended, a failure is thrown
+ * as it is, and several as an `AggregateError`, the last added first, named `<n> of the row's
+ * releases failed`.
+ */
+export async function releaseTogether(releases: Release[]): Promise<void> {
+  const ended = await Promise.allSettled(
+    releases
+      .splice(0)
+      .reverse()
+      .map(async (release) => release()),
+  )
+  const failures = ended.flatMap((end) => (end.status === "rejected" ? [end.reason] : []))
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} of the row's releases failed`)
+  }
 }
 
 /**

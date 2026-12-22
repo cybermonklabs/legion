@@ -1,9 +1,12 @@
-// A row's releases run in its file's first `afterEach`, the last added first, and a release's wait
-// names what it waited for (`./row-release`). The forcing controls of the rows that release a whole
-// server run outside CI, so these rows hold the rule there.
+// A row's releases start together in its file's first `afterEach`, the last added first, and a
+// release's wait names what it waited for (`./row-release`). The forcing controls of the rows that
+// release a whole server run outside CI, so these rows hold the rule there.
 import { afterEach, describe, expect, test } from "bun:test"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   processState,
+  type Release,
+  releaseTogether,
   reportReleaseFailures,
   rowReleases,
   settledNaming,
@@ -32,6 +35,37 @@ describe("a row's releases", () => {
     })
     expect(ran).toEqual([])
   })
+})
+
+test("a release waits on its own fact, not behind a release added after it", async () => {
+  const fact = Promise.withResolvers<void>()
+  const releases: Release[] = [
+    async () => fact.resolve(),
+    // Run first, and ended only by the release run after it.
+    async () => settled("the fact the release added first brings", fact.promise),
+  ]
+  await releaseTogether(releases)
+  expect(releases).toEqual([])
+})
+
+test("the failures of several releases are thrown together, the last added first, whichever ended first", async () => {
+  const first = new Error("the release added first")
+  const last = new Error("the release added last")
+  const thrown = await releaseTogether([
+    async () => {
+      throw first
+    },
+    async () => {
+      await Promise.resolve()
+      throw last
+    },
+  ]).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  expect(thrown).toBeInstanceOf(AggregateError)
+  expect((thrown as AggregateError).message).toBe("2 of the row's releases failed")
+  expect((thrown as AggregateError).errors).toEqual([last, first])
 })
 
 test("a call that fails on its own is named with its state, and not said to keep running", async () => {
