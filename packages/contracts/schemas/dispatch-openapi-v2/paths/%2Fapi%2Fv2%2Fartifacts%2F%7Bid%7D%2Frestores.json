@@ -72,7 +72,14 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
             }
           }
         }

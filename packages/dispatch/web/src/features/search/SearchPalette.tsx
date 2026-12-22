@@ -22,7 +22,8 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
+import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
+import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -210,13 +211,14 @@ function ResultOption({
   // for keeps its own word and draws no icon, rather than borrowing another kind's.
   const kind = searchResultKind(result.kind);
   // The hit's snippet is the record's own text, cut: the row names the record (`result.id`), the
-  // kind it was indexed under, which is what a `#id` in it resolves against, and the issue it is
-  // on, its owner. A kind that names no reference source - a project, an agent - answers none
-  // (`textSourceKind`).
+  // kind it was indexed under, the issue it is on, its owner, and the document a `#id` in it
+  // resolves against for this reader, which the hit names (`question_document`). A kind that
+  // names no reference source - a project, an agent - answers none (`textSourceKind`).
   const record = textSourceOf(
     textSourceKind(result.kind),
     result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined
+    result.owner.kind === "issue" ? result.owner.key : undefined,
+    result.question_document
   );
   // A delete takes the post's windows with its body, so a deleted post is no hit once the
   // delete commits. The mark is the backstop for a hit of one all the same, whose snippet is
@@ -1085,13 +1087,7 @@ function PaletteDialog({
                       >
                         {header.name}
                       </span>
-                      {header.status === undefined ? null : (
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                        >
-                          {statusText(header.status)}
-                        </span>
-                      )}
+                      {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
                     {/* The hits of one owner are a group named by the row above them, so a
                         reader who cannot see that row still hears which issue or document a

@@ -145,7 +145,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
 	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
 	// owner's lists by state read one owner's asks through that owner's own index and pick by the
-	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
+	// node alone (readerIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
 	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
 	// the shadow's state decides.
 	//
@@ -160,7 +160,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
-	// Bind no snooze login for an as-of read, because it has no snooze join.
+	//
+	// Bind no snooze login for an as-of read, because it has no snooze join. Bind the caller's
+	// visibility argument last for the document each row's text resolves against.
 	_, atCut := asof.CutFrom(r.Context())
 	args := []any{project, assigneeMode, assigneeLogin, credential, caller.ID}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -170,6 +172,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
+	args = append(args, refs.VisibilityArg(caller))
+	scopeColumn := askReaderScopeColumn(len(args))
 	ctx := r.Context()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -187,7 +191,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+inboxListFilter+`
@@ -207,7 +211,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		var ask inboxAsk
 		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		var scope *string
+		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil, &scope)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -215,6 +220,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
 			continue
 		}
+		row.Scope = model.ScopeNamed(scope)
 		ask.Ask = row
 		ask.LastReply = reply
 		if snoozedUntil != nil {

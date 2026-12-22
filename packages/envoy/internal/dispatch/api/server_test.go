@@ -271,6 +271,13 @@ type testServerOptions struct {
 	// testServerLogger's, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// noCompactionQueue is docs.Deps.NoCompactionQueue: true builds the document service with its
+	// compaction queue shut, so no load or commit of the server's notes a document there, and the
+	// queue sends no compaction check and no compaction on the server's store; a room's close still
+	// compacts. The text-read cost test's counted server sets it (newScopedCostRig): the queue's
+	// check of a document comes minutes after the load that noted it, on the counted store's
+	// compaction pool, in whichever counted read runs then. False, as production, runs the queue.
+	noCompactionQueue bool
 	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
 	// sender's and those of the routes and loops that write through it. Nil is testServerLogger's,
 	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
@@ -645,6 +652,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		NoCompactionQueue: options.noCompactionQueue,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake

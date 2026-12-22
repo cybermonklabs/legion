@@ -15,6 +15,7 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
@@ -53,7 +54,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -111,12 +111,12 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
 
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
+ * top-right corner, out of the flow, as a completed record's urgency notch hangs over its
+ * top-left (`RecordAskHeader`). The read mark clears about a second after the card is on screen.
+ * A mark with a block of its own would drop every card under it by that block's height as it went,
  * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
  * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
+ * positioned itself (`AskCard`) while staying under the docked composer's `z-[8]`, which
  * the list scrolls behind on a phone.
  */
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
@@ -174,6 +174,7 @@ function replyTargetFor(
     excerptTree: message.body_tree,
     id: message.id,
     parentKind: "message",
+    questionDocument: message.question_document,
     to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
     ...(thread === undefined ? {} : { thread }),
   };
@@ -239,7 +240,7 @@ function ConversationReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
+            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
             surface="conversation-reply"
             tree={reply.body_tree}
             wholeText
@@ -268,7 +269,7 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
+        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -411,7 +412,7 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
+  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
   return (
     <QuotableText
       onQuote={
@@ -535,6 +536,7 @@ function commentReplyTarget(
     id: comment.id,
     mentions,
     parentKind: "comment",
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
 }

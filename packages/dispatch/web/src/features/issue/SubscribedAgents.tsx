@@ -1,12 +1,12 @@
 import { type ReactNode, useState } from "react";
 
 import type { Subscriber } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
 import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
-import { Timestamp } from "../refs/Timestamp";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
 
 /** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,

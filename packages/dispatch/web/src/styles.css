@@ -124,7 +124,6 @@
   --color-callout-warning-line: var(--color-amber-200);
   --color-callout-warning-title: var(--color-amber-950);
   --color-badge-warning: var(--color-amber-100);
-  --color-badge-warning-raised: var(--color-amber-100);
   --color-search-hit-ink: var(--color-amber-950);
   --color-dot-warning: var(--color-amber-500);
   --color-success: var(--color-emerald-700);
@@ -162,16 +161,21 @@
   --color-selection-bar: var(--color-neutral-900);
   --color-selection-bar-ink: var(--color-neutral-100);
   --color-selection-bar-key-ink: var(--color-neutral-300);
-  --color-status-triage: var(--color-sky-100);
-  --color-status-icebox: var(--color-sky-200);
-  --color-status-backlog: var(--color-sky-300);
-  --color-status-todo: var(--color-sky-400);
-  --color-status-in-progress: var(--color-sky-500);
-  --color-status-testing: var(--color-sky-700);
-  --color-status-needs-review: var(--color-sky-800);
-  --color-status-retro: var(--color-sky-900);
-  --color-status-done: var(--color-sky-950);
-  --color-status-ink: var(--color-sky-950);
+  /* The Issues list's status bar, which draws one segment per status: the not-run grey before
+     the work starts, the page's yellow while it moves and in its retro, and the passed green
+     once it is done, as every status mark is drawn (the design's Part 5, rule 7, which keeps
+     blue for links, focus and the selected item). Each segment's own words and count say which
+     status it is; the colour groups them. */
+  --color-status-triage: var(--color-slate-200);
+  --color-status-icebox: var(--color-slate-300);
+  --color-status-backlog: var(--color-slate-400);
+  --color-status-todo: var(--color-slate-500);
+  --color-status-in-progress: var(--color-amber-200);
+  --color-status-testing: var(--color-amber-300);
+  --color-status-needs-review: var(--color-amber-400);
+  --color-status-retro: var(--color-amber-500);
+  --color-status-done: var(--color-emerald-700);
+  --color-status-ink: var(--color-slate-900);
 
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
@@ -312,7 +316,6 @@
     --color-callout-warning-line: var(--color-amber-900);
     --color-callout-warning-title: var(--color-amber-300);
     --color-badge-warning: var(--color-amber-950);
-    --color-badge-warning-raised: var(--color-amber-900);
     --color-search-hit-ink: var(--color-amber-100);
     --color-dot-warning: var(--color-amber-400);
     --color-success: var(--color-emerald-400);
@@ -559,7 +562,7 @@ a {
   --color-page-passed: #15803d; /* page-passed */
   --color-page-failed: #b91c1c; /* page-failed */
   --color-page-not-run: #6b7280; /* page-not-run */
-  --color-page-in-progress: #1d4ed8; /* page-in-progress */
+  --color-page-in-progress: #a16207; /* page-in-progress */
 
   /* The icon rail the issue page draws in place of the navigation column, dark in both
      schemes as the shell's own rail is. */
@@ -611,7 +614,7 @@ a {
     --color-page-passed: #05df72; /* green-400 */
     --color-page-failed: #ff6467; /* red-400 */
     --color-page-not-run: #99a1af; /* gray-400 */
-    --color-page-in-progress: #51a2ff; /* blue-400 */
+    --color-page-in-progress: #ffb900; /* amber-400 */
   }
 }
 
@@ -862,6 +865,88 @@ html[data-issue-page-drawn] {
   }
 }
 
+/* The design language's controls, each marked `ds-control` (`components/design-controls.tsx`).
+   Each draws at its own classes' height at every width - 28 px with a fine primary pointer and
+   36 px with a coarse one (`pointer-coarse:`) - so the 44 px floor above gives way to it, and a
+   text box keeps its 14 px words under a mouse. With
+   a finger the press lands on a box of at least 44 by 44 px centred on the control, which its
+   `::after` draws and which takes no room in the layout (WCAG 2.2's 2.5.5); a text box takes it
+   from the `label` around it, which carries the class. Each selector below names the element's
+   kind beside the class and repeats the `:not()`s the floor names for that kind, so that it
+   outranks the floor's own selector: the floor reads a link as
+   `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
+   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
+   `.ds-control:is(...)`, (0,2,0). */
+@media (width < 80rem) and (any-pointer: coarse) {
+  .ds-control:is(button, select, textarea, label, [role]),
+  a.ds-control:not(.prose a):not(.dispatch-inline-link),
+  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+/* Under a mouse a design control's text box, a field list's search box (a `bar-control` input,
+   `components/field-list.tsx`) and the bar's own search box (`bar-search-input`,
+   `components/SearchBox.tsx`) keep the 14 px of their own classes: the 1rem floor above is a
+   phone's guard against zooming into a field, which a mouse needs none of. */
+@media (width < 80rem) and (any-pointer: fine) {
+  input:is(.ds-control, .bar-control, .bar-search-input) {
+    font-size: revert-layer;
+  }
+}
+
+@media (any-pointer: coarse) {
+  /* A design control's square, and the box a field or a native select stands in, marked
+     `ds-press` where no label carries it: a replaced element draws no `::after`, so it takes no
+     square of its own. The square stands on that box, as a design control's label carries it for
+     the field inside it. */
+  .ds-control:is(a, button, label, [role]),
+  .ds-press {
+    position: relative;
+  }
+
+  .ds-control:is(a, button, label, [role])::after,
+  .ds-press::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* A design control drawn in a 1 px border (`border`) lays its `::after` inside that border: an
+     absolutely positioned box is placed in its containing block's padding box, so a square of
+     100% alone stops 1 px short of each edge of the box the control draws (the approval chip,
+     `components/Pill.tsx`'s `approvalPillClassName`). The square takes the border in on each
+     side, and stays 44 px where the control is smaller. */
+  .ds-control.border:is(a, button, label, [role])::after {
+    width: max(calc(100% + 2px), 44px);
+    height: max(calc(100% + 2px), 44px);
+  }
+
+  /* A field inside the box that carries its square - its design control's label, or a box marked
+     `ds-press` - stands above that square, so a press on the field lands on the field itself and
+     one beside it on the box, which hands it on to the field. A native select takes the lift in
+     a `ds-press` box, where it stands in the line; inside a label it is left alone, since the
+     select a label holds is the invisible one laid over a design control's box, and a position
+     of its own would put it back in the line and move everything beside it. */
+  label.ds-control > :is(input, textarea),
+  .ds-press > :is(input, textarea, select) {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A control the same box draws over the field - a clear control at a box's right end - is
+     positioned already, so it takes the lift alone: a position of its own would put it back in
+     the line and move the box. */
+  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
+    z-index: 1;
+  }
+}
+
 /* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
    one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
    the line. */
@@ -924,6 +1009,57 @@ html[data-issue-page-drawn] {
   [data-inbox-phone-bar] {
     position: relative;
     z-index: 1;
+  }
+}
+
+/* A row of the field list (`components/field-list.tsx`): a choice, Clear, Retry, a field row, a
+   held row. Its height is a floor, the design language's one control height by the primary
+   pointer - 28 px, and 36 px with a coarse one - with 4 px above and below its words, so a choice
+   whose words wrap grows to hold them rather than spill over the rows beside it. The rule takes
+   off the 44 px floor a button takes below 1280 px with a coarse pointer, and gives back the
+   display the row's own classes set (its grid or its flex row), where the floor's `inline-flex`
+   would lay its tracks out as a line of boxes: `revert-layer` rolls back to Tailwind's layer. */
+.field-control:not([hidden]) {
+  display: revert-layer;
+  min-height: 28px;
+  min-width: 0;
+  padding-block: 4px;
+  position: relative;
+}
+
+@media (pointer: coarse) {
+  .field-control:not([hidden]) {
+    min-height: 36px;
+  }
+}
+
+@media (any-pointer: coarse) {
+  /* With a finger a row's press square is at least 44 px tall, the row's own width, and takes no
+     room in the layout. It is drawn under every row (`z-index: -1`, in the stacking context of the
+     panel that holds the list, which `AnchoredPanel` draws fixed at a z-index of its own), so
+     where two rows meet a press lands on the row drawn there and never on the square of the one
+     beside it, and the square reaches past the list's first and last rows onto the panel's inset.
+     A row inside a sticky box - the Clear foot (`FieldClear`) - paints its square in that box's
+     own stacking context, where `z-index: -1` does not put it under the rows before it; so the
+     foot holds the square's full height in its own padding, 4 px above its button and 4 px under. */
+  .field-control:not([hidden])::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: min(0px, calc(50% - 22px));
+    z-index: -1;
+  }
+
+  /* The list's search line (`FieldSearch`), the `label` of its text box: a press on the line is a
+     press on the box. Its square reaches up past the line's top to 44 px, onto the panel's inset,
+     and not down, where the first choice stands above the line's own square: the line sticks
+     over the choices (`z-10`), so a square reaching down would take the first choice's press. */
+  .field-search::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(100% - 44px));
+    bottom: 0;
   }
 }
 

@@ -8,7 +8,8 @@ import type {
   ArchitectureTreeIssue,
 } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { StatusPill } from "../../components/Pill";
+import { Timestamp } from "../../components/list/age";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -27,7 +28,6 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
@@ -293,7 +293,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -360,7 +360,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

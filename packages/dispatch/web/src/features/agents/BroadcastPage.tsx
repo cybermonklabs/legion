@@ -12,6 +12,7 @@ import type {
 import { EmptyState } from "../../components/EmptyState";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -40,7 +41,6 @@ import {
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -174,7 +174,7 @@ function BroadcastRecipientRow({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText

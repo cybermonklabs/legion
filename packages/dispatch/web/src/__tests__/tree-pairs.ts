@@ -32,6 +32,7 @@ export const TREE_PAIRS: readonly string[] = [
   "BroadcastCreated.body",
   "BroadcastRead.body",
   "BroadcastSummary.body",
+  "Candidate.first_line",
   "CheckBlock.text",
   "CheckResult.observed",
   "CommentWithTrees.body",

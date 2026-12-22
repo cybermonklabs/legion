@@ -50,13 +50,18 @@ func TestALaterVersionMovesNoUnanchoredItemsVersion(t *testing.T) {
 		t.Fatalf("the approval request names version %d after the spec's version %d, want both 2", followed, later.Number)
 	}
 
+	// A document parent names itself as the document its text resolves against.
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
+	ofDesign := &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: design.ID})}
 	for _, test := range []struct {
 		what, ref string
 		parent    *model.NodeParent
 	}{
-		{"the approval request", "dispatch://" + issue.Key + "/ask/" + approval.ID, &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef}},
-		{"the project document's comment", designRef + "/comment/" + comment.ID, &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef}},
-		{"the project document's ask", designRef + "/ask/" + ask.ID, &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef}},
+		{"the approval request", "dispatch://" + issue.Key + "/ask/" + approval.ID, ofSpec},
+		{"the project document's comment", designRef + "/comment/" + comment.ID, ofDesign},
+		{"the project document's ask", designRef + "/ask/" + ask.ID, ofDesign},
 	} {
 		node := readNode(t, handler, test.ref)
 		if !reflect.DeepEqual(node.Parent, test.parent) || node.ParentVersion == nil || *node.ParentVersion != 1 {

@@ -5,9 +5,13 @@
  *  (`export * as name from`). It reads every form a module loader or tsc follows: each import and
  *  export declaration with a module specifier, each import-equals of an external module, each
  *  type `import("x")`, each `import(...)` and `require(...)` call whose first argument is a string
- *  literal, and, in a JavaScript file, where tsc reads JSDoc as types, each JSDoc `@import` tag
- *  and JSDoc type `import("x")`. A JSDoc `@import` of a TypeScript file is no import, so its JSDoc
- *  is not parsed at all. An `.mdx` file is read through its ESM alone (`mdxEsm`).
+ *  literal, alone or inside the wrappers that `unwrapped` (`syntax.ts`) takes off (a name, a
+ *  concatenation or any other argument the source computes names none), and, in a JavaScript
+ *  file, where tsc reads JSDoc as types, each JSDoc `@import` tag and JSDoc type `import("x")`.
+ *  A JSDoc `@import` of a TypeScript file is no import, so its JSDoc is not parsed at all. An
+ *  `.mdx` file is read through its ESM alone (`mdxEsm`). `importsOf`
+ *  reads the same forms from a tree its caller has parsed already; a caller that holds a checker
+ *  can have it take a `require(...)` call only where its callee is the runtime's.
  *
  *  `writtenImports` is the text pass: module code a file hands `bun -e`, `node -e` or
  *  `Bun.spawn` in a string imports through no syntax a parser sees, so it reads every specifier
@@ -15,6 +19,7 @@
 
 import { extname } from "node:path";
 import * as ts from "typescript";
+import { unwrapped } from "./syntax";
 
 /** One module specifier a file names. */
 export interface WrittenImport {
@@ -126,7 +131,18 @@ export function parsedImports(path: string, text: string): WrittenImport[] {
     false,
     scriptKind
   );
-  const javaScript = scriptKind === ts.ScriptKind.JS || scriptKind === ts.ScriptKind.JSX;
+  return importsOf(source, scriptKind === ts.ScriptKind.JS || scriptKind === ts.ScriptKind.JSX);
+}
+
+/** Every module specifier `source` names through a syntax TypeScript parses, in the order they
+ *  are written. In a JavaScript file (`javaScript`), where tsc reads JSDoc as types, it also reads
+ *  the JSDoc the parser attached. A call is a `require(...)` where `isRequire` holds for its
+ *  callee, by default a callee spelled `require`. */
+export function importsOf(
+  source: ts.SourceFile,
+  javaScript: boolean,
+  isRequire: (callee: ts.Identifier) => boolean = (callee) => callee.text === "require"
+): WrittenImport[] {
   const found: WrittenImport[] = [];
   const add = (literal: ts.Node | undefined, form: string): void => {
     if (literal === undefined || !ts.isStringLiteralLike(literal)) return;
@@ -147,10 +163,12 @@ export function parsedImports(path: string, text: string): WrittenImport[] {
         add(node.argument.literal, inJSDoc ? "JSDoc type import()" : "type import()");
       }
     } else if (ts.isCallExpression(node)) {
+      const [argument] = node.arguments;
+      const written = argument && unwrapped(argument);
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        add(node.arguments[0], "import()");
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
-        add(node.arguments[0], "require()");
+        add(written, "import()");
+      } else if (ts.isIdentifier(node.expression) && isRequire(node.expression)) {
+        add(written, "require()");
       }
     } else if (ts.isJSDocImportTag(node)) {
       add(node.moduleSpecifier, "JSDoc @import");

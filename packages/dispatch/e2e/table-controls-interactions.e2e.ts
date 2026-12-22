@@ -109,6 +109,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { asUser } from "./users";
 
 /** Twenty-two questions, so the list is longer than either window, with no credential request
  *  waiting and nothing selected. Each ask waits on Alice, who holds every issue. */
@@ -473,8 +474,8 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     body: walks.join("\n"),
     contentType: "text/plain",
   });
-  // The row's own promise (components/ControlRow.tsx): the Tab key reaches the chips the line
-  // draws in place, and the rest in the panel `+N more` opens, each shown whole. A reader who
+  // The row's own promise (components/list/ControlRow.tsx): the Tab key reaches the chips the
+  // line draws in place, and the rest in the panel `+N more` opens, each shown whole. A reader who
   // cannot see the chip they are on cannot tell which narrowing Enter takes off, which the chips
   // showed whole before this change.
   expect(cut, cut.join("; ")).toEqual([]);
@@ -2542,6 +2543,10 @@ interface PickList {
   readonly focusAfterPick?: Locator | null;
   /** Where Escape leaves the focus, where that is not the trigger: the composer's row. */
   readonly focusAfterEscape?: Locator;
+  /** Undoes what `reach` did beside drawing the trigger, for a pass that picks nothing: the mark
+   *  it put on an Inbox row, whose selection bar would otherwise stand in the reading view's place
+   *  for the lists after it. */
+  readonly leave?: () => Promise<void>;
 }
 
 /** What the lists are read over, as `seedPickLists` made it for one group; each field another
@@ -2943,6 +2948,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // The bar goes with the row it deferred, and R8 hands the focus to the row of the item
       // after it, the row that moves up into its place.
       focusAfterPick: inboxRow(page, snoozed.after),
+      leave: async () => {
+        await inboxRow(page, snoozed.bulk).getByRole("checkbox").first().uncheck();
+      },
     },
     {
       group: "Issues and Inbox",
@@ -3178,10 +3186,12 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // (20f534c5); these rows do not open it, and its own unit cases hold its text box
 // (`features/issue/IssuePage.test.tsx`, `features/issue/issue-writes.test.tsx`). At each width
 // each list is
-// opened from its trigger: exactly one text box is in the list's own panel - at 390 an `input` of
-// 16 px, the size `styles.css` gives every input below 1280 px and under which iOS Safari zooms
-// the page onto the box - the option a typed word leaves is not the value the list starts on, the
-// word leaves only the options it matches, Escape picks nothing and changes no value, Tab out of
+// opened from its trigger: exactly one text box is in the list's own panel - below 1280 an
+// `input` of 16 px under a finger, the size `styles.css` gives every input there and under which
+// iOS Safari zooms the page onto the box, and of 14 px, its own classes' size, under a mouse,
+// which zooms nothing (INFRA-6758's foundation, `styles.css`) - the option a typed word leaves is
+// not the value the list starts on, the word leaves only the options it matches, Escape picks
+// nothing and changes no value, Tab out of
 // the text box (Shift+Tab at the second width) picks nothing and leaves the reader on the
 // trigger, `?` pressed then on the closed trigger opens the list with `?` in its text box and no
 // Keyboard shortcuts, since a character typed on a closed trigger is the list's search
@@ -3202,6 +3212,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
   test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
+    browser,
     page,
   }) => {
     test.setTimeout(360_000);
@@ -3212,6 +3223,10 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
     /** The closed triggers a page's single key acted through. */
     const keyed: string[] = [];
     const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "the row's own context, read with a mouse, reports a finger"
+    ).toBe(false);
     /** Opens `list` from its trigger and answers the options of its own panel, once the focus is
      *  in that panel's one text box; or records why not, and shuts what the press opened. */
     const open = async (
@@ -3240,8 +3255,8 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
           if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
             expect(
               await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-              `${at}: the list's text box is not an input of 16 px`
-            ).toBe("INPUT 16px");
+              `${at}: the list's text box under a mouse is not an input of 14 px, its own size`
+            ).toBe("INPUT 14px");
           }
           // A row that takes the typed text as it is (the Repository list's `Use "…"`, a single
           // pick's `onCreate`, drawn with a leading `+`) is no option the list holds.
@@ -3255,10 +3270,78 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
       return undefined;
     };
 
+    // The 16 px floor under which iOS Safari zooms the page onto a focused box holds under a
+    // finger (`styles.css`): below 1280 px every input takes 1rem, and only a mouse gives a design
+    // control's, a field list's or the bar's search box back the 14 px of its own classes. The
+    // row's own context has a mouse, so each list's text box is read again at 390x664 in a context
+    // with a finger, which opens each list and shuts it again with nothing picked. It reads the
+    // lists the 390 px pass then picks from, so it runs before that pass, while each list still
+    // stands where its reach finds it (a row's Snooze takes the row away).
+    const fingerPass = async (): Promise<void> => {
+      const fingerContext = await asUser(browser, "alice", {
+        hasTouch: true,
+        isMobile: true,
+        viewport: { height: 664, width: 390 },
+      });
+      try {
+        const finger = await fingerContext.newPage();
+        await finger.goto("/");
+        expect(
+          await finger.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+          "the context with a finger reports no coarse pointer"
+        ).toBe(true);
+        const fingerBox = async (trigger: Locator, at: string): Promise<void> => {
+          await trigger.click();
+          const panel = listOf(trigger);
+          await expect(panel, `${at} with a finger: the list is not drawn`).toBeVisible();
+          const box = panel.locator(TEXT_BOXES);
+          await expect(box, `${at} with a finger: the list holds no one text box`).toHaveCount(1);
+          expect(
+            await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
+            `${at} with a finger: the list's text box is not an input of 16 px`
+          ).toBe("INPUT 16px");
+          await box.focus();
+          await finger.keyboard.press("Escape");
+          await expect(trigger, `${at} with a finger: Escape left the list open`).toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+        };
+        const fingerLists = pickLists(finger, seed, 1).filter(
+          (candidate) => candidate.group === group
+        );
+        for (const list of fingerLists) {
+          const at = `${list.name} at 390x664`;
+          await list.reach?.();
+          await expect(
+            list.trigger,
+            `${at} with a finger: no control opens the list`
+          ).toBeVisible();
+          await expect
+            .poll(() => list.value(), { message: `${at} with a finger: the options never loaded` })
+            .not.toMatch(/^Loading/);
+          await fingerBox(list.trigger, at);
+          await list.leave?.();
+        }
+        if (multiPick) {
+          await navigateInApp(finger, `/issues/${seed.header}`);
+          await openIssueDetails(finger);
+          const editPriorities = finger
+            .getByTestId("issue-header")
+            .getByRole("button", { exact: true, name: "Edit priorities" });
+          await expect(editPriorities).toBeVisible();
+          await fingerBox(editPriorities, "the issue header's Edit priorities at 390x664");
+        }
+      } finally {
+        await fingerContext.close();
+      }
+    };
+
     for (const [step, size] of [
       { height: 900, width: 1440 },
       { height: 664, width: 390 },
     ].entries()) {
+      if (step === 1) await fingerPass();
       await page.setViewportSize(size);
       // A route change keeps the shell's open dialogs, so each width starts with a full load.
       // Reaches within the width keep using route changes to avoid extra page loads.
@@ -5237,7 +5320,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 
 // INFRA-3135, round 25 (the tester's): the panel `+N more` opens lists the chips the line has no
 // room for in a box at most 20rem tall that scrolls what it cannot hold (`MORE_PANEL_CLASS`,
-// web/src/components/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
+// web/src/components/list/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
 // drawn at ControlRow.tsx:524-552). At 390x664 these eleven narrowings put ten chips in it, 528 px
 // of chips in a box 318 px tall, so the Tab key walks onto chips that start out of sight. Chromium
 // and WebKit scroll each chip the focus lands on wholly into the box. Firefox scrolls the panel to
@@ -5368,12 +5451,13 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // in infra-3135-f-b-ch-6v9q6, infra-3135-f-b-fi-scqg8 and infra-3135-f-b-we-mx5fq): on the Inbox at
 // 390x664, narrowed to its questions with threads waiting above them, the window scrolled 30 px
 // with the control row in sight, Enter on the only chip hands the focus to the Filter trigger
-// (components/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the row
-// nearest the list's centre in place once the window is scrolled at all
-// (features/shell/ViewportAnchor.tsx:541-549, mounted at features/inbox/Inbox.tsx:2634) and
-// scrolls the window by every row the cleared narrowing draws above that row
-// (ViewportAnchor.tsx:744-748). The window went from 30 px to 797 px and the trigger stood at
-// -668 px; Enter on Clear filters took it from 30 px to 1,740 px, the trigger at -1,611 px.
+// (components/list/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the
+// row nearest the list's centre in place once the window is scrolled at all
+// (features/shell/ViewportAnchor.tsx:541-549, mounted as `ListFrame`'s `ViewportAnchor`, in
+// `InboxBody`'s `ListFrame`) and scrolls the window by every row the
+// cleared narrowing draws above that row (ViewportAnchor.tsx:744-748). The window went from 30 px
+// to 797 px and the trigger stood at -668 px; Enter on Clear filters took it from 30 px to
+// 1,740 px, the trigger at -1,611 px.
 // This row, run at 683f1fdf in builds Job infra-3135-f-red-62spp over three threads, read 30 px
 // -> 1,269 px with the trigger at -1,140 px after either press (Firefox: 1,265.7 px, -1,137 px).
 // Chromium, Firefox and WebKit alike; with the window at 0 the anchor holds no row and the trigger
@@ -5584,17 +5668,21 @@ test("the shared list keeps the option it marks active wholly inside its box whe
         top: content(own.top),
       };
     });
-  // Each list: how it is reached, its options, how many ArrowDown take its box off its top (its
-  // box shows five options), and the letter that narrows it while leaving more than the box shows.
-  // The Labels filter is walked to its last option: with its box scrolled 215 px, at lab-10, the
-  // narrowing left lab-01 in sight in all three engines (builds Job infra-3135-p-red-7lb7z), and
-  // with the box scrolled to its end the narrowing leaves it at 259 px.
+  // Each list: how it is reached, its options, how many ArrowDown take its box off its top, and
+  // the letter that narrows it while leaving more than the box shows. Each is walked to its last
+  // option. The Labels filter: with its box scrolled 215 px, at lab-10, the narrowing left lab-01
+  // in sight in all three engines (builds Job infra-3135-p-red-7lb7z), and with the box scrolled
+  // to its end the narrowing leaves it at 259 px. The shared list's rows are the control height
+  // for the pointer (28 px with a mouse, 36 px with a finger: the panels design, 4.2, which
+  // INFRA-6758's foundation builds), so under a mouse the Status list's box holds its eight
+  // options whole and cannot be taken off its top (`fitsUnderMouse`); with a finger it can.
   const lists = [
     {
       name: "the issue header's Status",
       listbox: "Status options",
       options: 8,
-      downs: 5,
+      downs: 7,
+      fitsUnderMouse: true,
       word: "e",
       narrowed: 6,
       reach: async () => {
@@ -5607,6 +5695,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       listbox: "Labels options",
       options: 20,
       downs: 19,
+      fitsUnderMouse: false,
       word: "1",
       narrowed: 11,
       reach: async () => {
@@ -5634,12 +5723,25 @@ test("the shared list keeps the option it marks active wholly inside its box whe
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
       }
-      // The word below is typed into a list whose box the arrows have taken off its top.
-      await expect
-        .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
-          message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
-        })
-        .toBeGreaterThan(0);
+      // The word below is typed into a list whose box the arrows have taken off its top, where
+      // the box can scroll at all.
+      const box = await listbox.evaluate((node) => ({
+        client: node.parentElement?.clientHeight ?? 0,
+        content: node.parentElement?.scrollHeight ?? 0,
+        finger: matchMedia("(any-pointer: coarse)").matches,
+      }));
+      if (box.content > box.client) {
+        await expect
+          .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
+            message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
+          })
+          .toBeGreaterThan(0);
+      } else {
+        expect(
+          list.fitsUnderMouse && !box.finger,
+          `${where}: the list's box shows all ${box.content} px of its content in its ${box.client} px, so ${list.downs} ArrowDown cannot take it off its top`
+        ).toBe(true);
+      }
       for (const { change, key, count } of [
         { change: `typing "${list.word}"`, key: list.word, count: list.narrowed },
         { change: "clearing the word", key: "Backspace", count: list.options },

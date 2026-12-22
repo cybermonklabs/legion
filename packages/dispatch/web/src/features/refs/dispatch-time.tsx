@@ -1,8 +1,8 @@
 import { Fragment, type ReactNode } from "react";
 
+import { FixedTimestamp, timeTitle } from "../../components/list/age";
 import { ItemChip } from "./ItemChip";
 import { buildReferencePath } from "./routes";
-import { timeTitle } from "./Timestamp";
 import { instantOf, timeLinkIssue } from "./time-link";
 
 /**
@@ -48,9 +48,9 @@ function AgentTime({
     );
   if (instant === undefined) return shown;
   return (
-    <time dateTime={instant} title={hover}>
+    <FixedTimestamp at={instant} title={hover}>
       {shown}
-    </time>
+    </FixedTimestamp>
   );
 }
 

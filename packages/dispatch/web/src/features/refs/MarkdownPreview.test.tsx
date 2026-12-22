@@ -180,7 +180,7 @@ test("a hit inside a dispatch:// reference keeps its highlight on the key the re
     );
     const linked = preview().querySelector<HTMLElement>("[data-dispatch-ref]");
     expect(linked?.querySelector("mark")?.textContent).toBe("design");
-    expect(linked?.firstElementChild).toHaveAttribute("data-status-glyph", "◐");
+    expect(linked?.firstElementChild).toHaveAttribute("data-status-glyph", "in_progress");
     expect(marks(preview())).toEqual(["design"]);
     expect(preview().textContent).not.toContain("](");
   } finally {

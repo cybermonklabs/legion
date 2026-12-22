@@ -1,14 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnFiltersState, OnChangeFn, SortingState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
 import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -36,6 +45,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DeliverySettingsForm } from "./DeliverySettingsForm";
 import { DrillDown } from "./DrillDown";
@@ -58,6 +68,15 @@ import {
 } from "./lib/facets";
 import { parentAgentLabel } from "./lib/parentAgent";
 import {
+  COLUMN_FACETS,
+  type ColumnFacet,
+  columnFacetValue,
+  columnHeader,
+  FIXED_FACET_VALUES,
+  isColumnFacet,
+  SORTABLE_COLUMNS,
+} from "./lib/prListColumns";
+import {
   DEFAULT_WINDOW_PRESET,
   hasMalformedWindowParams,
   liveWindow,
@@ -66,20 +85,14 @@ import {
   type WindowChoice,
 } from "./lib/window";
 import { MeasuresPanel } from "./MeasuresPanel";
-import {
-  COLUMN_FACETS,
-  type ColumnFacet,
-  columnFacetValue,
-  columnHeader,
-  FIXED_FACET_VALUES,
-  isColumnFacet,
-  PRList,
-  SORTABLE_COLUMNS,
-} from "./PRList";
 import { SessionGroupsEditor } from "./SessionGroupsEditor";
 import { SourceFreshness } from "./SourceFreshness";
 import { Timeline, type TimelineSelection } from "./Timeline";
 import { WINDOW_TRIGGER_SELECTOR, WindowControl } from "./WindowControl";
+
+const PRList = lazy(() =>
+  importWhenOnline(() => import("./PRList")).then((module) => ({ default: module.PRList }))
+);
 
 /** A facet the page's one filter panel holds in both views: the four that are no column of the
  *  list. */
@@ -370,8 +383,8 @@ const PANEL_FACETS: { key: PanelFacet; label: string }[] = [
 ];
 
 /** Every facet the page narrows by, in the order its panel lists them and its chips are drawn:
- *  the four above, then the five that are columns of the list (`PRList`'s `COLUMN_FACETS`),
- *  each named by its column's header. */
+ *  the four above, then the five in `lib/prListColumns.ts` (`COLUMN_FACETS`), each named by
+ *  its column's header. */
 const FACETS: { key: FacetKey; label: string }[] = [
   ...PANEL_FACETS,
   ...COLUMN_FACETS.map((key) => ({ key, label: columnHeader(key) })),
@@ -977,23 +990,25 @@ export function DeliveryPage(): ReactNode {
                     window={activeWindow}
                   />
                 ) : (
-                  <PRList
-                    allRepos={allRepos}
-                    colorBy={state.view.colorBy}
-                    colorScale={colorScale}
-                    columnFilters={columnFilters}
-                    counted={counted}
-                    facetCounts={data.facet_counts ?? {}}
-                    issueTitles={data.issue_titles ?? {}}
-                    onColumnFiltersChange={setColumnFilters}
-                    onSelect={(id) => setSelection({ kind: "pr", id })}
-                    onSelectRun={(id) => setSelection({ kind: "deploy", id })}
-                    onSortingChange={setSorting}
-                    prs={shownPRs}
-                    selectedId={selection?.kind === "pr" ? selection.id : undefined}
-                    sessionGroups={data.session_groups ?? []}
-                    sorting={state.sorting}
-                  />
+                  <Suspense fallback={<p className={textMutedOnCanvas}>Loading list…</p>}>
+                    <PRList
+                      allRepos={allRepos}
+                      colorBy={state.view.colorBy}
+                      colorScale={colorScale}
+                      columnFilters={columnFilters}
+                      counted={counted}
+                      facetCounts={data.facet_counts ?? {}}
+                      issueTitles={data.issue_titles ?? {}}
+                      onColumnFiltersChange={setColumnFilters}
+                      onSelect={(id) => setSelection({ kind: "pr", id })}
+                      onSelectRun={(id) => setSelection({ kind: "deploy", id })}
+                      onSortingChange={setSorting}
+                      prs={shownPRs}
+                      selectedId={selection?.kind === "pr" ? selection.id : undefined}
+                      sessionGroups={data.session_groups ?? []}
+                      sorting={state.sorting}
+                    />
+                  </Suspense>
                 )}
               </div>
               <DrillDown

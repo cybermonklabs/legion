@@ -44,6 +44,9 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
@@ -69,21 +72,18 @@ import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { ClaimChip } from "../issue/ClaimChip";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
+import { IssuePriorityLine, PRIORITY_TRIGGER_AFTER_CHIP } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -1474,11 +1474,13 @@ test("in Details' row every word of the claim wraps, and none is held whole agai
   expect(read.held).toEqual([]);
 });
 
-// Inside `NoTooltips` the priorities' picker trigger in a row of Details is, from `md`, as tall as
-// the controls beside it there (the repository's text and the box it opens, `main`'s input, read
-// from a row of Details), and keeps the 44 px below `md`. Outside, it is the 28 px pill of the
-// issue header's details row from `md` (INFRA-2947).
-test("the priorities' trigger has the height of its siblings in Details", async () => {
+// The priorities' picker trigger in a row of Details is the design language's one control height
+// on both surfaces: 28 px with a mouse and 36 px with a finger, whatever the width. Inside
+// `NoTooltips` the controls beside it (the repository's text and the box it opens, `main`'s input,
+// read from a row of Details) are 28 px from `md` and keep the 44 px below it, so the trigger is
+// as tall as they are with a mouse from `md`. Outside, it is the issue header's details row's
+// control (INFRA-2947).
+test("the priorities' trigger is the one control height, which its siblings in Details have with a mouse from md", async () => {
   const user = userEvent.setup();
   const repository = draw(
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
@@ -1505,16 +1507,20 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     try {
       await settleReads();
       const trigger = triggerOf(view, surface);
-      if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
-      } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
-        expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
+      // On both surfaces the trigger is a ghost control of the design language's one height, set
+      // by the pointer and not the width, with the 44 px press square `ds-control` gives it
+      // (`styles.css`).
+      expect(classOf(trigger)).toEqual(
+        expect.arrayContaining(["ds-control", "h-7", "pointer-coarse:h-9"])
+      );
+      expect(classOf(trigger)).not.toContain("max-md:h-9");
+      if (surface === "outside") {
+        // Outside, it is the square its "+" needs, and on a phone, after a chip, it stands 8 px
+        // after it (`PRIORITY_TRIGGER_AFTER_CHIP`).
+        expect(classOf(trigger)).toEqual(
+          expect.arrayContaining(["w-7", "pointer-coarse:w-9", "justify-center", "px-0"])
         );
+        expect(trigger.getAttribute("class")).toContain(PRIORITY_TRIGGER_AFTER_CHIP);
       }
     } finally {
       undraw(view);
@@ -1522,20 +1528,23 @@ test("the priorities' trigger has the height of its siblings in Details", async 
   }
 });
 
-// `chipClassName` is the chip's whole shape - only what holds a chip on its line is kept - and the
-// labels wrap. It acts on every surface; without it the labels keep `main`'s strings. Inside
-// `NoTooltips` what holds the chip on its line also breaks a long label rather than keeping it
-// whole.
-test("chipClassName replaces the chip's class and lets labels wrap", async () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
+/** The Details chip shape (`EditorLabels`'s `chip="details"`), in the page's label chip colours on
+ *  every surface: the end of the class each Details chip below draws. */
+const DETAILS_CHIP =
+  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+
+// The Details chip shape keeps only the prefix that holds a chip on its line. It acts on every
+// surface; without it the labels keep `main`'s strings. Inside `NoTooltips` the prefix also
+// breaks a long label rather than keeping it whole.
+test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
-  const labels = (chipClassName: string | undefined) => (
+  const labels = (chip: "details" | undefined) => (
     <IssueLabels
-      chipClassName={chipClassName}
+      chip={chip}
       disabled={false}
       externalLinks={[]}
       labels={["api", "frontend"]}
@@ -1547,7 +1556,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   );
 
   for (const surface of ["outside", "inside"] as const) {
-    const view = draw(labels(given), surface);
+    const view = draw(labels("details"), surface);
     try {
       const rail = within(view.container).getByTestId("issue-labels");
       expect(classOf(rail)).toContain("flex-wrap");
@@ -1556,8 +1565,8 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
         const chip = within(rail).getByText(label);
         expect(chip.getAttribute("class")).toBe(
           surface === "outside"
-            ? `inline-flex shrink-0 items-center whitespace-nowrap ${given}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${given}`
+            ? `inline-flex shrink-0 items-center whitespace-nowrap ${DETAILS_CHIP}`
+            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${DETAILS_CHIP}`
         );
       }
     } finally {
@@ -1578,12 +1587,11 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
 });
 
 // A label chip stays within its line and breaks a long label anywhere, inside `NoTooltips` with
-// `chipClassName` and without it, and outside without it (today's header, INFRA-5200), because a
-// chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
-// takes) ran past Details and widened the page at 360 px. Outside, a given `chipClassName` keeps
-// the prefix it had.
+// the Details shape and without it, and outside without it (today's header), because
+// a chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
+// takes) ran past Details and widened the page at 360 px. Outside, the Details shape keeps the
+// prefix it had.
 test("inside NoTooltips a label chip wraps a long label and is never cut", () => {
-  const given = "rounded-[5px] border px-1.5 leading-5";
   const long = "dispatchissuepagedetailslabelwithnospace";
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
@@ -1591,12 +1599,12 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
-  for (const chipClassName of [undefined, given]) {
+  for (const chip of [undefined, "details"] as const) {
     for (const variant of ["default", "rail"] as const) {
       for (const surface of ["inside", "outside"] as const) {
         const view = draw(
           <IssueLabels
-            chipClassName={chipClassName}
+            chip={chip}
             disabled={false}
             externalLinks={[]}
             labels={[long]}
@@ -1608,23 +1616,23 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
           surface
         );
         try {
-          const chip = within(view.container).getByText(long);
-          const drawn = classOf(chip);
+          const element = within(view.container).getByText(long);
+          const drawn = classOf(element);
           // Each read names its case, so a failure says which chip was cut.
-          const which = { chipClassName, surface, variant };
+          const which = { chip, surface, variant };
           if (surface === "inside") {
             expect({
               ...which,
-              cuts: holdsItsLine(chip),
+              cuts: holdsItsLine(element),
               wraps: drawn.filter((token) => wraps.includes(token)).sort(),
             }).toEqual({ ...which, cuts: [], wraps });
           } else {
-            expect({ ...which, class: chip.getAttribute("class") }).toEqual({
+            expect({ ...which, class: element.getAttribute("class") }).toEqual({
               ...which,
               class:
-                chipClassName === undefined
+                chip === undefined
                   ? mainChip
-                  : `inline-flex shrink-0 items-center whitespace-nowrap ${given}`,
+                  : `inline-flex shrink-0 items-center whitespace-nowrap ${DETAILS_CHIP}`,
             });
           }
         } finally {

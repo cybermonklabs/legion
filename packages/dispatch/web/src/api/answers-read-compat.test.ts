@@ -6,7 +6,7 @@
  * which `__tests__/route-schema.ts` took from `8added0b` with only the components the route
  * reaches (`__fixtures__/answers-read-*-at-8added0b.json`, whose head says how to write them
  * again). The base schema is held closed: each object takes the properties it declares and the
- * ones INFRA-8121 adds (`ADDED`), which a deployed client ignores, and no other. A property the
+ * ones INFRA-8121 and INFRA-6972 add (`ADDED`), which a deployed client ignores, and no other. A property the
  * head renamed is then one the base does not declare, and a renamed required one is missing too:
  * the last two rows hold the check to failing on exactly that, for a required property and for an
  * optional one.
@@ -23,12 +23,22 @@ function json<T>(path: string): T {
 
 type Json = RouteSchema["schema"];
 
-/** Each read's properties INFRA-8121 adds, by the component that gains them: a client deployed
- *  before it reads none of them, so ignores them. Any other property the base does not declare is
- *  one the head renamed, or added without naming it here. */
+/** Each read's properties INFRA-8121 and INFRA-6972 add, by the component that gains them: a
+ *  client deployed before them reads none of them, so ignores them. Any other property the base
+ *  does not declare is one the head renamed, or added without naming it here. */
 const ADDED: Record<"v1" | "v2", Readonly<Record<string, readonly string[]>>> = {
-  v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person", "project", "root"] },
-  v2: {},
+  v1: {
+    MyAnswerReply: ["question_document"],
+    MyAnswerRow: [
+      "event_id",
+      "through_token",
+      "waiting_on_person",
+      "project",
+      "root",
+      "question_document",
+    ],
+  },
+  v2: { MyAnswerReply: ["question_document"], MyAnswerRow: ["question_document"] },
 };
 
 /** `value` with every object schema in it, at any depth, that leaves `additionalProperties`
@@ -139,8 +149,11 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
         rows.some((row) => typeof row.project === "string" && typeof row.root === "string")
       ).toBe(true);
     } else {
+      const v2Too = ADDED.v2.MyAnswerRow ?? [];
       for (const row of rows) {
-        for (const property of ADDED.v1.MyAnswerRow ?? []) {
+        for (const property of (ADDED.v1.MyAnswerRow ?? []).filter(
+          (name) => !v2Too.includes(name)
+        )) {
           expect(row).not.toHaveProperty(property);
         }
       }

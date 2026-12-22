@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { heldField, heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -26,7 +27,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import {
   refusedNote,
   stoppedNote,

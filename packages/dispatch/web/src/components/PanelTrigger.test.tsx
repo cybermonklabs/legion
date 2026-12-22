@@ -7,9 +7,9 @@ import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
-import { ControlRow } from "./ControlRow";
 import { CONTROL, controlIn } from "./control-names";
 import { holdHandOff } from "./focus-place";
+import { ControlRow } from "./list/ControlRow";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
 

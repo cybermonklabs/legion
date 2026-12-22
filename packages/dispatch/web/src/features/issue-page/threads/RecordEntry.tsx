@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { Timestamp } from "../../../components/list/age";
 import {
   focusVisibleRing,
   pageInkText,
@@ -8,7 +9,6 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
-import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
@@ -112,7 +112,7 @@ export function RecordEntry({
             <div className={`text-sm ${pageInkText}`}>
               <RowText
                 markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key)}
+                source={textSourceOf(kind, post.id, post.issue_key, post.question_document)}
                 tabStops
                 tree={post.body_tree}
               />

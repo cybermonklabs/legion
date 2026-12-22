@@ -9,7 +9,7 @@
  * Every one of these surfaces is a record a reader reads, so each reference in it is a link. The
  * card draws its texts in plain boxes; an option's text sits in the `<label>` of its radio, which
  * is neither a link nor a button; and an ask's short row is a list item a click selects, which
- * leaves a click on a link inside it to the link (`Inbox.tsx`'s `ROW_CONTROL_SELECTOR`).
+ * leaves a click on a link inside it to the link (`InboxRowFrame.tsx`'s `ROW_CONTROL_SELECTOR`).
  *
  * An open ask is an ask row of the reader's Inbox, which the first four rows read. An answered
  * or a resolved ask is no longer one, so the last four reach it the way the Inbox does: a thread

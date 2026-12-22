@@ -7,7 +7,7 @@ import type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
-import { StatusPill } from "../../components/Pill";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -275,7 +275,7 @@ function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
           {issue.key} · {issue.title}
         </TruncatedText>
       </Link>
-      <StatusPill>{statusText(issue.status)}</StatusPill>
+      <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
     </div>
   );
 }

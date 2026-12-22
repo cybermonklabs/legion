@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import {
   pageHairBg,
@@ -26,7 +27,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -399,7 +399,7 @@ const STEP_FIELDS = CONTROL_LABELS.step_fields;
 const STEP_RESULTS = CONTROL_LABELS.step_results;
 
 /** The colour each result Details has a word for is drawn in, as Details' other states are
- *  drawn: a run that runs in the in-progress blue, one that passed in the passed green, one that
+ *  drawn: a run that runs in the in-progress yellow, one that passed in the passed green, one that
  *  failed in the failed red, and one that stopped in the ink every value of a run is drawn in
  *  (`RunField`). Each is a state of `StepEnd` but `other`, so a state `StepEnd` adds fails to
  *  compile until it has a colour here. */
@@ -663,7 +663,7 @@ function Turn({
           <MarkdownBody
             taskComments={WHOLE_TEXT}
             markdown={turn.body}
-            source={textSourceOf(turn.kind, turn.id, issueKey)}
+            source={textSourceOf(turn.kind, turn.id, issueKey, turn.questionDocument)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
             wholeText
@@ -685,6 +685,7 @@ function Turn({
                 author: turn.author,
                 id: turn.id,
                 kind: turn.kind,
+                questionDocument: turn.questionDocument,
                 text: turn.body,
               });
             }}

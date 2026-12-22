@@ -288,7 +288,7 @@ test("the pass links what painted words cite, and names it again when the names 
       link.querySelector("svg")?.getAttribute("data-status-glyph"),
       link.textContent,
     ])
-  ).toEqual([[CORE_7_NAME, "In progress", "◐", " CORE-7"]]);
+  ).toEqual([[CORE_7_NAME, "In progress", "in_progress", " CORE-7"]]);
   // A second pass over the same words makes no second link.
   linkRowReferences(
     root,
@@ -327,7 +327,7 @@ test("a status change redraws a row's mark and name, and an issue with no status
     { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
     ISSUE
   );
-  expect(drawn()).toEqual([CORE_7_NAME, "◐", 1, " CORE-7"]);
+  expect(drawn()).toEqual([CORE_7_NAME, "in_progress", 1, " CORE-7"]);
   // A pass whose names and statuses changed nothing writes nothing.
   const mark = link().querySelector("svg");
   linkRowReferences(
@@ -341,7 +341,7 @@ test("a status change redraws a row's mark and name, and an issue with no status
   linkRowReferences(root, { issues: knownIssueKeys(NAMES), names: NAMES, statuses: done }, ISSUE);
   expect(drawn()).toEqual([
     "CORE-7, Done, The header draws the approval of each step",
-    "✓",
+    "done",
     1,
     " CORE-7",
   ]);
