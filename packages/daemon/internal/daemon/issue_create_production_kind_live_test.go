@@ -674,7 +674,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 				break
 			}
 		}
-		actor.Pass = session != "" && created.Kind == "agent" && created.ID == session
+		actor.Pass = session != "" && created.Kind == "session" && created.ID == session
 		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, session)
 	}
 	got.Checks = append(got.Checks, actor)
