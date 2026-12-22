@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowDrive is how a drive sends one GET row of the table on the seeded store (newDriveWorld) and
@@ -102,6 +103,22 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
+
+// accessorVersionRead is a read of document versions through the versions accessor: a select of
+// artifact_versions v whose second column is the accessor's text (versions.TextOf) and whose list
+// ends at the column last, reading the artifact $1::uuid where v.number matches number. The
+// accessor's reads by number share that head and that where clause, so last tells them apart:
+// versions.Version's list ends at the v.sha256 a read of a version answers, versions.Text's and
+// versions.Texts' at v.renderer_version.
+func accessorVersionRead(last, number string) *regexp.Regexp {
+	return statementOf(`\bselect\s+v\.number,\s*` + regexp.QuoteMeta(versions.TextOf("v")) + `,.*\b` + last +
+		`\s+from\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1::uuid\s+and\s+v\.number\s*=\s*` + number)
+}
+
+// versionRead is versions.Version's statement, the read of a document's version with the metadata
+// its answer carries, which each route that answers a version by its number runs on a document
+// (serveArtifactVersion).
+var versionRead = accessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
