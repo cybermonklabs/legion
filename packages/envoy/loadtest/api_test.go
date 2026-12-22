@@ -260,3 +260,38 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		t.Errorf("refusals %+v; want one DATABASE_BUSY, one OVERLOADED and two refusal latencies", e.Refusals)
 	}
 }
+
+// A write Dispatch answers with an outage status - a 408 a proxy in front of it answered, a 429, a
+// 5xx - is retried (callRetry), and the retry's answer is the call's: the first attempt said
+// nothing of the write (RFC 9110 sections 15.5.9 and 15.6, RFC 6585 section 4). A 400 is
+// Dispatch's answer and is not asked again.
+func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
+	for _, tc := range []struct {
+		first    int
+		want     int
+		attempts int
+	}{
+		{http.StatusRequestTimeout, http.StatusCreated, 2},
+		{http.StatusTooManyRequests, http.StatusCreated, 2},
+		{http.StatusBadGateway, http.StatusCreated, 2},
+		{http.StatusBadRequest, http.StatusBadRequest, 1},
+	} {
+		t.Run(fmt.Sprint(tc.first), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(*http.Request) (*http.Response, error) {
+					attempts++
+					status := http.StatusCreated
+					if attempts == 1 {
+						status = tc.first
+					}
+					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+				})}}
+				res := client.callRetry(t.Context(), "POST", "/api/v1/issues", who{}, map[string]any{})
+				if res.status != tc.want || attempts != tc.attempts {
+					t.Fatalf("callRetry after a %d = %d in %d attempts, want %d in %d", tc.first, res.status, attempts, tc.want, tc.attempts)
+				}
+			})
+		})
+	}
+}
