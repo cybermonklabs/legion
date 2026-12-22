@@ -149,10 +149,44 @@ func nextStepNumberCommented(ctx context.Context, q queryer) error {
 	return q.QueryRow(ctx, `select nextval /* the next */ ('step_numbers')`).Scan(&number)
 }
 
+// A nextval on the check's transaction after a line comment, which the collapsed text runs on
+// over the call.
+// corpus: writes/nextval-after-line-comment
+func nextStepNumberAfterNote(ctx context.Context, q queryer) error {
+	var first, number int64
+	return q.QueryRow(ctx, `select 1 -- the step's number follows
+		, "nextval"('step_numbers')`).Scan(&first, &number)
+}
+
+// A nextval on the check's transaction in a statement built around a part made at run time, whose
+// folded text Postgres's parser does not read, though its tokens show the call.
+// corpus: writes/nextval-in-built-statement
+func nextStepNumberBuilt(ctx context.Context, q queryer, column string) error {
+	var number int64
+	return q.QueryRow(ctx, `select "nextval"('step_numbers'), `+column+` from steps`).Scan(&number)
+}
+
+// A statement on the check's transaction that Postgres's scanner does not read, so no function it
+// calls is known.
+// corpus: writes/unscanned-statement
+func nextStepNumberUnscanned(ctx context.Context, q queryer) error {
+	var number int64
+	return q.QueryRow(ctx, `select "pg_catalog"."nextval"('step_numbers'), 'step`).Scan(&number)
+}
+
 // A select on the pool that calls a writing SQL function.
 // corpus: writes/writing-sql-function
 func bumpCommentWatermark(ctx context.Context, pool *pgxpool.Pool, key string) error {
 	if _, err := pool.Exec(ctx, `select comment_watermark_bump($1)`, key); err != nil {
+		return err
+	}
+	return nil
+}
+
+// A select on the pool that calls a writing SQL function by its quoted name.
+// corpus: writes/writing-sql-function-quoted
+func bumpCommentWatermarkQuoted(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	if _, err := pool.Exec(ctx, `select "comment_watermark_bump"($1)`, key); err != nil {
 		return err
 	}
 	return nil

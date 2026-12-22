@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
@@ -30,19 +34,25 @@ import (
 // each call that hands it to a parameter. A statement sent there passes whatever it writes:
 // read-only mode refuses a write, and the check's rollback discards a notify. Every other
 // statement is judged by its SQL: a read (a select, a with ... select, values or table) passes; a
-// write (keyedwrite.Writes) passes only at a site of the caller resolution's list
-// (Census.Resolution) that the walk from the handler reaches and no judge does, with the table and
-// the columns the list names; and any other statement, or one whose SQL the census cannot read,
-// reports. A statement whose SQL is a parameter of its function is judged where each reached
-// caller names it. Wherever it is sent, a statement reports that begins or ends a transaction,
-// but the handler's own begin and a rollback of the route's transaction, or that takes a lock,
-// notifies, moves a sequence or sets the session (writeLock), unless the list names its site.
+// write (keyedwrite.Writes, or a call of a function of keyedwrite.WritingSQLFunctions) passes only
+// at a site of the caller resolution's list (Census.Resolution) that the walk from the handler
+// reaches and no judge does, with the table and the columns the list names; and any other
+// statement, or one whose SQL the census cannot read, reports. A statement whose SQL is a
+// parameter of its function is judged where each reached caller names it. Wherever it is sent, a
+// statement reports that begins or ends a transaction, but the handler's own begin and a rollback
+// of the route's transaction, or that takes a lock, notifies, moves a sequence or sets the session
+// (writeLock, lockingFunction), unless the list names its site; and so does one whose functions
+// the census cannot read (readSQL). A statement's functions are those Postgres's scanner reads it
+// as calling, each by its name past any schema, quoted or not.
 //
 // It reports besides each write that is no SQL: a method of docs.Service Census.DocsReads does not
-// name, the docs ledger's Queue, a graphstore writer, a call outside the module that neither
-// computes only its result (Census.ResultOnly) nor is an outbound read (Census.OutboundReads),
-// and a call of a method or a func value of a field of package api's Deps that Census.Calls does
-// not name. It reads a call through a func value, of a parameter among them, and a call of a
+// name, the docs ledger's Queue, a graphstore writer, a call of pgx that is neither a statement nor
+// a read pgxReads names, a call outside the module that neither computes only its result
+// (Census.ResultOnly) nor is an outbound read (Census.OutboundReads), and a call of a method or a
+// func value of a field of package api's Deps that Census.Calls does not name. A call of the
+// standard library that Census.ResultOnly passes runs the methods methodsRun names of the values
+// it is handed, so the walk enters each method of the program of those names (runMethods). It
+// reads a call through a func value, of a parameter among them, and a call of a
 // method of an interface of the module as the census's walks read it (run.shapeOf,
 // walk.paramCallees, reader.unlisted): a call that reading cannot follow reports on this walk
 // too, in its words, since this walk enters the stops the reach walks do not; one through a
@@ -115,6 +125,45 @@ var transactionMethods = map[string]statementKind{"Begin": begins, "BeginCurrent
 // answerTypes are net/http's types through which a route reads its request and writes its answer:
 // their methods change nothing another request reads.
 var answerTypes = []string{"Request", "ResponseWriter", "Header"}
+
+// pgxReads are the calls of pgx, beside its statements, that the walk passes, each named as
+// Census.ResultOnly names a call (outsideCall.keys): each reads what a statement answered, an
+// error or a command tag a statement answered, or computes only its result. Any other call of pgx
+// can send what no statement method shows or change the session, such as a connection's
+// ExecParams, Prepare or LargeObjects, or a pool's Reset, so it reports.
+var pgxReads = []string{
+	pgxModule + ".Rows.Next", pgxModule + ".Rows.Scan", pgxModule + ".Rows.Values", pgxModule + ".Rows.RawValues", pgxModule + ".Rows.Err",
+	pgxModule + ".Rows.Close", pgxModule + ".Rows.CommandTag", pgxModule + ".Rows.FieldDescriptions",
+	pgxModule + ".Row.Scan",
+	pgxModule + ".CollectableRow.Scan", pgxModule + ".CollectableRow.Values", pgxModule + ".CollectableRow.RawValues",
+	pgxModule + ".CollectableRow.FieldDescriptions",
+	pgxModule + ".BatchResults",
+	// A queued query's Exec, Query and QueryRow register the function that reads its result, and a
+	// batch's Len counts what it queued.
+	pgxModule + ".QueuedQuery.Exec", pgxModule + ".QueuedQuery.Query", pgxModule + ".QueuedQuery.QueryRow", pgxModule + ".Batch.Len",
+	pgxModule + ".CollectRows", pgxModule + ".CollectOneRow", pgxModule + ".CollectExactlyOneRow", pgxModule + ".AppendRows", pgxModule + ".ForEachRow",
+	pgxModule + ".RowTo", pgxModule + ".RowToAddrOf", pgxModule + ".RowToMap", pgxModule + ".RowToStructByName", pgxModule + ".RowToStructByNameLax",
+	pgxModule + ".RowToStructByPos", pgxModule + ".RowToAddrOfStructByName", pgxModule + ".RowToAddrOfStructByNameLax", pgxModule + ".RowToAddrOfStructByPos",
+	pgxModule + ".Identifier.Sanitize",
+	pgxModule + "/pgconn.CommandTag",
+	pgxModule + "/pgconn.PgError.Error", pgxModule + "/pgconn.PgError.SQLState", pgxModule + "/pgconn.SafeToRetry", pgxModule + "/pgconn.Timeout",
+}
+
+// methodsRun are the methods of the values it is handed, at any depth of them, that a call of a
+// package of the standard library runs, by the package's path: json's encoding and decoding runs a
+// value's own encoding methods, errors' Is and As run the Is, As and Unwrap of each error of a
+// chain, fmt's formatting runs a value's Error, String, Format and GoString, slog's handlers
+// resolve a LogValue and format as fmt and json do, and sort's Sort runs Len, Less and Swap.
+var methodsRun = map[string][]string{
+	"encoding/json":    jsonMethods,
+	"encoding/json/v2": jsonMethods,
+	"errors":           {"Is", "As", "Unwrap"},
+	"fmt":              {"Error", "String", "Format", "GoString"},
+	"log/slog":         {"LogValue", "Error", "String", "Format", "GoString", "MarshalJSON", "MarshalText"},
+	"sort":             {"Len", "Less", "Swap"},
+}
+
+var jsonMethods = []string{"MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText"}
 
 // statementKind is what a statement does. A batch's send (sendsBatch) is judged by the statements
 // its batch queues, each at its Queue.
@@ -262,6 +311,10 @@ type writesWalk struct {
 	// through a parameter of such a function the walk met.
 	reach *walk
 	uses  map[*node][]writeUse
+	// ran is each package of methodsRun whose methods the walk entered (runMethods), and parsed
+	// what Postgres's parser reads of each text the walk judged (readSQL).
+	ran    map[string]bool
+	parsed map[string]sqlRead
 }
 
 // writes is each finding of the walk of the capability route's writes, and of the entries of
@@ -354,7 +407,7 @@ func (c *checker) newWritesWalk(r *run, table Census, drops bool) *writesWalk {
 		c: c, table: table, drops: drops, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
-		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{},
+		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, parsed: map[string]sqlRead{},
 	}
 	if drops && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
@@ -1780,12 +1833,13 @@ func (o outsideCall) keys() []string {
 }
 
 // outside judges a call outside the module, at where in n, run through via where a function of the
-// module the program does not keep runs it: pgx's calls other than its statements read what a
-// statement answered, a route reads its request and writes its answer, and any other passes only
-// where Census.ResultOnly names it, a call of the standard library alone, by itself or in the
-// function that makes it ("<function> <call>"), a function literal's call counting as its
-// declaring function's, Census.ThirdParty names it by its exact name, the walk then entering each
-// implementation of the module its entry follows, or Census.OutboundReads does.
+// module the program does not keep runs it: a read of pgx's that pgxReads names passes, a route
+// reads its request and writes its answer, and any other passes only where Census.ResultOnly
+// names it, a call of the standard library alone, by itself or in the function that makes it
+// ("<function> <call>"), a function literal's call counting as its declaring function's, the walk
+// then entering each method of the module the call runs (runMethods), Census.ThirdParty names it
+// by its exact name, the walk then entering each implementation of the module its entry follows,
+// or Census.OutboundReads does.
 func (w *writesWalk) outside(n *node, where place, call outsideCall, via string) {
 	scope := n.function()
 	if via != "" {
@@ -1797,11 +1851,12 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 		return plain || scoped
 	}
 	switch {
-	case strings.HasPrefix(call.path, pgxModule):
+	case strings.HasPrefix(call.path, pgxModule) && slices.ContainsFunc(call.keys(), func(key string) bool { return slices.Contains(pgxReads, key) }):
 		return
 	case call.path == "net/http" && slices.Contains(answerTypes, call.recv):
 		return
 	case standardLibrary(call.path) && slices.ContainsFunc(call.keys(), named):
+		w.runMethods(n, where, call.path)
 		return
 	}
 	if entry, read := w.table.ThirdParty[call.String()]; read {
@@ -1857,6 +1912,49 @@ func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func) {
 		return
 	}
 	w.unkeptCalls(n, where, ref, name)
+}
+
+// runMethods enters, at the first call of package path the walk passes, each method of the
+// program's non-test code of a name methodsRun gives for path, declared or reached through an
+// embedded type: the call runs those methods of the values it is handed, at any depth of them,
+// which the census cannot tell, so the walk enters every one. A method no summary keeps is judged
+// by what its package's summary lists it as running (unkeptCalls).
+func (w *writesWalk) runMethods(n *node, where place, path string) {
+	names := methodsRun[path]
+	if len(names) == 0 || w.ran[path] {
+		return
+	}
+	w.ran[path] = true
+	site := writeSite{caller: n, at: where, passed: true}
+	for _, each := range w.c.all {
+		production := each.api || each.fn != nil && each.fn.Package.Path != apiPath && w.c.productionPath(each.fn.Package.Path)
+		if production && slices.Contains(names, methodName(each)) {
+			w.edge(each, site)
+		}
+	}
+	for _, pkg := range w.c.prog.Packages {
+		if pkg.Path == apiPath || !w.c.productionPath(pkg.Path) {
+			continue
+		}
+		for _, fn := range pkg.Unkept {
+			if _, method, isMethod := strings.Cut(fn.Name, "."); isMethod && slices.Contains(names, method) {
+				w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
+			}
+		}
+	}
+}
+
+// methodName is the name of n where n is a declared method, "" for any other function.
+func methodName(n *node) string {
+	switch {
+	case n.object != nil:
+		if n.object.Signature().Recv() != nil {
+			return n.object.Name()
+		}
+	case n.fn != nil && n.fn.Function.Receiver != "":
+		return n.fn.Function.Name[strings.LastIndex(n.fn.Function.Name, ".")+1:]
+	}
+	return ""
 }
 
 // listedRefs is each function, or method, name names ("<package>.<function>",
@@ -2104,8 +2202,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 
 // judgeText judges text, one SQL a reading of statement sends.
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
-	switch {
-	case w.drops:
+	if w.drops {
 		switch {
 		case !keyedwrite.Writes(text):
 		case runtimeTable(at.fn, text):
@@ -2115,18 +2212,27 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 				w.items[heldName(at.fn)+" writes "+table]++
 			}
 		}
+		return
+	}
+	read := w.readSQL(text)
+	switch {
 	case transactionControl.MatchString(text):
 		if !w.admits(statement, at, "", nil) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which begins or ends a transaction: a commit would end the check's read-only mode, and the capability route "+
 				"begins and ends its own transaction alone")
 		}
-	case writeLock.MatchString(text):
+	case writeLock.MatchString(text) || slices.ContainsFunc(read.calls, lockingFunction):
 		if !w.admits(statement, at, "", nil) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction "+
 				"still lets it: a judge takes no lock and changes nothing another transaction sees")
 		}
+	case read.unread != "":
+		if !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+read.unread+", so the census cannot tell the functions it calls, which can take a lock or write "+
+				"on any transaction: send SQL the scanner reads, with block comments alone")
+		}
 	case at.onTx:
-	case keyedwrite.Writes(text):
+	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
 		table, columns := writeColumns(text)
 		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's "+
@@ -2136,6 +2242,90 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	default:
 		w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write the census reads: the capability route reads alone")
 	}
+}
+
+// sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
+// text calls (calledName), and why the census cannot read those, "" where it can.
+type sqlRead struct {
+	calls  []string
+	unread string
+}
+
+// readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text.
+// The scanner reads it token by token, where the parser reads whole statements: the text is the
+// fold's (sqltext.Result.Text), which stands each part built at run time by the string literals
+// within it, so the parser cannot read many a statement whose every token the scanner reads. The
+// census cannot read the functions of a text the scanner does not read, nor of one that holds a
+// line comment: the collapsed text no longer holds the line end that ends it, so the comment runs
+// on over what follows it.
+func (w *writesWalk) readSQL(text string) sqlRead {
+	if read, ok := w.parsed[text]; ok {
+		return read
+	}
+	read := scanSQL(text)
+	w.parsed[text] = read
+	return read
+}
+
+func scanSQL(text string) (read sqlRead) {
+	const unscanned = "which Postgres's scanner does not read"
+	if !utf8.ValidString(text) {
+		return sqlRead{unread: unscanned}
+	}
+	defer func() {
+		if recover() != nil {
+			read = sqlRead{unread: unscanned}
+		}
+	}()
+	scanned, err := pgquery.Scan(text)
+	if err != nil {
+		return sqlRead{unread: unscanned}
+	}
+	tokens := scanned.GetTokens()
+	for index, token := range tokens {
+		switch token.GetToken() {
+		case pg_query.Token_SQL_COMMENT:
+			return sqlRead{unread: "which holds a line comment whose end its collapsed text no longer holds"}
+		case pg_query.Token_ASCII_40:
+			if name := calledName(text, tokens[:index]); name != "" {
+				read.calls = append(read.calls, name)
+			}
+		}
+	}
+	return read
+}
+
+// calledName is the name of the function a parenthesis after tokens, tokens of text, calls, as
+// Postgres reads a call: the identifier, quoted or not, or the keyword before it, with only block
+// comments between, any schema's name coming before that one; "" where no name stands there.
+func calledName(text string, tokens []*pg_query.ScanToken) string {
+	last := len(tokens) - 1
+	for last >= 0 && tokens[last].GetToken() == pg_query.Token_C_COMMENT {
+		last--
+	}
+	if last < 0 {
+		return ""
+	}
+	name := tokens[last]
+	if name.GetToken() != pg_query.Token_IDENT && name.GetKeywordKind() == pg_query.KeywordKind_NO_KEYWORD {
+		return ""
+	}
+	word := text[name.GetStart():name.GetEnd()]
+	if unquoted, quoted := strings.CutPrefix(word, `"`); quoted {
+		return strings.ReplaceAll(strings.TrimSuffix(unquoted, `"`), `""`, `"`)
+	}
+	return word
+}
+
+// lockingFunction reports whether name is a function a read-only transaction still runs that
+// takes a lock, notifies, moves a sequence or sets the session, as writeLock matches its call.
+func lockingFunction(name string) bool {
+	return strings.HasPrefix(name, "pg_advisory") || strings.HasPrefix(name, "pg_try_advisory") || slices.Contains([]string{"pg_notify", "nextval", "setval", "set_config"}, name)
+}
+
+// writingFunctionName reports whether name is a function of keyedwrite.WritingSQLFunctions.
+func writingFunctionName(name string) bool {
+	return slices.Contains(keyedwrite.WritingSQLFunctions, name)
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds

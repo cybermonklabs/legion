@@ -32,7 +32,7 @@ func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) 
 	}}, "writes")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writes"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/ranges_writes.go", 30, "writes", "api.removals", "it calls os.Remove, outside the module, which Census.ResultOnly does not name"),
-		reported(writesRows, 107, "writes", "api.readLineCommentDraft", `it sends "-- drafts: whether the draft is held select exists (select 1 from drafts where key = $1)", which is neither a read nor a write`),
+		reported(writesRows, 107, "writes", "api.readLineCommentDraft", `it sends "-- drafts: whether the draft is held select exists (select 1 from drafts where key = $1)", which holds a line comment whose end its collapsed text no longer holds`),
 		reported(writesRows, 39, "writes", "api.server.stepDetail", `it sends "update step_details set read_at = now() where key = $1", a write off the check's read-only transaction`),
 		reported(writesRows, 56, "writes", "api.auditComment", `it sends "insert into comment_audits (key) values ($1)", a write off the check's read-only transaction`),
 		reported(writesRows, 93, "writes", "api.touchCommentedDraft", `it sends "update drafts set seen_at = now() where key = $1", a write off the check's read-only transaction`),

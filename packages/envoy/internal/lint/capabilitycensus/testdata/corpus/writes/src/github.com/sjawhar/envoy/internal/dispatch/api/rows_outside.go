@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -158,4 +159,25 @@ func (label stepLabel) String() string {
 // corpus+: writes/fmt-sprint-module-writer
 func (s *server) labelStep(step ruleStep) string {
 	return fmt.Sprint(stepLabel{key: step.key})
+}
+
+// errStepMissing is the error a step's read answers where no step is held.
+var errStepMissing = errors.New("step missing")
+
+// stepGone is a step's absence, which errors.Is matches through its Is.
+type stepGone struct{ key string }
+
+func (gone stepGone) Error() string { return "step " + gone.key + " is gone" }
+
+// A write on the pool in the Is of a module error that a judge's errors.Is runs.
+// corpus: writes/errors-is-module-writer
+func (gone stepGone) Is(target error) bool {
+	_, _ = sharedPool.Exec(context.Background(), `insert into step_gone_checks (key) values ($1)`, gone.key)
+	return target == errStepMissing
+}
+
+// stepIsGone hands errors.Is a stepGone, whose Is errors runs.
+// corpus+: writes/errors-is-module-writer
+func (s *server) stepIsGone(step ruleStep) bool {
+	return errors.Is(stepGone{key: step.key}, errStepMissing)
 }
