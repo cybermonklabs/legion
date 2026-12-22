@@ -2078,6 +2078,19 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
 	}
+	// A session's todo on a child that Dispatch did not authorize
+	// (intake.DispatchIssue.UnprovenChildTodo) is dropped and told, as the workflow drops and tells
+	// it (its TellUnprovenChildTodo), by that rule alone and by no slot, cap or line: the
+	// observation is recorded with the record's status kept, so the todo re-admits nothing, keeps
+	// no request and records no todo. The workflow keeps that status before this runs; this holds
+	// for a todo that reaches admission past it.
+	if observation.UnprovenChildTodo() {
+		if err := a.engine.TellUnprovenChildTodo(ctx, tx, observation); err != nil {
+			return err
+		}
+		o.Status = stored.Status
+		return a.recordObservation(ctx, tx, stored, o)
+	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
 			if err != nil {
@@ -3470,7 +3483,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	// After the releases, so a slot of a moving subtree they freed holds it no longer, and before
 	// the line is promoted, which reads the moved records.
-	followed, err := a.engine.FollowOwedMoves(ctx, tx, issues, heldKeys)
+	followed, err := a.engine.FollowOwedMoves(ctx, tx, heldKeys)
 	if err != nil {
 		return 0, released, err
 	}
@@ -4344,6 +4357,12 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 // would find the summary Reconcile originally deferred older than this event and apply nothing of
 // it (unrecordedSummaryStale); refreshed, release applies what this event showed. A key that is
 // not held, or an event at or behind the held summary's own sequence, is left untouched.
+//
+// The summary keeps who wrote the status the event shows, the input of the rule that drops a
+// session's todo Dispatch did not authorize (intake.DispatchIssue.UnprovenChildTodo), so release
+// judges that todo as the event's own path did. A summary is a listing's fact, so the event's own
+// status change is its source at the event's sequence, as a listing's preparation takes one
+// (intake.DispatchIssue.TakeStatusSource).
 func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -4351,12 +4370,18 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	if !held || observation.Seq <= hold.summary.Seq {
 		return
 	}
-	a.stamps++
-	a.pending[observation.Key] = heldSummary{summary: intake.DispatchIssue{
+	summary := intake.DispatchIssue{
 		Key: observation.Key, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
 		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
-	}, stamp: a.stamps}
+		ActorSession: observation.ActorSession, PersonScoped: observation.PersonScoped, StatusRights: observation.StatusRights,
+		StatusSourced: observation.StatusSourced, StatusSourceSeq: observation.StatusSourceSeq,
+	}
+	if observation.StatusChanged {
+		summary.StatusSourced, summary.StatusSourceSeq = true, observation.Seq
+	}
+	a.stamps++
+	a.pending[observation.Key] = heldSummary{summary: summary, stamp: a.stamps}
 }
 
 // release applies the Dispatch consumer's current position: once it has Reached target, every key

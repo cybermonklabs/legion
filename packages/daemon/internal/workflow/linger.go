@@ -1307,7 +1307,9 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 // its deadline: a tree_close of every member's claims, the removal of every member's workspace
 // (closeTreeRows), and the hand-over of each member unfinishedHandOvers names — every member a
 // root that stayed done left in the workflow, or, under a root that did not, one left awaiting its
-// merge with its pull request open. The close waits while a member's production check is open:
+// merge with its pull request open — but a member that owes a move out of the tree, or stands
+// beneath one (owing), which the fact's settle moves into the tree its link names once the close
+// has ended its runs. The close waits while a member's production check is open:
 // the check's looks run in the tree's Sandbox, on its volume, which the close deletes, so the fact
 // returns a wait naming the moment the earliest open check is bound to have ended its last look
 // (its bound plus the look bound), rolls back unapplied, and its row runs again then — or sooner,
@@ -1379,19 +1381,16 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
-	// A member whose own move out of this tree the linger held back (memberMoveOwed) moves now,
-	// before the hand-overs, so it joins the tree its link names rather than becoming a root of its
-	// own.
-	moved, err := e.FollowOwedMoves(ctx, tx, members, nil)
+	// A member whose own move out of this tree is owed (memberMoveOwed), and each record beneath it,
+	// is handed over to no tree of its own: its link names another tree, and the fact's settle
+	// decides the move once it has ended the runs this close ends (followOwedMoves).
+	owing, err := e.owing(ctx, tx, members)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if moved {
-		if members, err = e.treeMembers(ctx, tx, *issue); err != nil {
-			return intake.Result{}, err
-		}
-	}
-	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
+	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, slices.DeleteFunc(slices.Clone(members), func(member record.Issue) bool {
+		return owing[member.Key]
+	}))
 	if err != nil {
 		return intake.Result{}, err
 	}

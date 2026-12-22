@@ -746,11 +746,14 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
-// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
-// hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's
+// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread), or a session's todo on a child
+// that no live tree holds and that started nothing, since Dispatch did not mark it authorized
+// (ChildReleaseStalledNotice, workflow's TellUnprovenChildTodo). An escalation is a hand-off of a
+// decision to the controller: the escalated hold (`held`, workflow's retryOrEscalate), the
+// architect's own escalation (ArchitectEscalationNotice), and a parked tree's member that a parent
+// link moved into a live tree, whose paused work the controller decides to resume or not
+// (TreeMemberMovedNotice, workflow's adoptMember). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
 // (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that

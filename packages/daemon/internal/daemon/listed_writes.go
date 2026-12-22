@@ -167,8 +167,14 @@ func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[str
 // listedWriteOwed is what the retry after the boot owes an issue a listing left out
 // (listedWriteLeftOut).
 type listedWriteOwed struct {
-	summarySeq             int64
-	wasInWorkflow          bool
+	// summarySeq is the sequence of the summary the listing left out: the retry takes a record only
+	// while the record is behind it (record.Issue.Behind).
+	summarySeq int64
+	// wasInWorkflow says the record stood in the workflow then, so a record that left it since is
+	// taken only where it stands closed (retryListedWritesOnce says why).
+	wasInWorkflow bool
+	// wasUnrecordedTodoChild says the issue was an unrecorded todo child then: one whose own log
+	// read failed, or one below such a child (belowUnread).
 	wasUnrecordedTodoChild bool
 }
 
@@ -208,7 +214,9 @@ func (w *workflowRuntime) owesListedWrites() bool {
 // so a close that commits after the listing left the issue out leaves the record behind that
 // summary, and the preparation reads its log as a closed record's, where a person's move only that
 // log holds applies (workflow's statusMoved) and the daemon's own echo keeps the close (workflow's
-// echoUnderClose).
+// echoUnderClose). An unrecorded todo child stays owed while nothing records it, each pass reading
+// its log again; once something else records it, it stays owed as a record that was outside the
+// workflow does, while the record is behind the summary.
 func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.listedWritesMu.Lock()
 	owed := w.listedWritesOwed

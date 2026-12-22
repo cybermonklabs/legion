@@ -63,6 +63,8 @@ func personOf(actor dispatch.Actor) string {
 	return ""
 }
 
+// sessionOf is the session actor names as an event's author, "" for any other actor and for the
+// daemon's own session (daemon), whose writes are no session's move.
 func sessionOf(actor dispatch.Actor, daemon bool) string {
 	if actor.Kind == "session" && !daemon {
 		return actor.ID
@@ -176,8 +178,13 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	return newest, nil
 }
 
-// TakeStatusSource gives the daemon's own write no StatusMoveSeq, since its live event proves no
-// move either.
+// TakeStatusSource sets on f, a fact no event of the status made (a listing or a view), what source
+// says, the status change its preparation read from the issue's event log: Dispatch's
+// marks of that change (StatusRights, PersonScoped, the controller's status_role as Requester),
+// its author (ActorSession, PersonActor, DaemonActor), its sequence (StatusSourced,
+// StatusSourceSeq) and its marked write's UUID. It sets StatusMoveSeq, the proof of a move, where
+// a person, an authorized session or the controller made the change, and never for the daemon's
+// own write, whose live event proves no move either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
 	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor), source.Person(), source.PersonScoped
@@ -190,6 +197,9 @@ func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	}
 }
 
+// statusRequester is the controller where the change's session (session) is the one Dispatch
+// names the project's proven status controller (role, the event's status_role), and "" for any
+// other writer.
 func statusRequester(session, role string) claim.Role {
 	if session != "" && role == string(claim.RoleController) {
 		return claim.RoleController
@@ -197,13 +207,15 @@ func statusRequester(session, role string) claim.Role {
 	return ""
 }
 
+// ChildTodo says the fact shows a child, an issue with a parent, at todo.
 func (f DispatchIssue) ChildTodo() bool {
 	return f.Status == "todo" && f.Parent != ""
 }
 
 // StatusSession is the session that wrote the status this fact shows as an agent: ActorSession,
 // and "" where Dispatch says a person made the event (PersonScoped), whose bearer it records as a
-// session. Every reader that asks whether a session or a person moved the issue asks it here.
+// session. Who set the label (LabelSetByPerson, which reads the labelling event's actor alone) and
+// which Dispatch user a request or a done names (DispatchUser) are other questions.
 func (f DispatchIssue) StatusSession() string {
 	if f.PersonScoped {
 		return ""
@@ -218,6 +230,9 @@ func (f DispatchIssue) UnprovenChildTodo() bool {
 	return f.ChildTodo() && (f.StatusChanged || f.StatusSourced) && f.StatusSession() != "" && !f.StatusRights
 }
 
+// ArchitectStatus says the managing architect wrote the status this fact shows: a session's move
+// (StatusSession) that Dispatch marked authorized (StatusRights) and that is not the controller's
+// (Requester). Dispatch authorizes no other session's status on a child.
 func (f DispatchIssue) ArchitectStatus() bool {
 	return f.StatusRights && f.StatusSession() != "" && f.Requester != claim.RoleController
 }

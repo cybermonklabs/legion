@@ -2794,6 +2794,14 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	return w.withAncestry(ctx, prepared, nil, observe)
 }
 
+// takeChildTodoSource gives fact, an unrecorded todo child as Dispatch shows it at sequence at, the
+// author of that todo: event's own, where event, the delivered event, is that change, or else the
+// newest status change of the child's event log at or below at. The log is read only where this
+// event's apply can record the child: under a parent the workflow records (the workflow's
+// recordChildUnderLiveTree), or, labelled, as a root of its own (admission). No other child's
+// author decides anything, since nothing this event applies records it or tells anyone of it
+// (workflow's TellUnprovenChildTodo), so its log, which Dispatch can answer with a 500, is not
+// read and fails none of its events.
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
 		fact.ActorSession, fact.PersonActor, fact.PersonScoped = event.ActorSession, event.PersonActor, event.PersonScoped
@@ -2801,9 +2809,22 @@ func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *
 		fact.Requester = event.Requester
 		return nil
 	}
+	if !fact.HandedOver {
+		parent, err := w.recordOf(ctx, fact.Parent)
+		if err != nil {
+			return fmt.Errorf("read the record of %s, the parent of the todo child %s: %w", fact.Parent, fact.Key, err)
+		}
+		if parent == nil {
+			return nil
+		}
+	}
 	return w.readChildTodoHistory(ctx, fact.Key, at).take(fact)
 }
 
+// childTodoHistory is one read of an unrecorded todo child's Dispatch event log for the author of
+// its todo (readChildTodoHistory): that read's error, or else the newest status change at or below
+// the sequence read at, nil where the log shows none. read tells a read that was made from the zero
+// value, which stands for a child whose log nobody read.
 type childTodoHistory struct {
 	source *intake.StatusChange
 	err    error
@@ -2845,10 +2866,13 @@ func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, 
 	return histories
 }
 
+// sourceRead says whether the listing read the log of the summary at place i of its scope; histories
+// is nil where it read none.
 func sourceRead(histories []childTodoHistory, i int) bool {
 	return histories != nil && histories[i].read
 }
 
+// labelledKeys is the set legionChain asks whether a parent is labelled for Legion.
 func labelledKeys(issues []dispatch.IssueSummary) map[string]bool {
 	labelled := map[string]bool{}
 	for _, summary := range issues {
@@ -2872,6 +2896,24 @@ func legionChain(records map[string]*record.Issue, walk ancestry, labelled map[s
 	return false
 }
 
+// belowUnread says whether key's parent chain, up to the first issue the workflow records, passes
+// through an unrecorded todo child whose log the listing read and could not take an author from
+// (unread). Admission records key only under that child, or, labelled, in its place as a root of
+// its own, and the pass records nothing of that child. Dispatch takes an architect's todo only from
+// triage, so no later todo of key would record it: key is left out with that child and owed the
+// same retry.
+func belowUnread(records map[string]*record.Issue, walk ancestry, unread map[string]bool, key string) bool {
+	for parent, steps := walk[key], 0; parent != "" && records[parent] == nil && steps < len(walk); steps++ {
+		if unread[parent] {
+			return true
+		}
+		parent = walk[parent]
+	}
+	return false
+}
+
+// readChildTodoHistory reads key's whole event log, from sequence 0: an unrecorded child has applied
+// no sequence to read after.
 func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string, at int64) childTodoHistory {
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err != nil {
@@ -2884,6 +2926,9 @@ func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string, 
 	return childTodoHistory{source: source, read: true}
 }
 
+// take gives fact the author of the read's status change, and answers the read's error. A log with
+// no status change at or below the sequence read at, as for a child created at todo, leaves fact
+// with no author, which intake.DispatchIssue.UnprovenChildTodo never judges unproven.
 func (h childTodoHistory) take(fact *intake.DispatchIssue) error {
 	if h.err == nil && h.source != nil {
 		fact.TakeStatusSource(*h.source)

@@ -367,12 +367,15 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 // TestAnIssueWriteRecordsAPersonScopedWriter: the issue event of a write records by_person where
 // the writer's credential holds the person scope: a browser sign-in, a personal token holding
 // person and a broker token scoped to a person, the two bearers of which record their actor as a
-// session. A status move, a parent move and a create record it alike. A credential without that
-// scope records none, and neither does a person's pod's token, which holds it and acts for its
-// person but is never the person (model.Credential.IsPerson), nor the reopen that Dispatch's
-// parent-status rule writes above a child a person reopens. So a person's todo on a Legion child,
-// which Dispatch authorizes as it authorizes the managing architect's, is told apart from the
-// architect's by this field alone. A pod's todo on that child is refused, since the pod is no person.
+// session. Every route that writes an issue event for its caller records it alike: a status move
+// through each status route (childStatusRoutes: each PATCH, the status change and its cascade's
+// step on a child, and the marked status write, at both versions), a parent move through each
+// PATCH, and a create. A credential without that scope records none, and neither does a person's
+// pod's token, which holds it and acts for its person but is never the person
+// (model.Credential.IsPerson), nor the reopen that Dispatch's parent-status rule writes above a
+// child a person reopens. So a person's todo on a Legion child, which Dispatch authorizes as it
+// authorizes the managing architect's, is told apart from the architect's by this field alone. A
+// pod's todo on that child is refused, since the pod is no person.
 func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -400,18 +403,32 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 			continue
 		}
 		t.Run(credential.name, func(t *testing.T) {
-			key, parent := rig.issue(t, nil, "", ""), rig.issue(t, nil, "", "")
-			for _, write := range []struct {
-				name string
-				body map[string]any
-			}{
-				{"moves an issue to todo", map[string]any{"status": "todo"}},
-				{"moves an issue under a parent", map[string]any{"parent": parent}},
-			} {
-				requireTaken(t, credential.name+" "+write.name, credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, write.body), http.StatusOK)
-				if got := newest(t, key); got.kind != "issue.updated" || got.byPerson != holdsPerson[credential.name] {
+			want := holdsPerson[credential.name]
+			recorded := func(t *testing.T, what, key string) {
+				t.Helper()
+				if got := newest(t, key); got.kind != "issue.updated" || got.byPerson != want {
 					t.Errorf("%s %s: %s is an %s by %s:%s recording by_person %t, want issue.updated recording %t",
-						credential.name, write.name, key, got.kind, got.actorKind, got.actorID, got.byPerson, holdsPerson[credential.name])
+						credential.name, what, key, got.kind, got.actorKind, got.actorID, got.byPerson, want)
+				}
+			}
+			for _, version := range []string{"v1", "v2"} {
+				key, parent := rig.issue(t, nil, "", ""), rig.issue(t, nil, "", "")
+				what := "moves an issue under a parent through the " + version + " patch"
+				requireTaken(t, credential.name+" "+what, credential.send(t, http.MethodPatch, "/api/"+version+"/issues/"+key,
+					map[string]any{"parent": parent}), http.StatusOK)
+				recorded(t, what, key)
+			}
+			for _, route := range childStatusRoutes {
+				key := rig.issue(t, nil, "", "")
+				var child string
+				if route.cascade {
+					child = rig.issue(t, nil, key, "")
+				}
+				what := "moves an issue to todo through the " + route.name
+				requireTaken(t, credential.name+" "+what, route.write(t, rig, credential, key, "todo", false), http.StatusOK)
+				recorded(t, what, key)
+				if child != "" {
+					recorded(t, what+", in its step on the child", child)
 				}
 			}
 		})

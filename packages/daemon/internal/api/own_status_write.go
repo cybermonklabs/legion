@@ -83,6 +83,8 @@ func (s *server) ownWriteDropFailed(write record.OwnWriteAsker, err error) {
 		"issue", write.Issue, "sequence", write.ReadingSeq, "operation", write.Operation, "error", err)
 }
 
+// ownWriteFailure is why recordOwnStatusWrite's record did not take the write back, as a code and
+// a reason that its caller logs.
 type ownWriteFailure struct {
 	code, message string
 }
@@ -103,15 +105,15 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 		var later *intake.RetryLater
 		switch {
 		case errors.As(err, &later):
-			return &ownWriteFailure{"STATUS_APPLY_BACKOFF", fmt.Sprintf("%s: Dispatch shows %s; %v; retry after %s", written.Key, written.Status, err, later.After)}
+			return &ownWriteFailure{"STATUS_APPLY_BACKOFF", fmt.Sprintf("Dispatch shows %s %s, but the daemon's preparation of its record backs off for %s: %v", written.Key, written.Status, later.After, err)}
 		case err != nil:
-			return &ownWriteFailure{"DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v; retry", written.Key, written.Status, err)}
+			return &ownWriteFailure{"DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v", written.Key, written.Status, err)}
 		}
 		fact = prepared
 	}
 	result, err := s.apply(ctx, "api", requestFactID("status/own-write"), fact)
 	if err != nil {
-		return &ownWriteFailure{"FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the record did not take it (%v); retry", written.Key, written.Status, err)}
+		return &ownWriteFailure{"FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the record did not take it: %v", written.Key, written.Status, err)}
 	}
 	if result.Refusal != nil {
 		return &ownWriteFailure{result.Refusal.Code, result.Refusal.Message}

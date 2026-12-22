@@ -38,9 +38,10 @@ func TestAPersonsTodoThroughAPersonScopedTokenReentersAStartedChild(t *testing.T
 	event := r.newestEvent(child.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == moved.LastSeq })
 	var payload struct {
 		StatusRights bool `json:"status_rights"`
+		ByPerson     bool `json:"by_person"`
 	}
-	if json.Unmarshal(event.Payload, &payload) != nil || event.Actor != (scratchActor{Kind: "session", ID: session}) || !payload.StatusRights {
-		t.Fatalf("the person's todo on %s is an event by %+v with payload %s; want session %s's actor and status_rights", child.Key, event.Actor, event.Payload, session)
+	if json.Unmarshal(event.Payload, &payload) != nil || event.Actor != (scratchActor{Kind: "session", ID: session}) || !payload.StatusRights || !payload.ByPerson {
+		t.Fatalf("the person's todo on %s is an event by %+v with payload %s; want session %s's actor, status_rights and by_person", child.Key, event.Actor, event.Payload, session)
 	}
 	r.applied(event)
 	if got := r.d.state().Issues[child.Key]; got.Generation != start.generation+1 {

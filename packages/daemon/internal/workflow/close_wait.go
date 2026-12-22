@@ -1753,8 +1753,7 @@ func waitedFor(issue record.Issue) []string {
 // act that ends them (requestLeftOpen). The done ends that change, so the record names no change open
 // (Issue.NextChange) and a later request on the closed issue starts the next one, which
 // StartNextChange's guard refuses while a change stands open, carrying each request left open
-// (requestedChangeReasons); a move of the issue the change held is decided again at the fact's
-// settle (joinDue). The leave that follows writes the issue as this leaves it. An open
+// (requestedChangeReasons). The leave that follows writes the issue as this leaves it. An open
 // production check goes on as for any closed issue (leave). A merged child whose check closed while
 // it waited has its pod suspended by the leave, since no check runs on.
 func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
@@ -1789,9 +1788,6 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	stored.Closed = &now
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
-	}
-	if record.OnNextChange(*issue) {
-		joinDue(ctx, issue.Key)
 	}
 	issue.NextChange = 0
 	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,

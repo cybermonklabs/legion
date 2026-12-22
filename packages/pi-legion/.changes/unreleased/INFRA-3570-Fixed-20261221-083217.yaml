@@ -1,7 +1,7 @@
 kind: Fixed
 body: >-
-  The Legion tool no longer tells architects to move a signed-off ancestor back before they
-  release or rerun a child.
+  The `child-in-merging` skill scenario no longer expects an architect to ask for a signed-off
+  ancestor to move back once the daemon has started the child under it.
 time: 2026-12-21T08:32:17Z
 custom:
   Issue: INFRA-3570

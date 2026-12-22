@@ -530,9 +530,9 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 //
 // The words that do not silence are each a tree's own work or a person's: a tree closed or
 // parked waits for a re-admission (tree_closed, tree_parked), a root whose label is off waits
-// for a person to hand it over (label_off), a root a live tree has not released waits for its
-// architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
-// (at_work). None is a wait imposed by the daemon on work it is ready to start.
+// for a person to hand it over (label_off), a root whose Dispatch parents lead to a live tree
+// waits for that tree to take it in (ancestry), and an issue in accepting, retro or merging is at
+// work on no slot (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
 // The two holds an owner's plan makes do not silence either: a parent held before its retro for
 // the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each

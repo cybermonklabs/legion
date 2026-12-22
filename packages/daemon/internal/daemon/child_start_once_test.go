@@ -566,6 +566,12 @@ func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, 
 	}
 	r.sameStart(want)
 	r.restart()
+	testwait.Eventually(t, "the second boot to apply its boot fact", func() bool {
+		var boots int
+		err := r.pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+			"boot:"+r.cfg.Project+":%").Scan(&boots)
+		return err == nil && boots == 2
+	})
 	r.replay(original)
 	r.sameStart(want)
 	if got := r.storedTask(token); got.ID != task.ID || got.Generation != task.Generation {

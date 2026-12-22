@@ -64,9 +64,7 @@ type runAt struct {
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
 // (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
 // the settle wrote a start of that waits for a slot (SlotStartsAtSettle). started is each run a
-// start of the fact opened (startStep), whose start row no lane has read yet. joinsDue is each issue
-// a run of which (endRun) or whose next change ended in the fact, whose owed move to another tree
-// the settle decides again (joinDue, followJoinsDue).
+// start of the fact opened (startStep), whose start row no lane has read yet.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -79,7 +77,6 @@ type factRuns struct {
 	endedRuns     map[string]bool
 	slotStarts    []string
 	started       []record.StepRef
-	joinsDue      []string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -129,15 +126,6 @@ func startedInFact(ctx context.Context) []record.StepRef {
 	return nil
 }
 
-// joinDue has the settle of ctx's fact decide again the owed move of key (followJoinsDue): a run of
-// key ended, or its next change did, and each can hold that move (AdoptMember). Outside a fact it
-// does nothing.
-func joinDue(ctx context.Context, key string) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.joinsDue, key) {
-		runs.joinsDue = append(runs.joinsDue, key)
-	}
-}
-
 // endOf is the end the fact named for run, and stopped where it named none.
 func (runs *factRuns) endOf(run runAt) StepEnd {
 	if end, ok := runs.ends[run]; ok {
@@ -178,17 +166,21 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // them, its own retro held for its children, and its own join waits a re-admission carried. Where
 // that settle ended a run of the issue, in any phase, the start of its next change is judged again
 // then (changeAfterRunEnds), since a next change waits for no run of its issue to be open
-// (startChangeIfDue). Once each start the turn handed is given (giveStarts), the starts the settles
-// made among them, the core hands on the agents the fact freed of each issue the turn settled
-// (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
+// (startChangeIfDue). Where the issue stands held for a stopped task, its merge is judged again then
+// (mergeAfterSettle), since no judge of that merge hears what ends its wait, and an issue the merge
+// moved on is settled again. Once each start the turn handed is given (giveStarts), the starts the
+// settles made among them, the core hands on the agents the fact freed of each issue the turn
+// settled (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
 // (handOnAgents): a start the settle made waits behind each start held for its agent already, and
 // stops holding that agent as it does, so the hand-on then starts the earliest held start whose
 // agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
 // issues around them, before the core settles them, is the tree's part, which no core decides yet
 // (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
-// of a later turn is of. Once the settle has given every start the fact holds, the owed move of
-// each issue whose run or next change ended in the fact is decided again (followJoinsDue), and an
-// issue a move writes is settled in turn. A second settle of one fact settles nothing.
+// of a later turn is of. Once the settle has given every start the fact holds and settled the runs
+// of every tree whose linger the fact closed, it decides again each member move owed
+// (followOwedMoves): a member joins the tree its own link names once the fact has ended what held
+// the move back, such as an open run of an issue of the move, and each issue a move writes is
+// settled in turn. A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -208,7 +200,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 				return err
 			}
-			moved, err := e.followJoinsDue(ctx, tx, runs)
+			moved, err := e.followOwedMoves(ctx, tx, nil)
 			if err != nil || len(moved) == 0 {
 				return err
 			}
@@ -724,28 +716,6 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 	delete(runs.endedRuns, key)
 	_, err := e.startChangeIfDue(ctx, tx, key)
 	return err
-}
-
-// followJoinsDue decides again the owed move of each issue a run of which, or whose next change,
-// ended in the fact (joinDue), as FollowOwedMoves decides it. Where an issue moved it answers every
-// issue it decided, which the settle settles again, and nil otherwise. The settle calls it once it
-// has given every start the fact holds, so a run a start of the fact opened is one the move takes
-// with it (JoinTree).
-func (e *Engine) followJoinsDue(ctx context.Context, tx pgx.Tx, runs *factRuns) ([]string, error) {
-	if len(runs.joinsDue) == 0 {
-		return nil, nil
-	}
-	keys := runs.joinsDue
-	runs.joinsDue = nil
-	members, err := e.store.IssuesByKey(ctx, tx, keys)
-	if err != nil {
-		return nil, err
-	}
-	moved, err := e.FollowOwedMoves(ctx, tx, members, nil)
-	if err != nil || !moved {
-		return nil, err
-	}
-	return keys, nil
 }
 
 // mergeAfterSettle takes the merge of key where it stands held for a stopped task: no judge of the

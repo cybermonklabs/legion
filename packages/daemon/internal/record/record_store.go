@@ -20,6 +20,9 @@ type Store interface {
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
+	// ForgetProcessed removes source's mark of eventID (Postgres.ForgetProcessed), for a source
+	// whose marks stand for work still owed: the mark goes once that work is done or no longer owed.
+	ForgetProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) error
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,

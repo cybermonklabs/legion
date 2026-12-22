@@ -233,8 +233,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	// Re-admission by a person or the controller gives each claim one fresh launch-failure
-	// window. The first-phase starts carry that reset; a recorded architect request does not.
-	readmitted := fact.Requester != claim.RoleArchitect
+	// window. The first-phase starts carry that reset; the managing architect's todo
+	// (intake.DispatchIssue.ArchitectStatus) does not.
+	readmitted := !fact.ArchitectStatus()
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}

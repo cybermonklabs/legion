@@ -185,10 +185,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// change of links moved the issue's merge on (judgeMergeWait), the event's status moves nothing
 	// more of it from the record read before that move. Where it moved nothing, the judge may still
 	// have written the issue's row, the stored wait of an issue in verifying and its merge snapshot
-	// among it (judgeVerifyingSet), so the rest of the event reads the issue again.
+	// among it (judgeVerifyingSet), so the rest of the event reads the issue again. An unproven todo
+	// whose links moved the merge is still dropped and told below, kept over the issue as the move
+	// left it: admission, which runs next, would otherwise take that todo.
 	if fact.LinksKnown {
 		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
-		if err != nil || moved {
+		if err != nil || moved && !fact.UnprovenChildTodo() {
 			return intake.Result{}, err
 		}
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {

@@ -867,8 +867,9 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // applied and so recorded nothing from (admit's Reconcile), for a recovery to keep in the scope of
 // its next pass. The boot's listing finds none: it is read after every fact the daemon applied
 // before it starts, and before the consumers apply any. It answers too each issue it left out of
-// admission on a read of its event log that failed on Dispatch's side (listedWriteLeftOut), with
-// what the retry after the boot owes it (replaceOwedListedWrites, addOwedListedWrites). watch,
+// admission on a read of its event log that failed on Dispatch's side (listedWriteLeftOut), and
+// each todo child it left out below such an issue (belowUnread), with what the retry after the boot
+// owes it (replaceOwedListedWrites, addOwedListedWrites). watch,
 // where one is given, is filled in the listing's own transaction
 // (listingWatch): the issue reconcile's (reconcileIssues), which counts a repair only where that
 // transaction changed the record.
@@ -913,6 +914,12 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, nil, err
 	}
 	histories := w.prefetchListedChildTodoHistories(ctx, records, walk, issues, scope)
+	unread := map[string]bool{}
+	for i, summary := range scope {
+		if sourceRead(histories, i) && histories[i].err != nil {
+			unread[summary.Key] = true
+		}
+	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
 	reconcile := watch != nil
@@ -931,11 +938,32 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		recorded := records[summary.Key]
 		unrecordedChildTodo := recorded == nil && fact.ChildTodo()
+		if unrecordedChildTodo {
+			// The listing reads no log of a todo child that no pass of admission over it can record
+			// (prefetchListedChildTodoHistories). Admission would record nothing of it, so it is
+			// left out of admission's decision, and no repository is prepared for it: at the boot,
+			// one that only it names would be left unread for a recovery that records nothing.
+			if !sourceRead(histories, i) {
+				continue
+			}
+			err := histories[i].take(&fact)
+			if err != nil && w.listedWriteLeftOut(summary.Key, err, reconcile, false) {
+				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasUnrecordedTodoChild: true}
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			if belowUnread(records, walk, unread, summary.Key) {
+				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasUnrecordedTodoChild: true}
+				continue
+			}
+		}
 		switch {
-		// An unrecorded child todo whose author the listing did not read is left out of admission's
-		// decision, so that no todo whose author nobody read is taken for an authorized one.
-		case unrecordedChildTodo && !sourceRead(histories, i):
-			continue
+		case unrecordedChildTodo && fact.UnprovenChildTodo():
+			// Admission records nothing of a todo Dispatch did not authorize and only tells who
+			// manages the child (admit's applyListed), so nothing is prepared for it, for the reason
+			// above.
 		case recorded != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
@@ -997,16 +1025,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 			if change != nil {
 				fact.TakeStatusSource(*change)
-			}
-		}
-		if unrecordedChildTodo {
-			err := histories[i].take(&fact)
-			if err != nil && w.listedWriteLeftOut(summary.Key, err, reconcile, false) {
-				leftOut[summary.Key] = listedWriteOwed{summarySeq: summary.LastSeq, wasUnrecordedTodoChild: true}
-				continue
-			}
-			if err != nil {
-				return nil, nil, err
 			}
 		}
 		listed = append(listed, fact)
