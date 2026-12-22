@@ -526,7 +526,7 @@ func startStateLog(t *testing.T, w *twoImages) *stateLog {
 			var parts []string
 			if kv != nil {
 				gate := readGate(*kv)
-				hold, _, _ := redeliver.CarryHold(*kv, "", redeliver.Hold{})
+				hold, _, _ := redeliver.CarryHold(ctx, *kv, "", redeliver.Hold{})
 				parts = append(parts, fmt.Sprintf("gate=%s/%d", stamp(gate.Until), gate.Epoch), fmt.Sprintf("listener_hold=%s", stamp(hold.Until)))
 			} else {
 				parts = append(parts, "bucket=missing")

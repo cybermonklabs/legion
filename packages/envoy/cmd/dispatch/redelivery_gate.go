@@ -523,6 +523,17 @@ func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *hold
 				wait(d)
 			}
 		}
+		// A request the listener sent under the gate whose outcome no write recorded, its strike
+		// refused by the bucket among them, is settled as a strike before the carry (SettleOwed):
+		// no request is in flight past the drain, so whatever the hold still owes can only be lost.
+		settleCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
+		_, err = redeliver.SettleOwed(settleCtx, kv, carry.hook)
+		cancel()
+		if err != nil {
+			return report, fmt.Errorf("settle the requests the listener's hold owes: %w", err)
+		}
+		// The carry reads the hold from the stream's leader (redeliver.CarryHold); a read that fails
+		// returns here, before the fence comes down.
 		carryCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 		report.hold, err = carry.carryWith(carryCtx, kv)
 		cancel()
@@ -758,7 +769,7 @@ func readRedeliveryHandoff(ctx context.Context, database *store.Store, carry *ho
 		}
 		fmt.Fprintf(stdout, "redelivery-handoff: gate until=%s holder=%q epoch=%d\n", gate.Until.UTC().Format(time.RFC3339Nano), gate.Holder, gate.Epoch)
 		// A carry of nothing writes nothing and answers the hold the bucket keeps.
-		hold, _, err := redeliver.CarryHold(kv, carry.hook, redeliver.Hold{})
+		hold, _, err := redeliver.CarryHold(ctx, kv, carry.hook, redeliver.Hold{})
 		if err != nil {
 			fmt.Fprintf(stderr, "redelivery-handoff: %v\n", err)
 			return 1

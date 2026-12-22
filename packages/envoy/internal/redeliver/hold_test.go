@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,7 +92,7 @@ func TestAGatedSweepReadsTheGateAndTheHoldFromTheStreamsLeader(t *testing.T) {
 		t.Fatalf("open the gate again: %v", err)
 	}
 	delete(behind.behind, "gate")
-	if _, _, err := redeliver.CarryHold(h.state, "", redeliver.Hold{Until: h.clock.Now().Add(time.Hour), Strikes: 1, StruckAt: h.clock.Now()}); err != nil {
+	if _, _, err := redeliver.CarryHold(t.Context(), h.state, "", redeliver.Hold{Until: h.clock.Now().Add(time.Hour), Strikes: 1, StruckAt: h.clock.Now()}); err != nil {
 		t.Fatalf("strike the hold: %v", err)
 	}
 	behind.behind["hold"] = nil
@@ -355,7 +357,7 @@ func TestACarriedHoldShortensNothingAndKeepsTheLaterStrike(t *testing.T) {
 		{"the same again", redeliver.Hold{Until: longer.Until, Strikes: 5, StruckAt: older}, false, longer},
 		{"a shorter hold from a later strike", redeliver.Hold{Until: at.Add(5 * time.Minute), Strikes: 4, StruckAt: newer.StruckAt}, true, newer},
 	} {
-		kept, wrote, err := redeliver.CarryHold(h.state, "", step.from)
+		kept, wrote, err := redeliver.CarryHold(t.Context(), h.state, "", step.from)
 		if err != nil {
 			t.Fatalf("%s: carry %+v: %v", step.name, step.from, err)
 		}
@@ -483,5 +485,167 @@ func TestTheGateIsWrittenOnlyOverTheRevisionItsWriterRead(t *testing.T) {
 	}
 	if gate, _, err := redeliver.ReadGate(h.state, ""); err != nil || gate.Holder != "first" {
 		t.Fatalf("the App hook's gate reads %+v, %v after other-app's was written, want the App hook's own", gate, err)
+	}
+}
+
+// answerMarked is the sweep's GitHub that marks answered once a redelivery request has been
+// answered.
+type answerMarked struct {
+	redeliver.GitHub
+	answered *atomic.Bool
+}
+
+func (a answerMarked) Redeliver(ctx context.Context, deliveryID int64) error {
+	err := a.GitHub.Redeliver(ctx, deliveryID)
+	a.answered.Store(true)
+	return err
+}
+
+// undoWatch is the bucket noting, at the first write of record once answered is set (the undo of
+// the claim after GitHub limited the request), whether the hold was in the bucket then.
+type undoWatch struct {
+	nats.KeyValue
+	record   string
+	answered *atomic.Bool
+	holdIn   func() bool
+	mu       sync.Mutex
+	seen     bool
+	held     bool
+}
+
+func (u *undoWatch) note(key string) {
+	if key != u.record || !u.answered.Load() {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.seen {
+		u.seen, u.held = true, u.holdIn()
+	}
+}
+
+func (u *undoWatch) Create(key string, value []byte) (uint64, error) {
+	u.note(key)
+	return u.KeyValue.Create(key, value)
+}
+
+func (u *undoWatch) Update(key string, value []byte, last uint64) (uint64, error) {
+	u.note(key)
+	return u.KeyValue.Update(key, value, last)
+}
+
+// A redelivery request GitHub answers with a rate limit strikes the hold before the sweep undoes
+// the request's claim: the undo is a write of its own, which can be slow, and a hand-back waits
+// only for a strike to land within its bound of the answer (GateState.LastStrikeBy). Here GitHub
+// limits the request for ten minutes, and at the claim's undo the hold is already in the bucket;
+// the sweep strikes it once, not again as it stops.
+func TestARedeliveryGitHubLimitsStrikesTheHoldBeforeTheClaimIsUndone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-undone", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	var answered atomic.Bool
+	watch := &undoWatch{KeyValue: h.state.Legacy(), record: "guid.guid-undone", answered: &answered, holdIn: func() bool {
+		_, err := h.state.Get("hold")
+		return err == nil
+	}}
+	s := h.sweeper()
+	s.GitHub = answerMarked{GitHub: s.GitHub, answered: &answered}
+	s.Open = func(context.Context) (bus.KeyValue, error) {
+		return bus.NewKeyValue(watch, h.state.WatchHandle(), h.state.Streams()), nil
+	}
+	report, err := s.Sweep(t.Context())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if got := h.webhook.Requests(); len(got) != 1 || report.RateLimitedUntil.IsZero() {
+		t.Fatalf("the sweep sent the redelivery requests %v and reported a limit until %s, want the one GitHub limited", got, report.RateLimitedUntil)
+	}
+	watch.mu.Lock()
+	seen, held := watch.seen, watch.held
+	watch.mu.Unlock()
+	if !seen {
+		t.Fatal("no write of the delivery's record after GitHub's answer: this row shows nothing of the undo")
+	}
+	if !held {
+		t.Fatal("the sweep undid the claim before it struck the hold: a slow undo lets a hand-back read no strike")
+	}
+	entry, err := h.state.Get("hold")
+	if err != nil {
+		t.Fatalf("read the hold: %v", err)
+	}
+	var struck struct {
+		Strikes int                  `json:"strikes"`
+		Owed    map[string]time.Time `json:"owed"`
+	}
+	if err := json.Unmarshal(entry.Value(), &struck); err != nil || struck.Strikes != 1 || len(struck.Owed) != 0 {
+		t.Fatalf("the hold reads %s (%v), want one strike for the one limit and nothing owed: the strike pays the request", entry.Value(), err)
+	}
+}
+
+// owedOf decodes what the bucket's hold owes, none where it keeps no hold.
+func owedOf(t *testing.T, h *harness) map[string]time.Time {
+	t.Helper()
+	entry, err := h.state.Get("hold")
+	if err != nil {
+		return nil
+	}
+	var stored struct {
+		Owed map[string]time.Time `json:"owed"`
+	}
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		t.Fatalf("decode the hold %s: %v", entry.Value(), err)
+	}
+	return stored.Owed
+}
+
+// A redelivery request answered without a limit owes nothing once answered: the sweep pays it
+// right after the answer, so no hand-back settles a strike for it. Here GitHub accepts the request.
+func TestARedeliveryAnsweredWithoutALimitLeavesNothingOwed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed := h.fail("guid-paid", http.StatusServiceUnavailable, time.Minute)
+	h.sweep()
+	if got := h.webhook.Requests(); len(got) != 1 || got[0] != failed.ID {
+		t.Fatalf("the sweep asked for %v, want delivery %d once", got, failed.ID)
+	}
+	if owed := owedOf(t, h); len(owed) != 0 {
+		t.Fatalf("after GitHub accepted the request the hold owes %v, want nothing", owed)
+	}
+}
+
+// A sweep settles, as a strike at its claim, a request the hold owes whose claim is void: its
+// sweep ended or died without recording the answer, which may have been a limit. Here the hold
+// owes a request claimed two minutes ago; the next sweep strikes the hold at that claim, a minute
+// on, so it ends a minute ago and holds nothing, owes nothing after it, and asks GitHub as usual.
+func TestASweepSettlesARequestOwedPastItsClaimAsAStrike(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-void", http.StatusServiceUnavailable, time.Minute)
+	claimed := h.clock.Now().Add(-2 * time.Minute).UTC()
+	owing, err := json.Marshal(map[string]any{"until": time.Time{}, "strikes": 0, "struck_at": time.Time{}, "owed": map[string]time.Time{"guid-died": claimed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Create("hold", owing); err != nil {
+		t.Fatalf("write a hold owing a void claim: %v", err)
+	}
+	h.sweep()
+	entry, err := h.state.Get("hold")
+	if err != nil {
+		t.Fatalf("read the hold after the sweep: %v", err)
+	}
+	var settled struct {
+		Until    time.Time            `json:"until"`
+		Strikes  int                  `json:"strikes"`
+		StruckAt time.Time            `json:"struck_at"`
+		Owed     map[string]time.Time `json:"owed"`
+	}
+	if err := json.Unmarshal(entry.Value(), &settled); err != nil {
+		t.Fatalf("decode the hold %s: %v", entry.Value(), err)
+	}
+	if settled.Strikes != 1 || !settled.StruckAt.Equal(claimed) || !settled.Until.Equal(claimed.Add(time.Minute)) || len(settled.Owed) != 0 {
+		t.Fatalf("after the sweep the hold reads %s, want one strike at the void claim %s until a minute after it, and nothing owed",
+			entry.Value(), claimed.Format(time.RFC3339Nano))
 	}
 }
