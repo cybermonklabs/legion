@@ -21,11 +21,16 @@ An issue the question names by key, which the project holds and the asker may re
 The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at its search and at the join of a named issue (`goingSearch`, `goingNamed`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
 The model is offered no tool: the run makes that one search, and one model call, a second only where the server's check refuses the first reply (`GOING_SEARCH_MAX` 1, `GOING_MODEL_CALL_MAX` 2).
 The citation rule is the server's and not the model's:
-a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
+a text frame carries plain text and time links alone, every ASCII punctuation byte of its words escaped, which closes markdown's own constructs, and every word a renderer would link on its own
 — a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
-so an answer's links are its `item` frames and nothing else
-— a link to something the model was given raises `item` once for that thing, every other link and every image is counted in `changed`, and either way no byte of the target reaches the reader, who is written the link's own visible text unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+so an answer's links are its `item` frames and its time links, and nothing else
+— of the spans the server reads as links, an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+The server reads no span as a link whose words hold a backtick, escaped or not, or a line feed that no backslash escapes, nor one still undecided when 1024 bytes from its opening are held: such a span, its target included, goes out as the answer's own text, escaped and judged word by word, and counts no change as a link.
+A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time written with a capital `T` and either `Z` or a numeric offset, names no place to go, so the server passes it on in a text frame with its markup, its words escaped and judged as every word is, and counts no change for the link itself, but in three cases.
+When a word it drops carries the link's opening or closing markup, the link loses its markup and is counted in `changed`.
+A time link inside another link's words is reduced to its words and counted in `changed`, and the other link is judged as it would be on its own.
+When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
 A run has 30 seconds, and that window belongs to the record:

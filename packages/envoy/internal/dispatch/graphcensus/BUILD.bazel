@@ -135,6 +135,7 @@ go_test(
     # runner's own clients are older than the server.
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
