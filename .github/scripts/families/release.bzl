@@ -55,18 +55,14 @@ _LEGION_RELEASE_X_DEFS = {
 }
 
 # Each command the releases cross-compile and no other target compiles for every release target:
-# legion and legion-toolwrap, which its archive holds beside it (release.yaml), the darwin
-# agent-secrets client (release-envoy-listener.yaml) and every command of packages/envoy/infra/cmd
-# (release-envoy-infra.yaml), as (command, binary, target).
+# legion (release.yaml), the darwin agent-secrets client (release-envoy-listener.yaml) and every
+# command of packages/envoy/infra/cmd (release-envoy-infra.yaml), as (command, binary, target).
 # Each is built for the target's rules_go platform, which has cgo off, as each of those release
 # builds sets CGO_ENABLED=0. These are Bazel actions, cached as any other, so a change compiles
 # again only the packages it touches, for each platform. A test's host go has no build cache that
 # holds these platforms' packages, and compiling them all there takes longer than the test's timeout.
 _RELEASE_BINARIES = [
     ("legion", ":legion_release", target)
-    for target in _LEGION_RELEASE_TARGETS
-] + [
-    ("legion-toolwrap", "//packages/daemon/cmd/legion-toolwrap", target)
     for target in _LEGION_RELEASE_TARGETS
 ] + [
     ("cipher", "//packages/envoy/cmd/cipher", target)
@@ -83,8 +79,9 @@ _RELEASE_BINARIES = [
 def release_targets():
     """Declares the targets."""
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML workflow_conditions.py reads, in the sandbox: no case reaches
-    # the network, so the result is reused until an input changes.
+    # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
+    # imports, in the sandbox: no case reaches the network, so the result is reused until an input
+    # changes.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -135,6 +132,18 @@ def release_targets():
         ],
     )
 
+    # Job test-arm64: the release tree check.
+    harness_test(
+        name = "release_tree_check_test",
+        src = "release-tree-check.test.sh",
+        data = [
+            "release-tree-check.sh",
+            "ci-route.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
     # PyYAML.
     tool_harness_test(
@@ -164,8 +173,9 @@ def release_targets():
 
     # Job test-arm64: the legion release path check and the legion build it asks. It runs the host
     # go's go list and go build over scratch modules of its own, which write the job's build cache
-    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
-    harness_test(
+    # (GOCACHE): the sandbox mounts that read-only, so no-sandbox. The check reads release.yaml with
+    # the declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths_test",
         src = "check-legion-release-paths.test.sh",
         data = [
@@ -177,6 +187,7 @@ def release_targets():
             "test-lib.sh",
         ],
         tags = ["no-sandbox"],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
@@ -228,20 +239,12 @@ def release_targets():
         name = "go_release_notices_go_srcs",
         deps = [
             "//packages/daemon/cmd/legion",
-            "//packages/daemon/cmd/legion-toolwrap",
             "//packages/envoy/cmd/cipher",
             "//packages/envoy/cmd/cipher-helper",
             "//packages/envoy/cmd/listener",
             "//packages/envoy/infra/cmd/envoy-infra",
             "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
         ],
-    )
-
-    # legion-toolwrap as source, for check_legion_release_paths, which lists its packages with the
-    # host go beside legion's.
-    go_srcs(
-        name = "legion_toolwrap_go_srcs",
-        deps = ["//packages/daemon/cmd/legion-toolwrap"],
     )
 
     # legion linked with the release's -X list, so a variable the linker refuses to set fails its
@@ -313,11 +316,11 @@ def release_targets():
     )
 
     # Job test-arm64: "Check the legion release's version paths cover every package the binary
-    # links". The host go lists the packages of legion and legion-toolwrap, which its archive holds
-    # beside it, for each release target, fetching the modules the job's module cache lacks, and git
-    # lists the files release.yaml's version paths cover: no-sandbox, requires-network. Its data are
-    # the files the step reads, the two commands' Go among them.
-    harness_test(
+    # links". The host go lists legion's packages for each release target, fetching the modules the
+    # job's module cache lacks, and git lists the files release.yaml's version paths cover:
+    # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
+    # It reads release.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "check_legion_release_paths",
         timeout = "long",
         src = "check-legion-release-paths.sh",
@@ -326,10 +329,10 @@ def release_targets():
             "//:.github/workflows/release.yaml",
             "//:go_work",
             "//packages/daemon:legion_go_srcs",
-            ":legion_toolwrap_go_srcs",
         ],
         tags = [
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["pyyaml"],
     )

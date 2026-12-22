@@ -27,7 +27,8 @@ branch a `sorry` with that comment, and `Excluded` is the conjunction of their n
 * A task that waits for its agent (`held_next`): its held start (M2); each occupant that holds the agent names a task
   that waits for nothing at a step or for a join (`Occupants`), and each earlier held start of the agent is the core's
   (`Contract`'s episodes), so it is its own task's held start, read by induction on the queue's index.
-* A task that waits for a join: M5.
+* A task that waits for a join: M5. A task that waits for a verifying: the verifying holds it (`heldByVerifying`), and a
+  task verifies, which the close leaves (`VerifyingStands`).
 * A task that has not started, or waits for its attestation and does not merge (`byRank_next`), by induction on the
   rank the needs lower (`NeedsAcyclic`): every need done gives its start (`startReady`), else it waits on a need that is
   not done, which has not passed and is lower (`needsWait`); a waiting task's read is due (M4) or it waits (M6) for a task
@@ -47,16 +48,9 @@ open Workflow.C5Frames (eq_of_ids_nodup)
 
 /-! ## The stalls #10082's copy leaves
 
-Each predicate below is a configuration of the close's result (of the settle's stepping, for `SettleUnfixed`) where
-#10082's copy leaves an open task with no next move. Each but the gap's names a SHARED row: main has the same stall,
-and its fix lands after the cutover as its own pull request. -/
-
-/-- **SHARED stall (row "Settle fixpoint").** The settle of the attestations leaves a stepping `Z` whose tasks one
-more pass of it would change: a finish, a rejoin or a move it owes. #10082's `settleAttestations` (`Step.lean`) is one
-pass: it finishes (`finishAttested`), then reads each task once against the tasks the finish left, so a task the
-pass's own moves made finishable, rejoinable or movable stays as it is until the next fact settles. After-cutover PR:
-the settle fixpoint (`infra-6532/settle-fixpoint`: the pass again until it changes nothing). -/
-def SettleUnfixed (Z : Stepping) : Prop := (settleAttestations Z).s.tasks ≠ Z.s.tasks
+Each predicate below is a configuration of the close's result where the copy leaves an open task with no next
+move. Each but the gap's names a SHARED row: main has the same stall, and its fix lands after the cutover as its own
+pull request. -/
 
 /-- **SHARED stall (`classification-2026-12-18` row "Merger report with no pull request", added 2026-12-19: SHARED,
 after the cutover).** The task stands idle at its merge, the
@@ -185,12 +179,15 @@ instance (s : State) (t : Task) (R : Int64 → String → Prop) [∀ p id, Decid
 instance (s : State) : Decidable (OwnAttestationStale s) := by unfold OwnAttestationStale; infer_instance
 instance (s : State) : Decidable (FailedAtHead s) := by unfold FailedAtHead; infer_instance
 
-/-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task that
-passed or waits at the merge's gate, not on main, whose read of its own head stands for the inputs it needs now
-(`readStands`), while its own pull request stands at another head than the one it joined: `passedHeadCurrent` is
-false, so `finishAttested` never makes it done and the gate never opens on it, and #10082's `returnLacking` returns
-or rejoins it only where the read lacks an input or none can be asked (`readLacksInput`, `unreadable`, both false
-here). After-cutover PR: pull moved after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). -/
+/-- **SHARED stall class (row "Pull request moved after the pass; review approved behind the head").** An open task
+that passed or waits at the merge's gate, not on main, whose read of its own head stands for the inputs it needs now
+(`readStands`), while its own pull request stands at another head than the one it joined. The class is wider than
+the stall: where the pull request is open, the settle's last pass asks whether only merges of main lead from the
+joined head to the pull request's (`forwardWaits`, `read_forward`); on the answer the gate is current where they do
+(`carriedTo`, `passedHeadCurrent`), and the task is returned or rejoined where they do not (`passMoved`);
+`MergesOfMain`'s witnesses show each. What stays a stall is a pull request that is not open (closed at another
+head: `Stalls.pullMoved_stalls`), and an open one whose answer never comes. The whole progress theorem
+(`ProgressCloseWhole`) treats the whole class as one `sorry` branch. -/
 def PullMovedAfterPass (s : State) : Prop :=
   ∃ t, OpenAttesting s t ∧ onMain t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
@@ -199,10 +196,9 @@ def PullMovedAfterPass (s : State) : Prop :=
 /-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task waits for
 its attestation at a review step, not on main, its join ready, its work standing, not rejoined by the settle (it
 implements, or its row neither failed nor requested changes, holds a report the rejoin did not keep alone
-(`unreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z) and its join is current), and its row holds no approval at
-its own pull request's head given on a report: #10082's settle skips it (the review's `continue`), and nothing asks a
-review of the new head (the review step does not run while the task waits). After-cutover PR: the same, the approval
-re-entry (`infra-6532/pull-moved-after-pass`). -/
+(`unreported`) and its join is current), and its row holds no approval, given on a report, at its own pull request's
+head or at a head from which only merges of main lead to it (`carriedTo`): the settle skips it (the review's
+`continue`), and nothing asks a review of the new head (the review step does not run while the task waits). -/
 def ApprovalNotAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
@@ -210,7 +206,7 @@ def ApprovalNotAtHead (s : State) : Prop :=
       (rowHere s t).decision.state = DecisionChangesRequested ∨ unreported (rowHere s t) = true ∨
       joinedCurrent s.tasks t = false)) ∧
     (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
-    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
+    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ carriedTo t (rowHere s t).decision.head = true ∧
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
 
 /-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
@@ -234,8 +230,12 @@ instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
 
 /-- **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)").** An
 open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's own
-approval (`WorkUnstood`): #10082's settle skips it (the unstood `continue`, before any rejoin), and no case of
-`NextMove` reads it but through its inputs. After-cutover PR: the review handler as an engine write
+approval (`WorkUnstood`): the core's settle skips it (the unstood `continue`), and no case of `NextMove` reads it but
+through its inputs. The class also holds a task that implements nothing and waits before its first join (no joined
+head, no run at its first attesting place), which the settle rejoins in that skip (`GateRules.RejoinsUnjoined`,
+`FirstJoinRules.unjoined_in`; LEGION 2026-12-19 11:30:16Z), so `Excluded.workNotStanding` excludes that part with the
+rest; the stall is the rest (a task that implements, or one that joined or ran). After-cutover PR: the review handler
+as an engine write
 (`infra-6532/review-handler`, its unstood rejoin). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
@@ -284,14 +284,26 @@ where `t` merges, any other task. -/
 def DownEdge (s : State) (t u : Task) : Prop :=
   u.id ∈ t.needs ++ implementationInputs s.tasks t ∨ (merges t = true ∧ u.id ≠ t.id)
 
-/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), or it waits
-(`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or implementation input that has not
-passed, or, where it passed or merges, for a task that does not attest, for one lower than it (`DownEdge`), or for an
-attesting task whose own read is due or that waits for a task that does not attest or that waits for its attestation
-and does not merge. -/
+/-- The verifying holds the task: it waits for the verifying (`WaitVerifying`) and a task verifies, its move
+(`NextMove.heldByVerifying`). -/
+def HeldByVerifying (s : State) (t : Task) : Prop :=
+  t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying
+
+/-- Every task that waits for a verifying has one: a task of the state verifies. The close leaves it (`close_verifying`,
+`ProgressCloseWhole.lean`): its settle's first pass ends every wait for a verifying where no task verifies
+(`releaseVerifying`), a later pass or act records one only while a task verifies, and none moves a task out of
+verifying. -/
+def VerifyingStands (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.wait = WaitVerifying → ∃ u ∈ s.tasks, u.state = TaskVerifying
+
+/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), the
+verifying holds it, or it waits (`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or
+implementation input that has not passed, or, where it passed or merges, for a task that does not attest, for one lower
+than it (`DownEdge`), or for an attesting task whose own read is due or that waits for a task that does not attest or
+that waits for its attestation and does not merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    ReadDue s t ∨ ∃ u, WaitsFor s t u ∧
+    ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
@@ -422,10 +434,11 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
 /-! ## A task that neither attests nor has yet to start -/
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
-through M2: it waits for nothing at a step, for its agent, or for a join. -/
+through M2: it waits for nothing at a step, for its agent, for a join, or for a verifying, which a task of the state
+verifies (`VerifyingStands`). -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
-    (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) (hV : VerifyingStands s) {t : Task}
+    (ht : t ∈ s.tasks) (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
   have hrun : t.state = TaskRunning := by
     rcases hst with h | h | h | h
@@ -435,12 +448,13 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       rw [hF] at this; exact absurd this (by decide)
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
-  rcases hwt with h | ⟨-, h | h | h⟩
+  rcases hwt with h | ⟨-, h | h | h⟩ | ⟨-, h⟩
   · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
   · obtain ⟨i, hi⟩ := hheld hrun h
     exact held_next hI hC hR hB i t ht hrun h hi
   · exact NextMove.join hrun h
   · exact absurd (Or.inr ⟨hrun, h⟩) hA
+  · exact NextMove.heldByVerifying h (hV t ht h)
 
 /-- A task that is not done as a need (`NeedDone`) is open and has not passed: a passed task is done as a need on the
 attesting plan `Carried` puts it on. -/
@@ -601,7 +615,7 @@ def ByRank (t : Task) : Prop :=
 by induction on the rank the needs lower: a need not done has not passed (`open_of_not_needDone`) and does not merge,
 and a waiting task's need or input that has not passed is lower than it. -/
 theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) (hV : VerifyingStands s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
@@ -621,7 +635,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact ih _ hr u hu rfl huF (Or.inr ⟨hrun, hwt, hmu⟩)
       · by_cases huu : Unstarted u
         · exact ih _ hr u hu rfl huF (Or.inl huu)
-        · exact free_next hI hC hR hB hu huF hau huu
+        · exact free_next hI hC hR hB hV hu huF hau huu
     rcases hb with hun | ⟨hrun, hwt, hmt⟩
     · by_cases hall : ∀ m ∈ t.needs, ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u
       · exact NextMove.startReady hI.2.1.1 hun hall
@@ -637,13 +651,14 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hm (hM.2 t ht u hu h)
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with hrd | ⟨u, hw, hu⟩
+      rcases hA t ht hF ha with hrd | ⟨hv, -⟩ | ⟨u, hw, hu⟩
       · exact NextMove.read ha hrd
+      · rw [hwt] at hv; exact absurd hv (by decide)
       · refine NextMove.waitsOn ha hw ?_
         have hum := hw.mem
         have huF := waitsFor_open hw
         rcases hu with ⟨hau, huu⟩ | ⟨hin, hnp⟩ | ⟨hpm, -⟩
-        · exact free_next hI hC hR hB hum huF hau huu
+        · exact free_next hI hC hR hB hV hum huF hau huu
         · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
           rcases hr with hr | hr
           · exact lower u hum (hn ▸ hr) huF hnp hmu
@@ -654,29 +669,31 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
 
 /-- M4 and M6 over what the close leaves of the attesting tasks: a waiting task that does not merge by rank
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
-merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
+merges, whose lower tasks do not merge. A task the verifying holds has that move. A task that does not attest is read by
+rank (has yet to start) or directly. -/
 theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) (hV : VerifyingStands s) :
     ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have nonAtt : ∀ u ∈ s.tasks, Finished u = false → ¬ Attesting u → NextMove reaches s u := fun u hu huF hau => by
     by_cases huu : Unstarted u
-    · exact byRank_next hI hC hA hR hB u hu huF (Or.inl huu)
-    · exact free_next hI hC hR hB hu huF hau huu
+    · exact byRank_next hI hC hA hR hB hV u hu huF (Or.inl huu)
+    · exact free_next hI hC hR hB hV hu huF hau huu
   -- one step: from the moves of the lower attesting tasks
   have step : ∀ t ∈ s.tasks, Finished t = false → Attesting t →
       (∀ u ∈ s.tasks, Finished u = false → Attesting u → merges u = false →
         (rank u.id < rank t.id ∨ merges t = true) → NextMove reaches s u) → NextMove reaches s t := by
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
-    · exact byRank_next hI hC hA hR hB t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with hr | ⟨u, hwu, hu⟩
+    · exact byRank_next hI hC hA hR hB hV t ht hF (Or.inr hwn)
+    rcases hA t ht hF ha with hr | ⟨hv, hu⟩ | ⟨u, hwu, hu⟩
     · exact NextMove.read ha hr
+    · exact NextMove.heldByVerifying hv hu
     · have hum := hwu.mem
       have huF := waitsFor_open hwu
       refine NextMove.waitsOn ha hwu ?_
       rcases hu with ⟨hau, huu⟩ | ⟨hin, -⟩ | ⟨-, hu⟩
-      · exact free_next hI hC hR hB hum huF hau huu
+      · exact free_next hI hC hR hB hV hum huF hau huu
       · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
         by_cases hau : Attesting u
         · exact ih u hum huF hau hmu hr
@@ -690,7 +707,7 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
             · exact nonAtt w hw'.mem (waitsFor_open hw') hnw
-            · exact byRank_next hI hC hA hR hB w hw'.mem (waitsFor_open hw') (Or.inr hbr)
+            · exact byRank_next hI hC hA hR hB hV w hw'.mem (waitsFor_open hw') (Or.inr hbr)
         · exact nonAtt u hum huF hau
   -- the tasks that do not merge
   have nomerge : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → merges t = false → Finished t = false → Attesting t →
@@ -711,19 +728,20 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
 /-! ## The guarantee from the result -/
 
 /-- **The reading of the close's result.** A state that keeps the invariant, holds none of the stalls #10082's copy
-leaves (`Excluded`), whose attesting tasks are settled (`AttestSettled`) and whose held starts' agents are held
-(`HeldBlocked`, what the close's last `AgentAvailable` leaves), has a next move for each of its open tasks, where each
-notice it owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to start by `byRank_next`
-(M9, or M6 on a need), any other by `free_next`. -/
+leaves (`Excluded`), whose attesting tasks are settled (`AttestSettled`), whose held starts' agents are held
+(`HeldBlocked`, what the close's last `AgentAvailable` leaves) and whose waits for a verifying each have a task that
+verifies (`VerifyingStands`, what the close leaves), has a next move for each of its open tasks, where each notice it
+owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to start by `byRank_next` (M9, or M6
+on a need), any other by `free_next`. -/
 theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : Excluded s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) (hV : VerifyingStands s) :
     Progressing reaches s := by
   intro _ t ⟨ht, hF⟩
   by_cases ha : Attesting t
-  · exact attest_next hI hC hA hR hB t ht hF ha
+  · exact attest_next hI hC hA hR hB hV t ht hF ha
   · by_cases hu : Unstarted t
-    · exact byRank_next hI hC hA hR hB t ht hF (Or.inl hu)
-    · exact free_next hI hC hR hB ht hF ha hu
+    · exact byRank_next hI hC hA hR hB hV t ht hF (Or.inl hu)
+    · exact free_next hI hC hR hB hV ht hF ha hu
 
 /-- info: 'Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms progressing_of_settled

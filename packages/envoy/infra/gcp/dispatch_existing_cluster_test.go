@@ -336,7 +336,7 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 // refusals that named the seed name what is left of them: a cluster with no Workload Identity pool
 // is refused for the pods' principal alone, and one with the Secret Manager add-on off is refused
 // only where the app's pod still mounts a Secret Manager secret through the add-on's CSI driver,
-// azureEmbedKeySecret or chatTokenSecret, naming each it mounts. A cluster with the add-on off is
+// azureEmbedKeySecret or legionStateTokens, naming each it mounts. A cluster with the add-on off is
 // taken where no pod mounts one, the keyless Azure sign-in's projected token included, and the
 // component then registers no SecretProviderClass at all. Each refusal leaves nothing of the
 // component registered, as TestDispatchRefusesAnExistingClusterDispatchCannotRunIn's do.
@@ -366,12 +366,12 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 		{"no Secret Manager config and no mounted secret", seedless, func(c resource.PropertyMap) error { c["secretManagerConfigs"] = none; return nil }, ""},
 		{"the Secret Manager add-on off and no mounted secret", seedless, addOnOff, ""},
 		{"the Secret Manager add-on off and the keyless Azure sign-in", setAzureFederation, addOnOff, ""},
-		{"the Secret Manager add-on off and chatTokenSecret", setChatEndpoint, addOnOff,
-			refused + "has the Secret Manager add-on off: the app's pod mounts chatTokenSecret through it"},
+		{"the Secret Manager add-on off and legionStateTokens", setLegionStateToken, addOnOff,
+			refused + "has the Secret Manager add-on off: the app's pod mounts legionStateTokens through it"},
 		{"the Secret Manager add-on off and azureEmbedKeySecret", setAzureKey, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret through it"},
-		{"the Secret Manager add-on off, azureEmbedKeySecret and chatTokenSecret", func(a *gcp.DispatchArgs) { setAzureKey(a); setChatEndpoint(a) }, addOnOff,
-			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and chatTokenSecret through it"},
+		{"the Secret Manager add-on off, azureEmbedKeySecret and legionStateTokens", func(a *gcp.DispatchArgs) { setAzureKey(a); setLegionStateToken(a) }, addOnOff,
+			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and legionStateTokens through it"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchServiceIdentityArgs()
@@ -393,6 +393,12 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 				"the program's own three providers registered and nothing of the component's")
 		})
 	}
+}
+
+// setLegionStateToken sets one Legion state reader token, a secret the app's pod mounts through the
+// Secret Manager add-on's CSI driver.
+func setLegionStateToken(a *gcp.DispatchArgs) {
+	a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 }
 
 // Whether the cluster runs on the component's own network can be judged only once the Network's

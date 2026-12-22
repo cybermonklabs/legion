@@ -302,7 +302,7 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
 ```
 
-The scheduled `formal-models-deep` job runs the deep stage, including TLC.
+Run the full deep checks on a build worker with `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
 To run its TLC searches alone, without simulation, submit a [build Job](../README.md#build-jobs):
 
 ```sh

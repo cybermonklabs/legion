@@ -64,9 +64,10 @@ func TestFitChargesEachWitnessShardASeparateSlot(t *testing.T) {
 	m.Faults = nil
 	m.Properties = []Property{{Name: "seen", Kind: "witness"}}
 	depth := m.Depths["ci"]
-	depth.Simulate.WitnessShards = 4
-	depth.Simulate.Timeout = "1m"
-	m.Depths["ci"] = depth
+	if got := depth.Simulate.WitnessShards; got != 4 {
+		t.Fatalf("agentsession CI witness shards = %d, want 4", got)
+	}
+	depth.Simulate.SimulateTimeout = time.Minute
 	for jobs, want := range map[int]time.Duration{
 		1: 4 * time.Minute, 2: 2 * time.Minute, 4: time.Minute,
 	} {
@@ -185,6 +186,21 @@ func TestFitExistingModels(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("models not in the manifest: %v", want)
+	}
+}
+
+func TestFitChargesResidentTranspilerOnlyWhereItCanStay(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["exhaustive"].(fields)["heap"] = "12G"
+	f.depth("deep")["exhaustive"].(fields)["workers"] = 2
+	m := fixtureModel(t, f)
+	fit := FitAt(m, "deep", "", HostedRunner, 2)
+	if !fit.Fits || fit.HeapGiB != 12.25 {
+		t.Fatalf("isolated: %+v, want fit with 12.25 GiB peak", fit)
+	}
+	resident := spanWithTranspiler(m, "deep", nil, m.Properties, 2, TranspileHeapGiB, false)
+	if resident.peakHeap != 14.25 || resident.peakHeap <= checkerHeapLimit(HostedRunner) {
+		t.Fatalf("resident control: %.2f GiB, want 14.25 GiB and no fit", resident.peakHeap)
 	}
 }
 

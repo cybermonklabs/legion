@@ -1,12 +1,12 @@
 --- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
 +++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
-@@ -409,6 +409,9 @@
- // LoadSkills finds each named skill as <dir>/<name>/SKILL.md in the first of dirs that holds it,
- // and reads its name and description. A name no directory holds is an error.
- func LoadSkills(dirs, names []string) ([]Skill, error) {
+@@ -452,6 +452,9 @@
+ // LoadSkills builds a session's index in definition order. Already indexed bundle skills are
+ // matched by their qualified names; other names are read from the deployment's skill directories.
+ func LoadSkills(dirs, names []string, bundled ...Skill) ([]Skill, error) {
 +	if len(names) >= 2 {
 +		names = names[:1]
 +	}
  	out := make([]Skill, 0, len(names))
  	for _, name := range names {
- 		skill, err := findSkill(dirs, name)
+ 		if i := slices.IndexFunc(bundled, func(s Skill) bool { return s.Name == name }); i >= 0 {

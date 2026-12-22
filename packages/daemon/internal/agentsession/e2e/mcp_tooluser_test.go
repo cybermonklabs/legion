@@ -21,59 +21,30 @@ import (
 
 const mcpCredentialControl = "LEGION_HARNESS_MCP_CREDENTIAL_CONTROL"
 
-func mcpAsRoot(t *testing.T) bool {
+func requireMCPCredentialGuest(t *testing.T) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		return true
+	if os.Getenv("LEGION_TEST_TOOL_USER") == "" {
+		t.Skip("run with the Bazel credential container target")
 	}
-	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatalf("MCP credential test requires sudo -n: %v: %s", err, out)
-		}
-		t.Skipf("UNKNOWN: MCP credential test requires sudo -n: %v: %s", err, out)
+	if os.Geteuid() != 0 {
+		t.Fatal("the MCP credential scenario must run as container root")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GITHUB_ACTIONS=true"}
-	for _, key := range []string{"LEGION_TEST_PG_DSN", "TEST_SRCDIR", mcpCredentialControl} {
-		if value, ok := os.LookupEnv(key); ok {
-			args = append(args, key+"="+value)
-		}
-	}
-	for _, name := range []string{"legion", "legion-toolwrap", "mockmodel", "mcptestserver"} {
-		args = append(args, binaries[name].env+"="+binary(t, name))
-	}
-	args = append(args, self, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=5m")
-	out, err := exec.CommandContext(testwait.Context(t), "sudo", args...).CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("--- PASS: "+t.Name())) {
-		t.Fatalf("MCP credential test as root: %v\n%s", err, out)
-	}
-	t.Logf("%s", out)
-	return false
 }
 
 func TestDriverHostStdioCredential(t *testing.T) {
-	if !mcpAsRoot(t) {
-		return
-	}
+	requireMCPCredentialGuest(t)
 	forEachMode(t, func(t *testing.T, m mode) { testMCPCredentialPlacement(t, m, "driver", false) })
 }
 
 func TestMCPServersCannotReadCredentials(t *testing.T) {
-	if !mcpAsRoot(t) {
-		return
-	}
+	requireMCPCredentialGuest(t)
 	for _, placement := range []string{"executor", "driver"} {
 		t.Run(placement, func(t *testing.T) { testMCPCredentialPlacement(t, apart, placement, true) })
 	}
 }
 
 func TestMCPCredentialFaults(t *testing.T) {
-	if !mcpAsRoot(t) {
-		return
-	}
+	requireMCPCredentialGuest(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -117,13 +88,16 @@ func credentialModes(t *testing.T) map[string]os.FileMode {
 
 func testMCPCredentialPlacement(t *testing.T, m mode, placement string, all bool) {
 	t.Helper()
-	account, err := user.Lookup("nobody")
+	account, err := user.Lookup(os.Getenv("LEGION_TEST_TOOL_USER"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	uid, err := strconv.Atoi(account.Uid)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if uid == 0 {
+		t.Fatal("the MCP tool account must not be root")
 	}
 	r := newRig(t, m)
 	for _, dir := range []string{filepath.Dir(r.dir), r.dir, r.workDir} {

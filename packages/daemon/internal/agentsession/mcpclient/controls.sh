@@ -6,10 +6,10 @@
 #
 #   packages/daemon/internal/agentsession/mcpclient/controls.sh [control...]
 #
-# With no control named it runs every patch under controls/. It needs Go, and LEGION_TEST_PG_DSN
-# for the controls of the OAuth tests; it writes only under a new directory in TMPDIR, and leaves
-# the checkout as it found it. Each control's work directory, with its test output, is named in
-# what it prints.
+# With no control named it runs every patch under controls/. OAuth needs LEGION_TEST_PG_DSN.
+# The stdio credential mutant needs root inside an isolated runner and LEGION_TEST_TOOL_USER
+# naming a non-root account. Each control writes only under its new directory in TMPDIR and
+# prints the path to its test output.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -77,6 +77,11 @@ for control in "${controls[@]}"; do
 	patch=$here/controls/$control.patch
 	run=${runs[$control]:?"control $control names no tests to run"}
 	message=${messages[$control]}
+	if [[ $control == stdio-toolcred-ignored && ( $EUID != 0 || -z ${LEGION_TEST_TOOL_USER:-} ) ]]; then
+		echo "control $control: run as root inside an isolated runner with LEGION_TEST_TOOL_USER set" >&2
+		failed=1
+		continue
+	fi
 	package=${packages[$control]:-./internal/agentsession/mcpclient}
 	work=$(mktemp -d "${TMPDIR:-/tmp}/mcpclient-control.XXXXXX")
 	replace=()

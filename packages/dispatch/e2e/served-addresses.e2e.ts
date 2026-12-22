@@ -13,6 +13,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
@@ -42,10 +43,6 @@ import { dropDatabase, sqlAt } from "./psql";
  * each row makes a database of its own on the stack's Postgres and drops it at its end. That is why
  * this file keeps Playwright's own `test` rather than the suite's (e2e/test.ts), whose reset empties
  * the stack's database, which these rows never read.
- *
- * The row carries no `@pr` tag, so it runs on the full lane (the merge queue's run and the
- * nightly) and not on the pull-request lane: that lane is at its budget of 150 real-stack rows,
- * which `e2e/__tests__/pull-request-lane.test.ts` holds it to.
  */
 
 /** The canonical address of the rows' servers (`DISPATCH_SERVER_URL`). */
@@ -231,9 +228,15 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     },
     { scope: "worker", timeout: 600_000 },
   ],
+  // A worker's own launch options replace its project's, so they keep the project's library through
+  // `chromiumLaunch` (e2e/chromium-network.ts).
   launchOptions: [
     async ({ rig }, use) => {
-      await use({ args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`] });
+      await use(
+        chromiumLaunch({
+          args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`],
+        })
+      );
     },
     { scope: "worker" },
   ],

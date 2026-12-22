@@ -13,6 +13,7 @@ import (
 // caller's environment. Tests that need a setting set it themselves.
 var inheritedSettings = []string{
 	"AGENT_SECRETS_ENROLL_WAIT",
+	"CIPHER_POLICY_STALE_RETRY_BUDGET",
 	cipherclient.IdentityVar,
 	cipherclient.ProjectsVar,
 	"AWS_ENDPOINT_URL",

@@ -10,14 +10,11 @@
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`, or the layout target's `chromium-layout`: it is the
 # `--project` the run takes, and it names the blob report this leg writes, the row count file
-# beside it and the title of the sampler's readings. It is an argument rather than a key of the
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# beside it and the title of the sampler's readings.
 #
 # <workers> is the run's worker count, 1 unless given. Only the layout target gives one, 4: its
 # rows call no `measureDraw`, which refuses a run of more than one worker (below), so they run on
-# four workers, one stack each (.github/ci-notes/dispatch-browser.md#layout-job).
+# four workers, one stack each.
 #
 # What Bazel built for the leg reaches it in the variables
 # .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
@@ -70,9 +67,7 @@ fi
 record=$work/dispatch-e2e-record
 # $work holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
+# the upload steps below read.
 export TMPDIR="$work"
 # The two directories this step's output is sorted into, each of them one artifact
 # below, as the shard job sorts its own and for the same reason: only the first line
@@ -119,11 +114,21 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # gives: a `--reporter` on the command line replaces the config's list, so a leg that did not
 # name it would record no row and keep its run directory whether it passed or failed.
 #
+# `junit` beside them where Bazel names the target's test.xml (XML_OUTPUT_FILE), for that reason
+# too, with the options dispatch-browser-shard-suite.sh gives: the daily flaky-test reading reads
+# the target's cases, each with its project and its failed tries, from that file.
+#
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
 # e2e/test-results/<target> (`--output`), for the reason that script gives too.
+reporters=list,blob,./e2e/failure-reporter.ts
+junit_env=()
+if [ -n "${XML_OUTPUT_FILE:-}" ]; then
+  reporters+=,junit
+  junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
+fi
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" env "${junit_env[@]}" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter="$reporters" 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")

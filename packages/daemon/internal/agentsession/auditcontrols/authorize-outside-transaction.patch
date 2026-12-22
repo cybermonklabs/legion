@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/append.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/append.go
-@@ -36,6 +36,11 @@
+@@ -37,6 +37,11 @@
  
  // AppendInput appends one gateway input under opts.
  func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
@@ -12,7 +12,7 @@
  	var seq int64
  	var dup bool
  	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-@@ -366,11 +371,7 @@
+@@ -384,11 +389,7 @@
  	if ev.Actor != (event.Actor{}) {
  		return 0, false, ErrWriter
  	}
@@ -22,5 +22,5 @@
 -		return 0, false, forbidden(h.sid, actor, relation, action)
 -	}
  	var b struct {
- 		DeliveryID string              `json:"delivery_id"`
- 		Wake       bool                `json:"wake"`
+ 		DeliveryID     string              `json:"delivery_id"`
+ 		Wake           bool                `json:"wake"`

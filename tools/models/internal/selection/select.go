@@ -16,11 +16,6 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
-// decidedIn reports whether a stage of leg decides p.
-func decidedIn(p manifest.Property, leg []string) bool {
-	return slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(leg, stage) })
-}
-
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
@@ -122,7 +117,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
-		var leg []string
+		var leg manifest.Leg
 		if o.Leg != "" {
 			l, ok := m.Depths[o.Depth].Leg(o.Leg)
 			if !ok {
@@ -132,12 +127,12 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
-			leg = l.Stages
+			leg = l
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
 			stageNames[stage] = true
-			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg, stage)) {
+			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg.Stages == nil || slices.Contains(leg.Stages, stage)) {
 				if !sim || stage == "simulate" {
 					stages = append(stages, stage)
 				}
@@ -146,12 +141,12 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg.Stages == nil || leg.ChecksProperty(p)) {
 				props = append(props, p)
 			}
 		}
 		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
-		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
+		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
 			m.Properties = props
 			candidate := Model{Model: m, Stages: stages}

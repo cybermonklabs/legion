@@ -30,7 +30,7 @@ import (
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
 // it through and what that route takes.
 type Publish struct {
-	// Route is dispatch-outbox, listener-publish, github-webhook, github-ci or stored.
+	// Route is dispatch-outbox, listener-publish, github-webhook, github-ci, github-rate or stored.
 	Route string `json:"route"`
 
 	// dispatch-outbox: Event is the row of Dispatch's event log (model.Event's JSON) and Slug the
@@ -42,7 +42,9 @@ type Publish struct {
 
 	// listener-publish: the topic, the summary text, the payload (any JSON value, which the route
 	// carries as the envelope's payload string), the dedupe key and the source, as a caller of the
-	// listener's /v1/messages/publish sends them without dispatch_post.
+	// listener's /v1/messages/publish sends them without dispatch_post. github-rate: Payload is the
+	// message's payload, I3 of INFRA-3663's intake plan (section W1-I), and Source, where set, the
+	// envelope's source in place of the payload's program.
 	Topic     string          `json:"topic"`
 	Message   string          `json:"message"`
 	Payload   json.RawMessage `json:"payload"`
@@ -64,8 +66,13 @@ type Publish struct {
 	BodyBytes int    `json:"body_bytes"`
 	Marker    string `json:"marker"`
 
-	// stored: the subject and, in Body, the bytes as the stream stores them.
+	// stored: the subject and, in Body, the bytes as the stream stores them. github-rate: where
+	// set, the subject the message goes on in place of the one its scope gives it
+	// (notifications.envoy.github_rate.<scope>.<id>).
 	Subject string `json:"subject"`
+
+	// github-rate: where set, the message id in place of the one I3 builds from the payload.
+	ID string `json:"id"`
 
 	// Path is the case file the publish was read from (LoadCase).
 	Path string `json:"-"`
@@ -73,8 +80,8 @@ type Publish struct {
 
 // Messages is what one publish through p's route puts on the bus, built anew at each call, as
 // its producer builds it at each publish:
-//   - dispatch-outbox: the outbox's envelope (outbox.Envelope) on each owner subject
-//     (outbox.OwnerSubjects), one encoding for every subject;
+//   - dispatch-outbox: the outbox's envelope on each owner subject (outbox.Envelope answers
+//     both), one encoding for every subject;
 //   - listener-publish: contracts.MessageEnvelope, a new event_id, source_event_id and issued_at
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
@@ -83,6 +90,8 @@ type Publish struct {
 //     over GitHub's body as sent (CIBody), or, with Marker, contracts.GithubCIMarkerEnvelope
 //     naming that body's size and the reason, as the webhook route stores a delivery past the
 //     hub's max payload;
+//   - github-rate: a program's GitHub API use message of one scope, as INFRA-3663's intake plan
+//     (section W1-I) defines it, on the notification stream (githubRateMessage);
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -91,7 +100,7 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, err := outbox.Envelope(event, p.Slug)
+		item, subjects, err := outbox.Envelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}
@@ -100,7 +109,7 @@ func (p Publish) Messages() ([]Message, error) {
 			return nil, err
 		}
 		var messages []Message
-		for _, subject := range outbox.OwnerSubjects(event, item) {
+		for _, subject := range subjects {
 			messages = append(messages, Message{Subject: subject, Data: data})
 		}
 		return messages, nil
@@ -160,6 +169,12 @@ func (p Publish) Messages() ([]Message, error) {
 			return nil, err
 		}
 		return []Message{{Subject: item.Topic, Data: data}}, nil
+	case "github-rate":
+		message, err := p.githubRateMessage()
+		if err != nil {
+			return nil, err
+		}
+		return []Message{message}, nil
 	case "stored":
 		if p.Subject == "" || len(p.Body) == 0 {
 			return nil, errors.New("stored: a subject and a body are required")
@@ -170,7 +185,7 @@ func (p Publish) Messages() ([]Message, error) {
 		}
 		return []Message{{Subject: p.Subject, Data: []byte(body)}}, nil
 	}
-	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-ci or stored", p.Route)
+	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-ci, github-rate or stored", p.Route)
 }
 
 // CIEvent is a github-ci publish's GitHub event, one the CI lane carries.
@@ -225,6 +240,36 @@ type Case struct {
 	Dir       string
 	Publishes []Publish
 	Checks    []Check
+}
+
+// SameCase reports whether the case directories a and b hold the same files: the same names, and
+// each pair one file once symlinks are followed (os.SameFile). A Bazel test reads its cases from
+// its runfiles, directories of symlinks to the checkout's files, so the case a person names by its
+// checkout path (TELEMETRY_RIG_EVENTS) is the same case as its runfiles copy though the two paths
+// differ, and a test that delivered both would deliver one case's events twice.
+func SameCase(a, b string) bool {
+	left, err := os.ReadDir(a)
+	if err != nil || len(left) == 0 {
+		return false
+	}
+	right, err := os.ReadDir(b)
+	if err != nil || len(right) != len(left) {
+		return false
+	}
+	for i, entry := range left {
+		if right[i].Name() != entry.Name() {
+			return false
+		}
+		l, err := os.Stat(filepath.Join(a, entry.Name()))
+		if err != nil {
+			return false
+		}
+		r, err := os.Stat(filepath.Join(b, entry.Name()))
+		if err != nil || !os.SameFile(l, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadCase reads the case at dir. A .sql without its .want, or a .want without its .sql, refuses
@@ -341,6 +386,7 @@ var TypedTables = map[string]TypedTable{
 	"ci_jobs":              {Owner: "repository, run_id, run_attempt, job_id", Lane: "notifications.ci.>"},
 	"ci_runs":              {Owner: "repository, run_id, run_attempt", Lane: "notifications.ci.>"},
 	"ci_markers":           {Owner: "repository, delivery_id", Lane: "notifications.ci.>"},
+	"github_rate":          {Owner: "message_id", Lane: "notifications.envoy.github_rate.>"},
 	"envoy_delivery_ends":  {Owner: "session_id, stream_id, stream_seq", Lane: "notifications.envoy.refused_message_end.>"},
 }
 
@@ -361,9 +407,8 @@ type CaseCounts map[string]TableCounts
 // durable that does not.
 const redeliveryDeadline = 3 * time.Minute
 
-// The first way's hold (Store.HoldAcks): each durable that reads a publish waits 1 s for an
-// acknowledgement, and the reader's insert of each block on a held subject takes 2.5 s, so the
-// stream delivers each held message again before its first acknowledgement.
+// The first delivery on a held subject delays the reader's acknowledgement
+// by 2.5 s, past the durable's wait of 1 s. The redelivery is not held again.
 const (
 	ackWait = time.Second
 	ackHold = 2500 * time.Millisecond
@@ -393,6 +438,9 @@ const (
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	t.Helper()
 	views := s.typedViews(t)
+	if s.caseMessages == nil {
+		s.caseMessages = make(map[heldMessageKey]bool)
+	}
 	var first []Message
 	for _, publish := range c.Publishes {
 		first = append(first, c.redeliver(t, s, views, publish, send)...)
@@ -406,6 +454,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	all, newEnvelope := slices.Clone(first), false
 	for _, publish := range c.Publishes {
 		for _, message := range c.publishAgain(t, s, views, publish, send, first, afterFirst) {
+			s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
 			newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
 			all = append(all, message)
 		}
@@ -460,6 +509,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
 	}
 	held := s.read(sent.Messages)
+	for _, message := range held {
+		requireUniqueHeld(t, s.caseMessages, message)
+	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {

@@ -207,7 +207,7 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ciRepo(t, tc.catalog)
 			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci.yaml's formal-models-deep job (daily on main, and gh workflow run ci.yaml -f job=formal-models-deep), at the depth deep\n")
+			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in a direct invocation: MODELS_JAVA=1 models run <model> --depth deep --run-number N\n")
 			var stdout, stderr bytes.Buffer
 			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
 				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)
@@ -236,7 +236,7 @@ func TestSelectRouteFlagsTogether(t *testing.T) {
 		command(t, t.TempDir(), tc.args, 2, "", tc.want)
 	}
 	root := ciRepo(t, ciCatalog())
-	reason := "needs PostgreSQL, which this job does not install, and no workflow holds a build-namespace credential; " +
+	reason := "needs PostgreSQL, which the hosted runner profile does not supply; " +
 		"models job runs no stage of it, since it runs only the exhaustive stage of a Quint model whose deep depth runs no family"
 	leg := `[{"id":"lean","model":"lean","leg":"","route":"job","jobs":0,"java":false,"lean":true,` +
 		`"properties":[{"name":"verified","check":"lean-deep-verified"},{"name":"agrees","check":"lean-deep-agrees"}],"reason":"` + reason + `"}]` + "\n"
@@ -275,9 +275,8 @@ type specNode struct {
 	} `yaml:"test"`
 }
 
-// Each property a model's deep stage decides has one check in .dispatch/spec/models.yaml, which
-// the deep job's legs report to; a check the manifest does not back is named too, and so is a
-// failing example that does not name a planted fault of its property.
+// The spec lists the deep checks of its three models. Each check names a real selector and
+// each planted fault of that property.
 func TestDeepSpecChecksMatchManifest(t *testing.T) {
 	const requirement = "formal-models-deep-checks-pass"
 	var raw struct {
@@ -289,11 +288,16 @@ func TestDeepSpecChecksMatchManifest(t *testing.T) {
 	type wanted struct{ selector, model, property string }
 	want := map[string]wanted{}
 	planted := map[string][]string{}
+	covered := map[string]bool{"fixture": false, "airlock": false, "agentsession": false}
 	for _, entry := range raw.Models {
 		m, err := manifest.ModelOf(entry)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, ok := covered[m.ID]; !ok {
+			continue
+		}
+		covered[m.ID] = true
 		for _, c := range selection.DeepChecks([]manifest.Model{m}) {
 			want[c.Check] = wanted{m.ID + " " + c.Name, m.ID, c.Name}
 			for _, f := range m.Faults {
@@ -301,6 +305,11 @@ func TestDeepSpecChecksMatchManifest(t *testing.T) {
 					planted[c.Check] = append(planted[c.Check], f.Name)
 				}
 			}
+		}
+	}
+	for model, found := range covered {
+		if !found {
+			t.Errorf("the spec's model %s is missing from the manifest", model)
 		}
 	}
 	if len(want) == 0 {
@@ -350,43 +359,6 @@ func TestDeepSpecChecksMatchManifest(t *testing.T) {
 	for id, w := range want {
 		if !seen[id] {
 			t.Errorf("no check %s for %s's deep property %s", id, w.model, w.property)
-		}
-	}
-}
-
-// The route a deep family's refusal names is a job of ci.yaml that calls the deep workflow, which a
-// dispatch naming it starts.
-func TestFamilyRouteNamesTheJob(t *testing.T) {
-	var ci struct {
-		On struct {
-			Dispatch struct {
-				Inputs map[string]struct {
-					Description string `yaml:"description"`
-				} `yaml:"inputs"`
-			} `yaml:"workflow_dispatch"`
-		} `yaml:"on"`
-		Jobs map[string]struct {
-			Uses string            `yaml:"uses"`
-			With map[string]string `yaml:"with"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(repositoryFile(t, ".github/workflows/ci.yaml"), &ci); err != nil {
-		t.Fatal(err)
-	}
-	const name = "formal-models-deep"
-	job, ok := ci.Jobs[name]
-	if !ok || job.Uses != "./.github/workflows/ci-job-models.yaml" || job.With["job"] != name {
-		t.Fatalf("ci.yaml's job %s = %+v (present %t), want a call of ci-job-models.yaml with job %s", name, job, ok, name)
-	}
-	if !strings.Contains(ci.On.Dispatch.Inputs["job"].Description, name) {
-		t.Errorf("the job input's description %q does not name %s", ci.On.Dispatch.Inputs["job"].Description, name)
-	}
-	if _, ok := ci.On.Dispatch.Inputs["formal-models-models"]; !ok {
-		t.Error("ci.yaml's dispatch has no formal-models-models input")
-	}
-	for _, part := range []string{"ci.yaml's " + name + " job", "gh workflow run ci.yaml -f job=" + name, "at the depth deep"} {
-		if !strings.Contains(selection.FamilyCIRoute, part) {
-			t.Errorf("FamilyCIRoute %q does not name %q", selection.FamilyCIRoute, part)
 		}
 	}
 }

@@ -189,7 +189,7 @@ func names(props []manifest.Property) []string {
 // holds its slot: the start of its own Apalache server, then quint verify against that server, which
 // ends at the deadline. The server's CPU counts in the check's.
 func (ind *inductive) check(ctx context.Context, s *session, tree string) checker.Output {
-	release, out := s.holdSlots(ctx, 1)
+	release, out := s.holdSlots(ctx, 1, true)
 	if release == nil {
 		return out
 	}

@@ -80,7 +80,8 @@ func TestDriverMemory(t *testing.T) {
 			}
 		})
 		t.Run("turns_not_sessions", func(t *testing.T) {
-			r := newRig(t, m)
+			// Two 130-second settling windows plus preload and held turns take about six minutes.
+			r := newRig(t, m, testwait.Span(7*time.Minute))
 			r.startAll()
 			r.sessionCountMemory(t, r.proc(r.driverRole()))
 		})

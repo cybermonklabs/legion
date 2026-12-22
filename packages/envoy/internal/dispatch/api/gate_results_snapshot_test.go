@@ -38,7 +38,7 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	r := newGateRig(t, ciEachHeadVerification)
 	for _, number := range gateTwelveHeads {
 		if number != 70 {
-			writeHead(t, r.served.deps.Store, r.repo, number, gateHeadOf(number), "open", r.issue)
+			r.head(t, number, "legion/work", gateHeadOf(number), nil)
 		}
 		r.github.set(r.repo, gateHeadOf(number), completedRun(int64(900+number), "go-checks", "success"))
 	}
@@ -139,7 +139,7 @@ func TestTheGateAnswersAsTheListingDid(t *testing.T) {
 			r := newGateRig(t, ciEachHeadVerification)
 			r.github.set(r.repo, headCommit, row.runs...)
 			if row.sibling {
-				writeHead(t, r.served.deps.Store, r.repo, 71, newHeadCommit, "open", r.issue)
+				r.head(t, 71, "legion/work", newHeadCommit, nil)
 				r.github.set(r.repo, newHeadCommit, completedRun(87, "go-checks", "failure"))
 			}
 			got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, row.checks)
@@ -147,6 +147,35 @@ func TestTheGateAnswersAsTheListingDid(t *testing.T) {
 				t.Fatalf("the gate answers %+v (%v); want read, failing %v, as the listing of the same run answered", got, err, row.failing)
 			}
 		})
+	}
+}
+
+func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, ciEachHeadVerification)
+	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	const url = "https://github.com/acme/widgets/pull/70"
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, head_ref = $2, checked_at = now() where repo = $3 and number = 70`,
+		other.Key, "legion/"+other.Key, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $2, true
+		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	r.evidence = mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	results, ready := r.readinessAt(t, headCommit, 70)
+	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
+		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
+	}
+	if got := r.github.requests(r.repo, headCommit); got != 0 {
+		t.Fatalf("the gate listed %d GitHub check runs; want the snapshot's success", got)
 	}
 }
 
@@ -159,7 +188,7 @@ func TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
 	evidence := &ciSnapshotEvidence{repo: r.repo, checks: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}}
-	body, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, evidence, nil)
+	body, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, evidence, nil, nil)
 	if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || len(body.Checks[0].Results) != 1 {
 		t.Fatalf("the gate's read at #70's head answers %+v (%v); want c1 with its ci and one derived result", body.Checks, err)
 	}
@@ -305,8 +334,7 @@ func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 // does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
 // resolve of the issue's repository and the issue's attributed heads.
 func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	r := newPartCIGateRig(t)
 	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks); err != nil || !got.Read || got.CIHeads != 3 {

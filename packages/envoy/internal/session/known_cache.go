@@ -2,6 +2,7 @@ package session
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -18,6 +19,7 @@ func (c knownCache) BeginRead(read kvwatch.Read) {
 	defer c.s.mu.Unlock()
 	c.s.records.BeginRead(read)
 	c.s.chunks.BeginRead(read)
+	c.s.census.BeginRead(read)
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered): a chunk into the copy of the
@@ -31,6 +33,14 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	if kvchunk.IsChunkKey(entry.Key) {
 		_ = c.s.chunks.Delivered(entry)
 		c.s.markers.Delivered(entry, c.s.now())
+		return
+	}
+	// The census's keys go to a view of their own, which no read of known sessions reaches, and
+	// only in a process whose census runs; every other process holds none of them.
+	if strings.HasPrefix(entry.Key, CensusKeyPrefix) {
+		if c.s.censusView {
+			_ = c.s.census.Delivered(entry)
+		}
 		return
 	}
 	if err := c.s.records.Delivered(entry); err != nil {
@@ -47,6 +57,7 @@ func (c knownCache) CompleteRead(kvwatch.Read) {
 	defer c.s.mu.Unlock()
 	c.s.records.CompleteRead()
 	c.s.chunks.CompleteRead()
+	c.s.census.CompleteRead()
 	select {
 	case <-c.s.firstRead:
 	default:

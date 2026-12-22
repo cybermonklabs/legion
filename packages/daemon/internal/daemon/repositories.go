@@ -100,9 +100,6 @@ type repositories struct {
 	// entries: a restart empties them while the records still name the repositories their trees
 	// work in, and an entry holds a read for the repository of an issue Legion never records.
 	live map[string]ghrepo.Repository
-	// liveRead is closed, once (liveOnce), by the first setLive (liveReadDone).
-	liveRead chan struct{}
-	liveOnce sync.Once
 }
 
 // repositoryEntry is what GitHub, and Dispatch of its webhook App, last answered for one name.
@@ -168,8 +165,7 @@ func (a appInstallations) missing() []appauth.AppRole {
 }
 
 func newRepositories(project string, renames ghrepo.Renames) *repositories {
-	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{},
-		liveRead: make(chan struct{})}
+	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{}}
 }
 
 // entry is key's entry, a lowercased <owner>/<name>, made empty where none is held. Its caller
@@ -355,21 +351,11 @@ func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Reposit
 	return served, r.entries[strings.ToLower(served.String())]
 }
 
-// setLive replaces the repositories the project's live issue records name (live) with repos, by
-// their lowercased <owner>/<name>, as a read of the records found them. The set owns repos from
-// here on. The first one closes liveReadDone's channel.
+// setLive replaces the repositories the project's live issue records name (live).
 func (r *repositories) setLive(repos map[string]ghrepo.Repository) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live = repos
-	r.liveOnce.Do(func() { close(r.liveRead) })
-}
-
-// liveReadDone is closed once the first read of the live records has set the live set (setLive):
-// what the rate reading waits for before its first pass, whose read leases name the project's
-// repositories.
-func (r *repositories) liveReadDone() <-chan struct{} {
-	return r.liveRead
 }
 
 // addLive adds repo to the repositories the project's live issue records name (live), for a
@@ -390,30 +376,6 @@ func (r *repositories) liveNames() map[string]ghrepo.Repository {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return maps.Clone(r.live)
-}
-
-// liveRepositories is the repositories the project's live records name (live), sorted by their
-// lowercased <owner>/<name>: the repositories the controller's gh bundle names
-// (appauth.ControllerCredential) and the drift check reads the controller's pod against
-// (appauth.GitHubDirs), each of which turns a name through the renames itself. A nil repository
-// state names none.
-func (r *repositories) liveRepositories() []ghrepo.Repository {
-	if r == nil {
-		return nil
-	}
-	return sortedRepositories(r.liveNames())
-}
-
-// servedLiveRepositories is liveRepositories each under the name GitHub holds it by now
-// (serving), sorted by that name: what the rate reading names in each installation's read lease
-// (rateReader.readCounters), which mints on the installation GitHub lists the owner under.
-func (r *repositories) servedLiveRepositories() []ghrepo.Repository {
-	served := map[string]ghrepo.Repository{}
-	for _, repo := range r.liveRepositories() {
-		serving := r.serving(repo)
-		served[strings.ToLower(serving.String())] = serving
-	}
-	return sortedRepositories(served)
 }
 
 // isLive is whether a live record of the project names repo, compared without case (live).
@@ -1165,10 +1127,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 
 // republishHeard is the refresher's fourth job: it publishes the whole heard set again after
 // JetStream refused an update a repository the daemon works asked for (heardPending, hearOrPend).
-// The set is every repository the records name (heardRepositories), read in a read-only
-// transaction of its own, with every repository the held set names and every one whose own update
-// was refused (heardMissed), so a publication adds and never takes away: the records are never
-// deleted, and a launch's repository is heard as a record's is (workLaunched). It tells GitHub
+// The set is every repository the records, their links and their open pull requests name
+// (heardRepositories), read in a read-only transaction of its own, with every repository the held
+// set names and every one whose own update was refused (heardMissed), so a publication adds and
+// never takes away: the records are never deleted, and a launch's repository is heard as a
+// record's is (workLaunched). It tells GitHub
 // intake of the set under no transaction of the pool (updateSubscription): the update is a stream
 // call, and a missing durable consumer has it create one, which reads the same pool for the
 // stream's stored position, so a transaction waiting on it asks the pool for a second connection
@@ -2174,9 +2137,10 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
-// the project names and each configured rename's partner of them (heardRepositories). It keeps
-// that set and the repository caches' own (refreshCacheRepositories), so a record written after
-// it widens both without reading the records again (hearRecorded).
+// the project, its links or its open pull requests name, and each configured rename's partner of
+// them (heardRepositories). It keeps that set and the repository caches' own
+// (refreshCacheRepositories), so a record written after it widens both without reading the
+// records again (hearRecorded).
 func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository, error) {
 	var heard []ghrepo.Repository
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2423,20 +2387,24 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 }
 
 // heardRepositories is what GitHub intake hears: every repository a record of the project names,
-// as tx reads the records, and every configured rename's partner of those
-// (`repository_renames`), once each, sorted. A record is heard whatever its tree's state, since a
-// root that lingers or closed comes back, by re-admission, a hand-over or an orphan's carry, on
-// the repository it keeps, with no refresh between; a fact from a repository an issue is recorded
-// on reaches only that issue (workflow's issueForBranch and ownPullRequest). A record that keeps
-// no GitHub spelling of its repository, which its backfill has not filled yet (backfillLater), is
-// passed by, so it stops nothing. A rename's partner is heard in both directions, so the
-// consumer's FilterSubjects carry both subjects over a transfer: the events arrive under the name
-// GitHub now has while the records keep the name they were written under, and neither side may
-// be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry and NATS matches
-// case-sensitively, whatever spelling a record keeps for its workspace (a backfilled record keeps
-// its clone's): a record's repository as it keeps GitHub's spelling (record.Issue.GitHubRepo), and
-// a partner, for a name no record names, as the pair configures it, so a restart subscribes with
-// no read of GitHub.
+// as tx reads the records, every repository its links name (linkRepositories) and every repository
+// an open pull request row of its issues names (openPullRequestRepositories), and every configured
+// rename's partner of those (`repository_renames`), once each, sorted. A record is heard whatever
+// its tree's state, since a root that lingers or closed comes back, by re-admission, a hand-over or
+// an orphan's carry, on the repository it keeps, with no refresh between; a fact from a repository
+// an issue is recorded on reaches only that issue (workflow's issueForBranch and ownPullRequest). A
+// record that keeps no GitHub spelling of its repository, which its backfill has not filled yet
+// (backfillLater), is passed by, so it stops nothing. A rename's partner is heard in both
+// directions, so the consumer's FilterSubjects carry both subjects over a transfer: the events
+// arrive under the name GitHub now has while the records keep the name they were written under,
+// and neither side may be deaf. Each is spelled as GitHub spells it, which Envoy's subjects carry
+// and NATS matches case-sensitively, whatever spelling a record keeps for its workspace (a
+// backfilled record keeps its clone's): a record's repository as it keeps GitHub's spelling
+// (record.Issue.GitHubRepo), which nothing else replaces; then a link's or an open pull request's,
+// where a spelling with a capital replaces an all-lowercase one, as linkRepositories and
+// republishHeard rule, since a link with no row keeps Dispatch's lowercase spelling and a row
+// keeps GitHub's; and a partner, for a name no record names, as the pair configures it, so a
+// restart subscribes with no read of GitHub.
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2449,6 +2417,15 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	linked, err := w.linkRepositories(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	open, err := w.openPullRequestRepositories(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for name, repo := range open {
+		if held, seen := linked[name]; !seen || held.String() == strings.ToLower(held.String()) {
+			linked[name] = repo
+		}
 	}
 	for name, repo := range linked {
 		if _, held := heard[name]; !held {
@@ -2472,6 +2449,38 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 		}
 	}
 	return sortedRepositories(heard), nil
+}
+
+// openPullRequestRepositories is each distinct repository an open pull request row of the
+// project's issues names (record.Store.OpenPullRequestRepositories), once each by its lowercased
+// <owner>/<name>, as the heard repositories add them (heardRepositories). A correction that moves
+// an issue's record to another repository keeps its open pull requests in the repository it left,
+// whose close or merge GitHub still sends, and no record names that repository once the move is
+// the last: the set a running daemon hears only grows (hearRepository), so it kept hearing it, and
+// a boot heard only what the records and links name, so it stopped. A row whose close or merge
+// was written while its issue worked elsewhere (workflow's writeLeftRow) counts too, since GitHub's
+// reopen of it, and a merge after that reopen, are still news of the row. A row keeps GitHub's spelling
+// of its repository; where two rows spell one repository in different case, one with a capital
+// replaces an all-lowercase one, as linkRepositories rules. One whose repository is no
+// <owner>/<name> is passed by with a log line, and stops nothing.
+func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
+	repos, err := w.records.OpenPullRequestRepositories(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return nil, fmt.Errorf("read the repositories the project's open pull requests name: %w", err)
+	}
+	named := map[string]ghrepo.Repository{}
+	for _, name := range repos {
+		repo, err := ghrepo.Parse("the repository of an open pull request", name)
+		if err != nil {
+			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "repo", name, "error", err)
+			continue
+		}
+		key := strings.ToLower(repo.String())
+		if held, seen := named[key]; !seen || held.String() == key {
+			named[key] = repo
+		}
+	}
+	return named, nil
 }
 
 // issueLaunchRepository is what one read of issue key's record tells a launch of its claims
@@ -2512,10 +2521,9 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 }
 
 // issueRepository is the repository issue key works and its default branch, the narrow half of
-// issueLaunchRepository with no launch's preparation and no correction: what a working copy's
-// adoption mints its commit identity for (adoptIdentity) and what a tmux pane's credential
-// refresh reads (claimRepository). Each wants the repository and its branch alone, and neither
-// is a launch, so neither prepares a repository or reads a pull request.
+// issueLaunchRepository with no launch's preparation and no correction: what a tmux pane's
+// credential refresh reads (claimRepository). It wants the repository and its branch alone, and is
+// no launch, so it prepares no repository and reads no pull request.
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -2595,9 +2603,9 @@ func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key st
 // Apps' installations under the name the rename rule serves it under, its name and default branch,
 // and Dispatch's webhook App. The answer is kept by issue key (keptRepository) for as long as the
 // issue holds its workspace, so every claim of the issue works one repository: its later
-// launches, its working copy's adoption and a tmux pane's credential refresh, which runs at every
-// refresh tick. The repository joins the cache set and the heard set (workLaunched) at every
-// answer, the kept one's too: a read of the live records replaces the cache set (refreshLive), and
+// launches and a tmux pane's credential refresh, which runs at every refresh tick. The repository
+// joins the cache set and the heard set (workLaunched) at every answer, the kept one's too: a read
+// of the live records replaces the cache set (refreshLive), and
 // no record of the issue names the repository there, so without it a later launch of the issue
 // would leave its repository's cache to be stamped and retired while the issue's pod works in it.
 //

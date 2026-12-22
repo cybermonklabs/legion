@@ -102,6 +102,9 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readInputs(ctx, tx, subject, f.Inputs)
 	}},
+	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		return c.readForward(ctx, tx, subject, f.Forward)
+	}},
 	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.join(ctx, tx, subject, f.Join)
 	}},
@@ -248,7 +251,7 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+	case o.Failed.Unread || len(o.Failed.Lacking) > 0 || o.Failed.Moved != "":
 		s.reason = failedReason(o.Failed, reported.place.Position, "")
 	case ownHeadReturn(o):
 		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
@@ -299,13 +302,19 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
-// merge; a task no read can serve (Unread), that its step has no run in this generation.
+// merge; a task no read can serve (Unread), that its step has no run in this generation; a task
+// whose pass went stale (Moved), that a commit that is no merge of main moved its pull request off
+// the head of that pass.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
 	case f.Unread:
 		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
 			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
 			f.Task, f.Head)
+	case f.Moved != "":
+		return fmt.Sprintf("task %s passed its steps at head %s, and its pull request moved to head %s by a commit that is not a "+
+			"merge of main, so that pass is stale and its steps run again. Check the change from %s to %s and hand off again.",
+			f.Task, f.Head, f.Moved, f.Head, f.Moved)
 	case len(f.Lacking) > 0:
 		lacking := make([]string, 0, len(f.Lacking))
 		for _, in := range f.Lacking {
@@ -450,9 +459,11 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
 // Every other report is a row whose work stands as the core reads it: a completion the record
-// holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
-// moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). A report the record does not hold is an error.
+// holds, the completion the core made from the report this apply's step applied where the start it
+// owes carries that report and the record holds none (appliedRow), or the reviewer's own approval
+// (ownApproval), on which the core's settle of attestations moves the task on before the reviewer
+// completes, as the engine's settle did (its transition on the reviewer's row). A report neither the
+// record holds nor this step applied is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -480,8 +491,12 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 		}
 	}
 	if place == 0 {
-		return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
-			h.Role, on.line.task.Task, on.issue.Key)
+		row, at, ok := appliedRow(ctx, on, h)
+		if !ok {
+			return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
+				h.Role, on.line.task.Task, on.issue.Key)
+		}
+		return row, on.line.phases[at-1], nil
 	}
 	return found, on.line.phases[place-1], nil
 }
@@ -601,6 +616,30 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return refused, nil
 }
 
+// RefusedStart is a start the engine refused that the core still owes (refusedStarts), as the owed
+// route reads it: the owed task, its place, the step's role and the entry the start owes.
+type RefusedStart struct {
+	Task  string
+	Place record.TaskPlace
+	Role  claim.Role
+	Entry int64
+}
+
+// RefusedStarts is each start of issue's steps the engine refused that the core still owes, read
+// through records in tx by the core's own read (refusedStarts), so the owed route reads the starts
+// the core's rule 7a reads.
+func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]RefusedStart, error) {
+	refused, err := Core{store: records}.refusedStarts(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	starts := make([]RefusedStart, 0, len(refused))
+	for _, r := range refused {
+		starts = append(starts, RefusedStart{Task: r.on.line.task.Task, Place: r.on.place, Role: claim.Role(r.owe.Owe.Role), Entry: r.owe.Owe.Entry})
+	}
+	return starts, nil
+}
+
 // HandBack starts again each start of issue's steps that the engine refused because the
 // deployment no longer defined the step's role or model, and that the core still owes
 // (refusedStarts): the engine's start of the step where its task stands (Engine.StartStep), composed
@@ -709,7 +748,15 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	// Save can clear a decision when the review returns to its own step.
+	var pull *record.StepPullRequest
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
+		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)
@@ -822,11 +869,30 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 	return c.flow.Enqueue(ctx, tx, subject, read)
 }
 
+// readForward queues the read a pass of r's task waits for: of the task's own pull request, whether
+// only merges of main lead from r.From to r.To (the engine's ReadForward, which queues it once for
+// the pair).
+func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadForward) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+	if err != nil {
+		return err
+	}
+	row, ok := stored.TaskOf(r.Task)
+	if stored == nil || !ok {
+		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
+	}
+	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
+}
+
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
 // keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does. The join of a wait a re-admission carried (Join.Carried, the core settle's
-// joinCarried) queues the join alone: the start the task's row keeps from before that re-admission
-// stands as it is, its re-admission, pull selection and task among it.
+// waitForJoin does. A carried join (Join.Carried: the core settle's joinCarried, of a wait a
+// re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
+// the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -847,17 +913,66 @@ type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
-// step Save left to the owe_task carrier that enters it, by task; and each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady). owns says the apply opened
-// the engine's fact it settles. Its entries are data the adapter runs by its own methods, not
-// functions, so each write they reach is a call a reader of the code can follow.
+// step Save left to the owe_task carrier that enters it, by task; each move of a task past its
+// last step, whose ready tasks start at the apply's settle (runReady); and the report the apply's
+// step applied, with where the core read it (keepReport). owns says the apply opened the engine's
+// fact it settles. Its entries are data the adapter runs by its own methods, not functions, so each
+// write they reach is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
 	ready           []passed
+	report          *applied
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+}
+
+// applied is the report an apply's step applied to the issue subject, at the step's time, and where
+// the core read it on the state before the step (workflow.ReportSiteOf), sited false where no task
+// of that state is the report's.
+type applied struct {
+	subject string
+	at      core.Time
+	report  workflow.Report
+	site    workflow.ReportSite
+	sited   bool
+}
+
+// keepReport keeps r, the report the apply's step applies to subject at at, and site, where the
+// core reads it (appliedRow); without a queue nothing reads it.
+func keepReport(ctx context.Context, subject string, at core.Time, r workflow.Report, site workflow.ReportSite, sited bool) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.report = &applied{subject: subject, at: at, report: r, site: site, sited: sited}
+	}
+}
+
+// appliedRow is the row the core completed from the report this apply's step applied, and the
+// core's place of that row, where h is that report and the core read it at a place of on's task:
+// the record row of the report's site (workflow.ReportSiteOf) with the report written onto it as the
+// core completes a row (core/workflow's report: the claim, the commit, the verdict, the summary, the
+// record, its version, the body, the session and the step's time). The core completes that row and,
+// returning the task to the place it stands at (a failure with no earlier implementation step),
+// enters the place again in the same step, which puts a fresh row over it, so the record never holds
+// that completion while the start the core owes there carries h. An owe is the core's decision to
+// carry h: a report the core refused, or holds without carrying it, is carried by no owe, and a
+// report another step applied is not this one, so neither reads as a row here. Nothing writes the row.
+func appliedRow(ctx context.Context, on owed, h workflow.Handoff) (record.PhaseRow, int64, bool) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok || q.report == nil || !q.report.sited || q.report.subject != on.issue.Key {
+		return record.PhaseRow{}, 0, false
+	}
+	r, at := q.report.report, q.report.site.Row.Place
+	if r.Role != h.Role || r.Session != h.Session || r.Version != h.Version || r.Body != h.Body || r.Commit != h.Head ||
+		r.Verdict != h.Verdict || r.Summary != h.Summary || q.report.site.Row.Task != on.line.task.Task ||
+		at < 1 || at > int64(len(on.line.phases)) {
+		return record.PhaseRow{}, 0, false
+	}
+	task, place := on.line.rowKey(at)
+	return record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(r.Role), StepTask: task, StepPlace: place, Claim: claim.Token(r.Claim),
+		HandoffCommit: r.Commit, Verdict: r.Verdict, Summary: r.Summary, HandoffRecord: r.Record, HandoffVersion: int(r.Version),
+		HandoffReport: r.Body, HandoffSession: r.Session, CompletedAt: clockOf(q.report.at)}, at, true
 }
 
 // passed is a move Save wrote of task of subject past its last step, a step of role.

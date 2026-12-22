@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,57 +18,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// identityHelperEnv marks this test binary run as root by TestToolIdentity, for
-// TestToolIdentityHelper alone; every other test of such a run returns at once.
-const identityHelperEnv = "LEGION_EXECUTOR_TEST_IDENTITY"
-
-// toolUID and toolGID are the tool user of TestToolIdentity: nobody's ids, which need no entry of
-// the machine's own users.
-const toolUID, toolGID = 65534, 65534
-
 // identityScript prints the tool's user, the session's token from its environment, and the
 // executor's credential, or why it cannot read it.
 const identityScript = `id -u; printf '%s\n' "$LEGION_SESSION_TOKEN"; cat "$CREDENTIAL" 2>&1 || true`
 
-// A tool process runs as the configured tool user: it sees the session's identity, its
-// environment's token, and cannot read the executor's credential, a file only the executor's user
-// may read. The control runs the same tool as the executor's own user, and the credential is
-// readable: the check of the tool's read can see a credential that leaked. Switching users needs
-// root, so the test runs its helper through `sudo -n`. A machine that refuses it skips the test,
-// and CI, which allows it, fails it instead.
-func TestToolIdentity(t *testing.T) {
-	t.Parallel()
-	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatalf("TestToolIdentity needs sudo -n: %v: %s", err, out)
-		}
-		t.Skipf("TestToolIdentity needs sudo -n, which this machine refuses: %v: %s", err, bytes.TrimSpace(out))
+// credentialToolIdentity resolves the non-root user the container launcher created.
+func credentialToolIdentity(t *testing.T) *toolwrap.Identity {
+	t.Helper()
+	name := os.Getenv("LEGION_TEST_TOOL_USER")
+	if name == "" {
+		t.Skip("run via the executor_test container launcher")
 	}
-	self, err := os.Executable()
+	if os.Geteuid() != 0 {
+		t.Fatalf("the credential scenario runs as UID %d, want root", os.Geteuid())
+	}
+	account, err := user.Lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", identityHelperEnv+"=1",
-		"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"), toolwrapBinEnv+"="+toolwrapBin,
-		self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestToolIdentityHelper")) {
-		t.Fatalf("TestToolIdentityHelper as root: %v\n%s", err, out)
+	uid, uidErr := strconv.ParseUint(account.Uid, 10, 32)
+	gid, gidErr := strconv.ParseUint(account.Gid, 10, 32)
+	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
+		t.Fatalf("the tool user requires a non-root UID and GID, got %q and %q", account.Uid, account.Gid)
 	}
-	t.Logf("%s", out)
+	return &toolwrap.Identity{UID: uint32(uid), GID: uint32(gid)}
 }
 
-// TestToolIdentityHelper is TestToolIdentity's run as root: the executor runs as root, whose
-// credential is a 0600 file, and its tools as toolUID.
-func TestToolIdentityHelper(t *testing.T) {
-	// Not parallel: a helper that TestToolIdentity runs as root in a process of its own; here it
-	// returns at once.
-	if os.Getenv(identityHelperEnv) != "1" {
-		return
-	}
-	if os.Getuid() != 0 {
-		t.Fatalf("the helper runs as uid %d, want root", os.Getuid())
-	}
+// A tool process sees its session token, but only the executor's own user can read the
+// executor's credential file. The readable case rules out a failure unrelated to credentials.
+func TestToolIdentity(t *testing.T) {
+	identity := credentialToolIdentity(t)
 	// Straight under the temporary root, which every user may cross: the directories t.TempDir
 	// makes are 0700, and the tool user enters this one as its working directory.
 	open, err := os.MkdirTemp("", "tool-identity-")
@@ -86,7 +67,7 @@ func TestToolIdentityHelper(t *testing.T) {
 		user      *toolwrap.Identity
 		readable  bool
 	}{
-		{"the tool user", "65534", &toolwrap.Identity{UID: toolUID, GID: toolGID}, false},
+		{"the tool user", strconv.FormatUint(uint64(identity.UID), 10), identity, false},
 		{"control: the executor's own user", "0", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,10 +93,10 @@ func TestToolIdentityHelper(t *testing.T) {
 		if err := os.Mkdir(workspace, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chown(workspace, toolUID, toolGID); err != nil {
+		if err := os.Chown(workspace, int(identity.UID), int(identity.GID)); err != nil {
 			t.Fatal(err)
 		}
-		r := newRigIn(t, workspace, &toolwrap.Identity{UID: toolUID, GID: toolGID})
+		r := newRigIn(t, workspace, identity)
 		run := func(name, call string, args map[string]string) {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -141,8 +122,8 @@ func TestToolIdentityHelper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != toolUID {
-			t.Fatalf("file owner = %d; want %d", uid, toolUID)
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != identity.UID {
+			t.Fatalf("file owner = %d; want %d", uid, identity.UID)
 		}
 	})
 	t.Run("a held child refuses capabilities", func(t *testing.T) {

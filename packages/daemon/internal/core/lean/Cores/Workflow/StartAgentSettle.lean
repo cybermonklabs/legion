@@ -18,7 +18,7 @@ of a `Settle` and of a `SettleStart`, where it held before:
 
 namespace Workflow
 
-open AwaitAgentRepeat StartAgent StartAgentStep
+open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
 
 set_option linter.unusedSimpArgs false
 
@@ -26,39 +26,6 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
-the owed starts only shrink. -/
-theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
-    LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
-  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl (hw ▸ h3)
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
-
-/-- A change that puts one task at index `i`, keeping its id, adds no occupant and owes nothing new, is calm where the
-task it puts is a live start only as the task it replaces was, read from the same line, place and owner's retro. -/
-theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
-    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
-    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
-      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
-  intro u hu hl hres
-  have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
-      u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
-  by_cases hi : i < X.tasks.length
-  · rw [ht] at hu
-    rcases List.mem_or_eq_of_mem_set hu with hx | rfl
-    · exact keep hx
-    · exact hT hi hl hres
-  · rw [ht, List.set_eq_of_length_le (by omega)] at hu
-    exact keep hu
 
 theorem getD_mem {l : List Task} {i : Nat} (hi : i < l.length) : l.getD i default ∈ l := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
@@ -79,7 +46,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   have hjX : j < X.tasks.length := hd.1 ▸ hj
   have hg : Y.tasks.getD j default = Y.tasks[j] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  rcases hd.2.2 j with h | h
+  rcases hd.2.2 j with h | ⟨-, h⟩
   · rw [hg] at h
     rw [h] at hl ⊢
     exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
@@ -260,12 +227,49 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
+
+/-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
+it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/
+theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s := by
+  rw [releaseVerifying_eq]
+  split
+  · exact Calm.refl _
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+  · show ((x.s.tasks.map releasedTask).map (·.id)) = x.s.tasks.map (·.id)
+    rw [List.map_map]
+    congr 1
+    funext t
+    obtain ⟨w, hw⟩ := releasedTask_eq t
+    show (releasedTask t).id = t.id
+    rw [hw]
+  · intro u hu hl _
+    obtain ⟨u0, hu0, rfl⟩ := List.mem_map.mp hu
+    by_cases hv : (u0.wait != WaitVerifying) = true
+    · have he : releasedTask u0 = u0 := by unfold releasedTask; rw [if_pos hv]
+      rw [he] at hl ⊢
+      exact ⟨u0, hu0, rfl, rfl, rfl, rfl, hl⟩
+    · have he : releasedTask u0 =
+          { u0 with wait := if (u0.state == TaskPassed) = true then "" else WaitAttestation } := by
+        unfold releasedTask
+        rw [if_neg hv]
+      rw [he] at hl ⊢
+      have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+        rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
+      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
+        rw [hwa] at hw'
+        exact absurd hw' (by show WaitAttestation ≠ ""; decide)
+      · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
 /-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
-theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
+theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttester x ti c).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
+  split
+  · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
     rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
@@ -273,12 +277,12 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
-/-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
-theorem settleAttestations_keeps_of
+/-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
+theorem settlePass_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s := by
-  unfold settleAttestations
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settlePass st).s := by
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -290,9 +294,9 @@ theorem settleAttestations_keeps_of
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← SettleFrame.getD_id hx.2 n]
       exact SettleFrame.taskIndex_nodup hx.1.2.2 hxl
-    have hrej : AgentInv (rejoinAttester x n).s ∧
-        (rejoinAttester x n).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
-      ⟨calm_keeps (rejoin_calm x n) hx.1, (SettleFrame.rejoin_frame x n).1.1.2.2.1.trans hx.2⟩
+    have hrej : ∀ c, AgentInv (rejoinAttester x n c).s ∧
+        (rejoinAttester x n c).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
+      fun c => ⟨calm_keeps (rejoin_calm x n) hx.1, (SettleFrame.rejoin_frame x n c).1.1.2.2.1.trans hx.2⟩
     have hmv : ∀ c e w, AgentInv (moveOn x n c e w).s ∧
         (moveOn x n c e w).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
       fun c e w => ⟨hmove x n c e w hxl hx.1,
@@ -301,15 +305,22 @@ theorem settleAttestations_keeps_of
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, hrej⟩
+    · exact ⟨_, rfl, hrej _⟩
     split
     · exact ⟨_, rfl, hx⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact hx
-      | with_reducible exact hrej
+      | with_reducible exact hrej _
       | with_reducible exact hmv _ _ _
+
+/-- The settle of the attestations, its pass repeated, keeps the invariant, where every move on keeps it. -/
+theorem settleAttestations_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
+  SettleRepeat.settle_inv (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 
@@ -335,14 +346,18 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
     unfold lackingStep
     split
     · rename_i hc
-      have hi : lastImplementation (lackingTask q t) ≠ 0 := by
-        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-        exact hc.2
-      rw [← returnInput_moved]
-      exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
+      split
+      · exact calm_keeps (waitVerifying_calm q _) hq
+      · have hi : lastImplementation (lackingTask q t) ≠ 0 := by
+          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+          exact hc.2
+        rw [← returnInput_moved]
+        exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
     · split
       · exact calm_keeps (rejoin_calm q _) hq
-      · exact hq
+      · split
+        · exact readForward_of (P := fun x => AgentInv x.s) hq (fun f _ => StartAgentMove.keeps_emit f hq) _ _
+        · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
 release of held retros, the join of the carried joins and the return pass, in that order. -/
@@ -350,10 +365,10 @@ theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
+  show AgentInv (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s
   exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
 
 end StartAgentSettle
 

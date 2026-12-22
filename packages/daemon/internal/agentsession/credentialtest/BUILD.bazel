@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# The E2E and executor packages build their own launchers from this file and
+# supply different guest test binaries. Neither guest links this library.
+# gazelle:exclude mcp_e2e_test.go
+# gazelle:exclude mcp_stdio_test.go
+# gazelle:exclude slice_a_test.go
+exports_files(
+    [
+        "mcp_e2e_test.go",
+        "mcp_stdio_test.go",
+        "slice_a_test.go",
+    ],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_library(
+    name = "credentialtest",
+    testonly = True,
+    srcs = ["container.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/credentialtest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+    ],
+)

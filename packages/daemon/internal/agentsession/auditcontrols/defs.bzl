@@ -1,6 +1,8 @@
 """Route rebuilt end-to-end controls nightly and their compile checks through ordinary CI."""
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
+load("//bazel/tools:defs.bzl", "image_attributes")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -21,12 +23,25 @@ _TESTS = {
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["no-sandbox", "x86_64"], "env": _E2E_ENV}),
-    "executor": struct(label = _HARNESS + "executor:executor_test", attrs = {"services": ["postgres"], "tags": ["no-sandbox"], "env": _TOOLWRAP_ENV}),
+    "e2e_tooluser": struct(
+        label = _HARNESS + "e2e:e2e_tooluser_test",
+        attrs = {
+            "deadline": 900,
+            "env": _E2E_ENV | CREDENTIAL_ENV | {
+                "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+                "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
+                "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
+            },
+            "services": ["postgres"],
+            "tags": ["requires-docker", "x86_64"],
+        },
+        images = CREDENTIAL_IMAGES,
+    ),
+    "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
-    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["no-sandbox", "requires-network", "x86_64"], "env": _TOOLWRAP_ENV}),
+    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": _TOOLWRAP_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 240, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
@@ -35,8 +50,15 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     target = _TESTS[test]
     patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch"
     attrs = target.attrs | kwargs
+    if getattr(target, "images", []):
+        # The mutated service wrapper owns and loads the image. Resolve its
+        # labels here, where Bazel has the calling BUILD package.
+        image = image_attributes(target.images)
+        attrs["env_inherit"] = image.env_inherit
+        attrs["tags"] = attrs["tags"] + image.tags
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
+        attrs["size"] = "enormous"
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:

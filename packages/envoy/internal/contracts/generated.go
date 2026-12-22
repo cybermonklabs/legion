@@ -18,6 +18,8 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
 
 func ValidateWire(raw []byte) error {
@@ -299,11 +301,6 @@ const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorServerBusy = "SERVER_BUSY"
 
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = "search_dispatch"
-
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.
@@ -314,16 +311,16 @@ const GoingAnswerWordMax = 120
 // with no body, and stays something the answer may cite.
 // Generated from GOING_HIT_RUNE_MAX and GOING_REQUEST_RUNE_MAX in packages/contracts so the
 // server's bounds and the page's account of them cannot drift apart.
-const GoingHitRuneMax = 2000
-const GoingRequestRuneMax = 30000
+const GoingHitRuneMax = 1000
+const GoingRequestRuneMax = 12000
 
 // GoingSearchMax is the most searches one run makes, the server's own seeding search counting as
 // the first, and GoingModelCallMax the most calls it makes to the model, which bounds a model
 // that keeps searching instead of answering. Generated from GOING_SEARCH_MAX and
 // GOING_MODEL_CALL_MAX in packages/contracts so the server's bounds and the page's account of
 // them cannot drift apart.
-const GoingSearchMax = 3
-const GoingModelCallMax = 4
+const GoingSearchMax = 1
+const GoingModelCallMax = 2
 
 // GoingWordsMax is the longest question the route accepts, in UTF-16 units. Generated from
 // GOING_WORDS_MAX in packages/contracts so the server's refusal and the page's own cannot drift
@@ -453,6 +450,7 @@ const DispatchEventBodyMax = 32000
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
+	"access_group.changed",
 	"architecture.sync_failed",
 	"architecture.synced",
 	"artifact.approved",
@@ -509,6 +507,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -522,6 +521,7 @@ var DispatchEventTypes = []string{
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
+	"step.recorded",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -684,6 +684,14 @@ const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 const StepTaskMax = 64
 const StepTaskRule = "lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes"
 
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
 // Settings name field and the dispatch command cannot drift apart.
@@ -805,7 +813,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":
@@ -1051,12 +1059,17 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
+
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
@@ -1087,6 +1100,18 @@ func LegacyAgentSubject(session string) string {
 
 func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return "notifications.dispatch.issue." + issueKey + "." + typ
+}
+
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
 }
 
 func RoleSubject(project, role string) string {

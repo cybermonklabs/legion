@@ -18,35 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const hookCredentialHelper = "LEGION_TEST_HOOK_CREDENTIAL_HELPER"
 const hookCredentialControl = "LEGION_TEST_HOOK_CREDENTIAL_FILE_READABLE"
 
 func TestHookCredential(t *testing.T) {
-	if os.Getenv(hookCredentialHelper) != "1" {
-		if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
-			if os.Getenv("GITHUB_ACTIONS") == "true" {
-				t.Fatalf("TestHookCredential needs sudo -n: %v: %s", err, out)
-			}
-			t.Skipf("TestHookCredential needs sudo -n: %v: %s", err, bytes.TrimSpace(out))
-		}
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(t.Context(), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", hookCredentialHelper+"=1",
-			hookCredentialControl+"="+os.Getenv(hookCredentialControl), toolwrapBinEnv+"="+toolwrapBin,
-			"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"),
-			self, "-test.run=^TestHookCredential$", "-test.v", "-test.count=1")
-		if output, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(output, []byte("--- PASS: TestHookCredential")) {
-			t.Fatalf("TestHookCredential as root: %v\n%s", err, output)
-		} else {
-			t.Logf("%s", output)
-		}
-		return
-	}
-	if os.Getuid() != 0 {
-		t.Fatal("hook credential helper must run as root")
-	}
+	identity := credentialToolIdentity(t)
 	work, err := os.MkdirTemp("", "hook-credential-")
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +39,7 @@ func TestHookCredential(t *testing.T) {
 	if err := os.WriteFile(file, []byte(token), mode); err != nil {
 		t.Fatal(err)
 	}
-	r := newRigIn(t, work, &toolwrap.Identity{UID: toolUID, GID: toolGID})
+	r := newRigIn(t, work, identity)
 	spec := hooks.Spec{ID: "read-credential", Type: hooks.TypeCommand, Command: "cat", Args: []string{file}}
 	out, err := r.e.RunHook(t.Context(), RunHook{Session: r.sid, Epoch: r.epoch, Workdir: r.work, Hook: spec})
 	if err != nil || out.Exit != 0 || string(out.Stdout) != token {

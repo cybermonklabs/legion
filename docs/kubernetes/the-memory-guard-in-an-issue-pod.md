@@ -6,11 +6,12 @@ The memory guard in the pod's launcher, where the deployment runs it (it is on b
 When the pod's anonymous memory reaches the guard's mark, it sends `SIGKILL` to processes it may end.
 At a ranked decision, the largest CodeGraph warm-up set holding the floor goes first.
 A set is one warm-up and its descendants.
-The ordinary growth, newness and size tiers still rank the other processes.
+The ordinary order still ranks the other processes: growth over the window, then memory added during the stay, then size.
 At or above the urgent share, the guard also ends eligible processes by the urgent rule ("What it ends", below).
 The daemon tells a role why its process ended, except for warm-up processes, which the role did not start.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
+Beside the guard, the launcher runs a census of the pod's processes that counts each role's processes and its largest command tree 2 seconds after each census ends and logs each new high of the hour; the census ends nothing ("The process census", below).
 The guard is `packages/daemon/internal/memoryguard`, and the launcher runs it with the issue pod's rules (`serveMemoryGuard` and `podClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 
 Measured on 2026-11-14 in gVisor test pods with memory limits of 4, 8 and 19 GiB, in the tester's `wc-gvisor` result at `bebc420b` (dispatch://INFRA-3557, from the Jobs of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md):
@@ -75,20 +76,21 @@ At or above the urgent share, the urgent sweep can end eligible members of anoth
 A warm-up set adds no reason to act during the wait after a kill.
 The give-up can still end a grown agent while another warm-up set stands.
 
-When no warm-up set holds the floor, the ordinary tiers decide.
-Among those tiers, the most grown process comes first.
+When no warm-up set holds the floor, the ordinary order decides.
+In that order, the most grown process comes first.
 A process's growth over the window is its size at this reading less its size at its oldest read in the last 300 ms, and a growth under 1 MiB is none.
 A process with no earlier read in that window, a fresh fork among them, has not grown.
-Of the processes that did not grow over the window, the ones new to this stay in the band that hold memory of their own come next, the largest first.
+Of the processes that did not grow over the window, the ones that added memory during this stay in the band come next, ranked together by what each added, the most first.
+A process new to the stay that holds memory of its own counts its size, a fork its size less its parent's (below); every other process counts its growth since the stay's first kill (below).
 A stay in the band is the guard's readings in a row in the band, at the mark and after a kill, since it last read no size (below the band, while it was off or after it gave a rise up), and a process is new to it where the two readings before the one the guard decides at did not both read it: the guard has read it at most once since the band's second-to-last reading.
 Such a process has no earlier read to grow from, or one alone, and can be a runaway that began between two readings or just before the band's last one.
 Where the stay holds fewer than two readings before the one decided at, every process is new to it, which leaves the order by size; at the first reading at or above the mark, a process counts as new only where a read at that reading reached it (below).
-A process new to the stay that ranks at nothing, a fork whose parent's size covers its own (below), is not in this tier: it has told the guard nothing of its own, and the tiers below rank it.
-Of the rest, the ones that grew by 1 MiB or more since the first kill of this stay in the band come next, the most grown first; before the stay's first kill no process has grown since one.
+A process new to the stay that ranks at nothing, a fork whose parent's size covers its own (below), does not count as new: it has told the guard nothing of its own, and the order ranks it by its growth since the stay's first kill or, with none, by its size.
+A process the stay read before counts its growth since the first kill of this stay in the band where that growth is 1 MiB or more; before the stay's first kill no process has grown since one.
 A process's growth since that kill is its size at this reading less its size at the reading the first kill was sent at.
 For a process the guard first read only after that kill, it is its size less 0 where that first read is not a fork's read (below), and less that first read where it is one, so a fork has not grown at that first read.
 A process the guard read before that kill has its size as of it by the same test, each read with its own flag ("After a kill: the rise rule", below).
-By INFRA-3368's architect's decision of 2026-11-20T08:13Z on INFRA-3531 R1 of spec version 43, such a process holds memory of its own, and this tier is there so that a grower comes before a process that never grew:
+By INFRA-3368's architect's decision of 2026-11-20T08:13Z on INFRA-3531 R1 of spec version 43, such a process holds memory of its own, and growth since that kill is in the order so that a grower comes before a process that never grew:
 at `28732f65`, in `8g-latepool-r2`, the guard first read five of six growers after the stay's first kill, took those first reads as their sizes as of that kill, saw none grown since, and its third kill ended the probe's 4.8 GB parent by `rule=largest` while four of them lived.
 Whether the guard goes on after a kill (below) still takes such a first read as the process's size as of the kill.
 It is measured from the stay's first kill, not the previous one, because growers that step every 250 ms in step with each other show no step in the 100 ms after the previous kill:
@@ -98,11 +100,15 @@ It counts across such a dip because at `15bdbd3c`, which let those sizes go at a
 At `43213c99`, which keeps them across such a dip, `8g-latepool-spqk2`'s reading dipped 1.9 MiB below the mark and stayed in the band, and the first kill of its second rise ended the grower by `rule=grew sizes=reread`, as three more second rises of that wave ended growers (dispatch://INFRA-3531/artifact/t17p-2026-11-18-tar-gz).
 A reading that cannot read a process the pod still runs, its `smaps` or its `exe` unreadable at that reading, takes none of these from it: the process keeps its sizes as of the kills, its reads in the stay and its reads in the window, and its growth is measured from them when the guard reads it again, though it counts as new to the stay until two readings in a row have read it.
 Only a process that has ended, or whose pid now names another process, loses them, since otherwise a grower whose one read failed would count as not grown, behind a larger process that never grew.
-The processes that fit none of these come last, largest first, so where none grew and none is new to the stay with memory of its own the guard ends the largest.
-Where the tier of the processes new to the stay, or the last tier, ranks by size, a process that runs its parent's executable with its parent's arguments, read whole, where the guard has read that parent in this stay, is a fork that has not run a program of its own:
+The two measures rank together by the owner's proxy's decision of 2026-12-19 11:39Z on dispatch://INFRA-9312, which changes INFRA-3531's R1.
+Until then every process new to the stay with memory of its own ranked before every process that grew since the stay's first kill, whatever their sizes.
+In LINUX-3929's issue pod on 2026-12-19, that order let the guard end 24 small new commands of the implementer, 1.1 to 35 MB each, by `rule=new` over 21 seconds, while the implementer's `python3.14`, which grew in steps the window did not see, reached 10.65 GB; the guard ended it by `rule=grew-since-kill` 1.6 seconds before the kernel's kill ended the container (dispatch://INFRA-9312).
+Ranked by what each added, a runaway new to the stay still goes before a process that grew a little since the first kill, which is why new processes are in the order, and a grower goes before the new commands once it has added more than the largest of them holds (`TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands`).
+The processes that added nothing by either measure come last, largest first, so where none grew and none added memory during the stay the guard ends the largest.
+Where the order ranks a process by its size, as new to the stay or among the last, a process that runs its parent's executable with its parent's arguments, read whole, where the guard has read that parent in this stay, is a fork that has not run a program of its own:
 it ranks by its size less its parent's size at the guard's latest read of the parent, and by nothing where its parent's size is the larger.
 Under gVisor such a fork reports the pages it shares with its parent as its own, so a sleeping fork ranks near nothing, and a fork that grows ranks by what it holds over its parent.
-A fork that ranks at nothing is not in the tier of the processes new to the stay, however new it is (above).
+A fork that ranks at nothing does not count as new to the stay, however new it is (above).
 A fork whose parent the guard has not read in this stay (a protected parent, or one no reading of this stay could read), and one that runs another executable or the same one with other arguments, rank at their whole size.
 The guard compares the arguments whole: where the first 4 KiB it reads of the two lists are equal and either was cut there, a list of exactly 4 KiB included, it reads both `/proc/<pid>/cmdline` files whole at that decision, once for each parent however many forks it has, and a file it cannot read is no match.
 At the first reading at or above the mark, with each `smaps` it reads again of a process the band found running its parent's program, its parent among the band's processes, the guard reads that process's `exe` link and arguments again before the discount applies, within the same half interval and one interval as those reads (below).
@@ -121,10 +127,10 @@ At `778c42de`, whose order took only the processes the reading before had not re
 Growth since a kill is in the order because a pod short of CPU takes its readings 170 to more than 300 ms apart, so the window can hold one read of each process and show no growth at all:
 at `a55c6e50`, before growth since a kill was in the order, 8 kills after a kill in INFRA-3531's runs ended a sleeping fork or a parent while a grower lived (dispatch://INFRA-3531/comment/13452df7-caa9-462a-9d26-49614851a66b).
 At an `interval_milliseconds` above 300, no process has an earlier read in the window, so none grows over it.
-The ordinary tiers then choose the largest new process with memory of its own, else the most grown since the stay's first kill.
-If neither tier applies, they choose the largest.
+The ordinary order then ranks by the memory each process added during the stay, the most first: a new process with memory of its own by its rank size, and every other process by its growth since the stay's first kill where that is 1 MiB or more.
+Where neither measure gives any process anything, it chooses the largest.
 Of two processes of the same growth and size as ranked it ends the newer, since of a parent and a child it forked that has run a program of its own, which read the same, the child is the one started for the work.
-Growth leads the ordinary tiers because under gVisor a forked child reports the pages it shares with its parent as its own.
+Growth leads the ordinary order because under gVisor a forked child reports the pages it shares with its parent as its own.
 No `smaps` line distinguishes those pages.
 The largest process can be a sleeping fork whose end frees nothing while another process fills the pod.
 INFRA-3531's tester measured that on 2026-11-17 in gVisor pods of 4 GiB and 8 GiB (dispatch://INFRA-3531/comment/487c6241-44e5-4be8-8fcf-394c3eb67209):
@@ -168,14 +174,14 @@ It applies the rules of "What it protects, and why" to the new processes it read
 A new process whose parent is neither one of the band's processes nor a new process it read and placed is left out of this decision, since those rules place a process by its ancestors; the listing after the kill reads it.
 It reads the `smaps` of the new ones it may end, the newest first and no descriptor, within the same half interval, and past it only as below.
 Then, within the same half interval, it reads again the `smaps` of the processes the band found new to the stay that ranked at nothing at their band read, forks whose parent's size covered their own, the newest first, with their programs read again (above), and past it only as below.
-Within the ordinary tiers, processes new to the stay that a read at the mark reached and that hold memory of their own come second.
-Those the band found and read again and those started since form one tier, largest first.
-Where the reads reached none such, the lower tiers decide.
-Before the stay's first kill, that leaves the largest process the guard may end, a fork at its rank size.
+In the ordinary order, a process new to the stay that a read at the mark reached and that holds memory of its own counts its rank size as the memory it added, whether the band found it and the mark read it again or it started since.
+A process new to the stay that no read at the mark reached does not count as new at that decision: it ranks with the band's other processes, by its growth since the stay's first kill or by its held size.
+The reached new processes' rank sizes and the other processes' growth since the stay's first kill, where that is 1 MiB or more, compete together, the most added first; size alone decides only where neither measure gives any process anything.
+Before the stay's first kill no process has grown since one, so the largest reached new process ends, and where the reads reached none such, the largest process the guard may end, a fork at its rank size.
 Whatever the half interval, the guard reads at the mark at least one process new to the stay that it may end, where one exists, and it reads on until it has read one that holds memory of its own, also at or above the urgent share where a process the band found grew, since a grower is not new to the stay:
 where the half interval has passed and it has read none such, it reads on past it in the same order, the processes the band found new to the stay with memory of their own at their band read that it has not read, then the processes started since, then the forks that ranked at nothing at their band read, each the newest first.
 It reads on, one process at a time, until it has read one it may end that holds memory of its own, or, once it has read any, until one interval from the reading at the mark has passed, and stops after the read in hand; past the half interval the reads that choose the first kill read nothing more, the listing of the processes included, and the reads after the first kill at or above the urgent share are below.
-Where that interval passes with only forks that rank at nothing read, the tiers below the new one decide.
+Where that interval passes with only forks that rank at nothing read, none counts as new, and growth since the stay's first kill and size decide.
 It reads on for memory of its own because at `d22d8da3`, in `4g-latepool-54nzl` and `4g-latepool-zxhnw`, the reads at the mark reached one sleeping fork of the probe's 2.4 GB parent, which spent the half interval and ranked at nothing, the search read nothing, and the fork ended first by `rule=new sizes=reread` with `less_parent` its whole size, while six growers that started after the band's last reading lived (dispatch://INFRA-3531/artifact/t17k-2026-11-18-tar-gz).
 It reads those forks after the processes started since because at `43213c99`, which read them before the search, `4g-latepool-rnr56`'s reads at the mark read the probe's three sleeping forks first, each with one band read and ranked at nothing at it, read on to one interval, and the search read nothing, so the first kill ended the probe's 2.4 GB parent by `rule=largest sizes=reread new_read=3:0` 120.1 ms after the reading at the mark (dispatch://INFRA-3531/artifact/t17p-2026-11-18-tar-gz).
 It looks for processes started since because the `latepool` probe's six growers at `e3a1923c` started between the band's last reading and the reading at the mark, so the band held no size of them, and `zrr4d`'s just before the band's last reading, which read them once.
@@ -274,7 +280,7 @@ A fork that runs a program of its own between two reads of the kill's reading ta
 at `6b8c4d9b`, which gave each read of the kill's reading the flag of any of them, the deep review's probe of round 6 had such a fork's 150 MiB counted from 0, so the guard saw 150 MiB of growth since the kill where nothing grew and ended the fork by `rule=grew-since-kill`.
 Where every read of it before the kill is of another program, its size as of the kill is 0: the band read it between its fork and its exec, at its parent's size under gVisor, and all that its program holds came after.
 A size as of a kill from a fork's read counts only while the process is still a fork, by the ruling of INFRA-3368's architect of 2026-11-20 (dispatch://INFRA-3531/comment/a81dfa03-66d1-4f14-a0c8-d5ad7af91df9): at a reading that finds it running another program, as where it ran its own program only after the kill's reading, its size as of the kill is 0 there, and all that program holds is growth since the kill once it is 1 MiB or more, as any growth is.
-Only a process the guard never read before the kill takes its first read after it as its size as of the kill, and has not grown at that read, since a fork reports its parent's shared pages as its own; the order's third tier alone counts such a process from 0, and only where that first read is not a fork's read ("What it ends", above).
+Only a process the guard never read before the kill takes its first read after it as its size as of the kill, and has not grown at that read, since a fork reports its parent's shared pages as its own; the order's growth since the stay's first kill alone counts such a process from 0, and only where that first read is not a fork's read ("What it ends", above).
 So a step that lands after a process's last read before the kill's reading counts as growth since the kill, however late the guard's reads come.
 At `7356e0f6`, which took that size from a read after the kill, `8g-latepool-q56hm`'s growers stepped between the reading at the mark and that read, so the next two readings, not fallen and 28 MiB above the kill's, showed no growth, and the guard went on one reading late (dispatch://INFRA-3531/artifact/t17l-2026-11-18-tar-gz).
 In INFRA-3531's tester's run r31 at `0028eb7d`, the guard's reads at a reading came after that reading and four growers stepped 64 MiB in between, so a guard that took those reads as the sizes as of the kill it sent there ended nothing at the next reading, 155 MiB above the reading at the kill.
@@ -316,7 +322,7 @@ The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
 For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
-Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
 The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
@@ -336,7 +342,7 @@ The second acts again after a give-up (`actAfterStop`).
 Once the guard has given a rise up, for either reason, it keeps the lowest reading since, while the reading stays at or above the mark, and at each reading 1% of the limit or more above that lowest (81.9 MiB at 8 GiB), a step, it assesses the pod again and ends, in this order:
 
 1. where the processes it may end hold the floor between them, a ranked decision as at any reading at the mark ("What it ends", above).
-   A qualifying warm-up set goes first with `rule=warm-up`, otherwise the ordinary first process ends by its tier.
+   A qualifying warm-up set goes first with `rule=warm-up`, otherwise the ordinary first process ends by the rule of the order that ranked it.
 
 2. else the process it may end that grew the most since the give-up, where it grew by 1% of the limit or more, whatever the others hold, with `rule=since-stop` and `sizes=reading`.
    Its growth is its size at the step less its size where the give-up's assessment read it, and a process that started since the give-up, one the give-up's table did not list by its pid or listed with another start time, counts its whole size.
@@ -364,13 +370,17 @@ Outside every role it protects:
 - the test database's server, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, with every backend under it:
   ending one backend makes the server end and restart every backend, which stops every role's test database at once ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
 
+- the init of the pod's watchman, which the launcher holds as a server, and each direct child of it that runs watchman or jj, watchman and the jj and watchman clients of its first steps, but nothing under those:
+  a command a trigger has watchman start is the work of the client that registered the trigger, and stays endable as that client's own command would be ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
+  So does a process such a command leaves running when it ends: in a gVisor pod it passes to the init, the first process of its PID namespace, as a direct child, and only its executable tells it from the init's own.
+
 In each role it protects:
 
 - the role's `role-init`, the init of the role's namespaces, and not the processes under it;
 
 - the role's shim, the oldest direct child of that `role-init` that is the launcher's own executable run as `worker-shim`;
 
-- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, the agent-secrets renewer and the jj of the working copy's adoption;
+- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
 
 - Oh My Pi's helpers, each reached from the agent through a chain of helpers:
   a process that runs the agent's own executable with a first argument that starts `__omp_worker_`, except `__omp_worker_js_eval_process`, the kernel of Oh My Pi's JavaScript eval tool, which runs the code the agent writes, and whose parent is the agent or another such helper.
@@ -432,12 +442,12 @@ A dropped connection leaves the settings in force.
 
 **The lines.**
 Every line of the guard starts `launcher: memory guard: ` in the `roles` container's log and carries `key=value` fields (`packages/daemon/internal/memoryguard/lines.go`):
-sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
+sizes in bytes, times in RFC 3339 UTC, `wait`, `interval`, `elapsed` and `hour_max_elapsed` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
 A line names a process by the base name of its executable, the target of its `/proc/<pid>/exe` link, or by its `comm`, the name in its `stat`, where that link cannot be read (`processName`).
 Each character of the name that does not print is escaped (`\n`, `\x1b`, `\u202e`), and the name is cut to 256 bytes with `…` where it was cut.
 No line prints an argument of a process, because an argument is text the process chose, and it may hold a credential that no masking rule names, such as a positional password.
 The role that started the process already has its arguments.
-The guard's own lines carry no role prefix, since it watches every role's processes and the launcher's together, and `role=none` names a process of no role.
+The guard's own lines carry no role prefix, since it watches every role's processes and the launcher's together, and `role=none` names a process of no role, but in the `census` line, which writes `role=- no_role=yes` for it ("The process census", below).
 
 ```text
 launcher: memory guard: started act_percent=<n> floor_percent=<n> wait=<d> interval=<d> limit=<bytes> reading=<bytes>
@@ -451,6 +461,10 @@ launcher: memory guard: off reason=<why>
 launcher: memory guard: unread pid=<pid> reason=<why>
 launcher: memory guard: kill failed pid=<pid> reason=<why>
 launcher: memory guard: processes trigger=<hour|band|kill|stopped> window=<time> at=<time> reading=<bytes> limit=<bytes> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=<n> no_role=<JSON> roles=<JSON> processes=<JSON>
+launcher: memory guard: scan trigger=<hour|band|kill|stopped> at=<time> elapsed=<d>
+launcher: memory guard: census window=<time> at=<time> role=<role|-> no_role=<yes|no> count=<n> largest_tree=<n> previous_count=<n|-> previous_largest_tree=<n|-> elapsed=<d> hour_max_elapsed=<d> dropped=<n> root_pid=<pid> root="<name>"
+launcher: memory guard: census unread reason=<why>
+launcher: memory guard: census off reason=<why>
 ```
 
 `started` comes once, with the first reading, and `settings` once for each change of the settings.
@@ -458,10 +472,10 @@ launcher: memory guard: processes trigger=<hour|band|kill|stopped> window=<time>
 For a first kill chosen at the mark, `size` is the size the band's last reading read, unless the reading at the mark read that process's `smaps` again: then it is that read plus the memfds its descriptors held as the band's reading counted them.
 For a process started since the band's last reading it is the `smaps` the reading at the mark read, with no memfd its descriptors hold.
 `rule` names the selection rule ("What it ends", above):
-`warm-up`, a member of the largest warm-up set holding the floor, selected before the ordinary tiers in one batch;
+`warm-up`, a member of the largest warm-up set holding the floor, selected before the ordinary order in one batch;
 `grew`, it grew the most over the window;
-`new`, none grew so, and it is the largest of the processes new to the stay that hold memory of their own;
-`grew-since-kill`, none grew or is in the new tier, and it grew the most since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
+`new`, none grew so, and it added the most memory during the stay, counted as a process new to the stay that holds memory of its own, by its size;
+`grew-since-kill`, none grew so, and it added the most memory during the stay, counted as a process the stay read before, by its growth since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
 `largest`, none of these applies and it is the largest.
 `urgent`, an eligible process ended by the urgent sweep, or the first end where the urgent selector skipped an ineligible process.
 The sweep ends processes that grew over the window, known processes that grew since the preceding kill, and eligible members of the three sets of the stay.
@@ -474,9 +488,9 @@ Members of the selected warm-up batch keep `rule=warm-up`, even at an urgent rea
 `search`, those and the processes started since the band's last reading that the reading at the mark found;
 `reading`, the sizes of the reading the kill is sent at, as every kill after a kill of the rise has, every first kill the band's sizes cannot decide, and every kill of `agent` or `since-stop`.
 `less_parent` is how much of its size the order did not count: for a fork that runs its parent's program, its parent's size at the guard's latest read of the parent, or its own size where that is less ("What it ends", above), and 0 for every other process.
-So `size` less `less_parent` is the size it ranked by where its tier ranks by size, and `size` is always the process's own.
+So `size` less `less_parent` is the size it ranked by where the order ranks it by size, and `size` is always the process's own.
 `new_read` says what the reads at the reading at the mark read of the processes new to the stay that the guard may end, for a first kill decided where no process the band found had grown by the band's sizes, or at a reading at or above the urgent share, where those reads always read the band's growers again and look for the processes started since: `<reached>:<own>`, how many of them they read the `smaps` of (the band's processes new to the stay that they reached, and the processes started since that the search found), and of those how many rank above nothing, with memory of their own after the fork discount and their program read again.
-So `new_read=3:0` reads that the mark read three such processes, each a fork whose parent's size covers its own, and the tiers below the new one decided, and `new_read=0:0` that it read none.
+So `new_read=3:0` reads that the mark read three such processes, each a fork whose parent's size covers its own, and growth since the stay's first kill or size decided, and `new_read=0:0` that it read none.
 It is `-` where the kill was decided on no read at the mark: a first kill on the band's sizes alone, one of the processes the band found having grown by them below the urgent share, and every kill on a reading's own sizes (`sizes=reading`), every kill after a kill of the rise among them.
 Every line of one decision carries the same `sizes` and `new_read`, including warm-up members and urgent kills beside them.
 At or above the urgent share, where the guard reads on after the first kill at the mark ("What it ends", above), the `new_read` of every kill of that reading counts those reads too: in the replay of `4g-t4latepool-r3` each of its six kills says `new_read=6:6`.
@@ -529,19 +543,29 @@ A `kill` or `stopped` start that finds it busy waits as the one pending start, a
 So each first kill of a rise and each `stopped` line written has a `processes` line: the first line of trigger `kill` or `stopped` after it.
 `window` is the start of the hour the scan started in, and `at`, `reading` and `limit` are the reading it started at: its time, `AnonPages` and the limit.
 An `hour` line's own `processes` line is the last one of its `window` and trigger `hour` before it; where no hour scan of the hour finished, one line of trigger `hour` follows the `hour` line, names no process, gives the hour's high as its reading and counts the scans left out, and a scan that ends after its hour is written with its own `window` and is no `hour` line's.
-`processes`, the last field, is a JSON array of `{"pid":…,"role":…,"size":…,"executable":…}`: the scan's largest process first whatever its size, then each other process of 16 MiB (16,777,216 bytes) or more, the largest first and of equal sizes the lower pid first, at most 64 in all.
+`processes`, the last field, is a JSON array of `{"pid":…,"role":…,"size":…,"cpu_ms":…,"executable":…}`: the scan's largest process first whatever its size, then each other process of 16 MiB (16,777,216 bytes) or more, the largest first and of equal sizes the lower pid first, at most 64 in all, and none that would make the line 40,000 bytes long or longer.
 `size` is the size "What it ends" above counts, over every process the scan read; `role` is the classifier's, JSON `null` for a process of no role, since `none` is a valid role name, where the other lines keep `none`; and `executable` is the name the other lines give, which a JSON parser reads back as it is, a quote, a backslash, a comma or a space in it included.
-`named` is how many processes the list names, and `rest_count` and `rest_bytes` the count and the sum of every other process the scan read, below 16 MiB or past the 64.
+`cpu_ms` is the process's CPU time in milliseconds since it started, user and system over all its threads: the `utime` plus the `stime` of the `/proc/<pid>/stat` the scan listed it by, in clock ticks of 10 ms, and JSON `null` where either does not read as a number, never 0.
+`named` is how many processes the list names, and `rest_count` and `rest_bytes` the count and the sum of every other process the scan read, below 16 MiB, past the 64 or past the 40,000 bytes.
 `unread` counts the processes whose `smaps` the scan could not read and that had not ended, and the pids whose `stat` it could not read, none of them named or summed.
 `left_out` counts the `hour` and `band` scans not started since the `processes` line before it because a scan was running.
 `no_role` is `{"count":…,"bytes":…}` over every process of no role the scan read, and `roles` an object from each role to the same over every process of that role the scan read, named or not, so a role named `none` and no role never share a total.
 The processes that hold a pod's resting level are 16 MiB or more, an Oh My Pi daemon broker of about 79 MB and the test database and `legion` of 50 MB to 110 MB each among them, so a small process of a fan-out counts in the rest, and six roles of four such processes each are 24 of the 64.
-A name is at most 256 bytes and its JSON at most twice that, with no HTML character escaped, so 64 names of any length keep the line under 40,000 bytes.
+A name is at most 256 bytes and its JSON at most twice that, with no HTML character escaped, and a role name is at most 32 characters.
+So the list stops before an entry that would make the line 40,000 bytes or more, and that process and every one after it count in `rest_count` and `rest_bytes`: 64 entries of names of 255 quotes and a role of 32 characters would make a line of about 40,090 bytes, so such a line names 63, where the same entries of the role `tester` make about 38,400 and are all named.
 containerd splits a log record longer than 16,384 bytes, and on 2026-12-02 Cloud Logging gave back lines of 16,385, 20,000 and 40,000 bytes from a gVisor pod of INFRA's issue pods' cluster each as one entry of its whole length (dispatch://INFRA-7466).
 Read the fields up to `left_out` as the other lines' fields, and then each of `no_role`, `roles` and `processes` as one JSON value, `processes` running to the line's end: never split those three on spaces, since a name may hold one.
 A `kill` line's scan starts after the kill is sent, and a killed process took up to 138 ms to exit in the controller pod's measured runs ("What gVisor measured" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)), so that line may name the ended process or not; the `band` lines before it and the kill's `ended` line name it.
 Under gVisor a fork reports the pages it shares with its parent as its own, so the sizes can sum to more than the reading, which the line gives beside them.
 Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: processes '`.
+
+`scan` follows each `processes` line that a finished scan wrote, as the guard's next line, with that scan's `trigger` and `at`, so a reader joins the two lines by those two fields (`scanLine`, `takeScan`).
+It follows that line in the guard's own lines; in the container's log a line of another writer, the census's or a role's, can come between the two.
+`elapsed` is how long the scan took by the guard's clock, from its start to its end: the listing, the classifier, and every process's `smaps` and descriptors, as a Go duration rounded to the millisecond.
+It is a proxy for the cost of the guard's full pass at the pod's process count, which dispatch://INFRA-9324 had to infer for INFRA-8499's pod from its readings: a scan reads of every process what the pass reads of each process it may end, but it also sizes the protected processes, which the pass leaves out, and it keeps none of the history by which the pass ranks.
+It is a line of its own, and not a field of the `processes` line, so that a reader of that line, which reads its fields in their order and its list to the line's end, reads it as before.
+The `processes` line that follows an `hour` line where no hour scan of the hour finished comes from no scan and has no `scan` line.
+The controller pod's guard writes `scan` lines too, under gVisor, though its launcher runs no census.
 
 The launcher writes four lines of its own about the reports below, each behind the role's `<role>: ` prefix:
 
@@ -619,6 +643,47 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
 - The role's session held no topic when the outbox row ran, so the message was not delivered:
   the outbox finishes the row with one log line (`roleMessage`, `packages/daemon/internal/daemon/outbox.go`).
 
+**The process census.**
+Beside the guard, an issue pod's launcher runs a census of the pod's processes (`memoryguard.Census`, `packages/daemon/internal/memoryguard/census.go`, dispatch://INFRA-9324).
+The census ends nothing: it has no way to signal a process, and it changes no rule, order or threshold of the guard.
+It runs under gVisor in an issue pod alone, on a goroutine of its own beside the guard's loop; the controller's pod and a microVM pod run none.
+It takes a census when the launcher starts and then 2 seconds after each one ends, so a slow census is followed by its full rest and no census overlaps another.
+Each census lists the pod's processes with the guard's own listing (`Scan`): of each process its `stat`, the first 4 KiB of its `cmdline`, and its `exe` and `ns/pid` links, and no `smaps` and no descriptor.
+So it costs four small reads a process for each census: at 1,700 processes about 6,800 reads, which at the 0.025 to 0.044 ms median of a small read measured in gVisor ("What it reads", above) is an estimated 0.2 to 0.3 seconds on a CPU that the host does not throttle.
+Each `census` line gives how long its census took, and the slowest census of the hour, so the lines measure that cost in the pod.
+It shares the pod's CPU with the guard and the roles, and two things more with the guard.
+The guard's lines and the census's go through one log writer, the launcher's, which holds its lock while it writes a line, so a census line being written can make a guard line wait for that one write, as a role's output already can.
+And the classifier copies each role's running generation and the launcher's held processes under their locks at each census, as at each of the guard's scans, for as long as the copy takes.
+The census queues its lines for a writer of its own, and its per-role rows never wait for room in that queue: where 64 lines already wait it drops a role's row and counts it.
+After a panic it waits up to 1 second to queue its off line, which is best-effort, and when the launcher stops it waits up to 1 second more for its writer to write what it queued, leaving a writer still held in a write to end with the launcher's process.
+Those waits bound the census's own join of its writer and nothing else: the guard and the launcher's other goroutines can still wait on the shared log writer, and a census in progress when the launcher stops is not cut short, so they give the launcher's stop no bound of 1 second.
+It knows each process's role, and whether the guard protects it, by the guard's classifier ("What it protects, and why", above).
+
+For each role it counts the role's processes, protected ones included, and finds the role's largest command tree.
+A command tree's root is a process the guard may end whose parent is protected (a `role-init`, a shim, an agent or an Oh My Pi helper) or is not in the listing, and the tree is the root and its descendants that are not protected: the walk stops at each protected process, and an unprotected child of one roots a tree of its own.
+So a command the agent ran roots a tree, `gopls` under Oh My Pi's LSP multiplexer roots its own, and an orphan that `role-init` adopted roots a tree of what it still runs, not of the command that left it.
+A protected process counts in its role's count and roots no tree, and a tree is its root's role's.
+
+`census` comes for a role at the role's first census of each UTC hour, and at each census where the role's `count` or its `largest_tree` passes the highest of that hour; no line comes while neither rose.
+A census that took longer than its 2 second rest writes every role's line, whether or not anything rose, so an overrun shows in the log.
+`window` is the start of that UTC hour, and `at` is the time the census started.
+`role` is the classifier's role, and `-` for the processes of no role, the launcher's own among them; `no_role` is `yes` for those and `no` for every role, so a role named `none` or `-` and no role never share a series, as the `processes` line keeps them apart in its `no_role` and `roles` fields.
+`count` is how many processes of the role the census listed, protected ones included.
+`largest_tree` is how many processes the role's largest command tree holds, and `root_pid` and `root` name its root as the other lines name a process, by its executable's base name or its `comm`, never by an argument.
+Of two equal trees the line names the one whose root has the lower pid, and a role with no tree writes `largest_tree=0 root_pid=0 root=""`.
+`previous_count` and `previous_largest_tree` are the role's highs in the hour before this census, and `-` at the role's first census of the hour.
+`elapsed` is how long this census took, from its start to the end of its counting, and `hour_max_elapsed` the longest a census of the UTC hour has taken so far, this one included: a running maximum through this census, not the hour's final one, since a later census slower than that but within its rest writes no line unless something rose.
+Each is a Go duration rounded to the millisecond.
+`dropped` is how many role lines (`census` rows) the census dropped since the last one it queued, because 64 lines already waited for its writer; the highs of a census whose line was dropped still count, so the next line's `previous_*` gives them.
+`census unread` comes once when a census cannot list the processes, and not again until a listing reads; where the queue was full when it was due, the next census whose listing fails tries it again.
+`census off` comes once when a census panics, and the launcher then takes no other census and goes on; where the queue is full it waits up to 1 second for room.
+Both are best-effort: a writer held in a write can keep the queue full, and then they are lost.
+A panic in the census's writer ends the writer alone: the census's lines wait in the queue until it is full, and each line after that is dropped.
+
+These lines are there to size a later bound on processes, a ceiling for each role and one for each command tree, checked from this listing (dispatch://INFRA-9324/artifact/infra-9324-study-md).
+No other line counts a command tree's processes, and the `roles` field of a `processes` line counts a role's processes only at the scans that memory highs start.
+Read them with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: census '`.
+
 **What it does not do.**
 
 - It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included, but by an issue pod's rule for a grown agent ("What it ends where it would give a rise up", above).
@@ -638,6 +703,12 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
   Either way it ends nothing more until the reading has gone below the mark, or in an issue pod until a step 1% of the limit above the lowest reading since: a process that grows meanwhile by less than a step is not ended, nor at a step an agent that grew by less than the floor, and the kernel can still stop the sandbox before then.
   dispatch://INFRA-7466 accepts that risk for an agent, since ending one for a rise of 1% of the limit would end agents whose memory only moves up and down.
   A reading that keeps crossing the mark has at most one such line a minute, with the stops left out counted in `left_out`, and a crossing at which the processes it may end hold the floor is still acted on at once.
+
+- It does not bound how many processes a role starts.
+  No kernel mechanism bounds one role in a gVisor pod: every role runs as the launcher's uid, the launcher cannot make a cgroup for each role, and `oom_score_adj` does nothing under gVisor (dispatch://INFRA-9324/artifact/infra-9324-study-md).
+  The process census ("The process census", above) counts each role's processes and command trees and ends nothing.
+  On 2026-12-19 a fan-out of lazy git fetches in INFRA-8499's pod took the implementer from 471 processes at 23:13:00Z to 1,686 at 23:18:55Z; the guard ended one process, wrote nothing for about 2.5 minutes, and the kernel ended the `roles` container at 23:21:42Z.
+  The study on dispatch://INFRA-9324 infers that each of the guard's passes over every process's `smaps` took tens of seconds at that count.
 
 - It does not stop a fill faster than its margin.
   Between the mark and the point where the kernel stops the sandbox, measured at 95.5% to 99.4% of the limit in the tester's result at `bebc420b` and as low as 95.4% in an earlier run (above), the guard must take a reading at or above the mark and end the process.

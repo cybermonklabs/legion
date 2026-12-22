@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -227,6 +228,55 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
+}
+
+func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
+	document := drawnDocument{
+		title: "Example",
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
+			{ID: "heading", Type: "heading", From: 0, To: 6},
+			{ID: "heading", Type: "heading", From: 6, To: 12},
+		}}},
+	}
+	if count := documentWindowCount(document); count != 1 {
+		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
+	}
+}
+
+func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	planned, err := planSearch(ctx, newSizes(testScale))
+	if err != nil {
+		t.Fatalf("plan the seed: %v", err)
+	}
+	database := storetest.Open(t)
+	seedAtOnce(t, testScale, database)
+
+	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
+	rows, err := database.Pool.Query(ctx, `
+		select 'issue' as kind, count(*) from issues i
+		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
+		union all
+		select kind, count(*) from embeddings
+		where kind in `+refs.WindowKinds+` and text_snapshot ~ '[^[:space:]]'
+		group by kind
+	`)
+	if err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	seeded := map[string]int{}
+	var kind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
+		seeded[kind] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	if !maps.Equal(planned.Kinds, seeded) {
+		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule
@@ -511,6 +561,91 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
+// the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
+// tree's runner migrated the database with every migration but the three of the version form
+// (storetest.OpenBeforeVersionForm), so it holds neither the table that gives a document version
+// its form nor the functions that read one, and the trigger bodies the version form's migrations
+// replace as they were before it, and it holds every other migration, main's later ones among
+// them. The seed reads the form from the catalogue (versions.ReadForm), and its writes, the two
+// store passes it settles with (the document_search fill and the search table's drain) and its
+// report are written for it. The command runs whole, as the protocol runs it: it succeeds, settles
+// what it owes by the rule of a schema that carries reference_excerpt_freshness
+// (staleExcerptCounts), and reports every table it names at the count the database holds, and the
+// database is still the one it was given, migrated no further and holding none of the form's
+// tables.
+func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenBeforeVersionForm(t)
+	requireBeforeTheVersionForm(t, database, "before the seed")
+	var stdout, stderr bytes.Buffer
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
+		&stdout, &stderr); status != 0 {
+		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
+	}
+	requireBeforeTheVersionForm(t, database, "after the seed")
+	assertNoOwedWork(t, database, staleExcerptCounts)
+
+	report := stdout.String()
+	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
+		if !strings.Contains(report, settled) {
+			t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
+		}
+	}
+	_, counted, found := strings.Cut(report, "\nrow counts\n")
+	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
+	if !found || !ended || !strings.Contains(report, "\ndatabase size ") {
+		t.Fatalf("the report holds no whole row counts section and no closing database size line:\n%s", report)
+	}
+	reported := map[string]string{}
+	for _, line := range reportCountLine.FindAllStringSubmatch(counted, -1) {
+		reported[line[1]] = line[2]
+	}
+	held, err := rowCountsOf(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range reportTables {
+		if want := fmt.Sprint(held[table]); reported[table] != want {
+			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
+		}
+	}
+	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
+		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
+			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+// reportCountLine is one line of the report's row counts: a table and its count.
+var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+// requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
+// schema_migrations records none of the version form's migrations (storetest.VersionFormMigrations),
+// it holds none of the tables the version form's migrations create (artifact_version_forms,
+// server_process_version_forms), none of the functions they create, and none of the trigger
+// functions they replace has its replaced body yet: one that reads text_form or
+// artifact_version_forms, or keeps old.search, as artifact_versions_search does once replaced.
+func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var recorded, tables, functions, replaced int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from schema_migrations where version = any($1)),
+		       (select count(*) from information_schema.tables
+		         where table_schema = 'public' and table_name in ('artifact_version_forms', 'server_process_version_forms')),
+		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
+		       (select count(*) from pg_proc
+		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
+		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
+		storetest.VersionFormMigrations).Scan(&recorded, &tables, &functions, &replaced); err != nil {
+		t.Fatalf("%s: read the schema: %v", when, err)
+	}
+	if recorded != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
+			when, recorded, storetest.VersionFormMigrations, tables, functions, replaced)
+	}
+}
+
 // TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
 // it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
 // the measurement protocol seeds that way a database another commit migrated, whose schema may
@@ -560,6 +695,48 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			}
 			if len(built) != 0 {
 				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
+	}
+}
+
+// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
+// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
+// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
+// each row builds it again first, as that migration built it, and Seed then runs over a migrated
+// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
+// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
+// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
+func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		migrate bool
+		want    []string
+	}{
+		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("rebuild %q: %v", statement, err)
+				}
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed: %v", err)
+			}
+			var graphs []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
+				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+			}
+			if !slices.Equal(graphs, row.want) {
+				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
 			}
 		})
 	}
@@ -1002,6 +1179,9 @@ var checksums = []struct {
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
 	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
+	// Each version's form row, which the seed writes with its version row: the version's id, which
+	// the seed makes from the version's place, and the form and schema version it records.
+	{"artifact_version_forms", `version_id::text, text_form, delta_base, md5(delta::text), text_sha256, text_length, schema_version`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
 	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},

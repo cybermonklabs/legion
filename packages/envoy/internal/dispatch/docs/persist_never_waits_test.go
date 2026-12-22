@@ -29,8 +29,9 @@ func fillPersistBuffer(live *crdt.Doc) {
 // update to a worker that is behind without waiting for it (persistUpdate). Before that, the
 // commit blocked on the full buffer while the worker blocked on the lock the committer held, and
 // neither moved until the lock holder's database session was ended (INFRA-6061's lock path).
+//
+//nolint:paralleltest // settleWithin reads every goroutine's stack in the process when it fails.
 func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
-	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")
@@ -68,8 +69,9 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 // commit does not wait on the worker (persistUpdate). Before that, it blocked on the full buffer
 // while the worker waited on the slot only the blocked settlement could finish, and neither moved
 // until the room's slots were purged (INFRA-6061's slot path).
+//
+//nolint:paralleltest // settleWithin reads every goroutine's stack in the process when it fails.
 func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testing.T) {
-	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
@@ -117,9 +119,9 @@ func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testin
 // buffer. The browser's next edit is not applied while the lock is held; once the lock is released,
 // the room applies it and stores it. A read loop that applied it at once would let every browser
 // grow the queue for as long as storage lags (INFRA-6061's R2).
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process to find the browser's read loop waiting in ygo.
 func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process to find the browser's read loop
-	// waiting in ygo.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")
@@ -136,10 +138,11 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	}()
 	select {
 	case <-queued:
-	case <-time.After(roomWait(t)):
+	case <-testwait.Context(t).Done():
+		t.Error("the commits past the buffer did not return by the test's give-up: a commit into the room waited on its persistence worker")
 		unlock()
-		testwait.Receive(t, "the commits past the buffer once the lock was released", queued)
-		t.Fatalf("the commits past the buffer did not return within %s: a commit into the room waited on its persistence worker", roomWait(t))
+		testwait.Receive(t, "the commits past the buffer to return once the lock was released", queued)
+		t.FailNow()
 	}
 
 	applied, unsubscribe := sendAsBrowser(t, service, room, browser, "before, edited\n\nafter\n")
@@ -177,16 +180,13 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// settleWithin settles room's current generation and fails the test if the settlement has not
-// returned within roomWait, naming the goroutine parked in ygo's persistence hand-off, the one a
-// commit that waits on the worker parks in. The settlement runs on the test's goroutine, because
-// it and the hooks it calls fail the test with t.Fatal, which ends only the goroutine it runs on. A
-// watchdog on a goroutine of its own reads the parked stack once roomWait has passed and calls
-// unwind, which breaks the cycle so the settlement returns and the test binary is not held by it.
-// The watchdog calls no t.Fatal, and settleWithin waits for it to end before it returns or fails.
+// settleWithin settles room's current generation on the test's goroutine, since its hooks can
+// call t.Fatal. A watchdog waits only until the shared deadline, then records the parked
+// persistence hand-off and calls unwind to break the cycle. The test joins the watchdog before
+// reading its result, including when settlement fails.
 func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 	t.Helper()
-	wait := roomWait(t)
+	expired := testwait.Context(t).Done()
 	settled := make(chan struct{})
 	watched := make(chan struct{})
 	// Written by the watchdog alone, and read only once it has ended (watched).
@@ -197,7 +197,7 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		select {
 		case <-settled:
 			return
-		case <-time.After(wait):
+		case <-expired:
 		}
 		fired = true
 		for _, stack := range goroutinetest.Traces() {
@@ -216,6 +216,6 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		settleCurrentGeneration(t, service, room)
 	}()
 	if fired {
-		t.Fatalf("the settlement did not return within %s: a commit into the room waited on its persistence worker\n%s", wait, parked)
+		t.Fatalf("the settlement did not return by the test's give-up: a commit into the room waited on its persistence worker\n%s", parked)
 	}
 }

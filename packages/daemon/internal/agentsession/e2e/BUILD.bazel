@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 # The long tests, each a part of its own with a deadline of its own.
 # keep
@@ -32,6 +33,23 @@ E2E_ENV = {
 }
 
 # keep
+E2E_DATA = glob(["testdata/**"]) + [
+    "//packages/daemon/cmd/legion",
+    "//packages/daemon/cmd/legion-toolwrap",
+    "//packages/daemon/internal/agentsession/e2e/historyfixture",
+    "//packages/daemon/internal/agentsession/e2e/hookfixture",
+    "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",
+]
+
+# keep
+TOOLUSER_ENV = E2E_ENV | CREDENTIAL_ENV | {
+    "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+    "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
+    "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
+}
+
+# keep
 exports_files(
     ["testdata/credential-fixtures.json"],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
@@ -60,14 +78,7 @@ go_test(
         anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
-    data = glob(["testdata/**"]) + [
-        "//packages/daemon/cmd/legion",
-        "//packages/daemon/cmd/legion-toolwrap",
-        "//packages/daemon/internal/agentsession/e2e/historyfixture",
-        "//packages/daemon/internal/agentsession/e2e/hookfixture",
-        "//packages/daemon/internal/agentsession/e2e/mockmodel",
-        "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",
-    ],  # keep
+    data = E2E_DATA,  # keep
     deadline = 900,  # keep
     env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
@@ -85,6 +96,7 @@ go_test(
         "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -95,18 +107,35 @@ go_test(
     ],
 )
 
-# Switching Unix users needs sudo -n, which the Linux sandbox refuses.
+# The launcher takes this executable as a file to copy, not as a second inner
+# test to run on the host.
 # keep
-go_test_part(
+filegroup(
+    name = "e2e_credential_guest",
+    testonly = True,
+    srcs = [":e2e_test_inner"],
+)
+
+# Only the launcher links Testcontainers; it copies the guest test binary and its declared inputs.
+# keep
+go_test(
     name = "e2e_tooluser_test",
-    of = "e2e_test",
+    srcs = [
+        "//packages/daemon/internal/agentsession/credentialtest:mcp_e2e_test.go",
+        "//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go",
+    ],
     args = [
         "-test.run",
         anchored(TOOLUSER_TESTS),
     ],
+    data = E2E_DATA + [":e2e_credential_guest"],
     deadline = 900,
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = TOOLUSER_ENV,
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
+        "requires-docker",
         "x86_64",
     ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
@@ -493,6 +522,7 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
+    size = "enormous",
     deadline = 900,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
@@ -534,6 +564,7 @@ _A18_CONTROLS = [
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        size = "enormous",
         deadline = 900,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,

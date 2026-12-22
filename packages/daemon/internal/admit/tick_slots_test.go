@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // slotsReadingSaid is a slots reading as its JSON reads, which is how the tick notice carries it
@@ -124,7 +125,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// The state's own reading over the same records, read through internal/projection.
 	var stated *record.SlotsReading
 	inTx(t, pool, func(tx pgx.Tx) {
-		claims, err := records.EveryClaimOfProjectTx(context.Background(), tx, acmeProjectToken(t))
+		claims, err := testpg.ClaimSnapshotTx(context.Background(), records, tx, acmeProjectToken(t))
 		if err != nil {
 			t.Fatalf("read the claims: %v", err)
 		}

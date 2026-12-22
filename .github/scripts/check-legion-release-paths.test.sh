@@ -14,8 +14,7 @@
 # and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml,
-# after the leg's setup-go.
+# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -39,7 +38,7 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" \
-    "$root/packages/daemon/cmd/legion" "$root/packages/daemon/cmd/legion-toolwrap" "$root/packages/daemon/internal/helper" \
+    "$root/packages/daemon/cmd/legion" "$root/packages/daemon/internal/helper" \
     "$root/packages/envoy/used" "$root/packages/envoy/deep" "$root/packages/envoy/unused"
   ln -s "$check_script" "$root/.github/scripts/check-legion-release-paths.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
@@ -59,7 +58,6 @@ import (
 
 func main() { helper.Help(); used.Use() }
 GO
-  printf 'package main\n\nfunc main() {}\n' > "$root/packages/daemon/cmd/legion-toolwrap/main.go"
   printf 'package helper\n\nfunc Help() {}\n' > "$root/packages/daemon/internal/helper/helper.go"
   printf 'package used\n\nimport "github.com/example/envoy/deep"\n\nfunc Use() { deep.Deep() }\n' \
     > "$root/packages/envoy/used/used.go"
@@ -109,7 +107,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared" \
-  "$(contains "$out" "covers every tracked file that the 5 packages of this repository go list -deps ./cmd/legion ./cmd/legion-toolwrap prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
+  "$(contains "$out" "covers every tracked file that the 4 packages of this repository go list -deps ./cmd/legion prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
 
 echo "case: a package the binary links that the list does not name"
 root=$(fixture planted)
@@ -127,14 +125,6 @@ sed -i 's|"github.com/example/envoy/used"|"github.com/example/envoy/unused"\n\t"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the package the import brought in" "$(contains "$out" 'would release no legion: packages/envoy/unused/\.')"
-
-echo "case: a package only legion-toolwrap, which the archive holds beside legion, links"
-root=$(fixture toolwrap-import)
-printf 'package main\n\nimport "github.com/example/envoy/unused"\n\nfunc main() { unused.Unused() }\n' \
-  > "$root/packages/daemon/cmd/legion-toolwrap/main.go"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the package legion-toolwrap brought in" "$(contains "$out" 'would release no legion: packages/envoy/unused/\.')"
 
 echo "case: a package the binary links only when it is built for another target"
 # The release builds legion for each target of the list, and a file a build constraint keeps to
@@ -624,7 +614,7 @@ printf 'package main\n\nimport (\n%s)\n\nfunc main() {}\n' "$imports" > "$root/p
 release "$root" 'packages/daemon/ packages/envoy/'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "counts every package" "$(contains "$out" 'covers every tracked file that the 502 packages of this repository')"
+check "counts every package" "$(contains "$out" 'covers every tracked file that the 501 packages of this repository')"
 
 echo "case: go list fails"
 root=$(fixture broken)
@@ -632,7 +622,7 @@ printf 'package helper\n\nimport "github.com/example/daemon/internal/gone"\n\nfu
   > "$root/packages/daemon/internal/helper/helper.go"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "says the packages are unknown" "$(contains "$out" 'go list -deps ./cmd/legion ./cmd/legion-toolwrap failed in packages/daemon, so the packages the legion binary links are unknown')"
+check "says the packages are unknown" "$(contains "$out" 'go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown')"
 check "names the target it failed for" "$(contains "$out" 'are unknown (target linux/amd64)')"
 
 echo "case: go list printed no package of this repository"

@@ -23,4 +23,4 @@ body: |-
   reconcile goes on. Any other failed read of the log, a refusal by Dispatch included, still fails
   the listing. The daemon API contract is 228. Before a rollback to an earlier release, run the two
   statements of the migration `20261120144241_intake_failures.up.sql` with the daemon stopped
-  (docs/kubernetes.md, "Rolling back the release that gives up on intake messages").
+  (docs/rollbacks/20261120144241_intake_failures.md, "Rolling back the release that gives up on intake messages").

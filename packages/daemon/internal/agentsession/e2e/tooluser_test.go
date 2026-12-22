@@ -1,9 +1,7 @@
 package e2e
 
 import (
-	"bytes"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -19,48 +17,27 @@ const readableRunCredentials = "LEGION_HARNESS_E2E_READABLE_RUN_CREDENTIALS"
 const omitToolUser = "LEGION_HARNESS_E2E_OMIT_TOOL_USER"
 const credentialFixtures = "LEGION_HARNESS_CREDENTIAL_FIXTURES"
 
-func toolUserRoot(t *testing.T) bool {
+func containerToolUser(t *testing.T) *user.User {
 	t.Helper()
+	name := os.Getenv("LEGION_TEST_TOOL_USER")
+	if name == "" {
+		t.Skip("run via the e2e_tooluser_test container launcher")
+	}
 	if os.Geteuid() != 0 {
-		if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
-			if os.Getenv("GITHUB_ACTIONS") == "true" {
-				t.Fatalf("test needs root via sudo -n: %v: %s", err, out)
-			}
-			t.Skipf("UNKNOWN: test needs root via sudo -n: %v: %s", err, out)
-		}
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		args := []string{"-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GITHUB_ACTIONS=true"}
-		for _, name := range []string{"LEGION_TEST_PG_DSN", "TEST_SRCDIR", readableRunCredentials, omitToolUser, credentialFixtures} {
-			if value, ok := os.LookupEnv(name); ok {
-				args = append(args, name+"="+value)
-			}
-		}
-		for _, name := range []string{"legion", "legion-toolwrap", "mockmodel"} {
-			args = append(args, binaries[name].env+"="+binary(t, name))
-		}
-		args = append(args, self, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=5m")
-		out, err := exec.CommandContext(testwait.Context(t), "sudo", args...).CombinedOutput()
-		if err != nil || !bytes.Contains(out, []byte("--- PASS: "+t.Name())) {
-			t.Fatalf("tool-user test as root: %v\n%s", err, out)
-		}
-		t.Logf("%s", out)
-		return false
+		t.Fatalf("the credential scenario runs as UID %d, want root", os.Geteuid())
 	}
-	return true
-}
-
-func TestToolUserCannotReadRunCredentials(t *testing.T) {
-	if !toolUserRoot(t) {
-		return
-	}
-
-	unprivileged, err := user.Lookup("nobody")
+	account, err := user.Lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if account.Uid == "0" {
+		t.Fatalf("the test tool user %s must not be root", name)
+	}
+	return account
+}
+
+func TestToolUserCannotReadRunCredentials(t *testing.T) {
+	unprivileged := containerToolUser(t)
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)
 		if os.Getenv(omitToolUser) != "1" {
@@ -110,13 +87,7 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 }
 
 func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
-	if !toolUserRoot(t) {
-		return
-	}
-	unprivileged, err := user.Lookup("nobody")
-	if err != nil {
-		t.Fatal(err)
-	}
+	unprivileged := containerToolUser(t)
 	modes, err := credfixture.LoadModes(os.Getenv(credentialFixtures))
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "mergewindow",
     srcs = [
+        "approval_carry.go",
         "approvalcheck.go",
         "bot_view.go",
         "check_write_budget.go",
@@ -48,10 +49,13 @@ CHECK_STATES_TESTS = [
 go_test(
     name = "mergewindow_test",
     srcs = [
+        "approval_carry_test.go",
         "approval_source_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
+        "check_producers_test.go",
+        "check_writes_test.go",
         "codeowners_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
@@ -70,6 +74,7 @@ go_test(
         "mint_backoff_replicas_test.go",
         "pass_retry_test.go",
         "publication_adoption_test.go",
+        "publication_lost_failure_test.go",
         "publication_observation_test.go",
         "publication_pages_test.go",
         "publication_repair_test.go",
@@ -106,6 +111,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
@@ -133,10 +139,8 @@ go_test(
 )
 
 # The forward-merge test a check names, under one name at every head, and its one run in a CI run:
-# mergewindow_test skips it. Its tests link storetest, so it requires the transaction-id gap
-# judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
-# check.state_changed contract, so a change to the contract selects it. It starts
-# mergewindow_test's Postgres service.
+# mergewindow_test skips it. Its data is mergewindow_test's and the check.state_changed contract,
+# so a change to the contract selects it. It starts mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -146,5 +150,12 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
-    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+)
+
+# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
+# every test that imports it.
+# keep
+exports_files(
+    ["testdata/origin.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:__pkg__"],
 )

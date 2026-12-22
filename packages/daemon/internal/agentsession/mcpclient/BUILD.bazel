@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 go_library(
     name = "mcpclient",
@@ -32,25 +33,31 @@ go_library(
     ],
 )
 
+# keep
+MCP_TEST_SERVER = "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"
+
+# keep
+MCP_TEST_SERVER_ENV = {"LEGION_MCPTESTSERVER": "$(rlocationpath %s)" % MCP_TEST_SERVER}
+
+# keep
+STDIO_CREDENTIAL_TEST = anchored(["TestStdioCredential"])
+
 go_test(
     name = "mcpclient_test",
     srcs = ["mcpclient_test.go"],
+    args = [
+        "-test.skip",
+        STDIO_CREDENTIAL_TEST,
+    ],  # keep
     # The MCP test server the tests start, named to them by its runfile path (mcpclient_test.go's
     # serverBinary).
-    data = ["//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"],  # keep
+    data = [MCP_TEST_SERVER],  # keep
     embed = [":mcpclient"],
-    env = {
-        "LEGION_MCPTESTSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
-    },  # keep
+    env = MCP_TEST_SERVER_ENV,  # keep
     # Its OAuth tests use a Postgres server of the target's own (services) and reach no server a job
     # runs.
     services = ["postgres"],
-    # TestStdioCredential runs its helper as root through sudo -n, which the linux-sandbox's user
-    # namespace refuses.
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/mcpclient/testserver",
@@ -67,6 +74,37 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+filegroup(
+    name = "mcpclient_credential_guest",
+    testonly = True,
+    srcs = [":mcpclient_test_inner"],
+)
+
+# Only this launcher links Testcontainers. The guest and fixture server do not.
+# keep
+go_test(
+    name = "mcpclient_credential_test",
+    srcs = ["//packages/daemon/internal/agentsession/credentialtest:mcp_stdio_test.go"],
+    args = [
+        "-test.run",
+        STDIO_CREDENTIAL_TEST,
+    ],
+    data = [
+        ":mcpclient_credential_guest",
+        MCP_TEST_SERVER,
+    ],
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = MCP_TEST_SERVER_ENV | CREDENTIAL_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :mcpclient_credential_guest)",
+    },
+    images = CREDENTIAL_IMAGES,
+    tags = [
+        "requires-docker",
+        "x86_64",
     ],
 )
 

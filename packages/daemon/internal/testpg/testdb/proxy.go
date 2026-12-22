@@ -35,7 +35,11 @@ func Delayed(t testing.TB, dsn string, delay time.Duration) string {
 	listener, upstream, through := listenProxy(t, dsn, "the delayed Postgres proxy", false)
 	p := startProxy(t, listener, upstream)
 	p.serve(func(client net.Conn) {
-		p.forward(client, func(client, server net.Conn) { p.relayDelayed(client, server, delay) }, copyToClient)
+		p.forwardBoth(client, func(client, server net.Conn) {
+			p.relayDelayed(client, server, delay)
+		}, func(client, server net.Conn) {
+			_, _ = io.Copy(client, server)
+		})
 	})
 	return through
 }
@@ -51,14 +55,13 @@ func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
 	p := startProxy(t, listener, upstream)
 	sent := new(atomic.Int64)
 	p.serve(func(client net.Conn) {
-		p.forward(client, copyToServer, func(client, server net.Conn) {
+		p.forward(client, func(client, server net.Conn) {
 			_, _ = io.Copy(countingWriter{client, sent}, server)
 		})
 	})
 	return through, sent
 }
 
-// countingWriter adds the bytes each write passes on to n.
 type countingWriter struct {
 	w io.Writer
 	n *atomic.Int64
@@ -98,8 +101,7 @@ func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, str
 // proxy is a TCP proxy on a loopback address of its own (testport.LoopbackIP) to a Postgres: its
 // listener, the server it dials, the connections open through it and the goroutines that serve
 // them. It closes, with every connection through it, when the test ends, and a connection it takes
-// after that is closed at once. Delayed, Counted and Outage are proxies that differ in what they do
-// with each connection.
+// after that is closed at once.
 type proxy struct {
 	listener net.Listener
 	upstream string
@@ -133,10 +135,16 @@ func (p *proxy) serve(accept func(client net.Conn)) {
 	}()
 }
 
-// forward dials the server for client and relays the pair both ways: client to server through
-// toServer, server to client through toClient, each on a goroutine of its own. The pair closes
+// forward dials the server for client and relays the pair both ways: client to server as the
+// bytes come, server to client through toClient, each on a goroutine of its own. The pair closes
 // once either way ends.
-func (p *proxy) forward(client net.Conn, toServer, toClient func(client, server net.Conn)) {
+func (p *proxy) forward(client net.Conn, toClient func(client, server net.Conn)) {
+	p.forwardBoth(client, func(client, server net.Conn) {
+		_, _ = io.Copy(server, client)
+	}, toClient)
+}
+
+func (p *proxy) forwardBoth(client net.Conn, toServer, toClient func(client, server net.Conn)) {
 	server, err := net.Dial("tcp", p.upstream)
 	if err != nil {
 		_ = client.Close()
@@ -156,16 +164,6 @@ func (p *proxy) forward(client net.Conn, toServer, toClient func(client, server 
 		toClient(client, server)
 		p.untrack(client, server)
 	}()
-}
-
-// copyToClient copies the server's bytes to the client as they come.
-func copyToClient(client, server net.Conn) {
-	_, _ = io.Copy(client, server)
-}
-
-// copyToServer copies the client's bytes to the server as they come.
-func copyToServer(client, server net.Conn) {
-	_, _ = io.Copy(server, client)
 }
 
 // track records conns, and closes them instead when the proxy is already closed.
@@ -206,14 +204,12 @@ func (p *proxy) close() {
 	p.wg.Wait()
 }
 
-// chunk is what one read of the client returned, and when it may be written to the server.
 type chunk struct {
 	data []byte
 	due  time.Time
 }
 
-// relayDelayed copies client to server, each chunk written delay after it was read. A reader and
-// a writer run apart, so a chunk read while an earlier one is held is held from its own read.
+// Read ahead so each chunk's delay starts when the proxy reads it, not when the previous delay ends.
 func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
 	chunks := make(chan chunk, 64)
 	go func() {
@@ -232,7 +228,7 @@ func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
 	for next := range chunks {
 		time.Sleep(time.Until(next.due))
 		if _, err := server.Write(next.data); err != nil {
-			// The reader stops once its connection is closed below; drain what it still sends.
+			// Close the connection and drain the channel so the reader can exit.
 			p.untrack(client, server)
 			for range chunks {
 			}

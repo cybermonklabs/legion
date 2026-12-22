@@ -41,6 +41,7 @@ type entry struct {
 		} `json:"fuzz"`
 	} `json:"go"`
 	Theorems []struct {
+		Name   string `json:"name"`
 		Module string `json:"module"`
 		Test   string `json:"test"`
 	} `json:"theorems"`
@@ -205,6 +206,11 @@ func readProject(dir string) (project, error) {
 	if err != nil {
 		return p, err
 	}
+	type theoremPlace struct {
+		file  string
+		index int
+	}
+	registered := make(map[string]theoremPlace)
 	for _, file := range steps {
 		e, err := readEntry(file)
 		if err == nil {
@@ -213,6 +219,17 @@ func readProject(dir string) (project, error) {
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue
+		}
+		for i, theorem := range e.Theorems {
+			if theorem.Name == "" {
+				continue
+			}
+			if first, ok := registered[theorem.Name]; ok {
+				problems = append(problems, fmt.Sprintf("duplicate theorem name %q: %s:theorems[%d] and %s:theorems[%d]",
+					theorem.Name, first.file, first.index, file, i))
+			} else {
+				registered[theorem.Name] = theoremPlace{file: file, index: i}
+			}
 		}
 		for _, module := range append(slices.Clone(e.Lean.Modules), e.Lean.Archive) {
 			known(filepath.Base(file), module)

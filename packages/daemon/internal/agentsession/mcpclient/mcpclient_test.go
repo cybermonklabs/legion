@@ -15,8 +15,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -480,43 +482,28 @@ func TestStdioProcess(t *testing.T) {
 	}
 }
 
-// credentialHelperEnv marks this test binary's run as root by TestStdioCredential, for
-// TestStdioCredentialHelper alone.
-const credentialHelperEnv = "LEGION_MCPCLIENT_TEST_CREDENTIAL"
-
-// A stdio server runs as the tool user ToolCred names. The control starts it with no ToolCred, as
-// the Manager's own user. Switching users needs root, so the test runs its helper through sudo -n;
-// a machine that refuses it skips the test, and CI, which allows it, fails it instead.
+// The credential container runs the Manager as root. The control starts it without ToolCred as
+// that same user; the protected case starts it under a different Unix user.
 func TestStdioCredential(t *testing.T) {
 	t.Parallel()
-	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatalf("TestStdioCredential needs sudo -n: %v: %s", err, out)
-		}
-		t.Skipf("TestStdioCredential needs sudo -n, which this machine refuses: %v: %s", err, bytes.TrimSpace(out))
+	name := os.Getenv("LEGION_TEST_TOOL_USER")
+	if name == "" {
+		t.Skip("run with the Bazel credential container target")
 	}
-	self, err := os.Executable()
+	if os.Geteuid() != 0 {
+		t.Fatal("the MCP credential scenario must run as container root")
+	}
+	account, err := user.Lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", credentialHelperEnv+"=1",
-		serverBinaryEnv+"="+serverBinary(t), self, "-test.run=^TestStdioCredentialHelper$", "-test.v", "-test.count=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestStdioCredentialHelper")) {
-		t.Fatalf("TestStdioCredentialHelper as root: %v\n%s", err, out)
+	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil || uid == 0 {
+		t.Fatalf("invalid tool UID %q: %v", account.Uid, err)
 	}
-	t.Logf("%s", out)
-}
-
-// TestStdioCredentialHelper is TestStdioCredential's run as root.
-func TestStdioCredentialHelper(t *testing.T) {
-	// Not parallel: a helper that TestStdioCredential runs as root in a process of its own; here it
-	// returns at once.
-	if os.Getenv(credentialHelperEnv) != "1" {
-		return
-	}
-	if os.Getuid() != 0 {
-		t.Fatalf("the helper runs as uid %d, want root", os.Getuid())
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil {
+		t.Fatalf("invalid tool GID %q: %v", account.Gid, err)
 	}
 	// Straight under the temporary root, which every user may cross: the directories t.TempDir makes
 	// are 0700 under a 0700 parent that root owns, and Bazel's runfiles sit under its output base.
@@ -552,7 +539,7 @@ func TestStdioCredentialHelper(t *testing.T) {
 		uid          int
 	}{
 		{"control: no tool user", "control.jsonl", nil, 0},
-		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: 65534, Gid: 65534}, 65534},
+		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, int(uid)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(open, tc.record)
