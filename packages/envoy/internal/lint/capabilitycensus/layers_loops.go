@@ -212,9 +212,10 @@ func (r *reader) appliesGuard(statement ast.Stmt, row types.Object) (*ast.IfStmt
 // a return in a branch the judge's answer decides (answers, read off results), where answered
 // marks statements inside such a branch: a goto, a labeled break or continue, a break of the
 // loop itself, and a return anywhere else are faults, since each skips the rows after this one.
-// A wrap answers nothing that decides a return, so the loop of routeLayers is left at its end
-// alone. nested marks statements in an inner loop, switch or select, whose break leaves that
-// statement alone.
+// A fallthrough is a fault too: the case it reaches runs without its own conditions, so a return
+// there that a verdict seems to decide can run where the judge answered none. A wrap answers
+// nothing that decides a return, so the loop of routeLayers is left at its end alone. nested
+// marks statements in an inner loop, switch or select, whose break leaves that statement alone.
 func (r *reader) readAfterRow(n *node, field string, results map[types.Object]bool, statements []ast.Stmt, answered, nested bool) {
 	for _, statement := range statements {
 		leaves := false
@@ -222,6 +223,10 @@ func (r *reader) readAfterRow(n *node, field string, results map[types.Object]bo
 		case *ast.ReturnStmt:
 			leaves = !answered
 		case *ast.BranchStmt:
+			if x.Tok == token.FALLTHROUGH {
+				r.layerFault(x.Pos(), n.name, "it falls through here, after the row's "+field+", into a case whose own conditions it does not test: "+
+					"write each case of the switch out without fallthrough")
+			}
 			leaves = x.Tok == token.GOTO || x.Label != nil || x.Tok == token.BREAK && !nested
 		case *ast.LabeledStmt:
 			r.readAfterRow(n, field, results, []ast.Stmt{x.Stmt}, answered, nested)
