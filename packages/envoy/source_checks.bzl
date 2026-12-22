@@ -2,6 +2,7 @@
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":operating_limits.bzl", "operating_limit_paths")
 
 _GOFMT_TAG = "envoy-gofmt"
 
@@ -11,6 +12,7 @@ _PLACEMENT_BIN = "//packages/envoy/internal/testtmp:placement_test_bin"
 def envoy_source_checks():
     """Register local source checks and suites of the same checks in descendants."""
     package = native.package_name()
+    operating_limit_paths()
     go_files = native.glob(["**/*.go"], allow_empty = True)
     checks = []
     if go_files:

@@ -6,6 +6,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load(":operating_limits.bzl", "operating_limits_test")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
@@ -668,27 +669,14 @@ harness_test(
     ],
 )
 
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# Compare declaration paths with the import closure of the Bazel-built Dispatch binary.
 # keep
-step_test(
+operating_limits_test(
     name = "operating_limits_linked",
-    command = [
-        "bash",
-        ".github/scripts/check-operating-limits-linked.sh",
-    ],
-    data = [
-        ":tree",
-        "//.github/scripts:check-operating-limits-linked.sh",
-        "//:go_work",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    size = "small",
+    declarations = ":operating_limit_paths",
+    dispatch = "//packages/envoy/cmd/dispatch",
+    tags = ["x86_64"],
 )
 
 # Job test-x86_64: the Squawk lint of the migrations this change adds
