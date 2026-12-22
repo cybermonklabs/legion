@@ -45,6 +45,9 @@ go_test(
         "takeover_requests_live_test.go",
     ],
     deadline = 600,  # keep
+    # The tests run about 970 s one after another and the kill test alone about 210 s; ten
+    # shards, which take every tenth test in order, keep each shard under 240 s.
+    shard_count = 10,  # keep
     tagged = "natslive",  # keep
     tags = [
         "no-sandbox",

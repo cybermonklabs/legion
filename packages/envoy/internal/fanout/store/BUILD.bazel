@@ -138,6 +138,9 @@ go_tagged_test(
     name = "store_natslive_test",
     of = "store_test",
     deadline = 600,
+    # The tests run about 1,200 s one after another, twice the 600 s deadline; five shards give
+    # each about 240 s.
+    shard_count = 5,
     tag = "natslive",
     tags = [
         "no-sandbox",
