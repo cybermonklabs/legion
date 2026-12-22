@@ -258,7 +258,8 @@ func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, st
 // once for every caller that misses on the token while it runs (join), or the entry a read that
 // ended just before it kept. lookUp keeps its own answer from the Read it is handed (KeepToken);
 // its found is false for a token no table holds, of which it keeps nothing. The answer is every
-// joined caller's, and its Scopes are the entry's: a caller must not write to them.
+// joined caller's, and its Scopes are the entry's: a caller must not write to them. An answer that
+// refuses the token - not found, revoked or past its expiry - is handed on whatever its age.
 func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 	lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error),
 ) (KeptToken, bool, error) {
@@ -272,9 +273,15 @@ func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 			return nil, err
 		}
 		return token, nil
-	})
+	}, tokenAdmits)
 	token, found := answer.(KeptToken)
 	return token, found, err
+}
+
+// tokenAdmits is JoinToken's admits: a token the lookup found, neither revoked nor past its expiry.
+func tokenAdmits(answer any) bool {
+	token, found := answer.(KeptToken)
+	return found && !token.Revoked && !token.Expired
 }
 
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
@@ -338,44 +345,45 @@ func (c *Cache) ForgetAll() {
 // own once that one has ended. The key holds the drops the cache had made when the caller came,
 // so a caller that comes after a drop joins no read that began before it.
 //
-// An answer is no caller's once it is as old as an entry may stand: where read answers
-// IdentityCacheTTL or more after its Read, on the cache's clock, each caller that waited on it
-// reads once more, joining a read another such caller already runs, so a read that stalled across
-// a revocation another process wrote passes its answer from before it to no caller past the time
-// an entry of it would have stood (keep refuses that entry for the same reason). Where that second
-// read too answers as late, the caller gets errStaleAnswer and no third read: a database slow
-// enough to make two reads in a row outlive an entry admits nobody rather than an answer that may
-// predate a revocation. A refusal is the caller's whatever its age, since a refusal admits
-// nobody. The caller's own context bounds how long it waits for either read.
+// An answer that admits its caller is no caller's once it is as old as an entry may stand: where
+// read answers IdentityCacheTTL or more after its Read, on the cache's clock, each caller that
+// waited on it reads once more, joining a read another such caller already runs, so a read that
+// stalled across a revocation another process wrote passes its answer from before it to no caller
+// past the time an entry of it would have stood (keep refuses that entry for the same reason).
+// Where that second read too answers as late, the caller gets ErrStaleAnswer and no third read: a
+// database slow enough to make two reads in a row outlive an entry admits nobody rather than an
+// answer that may predate a revocation. An answer that admits nobody is the caller's whatever its
+// age: an error, and an answer for which admits is false, such as a personal token the lookup
+// found revoked, past its expiry or not at all (JoinToken). A nil admits counts every answer
+// without an error as admitting. The caller's own context bounds how long it waits for either read.
 //
 // A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
-// goroutine of its own, which no request's recovery reaches. Each error join makes, that one and
-// a read past identityReadTimeout, is logged once there, at error through the cache's logger: the
-// panic with its value and its stack, the bound with the read's own error. The read runs once
-// however many callers share it, and a caller may answer the error with no record of its own, as
-// a socket that closes on it does. Neither record names the credential. On a nil cache read runs
-// on the caller's context, joined with nothing.
-func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error)) (any, error) {
+// goroutine of its own, which no request's recovery reaches. Each error a read makes that way,
+// the panic and a read past identityReadTimeout, is logged once there, at error through the
+// cache's logger: the panic with its value and its stack, the bound with the read's own error.
+// The read runs once however many callers share it, and a caller may answer the error with no
+// record of its own, as a socket that closes on it does. Neither record names the credential.
+// ErrStaleAnswer is each caller's own and logged by none. On a nil cache read runs on the
+// caller's context, joined with nothing.
+func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	if c == nil {
 		return read(ctx, Read{})
 	}
-	answer, stale, err := c.joinOnce(ctx, key, generation, read)
-	if stale {
-		if answer, stale, err = c.joinOnce(ctx, key, generation, read); stale {
-			return nil, errStaleAnswer
-		}
+	answer, err := c.joinOnce(ctx, key, generation, read, admits)
+	if errors.Is(err, ErrStaleAnswer) {
+		answer, err = c.joinOnce(ctx, key, generation, read, admits)
 	}
 	return answer, err
 }
 
-// errStaleAnswer is join's error for a caller whose read, and the read after it, each answered
-// IdentityCacheTTL or more after it began.
-var errStaleAnswer = fmt.Errorf("identity: two reads in a row answered %s or more after they began", IdentityCacheTTL)
+// ErrStaleAnswer is join's error for a caller whose read, and the read after it, each answered it
+// IdentityCacheTTL or more after the read began. A socket's check closes for a reopen on it.
+var ErrStaleAnswer = fmt.Errorf("identity: two reads in a row answered %s or more after they began", IdentityCacheTTL)
 
 // joinOnce runs read for the caller, or joins the read of it another caller runs, as join says,
-// and answers its answer and error; stale reports an answer without error that came
-// IdentityCacheTTL or more, on the cache's clock, after its read began.
-func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error)) (answer any, stale bool, err error) {
+// and answers its answer and error, or ErrStaleAnswer for an answer that admits the caller and
+// came IdentityCacheTTL or more, on the cache's clock, after its read began.
+func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	start := c.startRead()
 	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
 		defer func() {
@@ -399,9 +407,12 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 	select {
 	case joined := <-answers:
 		answered, _ := joined.Val.(flight)
-		return answered.answer, joined.Err == nil && c.Reached(answered.read.After(IdentityCacheTTL)), joined.Err
+		if joined.Err == nil && (admits == nil || admits(answered.answer)) && c.Reached(answered.read.After(IdentityCacheTTL)) {
+			return nil, ErrStaleAnswer
+		}
+		return answered.answer, joined.Err
 	case <-ctx.Done():
-		return nil, false, ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
