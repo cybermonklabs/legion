@@ -1814,6 +1814,50 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its task; the same relaunch is tried again every `probe_interval_seconds` until the store
   answers, and the agent is handed its task once it is ready. A daemon restart meanwhile launches
   the claim again as an unfinished launch. If the line keeps coming, look at the database.
+- **`supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go;
+  ending the claim's session`** means a relaunch waiting with no process met the tree's own
+  refusal: its cleanup is reserved, its lifecycle closed or absent, or it reopened at a later epoch
+  than the one the claim is bound to. Such a launch is refused at every try, so the daemon ends the
+  claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
+  launches it until a start of its role reaches it: the workflow's next start of the role, or the
+  daemon's next boot, which starts the queued owners of their issues' phases.
+- **`supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
+  holds a task of the open run; admitting it at the open epoch for that task`** means a start of
+  the reopened tree's run reached a role whose relaunch was still waiting from before the tree
+  closed, and left its task on it: a task of the reopened run's work that the issue's record still
+  holds. The daemon admits the claim at the open epoch and launches it for that task, for the
+  task's own agent and with the budgets of the run before started afresh, instead of ending its
+  session as above. A task of an earlier run, or one no run's record judges, such as an
+  operator's own, is left for the role's next start.
+- **`supervise: the admission at the open epoch waits; trying the relaunch again at the probe
+  interval`** means that admission could not be made yet: the database did not answer, or the
+  role's session must be left for the task's agent while the Envoy listener still names that
+  session as the role's holder. The relaunch is tried again every `probe_interval_seconds` and
+  admits the claim once nothing waits. An admission refused for good ends the claim's session as
+  above, and so does a cleanup of the tree reserved meanwhile: the tree's close retires the claim.
+- **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
+  trying it again at the probe interval`** means the daemon's Postgres did not answer one of these
+  calls of the boot's relaunch of a launch the previous daemon began and never finished: the
+  relaunch's admission, or the write of a taken-back task that goes with it; the tree lifecycle
+  check before the launch; the read of whether the claim holds its session, where the relaunch
+  leaves that session; and, before the relaunch is decided, the read of the production check look
+  that the claim's task names, or the retirement of that task. The claim waits `launching` with no
+  process, so the boot writes no start row for it, and the same relaunch is tried again every
+  `probe_interval_seconds` until the store answers. A refusal is not retried: a claim write the
+  store refuses, the tree's lifecycle refusing the launch, a session another role holds, or work
+  the issue left, even where a later call of the same relaunch got no answer. A daemon restart
+  reads the last stored state: the boot relaunches an unfinished launch, and the workflow starts
+  a queued claim if it is an eligible owner of an open step. If the line keeps coming, look at the
+  database.
+- **`supervise: the store did not answer the launch made at the window's end; trying it again at
+  the probe interval`**, with `request=` and `state=`, means the same for a launch that the window
+  after a refused claim write held back to its end: a workflow start, a person's or the
+  controller's retry, or the boot's relaunch. At the window's end the daemon settles the claim as
+  the request found it and makes the request's launch, and the daemon's Postgres did not answer
+  one of the calls above. The request was already answered, so nothing else starts the claim: it
+  waits `launching` with no process, and the launch is made again every `probe_interval_seconds`
+  until the store answers. Refusals are not retried, as above. If the line keeps coming, look at
+  the database.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

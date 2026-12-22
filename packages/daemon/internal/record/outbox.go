@@ -61,7 +61,7 @@ const (
 	OutboxKindPhaseEnded OutboxKind = "phase_ended"
 	OutboxKindHookPrompt OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk  OutboxKind = "update_ask"
-	// OutboxKindIssueBundle is the kind of the idle release's workspace check
+	// OutboxKindIssueBundle is the kind of the workspace check a pod's release or close queues
 	// (IssueWorkspaceCheck). The check replaced the release's save of a bundle, and its kind keeps
 	// the save's stored name, which this identifier spells: a row either release queued reads as
 	// the first act of a release, so a row an earlier daemon queued before an upgrade runs as this
@@ -157,9 +157,9 @@ const (
 // issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
 // tidy the issue's roles and their resources, one at a time in the order they were queued: each
 // assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
-// removal after the suspend that stopped the roles). It also carries the production check's rows
+// removal after the end_session that stopped the roles). It also carries the production check's rows
 // (check_wake, check_look, check_bound), which start and end the checking role's looks in order
-// with the starts and suspends they queue, and the bound of a retro after a close (retro_bound),
+// with the starts and session ends they queue, and the bound of a retro after a close (retro_bound),
 // which ends that retro in order with the start that delivered it. The board lane runs the
 // issue's Dispatch writes and notice publishes beside them, so a status write or a notice never
 // waits behind a start pulling an image, and a slow publish never holds a stop back. It carries
@@ -191,7 +191,7 @@ const (
 // is what a place on the board lane would cost it.
 // The documents lane runs the reconcile of a tree's news of its approved design (design_changes),
 // which reads Dispatch for what changed between two versions of a gated document, on a lane of its
-// own: on the lifecycle lane that read would hold every start, stop and suspend of the tree's
+// own: on the lifecycle lane that read would hold every start, stop and session end of the tree's
 // root behind it, and on the board lane it would wait behind a notice that waits as long as its
 // architect holds no role, while the news it sends is owed to every holder of the tree. It also
 // runs the read of an issue's checks for the judge of its close (close_read), a read of Dispatch
@@ -591,7 +591,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // replacement that still took a disk that may hold work.
 //
 // `workspace-no-reader` (WorkspaceNoReaderNotice) reports a read of an issue pod that found no
-// reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
+// reader, before an unowned-pod release, a left pod's close or a nonbreaking update round. Its Reason
 // names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
 // none was asked. It includes work an earlier read found and an update round's reason and waiting
 // launches, where present. Then it gives the steps of its reader for what the read shows, so the

@@ -108,11 +108,11 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
-// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule
-// (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
-// of the door the start comes through (startMarks). A mark names that door and not the task's
-// text, so what a claim behind its entry is sent is composed in one place however the start is
-// made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
+// (readyWorkerTask), which holds the worker itself, the builder of the boot's or project's resume
+// by rule (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share,
+// with the marks of the door the start comes through (startMarks). A mark names that door and not
+// the task's text, so what a claim behind its entry is sent is composed in one place however the
+// start is made, and a resume by rule of a queued owner tells the outbox whose
 // launch budget is at risk. run is the run whose entry the claim is behind. rows is the issue's
 // phases rows where the caller read them in this fact (the ready's), nil for none, which the resume
 // task of a run that stores no task is composed from (resumeTaskFrom), so the ready reads the rows

@@ -2,8 +2,8 @@ package record
 
 import "github.com/sjawhar/legion/daemon/internal/claim"
 
-// AgentMessage is one message for an agent of the issue whose claim the daemon released (an idle
-// release of its issue pod, or a project's pause, which suspends a claim the same way), which the
+// AgentMessage is one message for an agent of the issue whose claim the daemon released (a
+// project's pause, which ends the claim's session and leaves it queued), which the
 // answer loop does not answer for it: a person's decision on its ask; every other Dispatch event
 // that reached it, asks it nothing and is no act of its own session (a message, comment or reply,
 // an edit or resolution of one, the answer to, a reply on, or the resolution or edit of an ask it
@@ -22,7 +22,7 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 // the role takes it, as a merge-queue removal does (internal/daemon's deliverHeld): the message is
 // a person's or an agent's own, which nothing else repeats, and a kept copy lives one hour from
 // its publish, which a wake the pacing or a pause holds can outlast. It is to end undelivered once
-// the role's claim has failed or retired, or once the issue has left the workflow or its tree
+// the role's claim has failed or is over, or once the issue has left the workflow or its tree
 // lingers, since no wake brings the claim back then; a decision it carries is then to go to the
 // architect or the controller as the agent-decision notice of an agent that is not released, so
 // it reaches someone.

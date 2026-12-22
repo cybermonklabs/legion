@@ -107,10 +107,10 @@ const processReadBound = 5 * time.Second
 // refuseNoLongerWorking) — so no caller acts on the claim this give-back left.
 //
 // The read is not the refusal a caller gives on its answer (dispatch://INFRA-3161 R3): that
-// refusal stops, suspends, forgets, takes back and starts nothing (api's refuseWorkingClaim).
+// refusal stops, ends, forgets, takes back and starts nothing (api's refuseWorkingClaim).
 // Nothing else is judged: no death, no displacement, no repoint, and no relaunch or timer but the
 // ones the compaction's end makes in the give-back (compactionOver). What the answer means is the
-// caller's — the recovery it is read for suspends the claim and starts it again — and a read that
+// caller's — the recovery it is read for ends the claim's session and starts it again — and a read that
 // relaunched would start a process the caller is about to replace, so the read reports and the
 // caller decides.
 func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
@@ -184,7 +184,7 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	read := processReadOf(observation.Kind)
 	if read == ProcessUnanswered && observation.Kind != runtime.Uncertain {
 		// A verdict this daemon has no word for is read as no answer rather than as a process
-		// gone: the caller suspends a claim on gone, and a kind nobody here understands must not
+		// gone: the caller ends a claim's session on gone, and a kind nobody here understands must not
 		// stop a worker. The runtime and this package move together, so it says so in the log.
 		m.log.Error("supervise: the runtime answered the read with a verdict this daemon does not know; reading it as no answer",
 			"incarnation", incarnation, "observed", string(observation.Kind))

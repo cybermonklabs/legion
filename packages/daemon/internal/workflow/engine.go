@@ -187,7 +187,8 @@ type Config struct {
 	// BootRelaunches is whether the boot's own relaunch takes the launch of token's claim up: the
 	// daemon reads the claim's machine without waiting on a decision in flight
 	// (supervise.Machine.BootRelaunchOwed), which holds from the boot's restore of a launch the
-	// previous daemon left unfinished until the boot's relaunch of it is decided. The boot releases
+	// previous daemon left unfinished until the boot's relaunch of it is decided, and while a
+	// relaunch the store did not answer waits for its retry at the probe interval. The boot releases
 	// such a launch to queued before it relaunches it, so the start of the queued owners
 	// (startQueuedOwners) passes such a claim over rather than write a second start of that one
 	// launch. Nil reads nothing and passes no claim over: every engine built without the daemon's

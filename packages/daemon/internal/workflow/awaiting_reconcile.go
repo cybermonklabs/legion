@@ -349,7 +349,7 @@ type awaitDecision struct {
 // the root's own slot row
 // (awaitView.Slotted). A root still waiting in line for
 // its first slot holds none, so it starts no wait however its architect's hand-back stands —
-// a re-admitted root the old architect declared on again before the linger's suspend ran is
+// a re-admitted root the old architect declared on again before the linger's end_session ran is
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
 // calls the same predicate (record.CatchesUp).
 //

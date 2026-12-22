@@ -595,6 +595,21 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundIsAnsweredAtOnceWhileItsRep
 	}
 }
 
+// A request for an issue whose claim records no pod tells the controller only what the daemon read.
+func TestPodUpdateWithoutARecordedPodNamesTheMissingProcess(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, podUpdateRole{
+		role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+	})
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+
+	got := route.refused(podUpdateIssue, http.StatusNotFound, "NO_POD")
+	want := "no claim of " + podUpdateIssue + " records a process in a pod. Nothing was opened; ask again once a claim of the issue runs in its pod"
+	if got != want {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+}
+
 // podUpdatePostedLine is the line the daemon writes for a round the controller's request opened
 // (postRequestedPodUpdate). Its roles field names the claims whose machines record the round
 // (noticeClaims): each claim the round is posted to that has not failed.

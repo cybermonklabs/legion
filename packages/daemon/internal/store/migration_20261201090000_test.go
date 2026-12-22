@@ -393,7 +393,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				return err
 			}
 		}
-		if err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
 			return err
 		}
 		ended := implementer("LEGION-215", 0)
@@ -408,7 +408,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			Generation: 1, QueuedAt: given.Add(2 * time.Hour)}); err != nil {
 			return err
 		}
-		if err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
+		if _, err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
 			return err
 		}
 		return store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",

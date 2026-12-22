@@ -878,7 +878,7 @@ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, 
 
 // RouteDecisions is the claims whose decisions an API route is running now (server.decision).
 // The daemon's stop keeps the worker stream connections of these claims open through the API's
-// drain and closes every other one: a route's suspension or stop sends its process the shutdown
+// drain and closes every other one: a route's stop or fresh session sends its process the shutdown
 // frame over that connection.
 type RouteDecisions struct {
 	mu     sync.Mutex

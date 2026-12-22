@@ -37,8 +37,8 @@ import (
 // than sent: Dispatch would refuse the whole record over it, and a space or a newline in it would
 // shift the columns of `dispatch steps` or forge a line of it.
 //
-// The session is named only while the claim holds it: a claim the boot could not
-// suspend can record another claim's session, or one no claim holds, and its step's record would
+// The session is named only while the claim holds it: a claim whose session the boot could not
+// end can record another claim's session, or one no claim holds, and its step's record would
 // show that session as the one at work, as the role-holder publication would (RoleHolders,
 // which leaves it out). The check only reads. It asks the machine first (Machine.Admits: no lock,
 // no store call), and where the machine has not seen the answer, as after a restart, it reads

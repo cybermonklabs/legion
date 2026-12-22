@@ -1738,12 +1738,11 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
-// and the first read — and tells nobody child-closed, since the member has not closed. It retires
-// nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
-// waits while the root lingers, until a re-admission or a request on the root clears the linger
-// (D10, startChangeIfDue; a request that waits for its merge read clears it only when the read
-// answers), and its close on its checks comes from the judge, as in a running tree
-// (judgeClose). The set holds the move in a lingering tree as in a running one.
+// and the first read — and tells nobody child-closed, since the member has not closed. It closes
+// no claim and ends no session: the linger's own rows already did. Its next change waits until
+// a re-admission or a request on the root clears the linger (D10, startChangeIfDue; a request
+// waiting for its merge read clears it only when the read answers). Its close on its checks
+// comes from the judge (judgeClose), as in a running tree.
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.

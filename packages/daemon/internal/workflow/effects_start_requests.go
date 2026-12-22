@@ -178,11 +178,10 @@ type startMarks struct {
 	// (sendOwedEntry). An owed run with no stored task composes its own round from its entry and
 	// step row. NamesTheRound limits the mark to roles whose tasks can carry these sentences.
 	roundNamed bool
-	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
-	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
-	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startQueuedOwner).
+	// ruleResume marks a start of a queued owner by the boot or a project's resume, so the
+	// outbox finishes the row rather than retrying the claim when it spends its launch budget
+	// (record.SuperviseRequest.RuleResume). Both set it whether the start sends the work of the
+	// entry or the phase's resume task (startQueuedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -259,7 +258,7 @@ type startMarks struct {
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
-// names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
+// names (catch_up.go), which the boot's resume by rule calls for a queued claim standing below
 // it (startQueuedOwner), and which the silence repair calls for a silent claim standing below it
 // (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
@@ -426,9 +425,8 @@ const (
 // accepting, retro and merging.
 // What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
 // that waits and is not an unmarked row's to hand over, and the lane's own order behind a row
-// that waits, a close's suspend among it (admit's promotion of a re-admitted tree queues its start
-// behind that suspend, so the
-// worker comes back after the stop rather than before it).
+// that waits, a close's end_session among it (admit's promotion of a re-admitted tree queues its
+// start behind that end_session, so the worker comes back after the stop rather than before it).
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
@@ -465,10 +463,10 @@ const (
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
+// the roles admission brings back beside a member's phase worker (admit's startMidPhaseMembers)
+// and the phase's resume task a ready worker level with the entry its run names is given
+// (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
+// first four puts
 // a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
 // might never be offered. The last is sent to a worker already at work on the phase it is in —
 // its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the

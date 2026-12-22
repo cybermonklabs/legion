@@ -48,7 +48,7 @@ package supervise
 //     another kind over this lane's wake, a launch that starts its process or fails for good, a
 //     start that waits for the session store or for its pod's update round, whose retry is an
 //     ordinary launch's (startWaitsForStore, startWaitsForPodRound), and the process let go with
-//     the wake or the retry over it, by a suspension, the pause's stop or any other end (letGo).
+//     the wake or the retry over it, by a stop, a close, the pause's stop or any other end (letGo).
 //
 // A credit that outlived its launch would cost the lane more than the credit: the machine goes on
 // reading it as held, so its next uncredited post skips the gate and parks a wake the gate never

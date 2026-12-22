@@ -502,11 +502,28 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 	}
 }
 
+// AdmitClaim writes c and answers it as written, with the message mark its row holds after the
+// write, as the store does (store.AdmitClaim): the write keeps or ends the row's mark by its own
+// rule (PutClaim) and never sets it from c.
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	s.mu.Lock()
+	err := s.failures["AdmitClaim"]
+	s.mu.Unlock()
+	if err != nil {
+		return Claim{}, err
+	}
+	if err := s.PutClaim(ctx, c); err != nil {
+		return Claim{}, err
+	}
+	c.MessageMarkAt = s.load(c.Token).MessageMarkAt
+	return c, nil
 }
 
-func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+func (s *memStore) CheckLaunch(context.Context, Claim) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures["CheckLaunch"]
+}
 
 func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
 	s.mu.Lock()
