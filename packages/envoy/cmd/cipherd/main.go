@@ -573,8 +573,7 @@ func main() {
 			cfg.AirlockProxyURL = "http://" + started.AirlockListener.Addr().String()
 		}
 	}
-	// "broker listening" is logged once the API serves (below), since a staged process binds its
-	// listener long before it may serve on it.
+	slog.Info("broker listening", "addr", listener.Addr().String())
 	if started.AirlockListener != nil {
 		slog.Info("airlock proxy listening", "addr", started.AirlockListener.Addr().String())
 	}
@@ -848,7 +847,8 @@ func main() {
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
-	// A pod behind a head it cannot reach is not ready either: it would refuse every decision.
+	// A pod behind a head it cannot reach leaves readiness once a pod of that head serves at its
+	// address (policyReplica.Ready): it would refuse every decision.
 	deps.PolicyReady = replica.Ready
 	api.Register(mux, deps)
 	// The answer recorder wraps the mux itself, inside the request deadline, which writes no
@@ -955,72 +955,12 @@ func main() {
 			stopNotify()
 		}
 	}()
-	// The last step before this process serves, once everything above that can fail has
-	// succeeded and its listeners are bound: it records this process at its address as able to
-	// serve, so only such a process ever lets the store commit a higher profile generation, and a
-	// staged process waits there until every address has one, then commits or adopts the head
-	// (policy.Current.Activate). The first signal ends that wait, and a process stopped there
-	// leaves having served nobody, its row deleted. Any other failure refuses the start, its row
-	// deleted first, so it lets no other process activate on its account.
-	staged := current.Staged()
-	if err := current.Activate(serving, ctx); err != nil {
-		started.EndServing()
-		replica.Ended()
-		if errors.Is(err, policy.ErrActivationStopped) {
-			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
-			return
-		}
-		fatal(err)
-	}
-	// A staged process's activation named its groups to the reader only now, so it waits for
-	// those reads here, as loadFirstPolicy does for every other process's first load.
-	if staged {
-		firstReads, cancel := context.WithTimeout(serving, firstGroupReadsWait)
-		groupReader.WaitReads(firstReads)
-		cancel()
-	}
-	// The sweeper decides under the live policy, so it starts once there is one to decide under.
-	go sweeper.Run(ctx)
-	slog.Info("broker listening", "addr", listener.Addr().String())
-	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
-	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
-	// a drain whose job is finishing them. Closing serveStarted before srv.Serve starts is what
-	// makes the watchdog's exit line true: a decision that finds it open is one taken before
-	// srv.Serve could have answered a single request.
-	close(serveStarted)
-	// The serving clock starts only now, beside srv.Serve: a beat says a broker is serving, and a
-	// boot that fails above (the OAuth secret, the exchange's issuers, the provider) answers
-	// nothing, so a fleet crash-looping there must read as no broker serving rather than have its
-	// leases that run out swept. It beats on serving, not ctx: this pod still answers renewals
-	// through its drain, so it is still a broker serving, and a gap in the beats there would read
-	// as an outage.
-	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
-	go clock.Run(serving)
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("broker: serve", "error", err)
-			stopNotify()
-		}
-	}()
-	if proxyServer != nil {
-		go func() {
-			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: airlock proxy serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
-	if edgeServer != nil {
-		go func() {
-			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: edge serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
-	// The NATS auth service starts once the broker serves, so a connection it admits can trade
-	// and introspect against a broker that answers; it answers in the replicas' queue group until
-	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
+	// The NATS auth service starts before the activation below, since its start can refuse the
+	// process (a seed file it cannot read) and a process counts at its address only once nothing
+	// of its start can fail. Its decisions read no policy, and a connection it admits trades and
+	// introspects against the brokers its address serves, the older ones while this one is staged.
+	// It answers in the replicas' queue group until the drain begins. BROKER_NATS_SERVICES alone
+	// starts none (config.Load), and the record says
 	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
 	// account it places each client in (BROKER_NATS_ACCOUNT). It reads a session's token back as
 	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
@@ -1057,6 +997,77 @@ func main() {
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
+	}
+	// The last step before this process serves, once everything above that can fail has
+	// succeeded: the listeners bound, the NATS auth service started, and, for a staged process,
+	// its policy prepared and its proxy holding the intermediate it signs with. It records this
+	// process's candidacy at its address, so only a process ready to take traffic ever lets the
+	// store commit a higher profile generation; a staged process waits there until every address
+	// has one, then commits or adopts the head with no read of the secret store
+	// (policy.Current.Activate). The first signal ends that wait, and a process stopped there leaves
+	// having served nobody, its row deleted. Any other failure refuses the start, its row deleted
+	// first.
+	replica.serving = serving
+	staged := current.Staged()
+	if staged && airlockCA != nil {
+		for airlockCA.Ready() != nil && ctx.Err() == nil {
+			pause := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				pause.Stop()
+			case <-pause.C:
+			}
+		}
+	}
+	if err := current.Activate(serving, ctx); err != nil {
+		started.EndServing()
+		replica.Ended()
+		if errors.Is(err, policy.ErrActivationStopped) {
+			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
+			return
+		}
+		fatal(err)
+	}
+	// The sweeper decides under the live policy, so it starts once there is one to decide under.
+	go sweeper.Run(ctx)
+	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
+	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
+	// a drain whose job is finishing them. Closing serveStarted before srv.Serve starts is what
+	// makes the watchdog's exit line true: a decision that finds it open is one taken before
+	// srv.Serve could have answered a single request.
+	close(serveStarted)
+	// The serving clock starts only now, beside srv.Serve: a beat says a broker is serving, and a
+	// boot that fails above (the OAuth secret, the exchange's issuers, the provider) answers
+	// nothing, so a fleet crash-looping there must read as no broker serving rather than have its
+	// leases that run out swept. It beats on serving, not ctx: this pod still answers renewals
+	// through its drain, so it is still a broker serving, and a gap in the beats there would read
+	// as an outage.
+	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
+	go clock.Run(serving)
+	// The row says this process serves from here, so an older process at its address may leave
+	// readiness without leaving the address with no ready process (policyReplica.Ready).
+	replica.Serving(serving)
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("broker: serve", "error", err)
+			stopNotify()
+		}
+	}()
+	if proxyServer != nil {
+		go func() {
+			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: airlock proxy serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
+	if edgeServer != nil {
+		go func() {
+			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: edge serve", "error", err)
+				stopNotify()
+			}
+		}()
 	}
 
 	<-ctx.Done()

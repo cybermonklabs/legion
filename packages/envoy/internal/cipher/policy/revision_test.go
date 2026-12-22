@@ -1845,8 +1845,8 @@ func TestABoundRereadCommitsAndPublishesOnlyWhatMoved(t *testing.T) {
 }
 
 // storeActivation is a policy.Activation on the store's policy_replicas, as the broker's is: it
-// announces its process at its address, and each Wait marks entered and answers what release sends,
-// or its context's end.
+// announces its process's candidacy at its address, and each Wait marks entered and answers what
+// release sends, or its context's end.
 type storeActivation struct {
 	st      *store.Store
 	row     store.PolicyReplica
@@ -1854,13 +1854,14 @@ type storeActivation struct {
 	release chan error
 }
 
-func (a *storeActivation) Announce(ctx context.Context, generation int64, profileFile, configuration string) error {
+func (a *storeActivation) Announce(ctx context.Context, candidacy policy.Candidacy) error {
 	row := a.row
-	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest = generation, profileFile, configuration
+	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
+		candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
 	return a.st.BeatPolicyReplica(ctx, row)
 }
 
-func (a *storeActivation) Wait(ctx context.Context) error {
+func (a *storeActivation) Wait(ctx context.Context, _ policy.Candidacy) error {
 	select {
 	case a.entered <- struct{}{}:
 	default:
@@ -1873,25 +1874,42 @@ func (a *storeActivation) Wait(ctx context.Context) error {
 	}
 }
 
+// switchedStore answers as its Store does until off is set, and then refuses every List: a secret
+// store that has stopped answering.
+type switchedStore struct {
+	secretstore.Store
+	off atomic.Bool
+}
+
+func (s *switchedStore) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	if s.off.Load() {
+		return nil, errors.New("the secret store does not answer")
+	}
+	return s.Store.List(ctx, prefix, opts)
+}
+
 // TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne: a process at address a and one at
 // address b serve profile generation 1, each announced by its Activate. a's replacement starts at
 // generation 2: its first load commits nothing and leaves it staged, its Get a set of no revision,
-// its Refresh refused, the head at generation 1. Its Activate announces it at a and waits, with b
-// alone waited at. Once b's own process of generation 2 is in policy_replicas, the wait answers,
-// the load commits generation 2, and the replacement publishes that head and is no longer staged
-// (released). A signal during the wait ends Activate with ErrActivationStopped, the head left as it
-// was (stopped). A Loader with no Activation is never staged: NewCurrent fails with the commit's
-// error, which waits at a and at b alike, since nothing announced the replacement (no_activation).
+// its Refresh refused, the head at generation 1. Its Activate offers its prepared snapshot at a and
+// waits, with b alone waited at.
+//
+//   - cut_over: b's replacement stages and offers the same snapshot at b; then the secret store
+//     stops answering. b's replacement commits its prepared load and a's adopts that head, each
+//     publishing generation 2 with no read of the store.
+//   - prepare_again: a's Wait answers policy.ErrPrepareAgain, and a's replacement loads again and
+//     offers its candidacy anew rather than refuse the start.
+//   - stopped: a signal while a's replacement waits ends its Activate with ErrActivationStopped,
+//     the head left as it was.
+//   - stopped_before: a signal before Activate ends it at once, with nothing offered.
+//   - no_activation: a Loader with no Activation is never staged, and NewCurrent fails with the
+//     commit's error, which waits at a and at b alike.
 func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"released", "stopped", "no_activation"} {
+	for _, row := range []string{"cut_over", "prepare_again", "stopped", "stopped_before", "no_activation"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
-			_, configuration, err := r.loader.Configuration.Descriptor()
-			if err != nil {
-				t.Fatal(err)
-			}
 			at := func(process, serves string) *storeActivation {
 				return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
 					row: store.PolicyReplica{Process: process, Serves: serves, LiveFor: time.Hour}}
@@ -1913,10 +1931,15 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 			}
 			booted := r.head()
 
-			replacement := at("a-new", "https://a")
-			loader := r.loader
-			loader.Profiles, loader.Activation = two, replacement
+			switched := &switchedStore{Store: r.loader.Store}
+			replacement := func(activation *storeActivation) policy.Loader {
+				loader := r.loader
+				loader.Profiles, loader.Store, loader.Activation = two, switched, activation
+				return loader
+			}
+			newA := at("a-new", "https://a")
 			if row == "no_activation" {
+				loader := replacement(newA)
 				loader.Activation = nil
 				_, err := r.start(loader)
 				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://a") || !strings.Contains(err.Error(), "https://b") {
@@ -1924,47 +1947,121 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 				}
 				return
 			}
-			current, err := r.start(loader)
+			currentA, err := r.start(replacement(newA))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !current.Staged() || current.Get().Head.Revision != 0 || !errors.Is(current.Refresh(t.Context()), policy.ErrPolicyStale) {
-				t.Fatalf("the replacement's NewCurrent left staged %t, publishing revision %d; want it staged, publishing no revision, its Refresh refused", current.Staged(), current.Get().Head.Revision)
+			if !currentA.Staged() || currentA.Get() == nil || currentA.Get().Head.Revision != 0 || !errors.Is(currentA.Refresh(t.Context()), policy.ErrPolicyStale) {
+				t.Fatalf("a's replacement's NewCurrent left staged %t, publishing %v; want it staged, publishing a set of no revision, its Refresh refused", currentA.Staged(), currentA.Get())
 			}
 			if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
-				t.Fatalf("the replacement's NewCurrent left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
+				t.Fatalf("a's replacement's NewCurrent left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
 			}
-
 			until, signal := context.WithCancel(t.Context())
 			defer signal()
-			done := make(chan error, 1)
-			go func() { done <- current.Activate(t.Context(), until) }()
-			testwait.UntilBeforeAnswer(t, "the replacement's Activate to wait", "Activate", done, func() (struct{}, bool) {
-				return struct{}{}, len(replacement.entered) > 0
-			})
-			if waiting, err := r.st.ActivationWaiting(t.Context(), 2, two.FileDigest(), configuration); err != nil || !slices.Equal(waiting, []string{"https://b"}) {
-				t.Fatalf("the replacement waits at %v, %v; want b alone, a having its announced replacement", waiting, err)
-			}
-			if row == "stopped" {
+			if row == "stopped_before" {
 				signal()
-				if err := testwait.Receive(t, "Activate's answer", done); !errors.Is(err, policy.ErrActivationStopped) {
+				if err := currentA.Activate(t.Context(), until); !errors.Is(err, policy.ErrActivationStopped) {
+					t.Fatalf("Activate signalled before it ran = %v; want %v", err, policy.ErrActivationStopped)
+				}
+				if rows := r.replicaRows(t, "a-new"); rows != 0 {
+					t.Fatalf("Activate signalled before it ran wrote %d rows; want none", rows)
+				}
+				return
+			}
+			doneA := make(chan error, 1)
+			go func() { doneA <- currentA.Activate(t.Context(), until) }()
+			testwait.UntilBeforeAnswer(t, "a's replacement's Activate to wait", "Activate", doneA, func() (struct{}, bool) {
+				return struct{}{}, len(newA.entered) > 0
+			})
+			<-newA.entered
+			offered := r.replicaSnapshot(t, "a-new")
+			candidate := policyrev.Candidate{ProfileGeneration: 2, ProfileFileDigest: two.FileDigest(), ConfigurationDigest: r.configurationDigest(t), SnapshotDigest: offered}
+			if waiting, err := r.st.ActivationWaiting(t.Context(), candidate); err != nil || !slices.Equal(waiting, []string{"https://b"}) {
+				t.Fatalf("a's replacement waits at %v, %v; want b alone, a having its replacement", waiting, err)
+			}
+			switch row {
+			case "stopped":
+				signal()
+				if err := testwait.Receive(t, "Activate's answer", doneA); !errors.Is(err, policy.ErrActivationStopped) {
 					t.Fatalf("Activate signalled while it waited = %v; want %v", err, policy.ErrActivationStopped)
 				}
 				if head := r.head(); head.Revision != booted.Revision {
 					t.Fatalf("a stopped activation left the head at revision %d; want %d", head.Revision, booted.Revision)
 				}
 				return
+			case "prepare_again":
+				newA.release <- policy.ErrPrepareAgain
+				testwait.UntilBeforeAnswer(t, "a's replacement to load again and wait anew", "Activate", doneA, func() (struct{}, bool) {
+					return struct{}{}, len(newA.entered) > 0
+				})
+				if got := r.replicaSnapshot(t, "a-new"); got != offered {
+					t.Fatalf("a's replacement offers snapshot %s after loading again over an unchanged store; want %s", got, offered)
+				}
+				signal()
+				testwait.Receive(t, "Activate's answer", doneA)
+				return
 			}
-			if err := at("b-new", "https://b").Announce(t.Context(), 2, two.FileDigest(), configuration); err != nil {
+
+			newB := at("b-new", "https://b")
+			currentB, err := r.start(replacement(newB))
+			if err != nil {
 				t.Fatal(err)
 			}
-			replacement.release <- nil
-			if err := testwait.Receive(t, "Activate's answer once b runs generation 2", done); err != nil {
-				t.Fatalf("Activate once b runs generation 2 = %v", err)
+			doneB := make(chan error, 1)
+			go func() { doneB <- currentB.Activate(t.Context(), t.Context()) }()
+			testwait.UntilBeforeAnswer(t, "b's replacement's Activate to wait", "Activate", doneB, func() (struct{}, bool) {
+				return struct{}{}, len(newB.entered) > 0
+			})
+			if got := r.replicaSnapshot(t, "b-new"); got != offered {
+				t.Fatalf("b's replacement offers snapshot %s; want a's %s, both loads having read one store", got, offered)
 			}
-			if head := r.head(); head.ProfileGeneration != 2 || current.Get().Head.Revision != head.Revision || current.Staged() {
-				t.Fatalf("the replacement publishes revision %d (staged %t) and the head is revision %d at generation %d; want it publishing the head at generation 2", current.Get().Head.Revision, current.Staged(), head.Revision, head.ProfileGeneration)
+			switched.off.Store(true)
+			newB.release <- nil
+			if err := testwait.Receive(t, "b's replacement's Activate", doneB); err != nil {
+				t.Fatalf("b's replacement's Activate with the store not answering = %v; want its prepared load committed", err)
+			}
+			newA.release <- nil
+			if err := testwait.Receive(t, "a's replacement's Activate", doneA); err != nil {
+				t.Fatalf("a's replacement's Activate with the store not answering = %v; want the head adopted", err)
+			}
+			head := r.head()
+			for name, current := range map[string]*policy.Current{"a": currentA, "b": currentB} {
+				if head.ProfileGeneration != 2 || head.SnapshotDigest != offered || current.Get().Head.Revision != head.Revision || current.Staged() {
+					t.Fatalf("%s's replacement publishes revision %d (staged %t) and the head is revision %d at generation %d; want it publishing the head of generation 2 and snapshot %s",
+						name, current.Get().Head.Revision, current.Staged(), head.Revision, head.ProfileGeneration, offered)
+				}
 			}
 		})
 	}
+}
+
+// replicaRows is how many policy_replicas rows process has.
+func (r *revisionRig) replicaRows(t *testing.T, process string) int {
+	t.Helper()
+	var rows int
+	if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from policy_replicas where process = $1`, process).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// replicaSnapshot is the snapshot digest process's row offers.
+func (r *revisionRig) replicaSnapshot(t *testing.T, process string) string {
+	t.Helper()
+	var snapshot string
+	if err := r.st.Pool.QueryRow(t.Context(), `select snapshot_digest from policy_replicas where process = $1`, process).Scan(&snapshot); err != nil {
+		t.Fatalf("read %s's row: %v", process, err)
+	}
+	return snapshot
+}
+
+// configurationDigest is the digest of the rig's policy configuration.
+func (r *revisionRig) configurationDigest(t *testing.T) string {
+	t.Helper()
+	_, digest, err := r.loader.Configuration.Descriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
 }

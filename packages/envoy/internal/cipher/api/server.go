@@ -193,11 +193,13 @@ type Deps struct {
 	// Deps, so an unready pod serves no route to anyone. Nil is a broker with no proxy, and every
 	// rig that wires none.
 	ProxyReady func() error
-	// PolicyReady reports whether this process can still decide under the committed policy head:
-	// nil while it can, and an error once the head is of a profile generation, profile file or
-	// configuration its own cannot reach, after which it refuses every decision 503 POLICY_STALE.
-	// While it errs GET /healthz answers 503 POLICY_STALE, so readiness takes such a pod out of
-	// its Services, the edge's included, and a caller reaches a pod that can decide instead. It is
+	// PolicyReady reports whether this pod should still take traffic under the committed policy
+	// head: nil while it can decide under the head, or while no pod that can serves at its own
+	// address yet, and an error once the head is of a profile generation, profile file or
+	// configuration its own cannot reach and such a pod serves there. While it errs GET /healthz
+	// answers 503 POLICY_STALE, so readiness hands the pod's traffic, the edge's included, to a
+	// pod that can decide; until then the pod answers each decision 503 POLICY_STALE, which
+	// callers retry, rather than leave its address with no ready pod, which they would not. It is
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error

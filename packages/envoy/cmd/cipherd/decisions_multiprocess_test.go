@@ -1563,9 +1563,8 @@ func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 
 	newA := f.launchAt(t, fleetPublicURL, second)
 	waits := newA.AwaitRecord(t, activationWaitMessage, nil)
-	log := newA.Log()
-	if _, _, listening := listeningIn(log); listening {
-		t.Errorf("A's generation-2 process serves while B runs generation 1 alone; want it waiting, serving nobody")
+	if adoptions := recordsWith(newA.Log(), policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
+		t.Errorf("A's generation-2 process adopted %v while B runs generation 1 alone; want it waiting, deciding nothing", adoptions)
 	}
 	for _, old := range []*fleetProcess{oldA, oldB} {
 		if status, body := old.client.Req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
@@ -1588,7 +1587,10 @@ func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 	newB := f.launchAt(t, otherPublicURL, second)
 	f.serving(t, newA, fleetPublicURL)
 	f.serving(t, newB, otherPublicURL)
-	activated := f.head(t).revision
+	activated := testwait.Until(t, fmt.Sprintf("the head to move past revision %d", booted), func() (int64, bool) {
+		revision := f.head(t).revision
+		return revision, revision != booted
+	})
 	for _, p := range []*fleetProcess{newA, newB} {
 		if line := adopted(t, p, activated); line.ProfileGeneration != "2" {
 			t.Fatalf("the broker at %s adopted %+v; want generation 2", p.Addr, line)
@@ -1652,7 +1654,7 @@ func TestTheBrokerFleetActivatesNoGenerationForAProcessThatCannotServe(t *testin
 	if answer := ask(oldA, loginA); answer.Status != http.StatusOK || answer.State != "granted" {
 		t.Fatalf("an ask at A's generation-1 process once B's replacement failed to bind = %d %s; want 200 granted", answer.Status, answer.Body)
 	}
-	if _, _, listening := listeningIn(newA.Log()); listening {
-		t.Errorf("A's replacement serves with B's replacement gone; want it still waiting")
+	if adoptions := recordsWith(newA.Log(), policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
+		t.Errorf("A's replacement adopted %v with B's replacement gone; want it still waiting", adoptions)
 	}
 }
