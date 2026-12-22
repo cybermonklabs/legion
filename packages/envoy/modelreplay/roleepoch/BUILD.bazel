@@ -44,7 +44,7 @@ step_test(
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "role-epoch",
+        "role-epoch-unlisted",
     ],
     data = [
         ":roleepoch_test",
