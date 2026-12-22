@@ -240,12 +240,27 @@ func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]ar
 // before it fills a box's disk. It is a variable only so a test can stream past a smaller bound.
 var artifactLimit int64 = 2 << 30
 
+// artifactMinRate is the slowest download, in bytes a second, at which an archive at artifactLimit
+// still finishes before artifactDeadline: 4 MiB/s, a slow link, which still ends a stalled download
+// in minutes.
+const artifactMinRate = 4 << 20
+
+// artifactDeadline bounds artifactArchive's request, from its send to the end of the archive:
+// requestTimeout, as every other request has, plus artifactLimit at artifactMinRate. At the 2 GiB
+// bound that is 2 minutes plus 512 seconds. requestTimeout alone would cut an archive over about
+// 1 GiB even at 10 MB/s.
+func artifactDeadline() time.Duration {
+	return requestTimeout + time.Duration(float64(artifactLimit)/artifactMinRate*float64(time.Second))
+}
+
 // artifactArchive downloads artifact a's zip archive to a temporary file, at most artifactLimit
-// bytes, and calls read with the archive. The file is unlinked as soon as it is created, so its
-// blocks are freed when it is closed, however the process ends; read must not keep the archive or
-// its entries.
+// bytes within artifactDeadline, and calls read with the archive. The file is unlinked as soon as it
+// is created, so its blocks are freed when it is closed, however the process ends; read must not
+// keep the archive or its entries.
 func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
-	resp, sent, err := c.respond(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	client := *c.http
+	client.Timeout = artifactDeadline()
+	resp, sent, err := c.respond(ctx, &client, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
 	if err != nil {
 		return err
 	}

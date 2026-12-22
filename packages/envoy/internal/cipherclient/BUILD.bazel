@@ -24,6 +24,7 @@ go_library(
         # one that tag selects, //packages/envoy/cmd/cipher:cipher_test_backoff's gotags, which
         # rules_go applies to that binary's dependencies; Gazelle reads the tag as false.
         "testhooks.go",  # keep
+        "tokenfile.go",
         "tokentransport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
@@ -87,6 +88,7 @@ go_test(
         "signinstore_test.go",
         "stub_test.go",
         "testhooks_test.go",
+        "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
         "wire_test.go",

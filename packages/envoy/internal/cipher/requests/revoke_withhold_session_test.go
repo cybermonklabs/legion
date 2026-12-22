@@ -52,7 +52,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 			principal := exchange.PersonPrincipal(fixtureOperator)
 			nameTheSession(t, m, enr, "sess-moved", principal)
 			_, grantID := grantOf(t, m, enr, key, "deploy the worker", "AUTO_TOKEN")
-			if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+			if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 				t.Fatalf("the session's own revoke: %v", err)
 			}
 			if c.endFirst {
@@ -99,7 +99,7 @@ func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	principal := exchange.PersonPrincipal(fixtureOperator)
 	nameTheSession(t, m, enr, "sess-in-flight", principal)
 	_, grantID := grantOf(t, m, enr, key, "deploy the worker", "AUTO_TOKEN")
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("the session's own revoke: %v", err)
 	}
 	n, nKey := newEnrollment(t, m.Store, "session", "box-n-"+t.Name(), new(fixtureOperator), nil)

@@ -591,7 +591,7 @@ func TestAnEndedRequestReportsOnlyCompletedValueRemoval(t *testing.T) {
 		end  func(t *testing.T, pr *profileRig, grantID string)
 	}{
 		{"a real broker's grant revoked", func(t *testing.T, pr *profileRig, grantID string) {
-			if err := pr.grants.machine.Load().RevokeGrant(t.Context(), grantID, pr.enrollmentID); err != nil {
+			if err := pr.grants.machine.Load().RevokeGrant(t.Context(), grantID, pr.enrollmentID, nil); err != nil {
 				t.Fatalf("RevokeGrant(%s): %v", grantID, err)
 			}
 		}},

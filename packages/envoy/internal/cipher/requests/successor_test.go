@@ -464,3 +464,63 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 		})
 	}
 }
+
+func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	ask := func(session string) string {
+		t.Helper()
+		r, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), session)
+		if err != nil || r.GrantID == nil {
+			t.Fatalf("%s: create = %+v, %v; want an automatic grant", session, r, err)
+		}
+		return *r.GrantID
+	}
+	b := ask("session-b")
+	age(t, m, b, time.Minute)
+	a := ask("session-a")
+	// On the base a normal ask reuses B's grant. Stage A's later grant through the existing
+	// successor path in that case, so this test still exercises B's successor rather than Create.
+	if a == b {
+		r, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a", b)
+		if err != nil || r.GrantID == nil || *r.GrantID == b {
+			t.Fatalf("stage session A's later grant: %+v, %v", r, err)
+		}
+		a = *r.GrantID
+	}
+	next, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	if err != nil || next.GrantID == nil || *next.GrantID == a || *next.GrantID == b {
+		t.Fatalf("session B's successor = %+v, %v; want a new grant, not session A's %s or B's original %s", next, err, a, b)
+	}
+	again, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {
+		t.Fatalf("session B's second successor = %+v, %v; want its own successor %s", again, err, *next.GrantID)
+	}
+}
+
+func TestTheLockedOrdinaryLookupDoesNotReuseAnotherSessionsGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a")
+	if err != nil || first.GrantID == nil {
+		t.Fatalf("session A's request = %+v, %v; want a live grant", first, err)
+	}
+	for _, row := range []struct {
+		session  string
+		mayWrite bool
+	}{
+		{"session-a", false},
+		{"session-b", true},
+	} {
+		tx, err := m.Store.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := requestScope{enrollmentID: enrollment, session: Session{Request: row.session}}
+		mayWrite, err := lockedForInsert(t.Context(), tx, scope, []string{"AUTO_TOKEN"}, first.LifetimeSeconds, true, record.Target{}, nil, "", nil)
+		_ = tx.Rollback(t.Context())
+		if err != nil || mayWrite != row.mayWrite {
+			t.Fatalf("locked recheck for %s = %t, %v; want may-write %t", row.session, mayWrite, err, row.mayWrite)
+		}
+	}
+}

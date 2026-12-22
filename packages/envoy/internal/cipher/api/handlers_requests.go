@@ -206,7 +206,7 @@ type sessionRefusal struct {
 	SessionID *string `json:"session_id"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
-	// Whether the broker knows the session ids match; false also covers an unknown id.
+	// Whether the request belongs to the asking session, including an unnamed match.
 	ThisSession bool `json:"this_session"`
 }
 
@@ -248,8 +248,7 @@ type createRequestResponse struct {
 	// its own, which equals the one asked for. A client that asked for a lifetime and reads null,
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
-	// True when the request joined an identical pending request of the same enrollment, which
-	// may have been made by another session of the same sign-in.
+	// True when the request joined an identical pending request of the same session.
 	Coalesced bool `json:"coalesced,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
@@ -334,10 +333,10 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.As(err, &pending):
-		// The one-pending-request rule: the enrollment's pending request for one of the names,
-		// which every session signing with the enrollment's key shares. The answer names it, the
-		// session id, its reason, and whether it is the asking session's own.
 		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
+		return
+	case errors.Is(err, requests.ErrPendingRequestLimit):
+		writeError(w, http.StatusConflict, "PENDING_REQUEST_LIMIT", err.Error())
 		return
 	case errors.Is(err, requests.ErrSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
@@ -657,19 +656,47 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	}
 }
 
-// cancelRequest ends a pending request for an enrollment of the same owner
-// (requests.Machine.Cancel), subject to the same private-project and roster checks as a read.
+// sessionActionBody is the optional body of a request cancel or grant revoke.
+type sessionActionBody struct {
+	// The calling session's id, used when the enrollment names none. With no body, or if
+	// neither names a session, only the owner check applies.
+	SessionID string `json:"session_id"`
+}
+
+func readSessionAction(w http.ResponseWriter, r *http.Request) (*string, bool) {
+	if r.ContentLength == 0 {
+		return nil, true
+	}
+	var body sessionActionBody
+	if !readJSON(w, r, &body, "INVALID_REQUEST") {
+		return nil, false
+	}
+	return &body.SessionID, true
+}
+
+// cancelRequest ends a pending request for an enrollment of the principal that made it.
+// With a body, a known caller session must also match the request's session (403 NOT_YOURS).
+// Before that check, a session other than the one that holds the request is answered 404 exactly as
+// for an id no request has when the request touches a private project the session cannot see, and
+// 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could not say.
 func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "REQUEST_ID_INPUT", "request")
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
+	}
+	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "cancel request", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, requests.ErrTerminal):
 		writeError(w, http.StatusConflict, "REQUEST_TERMINAL", err.Error())
@@ -801,12 +828,19 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
+	}
+	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "revoke grant", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
