@@ -113,3 +113,34 @@ func TestACallHandedAnotherValueThanItsCallsIsReported(t *testing.T) {
 		reported(census, 97, "layers", "api.server.routeLayers", ""),
 	)
 }
+
+// The census holds how routeLayers and judgeStep leave routeLayerTable's loop
+// (testdata/layerverdicts). judgeStep's returns after a row's judge where the judge's error or an
+// answer Census.LayerVerdicts names decides them are not reported, and its returns where the judge
+// marks the step for the layers after it (marked) or reads the step's target only inside the
+// handler (unreadInHandler) are: both let the step go on. judgeStep's deferred recover, the defer
+// and the recover each, and its panic in the loop are reported, and so is a LayerVerdicts entry
+// that names no field of the judge's answer. routeLayers' loop, which steps its index in its body
+// as well, is no loop of the form the census reads.
+func TestALoopLeftWhereNoVerdictDecidesIsReported(t *testing.T) {
+	t.Parallel()
+	verdicts := map[string]string{
+		"api.layerJudgement.refusal":      "a test entry",
+		"api.layerJudgement.inputRefusal": "a test entry",
+		"api.layerJudgement.unreadable":   "a test entry",
+		"api.layerJudgement.atCall":       "a test entry",
+		"api.layerJudgement.gone":         "an entry that names no field",
+	}
+	table := Census{StatusAnswerers: answerers, LayerVerdicts: verdicts, Results: map[SiteKey]string{
+		{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: "judgeStep answers each part of the layer's answer in a case of its own",
+	}}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layerverdicts"), newAnalyzer(held(t, table, "layerverdicts")), linttest.Unmatched, apiTree),
+		reported(census, 112, "layers", "api.server.judgeStep", "Census.LayerVerdicts names api.layerJudgement.gone"),
+		reported(census, 113, "layers", "api.server.judgeStep", ""),
+		reported(census, 113, "layers", "api.server.judgeStep", ""),
+		reported(census, 132, "layers", "api.server.judgeStep", ""),
+		reported(census, 134, "layers", "api.server.judgeStep", ""),
+		reported(census, 137, "layers", "api.server.judgeStep", ""),
+		reported(census, 93, "layers", "api.server.routeLayers", ""),
+	)
+}

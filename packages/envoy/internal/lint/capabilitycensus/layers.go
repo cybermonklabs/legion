@@ -48,7 +48,7 @@ type layerRow struct {
 // handlers is the local each wrap call of routeLayers' loop is passed and assigns, the handler the
 // loop wraps from row to row. owners is the declared function of package api each parameter is a
 // parameter of; taken each such function a non-test file names but to call it or as a row's wrap;
-// next what nextLayer read of each parameter.
+// next what nextLayer read of each parameter. verdicts is Census.LayerVerdicts.
 type layerTable struct {
 	rows     []layerRow
 	calls    map[*call]layerCall
@@ -56,6 +56,14 @@ type layerTable struct {
 	owners   map[*types.Var]*node
 	taken    map[*types.Func]bool
 	next     map[*types.Var]layerState
+	verdicts map[string]string
+}
+
+// loopRow is a local of routeLayers or judgeStep that holds a row of routeLayerTable
+// (readLayerLoop), and the index it reads the row at, nil for a range's value.
+type loopRow struct {
+	object types.Object
+	index  ast.Expr
 }
 
 // layerCall is a call the layer table settles: the field of the rows whose functions it runs, or
@@ -77,13 +85,14 @@ const (
 // readLayers reads routeLayerTable's literal row by row, as rows reads the route table and
 // bindings the going catalogue; reads each call through a row's applies, wrap or judge in the loops
 // of routeLayers and judgeStep as a call of the functions the rows name there, and holds both
-// functions to those loops (readLayerLoop, readLayersHandler, readStepCalls with stepCalls,
-// Census.JudgeStepCalls, and readJudgeArguments); and reads each call of a next-layer parameter as
-// no call (readNextLayers). A package with no routeLayerTable has none of these.
-func (r *reader) readLayers(files []*ast.File, stepCalls map[string]string) {
+// functions to those loops (readLayerLoop, readLayerExits, readLayersHandler, readStepCalls with
+// census.JudgeStepCalls, readJudgeArguments, and readVerdicts with census.LayerVerdicts); and
+// reads each call of a next-layer parameter as no call (readNextLayers). A package with no
+// routeLayerTable has none of these.
+func (r *reader) readLayers(files []*ast.File, census Census) {
 	r.layerTable = layerTable{
 		calls: map[*call]layerCall{}, handlers: map[*call]*types.Var{}, owners: map[*types.Var]*node{},
-		taken: map[*types.Func]bool{}, next: map[*types.Var]layerState{},
+		taken: map[*types.Func]bool{}, next: map[*types.Var]layerState{}, verdicts: census.LayerVerdicts,
 	}
 	table, _ := r.pass.Pkg.Scope().Lookup(layerTableVar).(*types.Var)
 	if table == nil {
@@ -97,11 +106,13 @@ func (r *reader) readLayers(files []*ast.File, stepCalls map[string]string) {
 				continue
 			}
 			r.readLayerLoop(n, table, defined)
+			r.readLayerExits(n)
 			if name == routeLayersName {
 				r.readLayersHandler(n)
 			} else {
-				r.readStepCalls(n, stepCalls)
+				r.readStepCalls(n, census.JudgeStepCalls)
 				r.readJudgeArguments(n)
+				r.readVerdicts(n)
 			}
 		}
 	}
@@ -194,7 +205,8 @@ func namingIdent(expression ast.Expr) *ast.Ident {
 // a loop whose header names table) runs the function each row names in that field; a use of such
 // a local but to make such a call is a fault, since the census could not tell what it runs. Each
 // call is credited to every row, so n is held to the one loop whose rows are the rows a request
-// meets (readLoopForm). defined takes each use of table that defines such a local.
+// meets (readLoopForm), which reads each such local where this reads it, by the statement that
+// defines it. defined takes each use of table that defines such a local.
 func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident]bool) {
 	info := r.pass.TypesInfo
 	var loops []ast.Node
@@ -211,9 +223,10 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
+	rows := map[ast.Node]loopRow{}
 	held := map[types.Object]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
-		var operand, local ast.Expr
+		var operand, local, index ast.Expr
 		switch x := visited.(type) {
 		case *ast.RangeStmt:
 			if x.Tok == token.DEFINE {
@@ -222,14 +235,15 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		case *ast.AssignStmt:
 			inLoop := slices.ContainsFunc(loops, func(loop ast.Node) bool { return loop.Pos() <= x.Pos() && x.End() <= loop.End() })
 			if inLoop && x.Tok == token.DEFINE && len(x.Lhs) == 1 && len(x.Rhs) == 1 {
-				if index, ok := ast.Unparen(x.Rhs[0]).(*ast.IndexExpr); ok {
-					operand, local = index.X, x.Lhs[0]
+				if element, ok := ast.Unparen(x.Rhs[0]).(*ast.IndexExpr); ok {
+					operand, local, index = element.X, x.Lhs[0], element.Index
 				}
 			}
 		}
 		tableIdent, ok := ast.Unparen(operand).(*ast.Ident)
 		localIdent, isIdent := local.(*ast.Ident)
 		if ok && isIdent && info.Uses[tableIdent] == table && info.Defs[localIdent] != nil {
+			rows[visited] = loopRow{object: info.Defs[localIdent], index: index}
 			held[info.Defs[localIdent]] = true
 			defined[tableIdent] = true
 		}
@@ -269,7 +283,7 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
-	r.readLoopForm(n, table, loops)
+	r.readLoopForm(n, table, loops, rows)
 }
 
 // readLayersHandler holds routeLayers, n, to its table loop: the handler each wrap call of the

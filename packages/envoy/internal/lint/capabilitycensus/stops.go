@@ -153,6 +153,13 @@ type Census struct {
 	// instance), with why it judges no layer (layers.go). An entry judgeStep does not call is a
 	// fault.
 	JudgeStepCalls map[string]string
+	// LayerVerdicts are the fields of the answer of a row's judge (routeLayerTable) that end the
+	// step, by "<package>.<type>.<field>", each with why the call stops at that layer: judgeStep's
+	// loop may return after a row's judge only in a branch that the judge's error, or one of these
+	// fields not nil or true, decides, since a return on any other field, as one that marks the
+	// step for the layers after it, skips layers the call meets (layers_loops.go). An entry that
+	// names no field of the answer of a row's judge is a fault.
+	LayerVerdicts map[string]string
 	// ResultOnly are the calls of the standard library that compute only their result, which the
 	// walk of the capability route's writes passes (writes.go): a package by its path ("strings"),
 	// a function by its package's path and its name ("fmt.Sprintf"), a type by its package's path
@@ -502,6 +509,7 @@ var Stops = Census{
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
 	JudgeStepCalls:  judgeStepCalls,
+	LayerVerdicts:   layerVerdicts,
 	StatusAnswerers: statusAnswerers,
 	StatusReaders:   statusReaders,
 	NoStatus:        noStatus,
