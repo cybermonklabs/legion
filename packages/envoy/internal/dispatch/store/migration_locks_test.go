@@ -200,7 +200,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// The drop of the old Legion facts engine's tables takes ACCESS EXCLUSIVE on each table it
 		// drops, on legion_observations, whose trigger it drops, and on projects, which
 		// issue_filings references (heldAccessExclusiveAdmitted says why that one is admitted).
-		"20261222103011_legion_engines_drop": {
+		"20261222125920_legion_engines_drop": {
 			"issue_facts":          {"AccessExclusiveLock"},
 			"issue_facts_computed": {"AccessExclusiveLock"},
 			"issue_facts_cursor":   {"AccessExclusiveLock"},
@@ -226,7 +226,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// the test admits, by migration stem and relation, with why. Each is on its migration's exact
 	// list in wantAboveAccessRead too, so the migration is held to taking that lock and no other.
 	heldAccessExclusiveAdmitted := map[string]map[string]string{
-		"20261222103011_legion_engines_drop": {
+		"20261222125920_legion_engines_drop": {
 			"projects": "issue_filings references projects (key) by foreign key, and its drop removes the key's triggers on projects, " +
 				"which takes ACCESS EXCLUSIVE on projects as a drop of the constraint alone does, so no form of the drop avoids it; " +
 				"the migration reads no row and rewrites nothing, so it holds the lock for the catalog change alone, to its commit, " +

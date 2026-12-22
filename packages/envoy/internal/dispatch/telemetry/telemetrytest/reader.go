@@ -52,9 +52,10 @@ type readerSetup struct {
 	log                       string
 }
 
-// runningReader is a reader that runs: stop ends it and waits until it has.
+// runningReader is a reader that runs: stop ends it and waits until it has, and kill ends it with
+// SIGKILL, no shutdown at all, and waits until it has.
 type runningReader struct {
-	stop func(t testing.TB)
+	stop, kill func(t testing.TB)
 }
 
 // StartReader starts the store's reader: Redpanda Connect on the configuration the schema ships
@@ -62,9 +63,36 @@ type runningReader struct {
 // if the server lacks it and grants legion_bus_writer, so the migrations must have applied. It runs
 // Options.ReaderBinary as a subprocess where one is given, and Options.ReaderImage (the store
 // image helper's by default) in a container otherwise; it returns once the reader's HTTP server
-// answers, and the reader runs until StopReader or the test's end. Every reader of the store logs
-// to one file, ReaderLog.
+// answers, and the reader runs until StopReader, KillReader or the test's end. Every reader of the
+// store logs to one file, ReaderLog.
 func (s *Store) StartReader(t testing.TB) {
+	t.Helper()
+	s.StartReaderOn(t, telemetry.ReaderConfig)
+}
+
+// StartReaderOn is StartReader on config in place of the configuration the schema ships, for a
+// control that runs a reader configured otherwise.
+func (s *Store) StartReaderOn(t testing.TB, config []byte) {
+	t.Helper()
+	s.startReader(t, config, s.reader.clickHouseNative)
+}
+
+// StartReaderAt is StartReader with the reader pointed at the store's server name alone, by the
+// name that server answers to alone, in place of the one every server answers to: a control's
+// reader, which the other server's being up does not help.
+func (s *Store) StartReaderAt(t testing.TB, name string) {
+	t.Helper()
+	server := s.server(t, name)
+	address := server.Native
+	if s.reader.store != "" {
+		address = net.JoinHostPort(server.Name, "9000")
+	}
+	s.startReader(t, telemetry.ReaderConfig, address)
+}
+
+// startReader starts the store's reader on config, inserting through the ClickHouse native
+// address clickHouse as the reader reaches it.
+func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	t.Helper()
 	if s.running != nil {
 		t.Fatal("start the store's reader: it already runs")
@@ -78,8 +106,8 @@ func (s *Store) StartReader(t testing.TB) {
 			t.Fatalf("make the reader's login: %s: %v", statement, err)
 		}
 	}
-	config := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
-	if err := os.WriteFile(config, telemetry.ReaderConfig, 0o644); err != nil {
+	path := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
+	if err := os.WriteFile(path, config, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var reader *runningReader
@@ -88,9 +116,9 @@ func (s *Store) StartReader(t testing.TB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader = s.startReaderProcess(t, config, log)
+		reader = s.startReaderProcess(t, path, clickHouse, log)
 	} else {
-		reader = s.startReaderContainer(t, config)
+		reader = s.startReaderContainer(t, path, clickHouse)
 	}
 	s.running = reader
 	t.Cleanup(func() {
@@ -112,6 +140,19 @@ func (s *Store) StopReader(t testing.TB) {
 	reader.stop(t)
 }
 
+// KillReader kills the store's reader's process with SIGKILL, as a pod's container is killed, so
+// it neither ends its inserts nor acknowledges what it read, and waits until it has ended;
+// StartReader starts a new one, as the pod's restart does.
+func (s *Store) KillReader(t testing.TB) {
+	t.Helper()
+	if s.running == nil {
+		t.Fatal("kill the store's reader: none runs")
+	}
+	reader := s.running
+	s.running = nil
+	reader.kill(t)
+}
+
 // ReaderLog is everything every reader of the store has written so far, in order.
 func (s *Store) ReaderLog(t testing.TB) string {
 	t.Helper()
@@ -122,30 +163,32 @@ func (s *Store) ReaderLog(t testing.TB) string {
 	return string(text)
 }
 
-// readerEnv is the reader's environment, its HTTP server at address.
-func (s *Store) readerEnv(t testing.TB, address string) map[string]string {
+// readerEnv is the reader's environment, its HTTP server at address and ClickHouse's native
+// interface at clickHouse.
+func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]string {
 	t.Helper()
-	if s.reader.natsURL == "" || s.reader.clickHouseNative == "" {
-		t.Fatalf("start the store's reader: it needs the NATS servers (%q) and ClickHouse's native interface (%q) as it reaches them; a store given running servers takes them from Options.NATSURL and Options.ClickHouseNative", s.reader.natsURL, s.reader.clickHouseNative)
+	if s.reader.natsURL == "" || clickHouse == "" {
+		t.Fatalf("start the store's reader: it needs the NATS servers (%q) and ClickHouse's native interface (%q) as it reaches them; a store given running servers takes them from Options.NATSURL and Options.ClickHouseNative", s.reader.natsURL, clickHouse)
 	}
 	return map[string]string{
 		"LEGION_READER_NATS_URLS":           s.reader.natsURL,
 		"LEGION_READER_NATS_USER":           readerNATSUser,
 		"LEGION_READER_NATS_PASSWORD":       readerNATSPassword,
-		"LEGION_READER_CLICKHOUSE_ADDRESS":  s.reader.clickHouseNative,
+		"LEGION_READER_CLICKHOUSE_ADDRESS":  clickHouse,
 		"LEGION_READER_CLICKHOUSE_USER":     Connect.User,
 		"LEGION_READER_CLICKHOUSE_PASSWORD": Connect.Password,
 		"LEGION_READER_HTTP_ADDRESS":        address,
 	}
 }
 
-// startReaderProcess runs the reader binary on config, its output appended to log.
-func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *runningReader {
+// startReaderProcess runs the reader binary on config, inserting through clickHouse, its output
+// appended to log.
+func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log *os.File) *runningReader {
 	t.Helper()
 	address := freeAddress(t)
 	command := exec.Command(s.reader.binary, "run", config)
 	command.Env = os.Environ()
-	for name, value := range s.readerEnv(t, address) {
+	for name, value := range s.readerEnv(t, address, clickHouse) {
 		command.Env = append(command.Env, name+"="+value)
 	}
 	command.Stdout, command.Stderr = log, log
@@ -171,18 +214,23 @@ func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *r
 			t.Errorf("the reader ran on %s after SIGTERM, so it was killed", readerStopDeadline)
 		}
 	}
+	kill := func(t testing.TB) {
+		t.Helper()
+		_ = command.Process.Kill()
+		<-ended
+	}
 	if err := awaitReader(t, address, ended, &waited); err != nil {
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop}
+	return &runningReader{stop: stop, kill: kill}
 }
 
-// startReaderContainer has the store image helper run the reader image on config, its output
-// appended to the store's reader log: on the store's network, where it reaches the servers by
-// their aliases and serves at 0.0.0.0:4195, or, for a store given running servers, on the host's,
-// at an address of its own.
-func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader {
+// startReaderContainer has the store image helper run the reader image on config, inserting
+// through clickHouse, its output appended to the store's reader log: on the store's network,
+// where it reaches the servers by their aliases and serves at 0.0.0.0:4195, or, for a store given
+// running servers, on the host's, at an address of its own.
+func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *runningReader {
 	t.Helper()
 	address := "0.0.0.0:4195"
 	if s.reader.store == "" {
@@ -190,10 +238,17 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 	}
 	image := cmp.Or(s.reader.image, "the store image helper's reader image")
 	started := startContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: s.reader.store, ReaderImage: s.reader.image,
-		ReaderConfig: config, Env: s.readerEnv(t, address), Log: s.reader.log}, "the reader's container from "+image)
+		ReaderConfig: config, Env: s.readerEnv(t, address, clickHouse), Log: s.reader.log}, "the reader's container from "+image)
 	stop := func(t testing.TB) {
 		t.Helper()
 		stopContainers(t, started.ID, "the reader's container")
+	}
+	// A killed container is removed, as a pod's killed container is replaced: StartReader starts
+	// another.
+	kill := func(t testing.TB) {
+		t.Helper()
+		actContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: started.ID, Action: helper.ActionKill})
+		stop(t)
 	}
 	if started.Address != "" {
 		address = started.Address
@@ -202,7 +257,7 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 		stop(t)
 		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop}
+	return &runningReader{stop: stop, kill: kill}
 }
 
 // awaitReader waits until the reader's HTTP server at address answers /ping, for at most
