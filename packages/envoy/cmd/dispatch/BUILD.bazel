@@ -60,10 +60,7 @@ MERGE_BOT_RUNTIME = [
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
 ]
 
-# The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
-# no CI configuration starts: dispatch_test skips them and dispatch_textsearch_refusals_test,
-# tagged manual, runs them by hand with the rows' variables (pg_textsearch_boot_test.go says how
-# each server is made), so no CI run reports their skips as a pass.
+# The boot refusal rows run separately with two Postgres extension configurations.
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
@@ -426,9 +423,7 @@ go_test(
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
-    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
-    # tagged run's --test_filter still selects its tag's rows.
+    # The split targets run these cases. Other build tags still select their own rows.
     args = [
         "-test.skip",
         anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
@@ -658,7 +653,8 @@ go_test_part(
     tools = ["source_tree_git"],
 )
 
-# TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
+# Both refusal rows use the pinned distribution: the declared service for a database
+# with a restricted extension path, and a second cluster started without the preload.
 # keep
 go_test_part(
     name = "dispatch_textsearch_refusals_test",
@@ -667,14 +663,17 @@ go_test_part(
         "-test.run",
         anchored(TEXTSEARCH_REFUSALS),
     ],
-    env_inherit = [
-        "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-        "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
+    data = _DISPATCH_TEST_DATA + [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
     ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    deadline = 120,
+    env = {
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },
+    services = ["postgres"],
+    timeout = "moderate",
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
