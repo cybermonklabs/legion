@@ -189,7 +189,7 @@ func (e *NamesCarriedError) Error() string {
 // for as long as it runs, which no daemon revokes once the block is off (RevokeEnrollment leaves
 // it to its lease), and a stopped one carries its grants for BROKER_SESSION_CARRY_SECONDS from its
 // lease's lapse. No bound an operator can work out covers a pod that still runs, so such a
-// daemon's names are released only with agent_secrets on (docs/kubernetes.md; review of #4355).
+// daemon's names are released only with agent_secrets on (docs/kubernetes/operator-configuration.md; review of #4355).
 //
 // A release with no name to free asks no broker (CheckedNothing), and still marks an abandoned
 // session the record does not yet mark released. Every name of that session is freed or is a name

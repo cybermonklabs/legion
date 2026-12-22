@@ -106,6 +106,7 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 type windowTestGitHub struct {
 	mu            sync.Mutex
 	requests      atomic.Int64
+	reply         func(http.ResponseWriter, string, string) bool // path and GraphQL query, if any
 	rulesETag     string
 	restRetry     bool             // answer 502 once per pull request, then serve its payload
 	pulls         []map[string]any // The repository's open pull requests, in list order.
@@ -329,6 +330,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
+		if state.reply != nil && state.reply(w, req.URL.Path, body.Query) {
+			return
+		}
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		var errs []any
 		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
@@ -524,7 +528,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		mustEncode(t, w, []any{})
 	})
 	client := newAppClient(t, githubtest.Spec{
-		Handle: fake.mux.ServeHTTP,
+		Handle: func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/graphql" {
+				state.mu.Lock()
+				answered := state.reply != nil && state.reply(w, req.URL.Path, "")
+				state.mu.Unlock()
+				if answered {
+					return
+				}
+			}
+			fake.mux.ServeHTTP(w, req)
+		},
 		Record: func(*http.Request) { state.requests.Add(1) },
 	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
@@ -532,27 +546,36 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	return r, state
 }
 
-// callPastPageRetries runs call, a Pass or a Refresh of r, on a goroutine of its own, and moves
-// r's fake clock (newWindowTestReconcile) past each wait a page read of the call makes before it
-// asks GitHub again (githubPageBackoff), in order: spans are those waits, each githubPageRetryWait
-// times the try it follows. It moves the fake past a wait only once the read has armed it, and
-// returns what call returned; with no spans it only waits for call. A read that arms no such wait,
-// or a call that never returns, fails the row at the shared wait's give-up, naming what it waited
-// for.
+// callPastPageRetries moves the fake clock only after call arms each listed wait.
 func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, spans ...time.Duration) error {
 	t.Helper()
 	waits, ok := r.clock.(*clocktest.Fake)
 	if !ok {
 		t.Fatalf("the reconcile's clock is %T, want the fake newWindowTestReconcile gives it", r.clock)
 	}
-	done := make(chan error, 1)
-	go func() { done <- call() }()
+	done := make(chan struct{})
+	var err error
+	go func() {
+		err = call()
+		close(done)
+	}()
 	for i, span := range spans {
 		at := waits.Now().Add(span)
-		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again", i+1, len(spans), span), at)
+		finished := testwait.Until(t, fmt.Sprintf("the call to return or arm page retry wait %d of %d, %s", i+1, len(spans), span), func() (bool, bool) {
+			select {
+			case <-done:
+				return true, true
+			default:
+				return false, slices.ContainsFunc(waits.Armed(), at.Equal)
+			}
+		})
+		if finished {
+			t.Fatalf("call returned %v before arming retry wait %d of %d (%s)", err, i+1, len(spans), span)
+		}
 		waits.Set(at)
 	}
-	return testwait.Receive(t, "the call past its page reads' waits", done)
+	testwait.Receive(t, "the call past its page reads' waits", done)
+	return err
 }
 
 // seedWindowHead writes an open pull request's head row, head-<n> on branch-<n>, as its events
@@ -1790,7 +1813,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		}
 	}
 	check("main", []string{"ci-ok"}, false, page{reply: `"old"`, body: `[` + rule + `]`, status: 200})
-	check("main", nil, true, page{sent: `"old"`, body: `{"message":"temporarily unavailable"}`, status: 502})
+	check("main", nil, true, page{sent: `"old"`, body: `{"message":"temporarily unavailable"}`, status: http.StatusServiceUnavailable})
 	check("main", nil, false, page{sent: `"old"`, reply: `"removed"`, body: `[]`, status: 200})
 	check("trunk", []string{"ci-ok"}, false, page{reply: `"other"`, body: `[` + rule + `]`, status: 200})
 	check("trunk", []string{"CodeQL", "ci-ok"}, false,

@@ -43,8 +43,9 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 }
 
 // ResultsAt reads the issue's acceptance and the checks that apply to the pull request at head.
-// It uses the stored pull request heads to place checks and fails an applicable check if the
-// requested head is not the stored open head. A missing stored pull request is an error.
+// It uses the stored pull request heads to place checks, with the open heads in repo taken from
+// the issue's explicit claims (gateOpenHeads), and fails an applicable check if the requested head
+// is not the stored open head. A missing stored pull request is an error.
 // CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
 // heads a listing read would have selected, including when a later read fails.
 // A pull request needs its own acceptance at head or across only merges of the base.
@@ -57,11 +58,12 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil)
+	claims := &gateOpenHeads{repo: repo, number: number}
+	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -72,8 +74,8 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
 // CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
 // answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
-	row, err := g.storedGateHead(ctx, issueKey, repo, number)
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {
+	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -85,7 +87,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.HeadRef)
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
 	passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
 	if err != nil {
@@ -99,8 +101,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int) (delivery.AttributedHead, error) {
+// storedGateHead is the asked pull request's stored head among the issue's attributed heads, with
+// the open heads of repo taken from the issue's explicit claims (gateOpenHeads.heads).
+func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
+	if err == nil {
+		heads, err = claims.heads(ctx, g.s, issueKey, heads)
+	}
 	if err == nil {
 		err = g.faults["stored heads"]
 	}
