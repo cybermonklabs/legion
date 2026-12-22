@@ -187,7 +187,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
+		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, statement_timestamp()
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+inboxListFilter+`
@@ -203,11 +203,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	asks := []inboxAsk{}
+	var listedAt time.Time
 	for rows.Next() {
 		var ask inboxAsk
 		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
+		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil, &listedAt)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -243,10 +244,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	// Read gates for the same issues the Inbox listed, in its ask-details batch. A batch is one
-	// transaction, so the asks' counts stay out of it and are read in slices once the read's
-	// transaction has committed (countAskBacklinksInSlices): each slice takes a connection of the
-	// pool, which refuses a second one to a caller that still holds the transaction's.
+	// Read gates for the same issues the Inbox listed, in its ask-details batch. The asks' counts and
+	// their threads are read in slices once the read's transaction has committed
+	// (countAskBacklinksInSlices, readInboxAskThreads), each slice a transaction of its own, so no
+	// transaction grows with the Inbox; a slice takes a connection of the pool, which refuses a
+	// second one to a caller that still holds the transaction's.
 	batch := &pgx.Batch{}
 	applyAskDetails := queueAskReadDetailsCounted(r.Context(), batch, caller, askPointers, false)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
@@ -260,20 +262,20 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.readAskThreads(ctx, tx, caller, askIDs, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The Inbox's asks and the threads under them are one read of the stored trees: each row
+	// registers its texts with this reader, and one query answers the page.
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	threads, err := s.readInboxAskThreads(ctx, caller, credential, askIDs, listedAt, reader)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

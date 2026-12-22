@@ -605,6 +605,12 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 	}
 }
 
+// No reply reaches a reader who may not read it, nor one written after the reader's list was read.
+// GET /api/v2/asks reads each thread in its list's snapshot. The Inbox reads the threads once its
+// list's transaction has committed, a slice of asks a transaction (readInboxAskThreads), so at a
+// later moment: a slice reads the threads of the asks its caller may still see, so the thread of an
+// ask whose project Bob lost after the list is empty, and leaves out each reply written after the
+// list's statement time, so a reader who still has access reads the replies up to that time.
 func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
@@ -655,11 +661,27 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			if !commits.Fired() || newReply == "" {
 				t.Fatal("no private reply landed between the root read and thread hydration")
 			}
-			if !slices.Equal(got, []string{first.ID}) {
+			if slices.Contains(got, newReply) {
+				t.Errorf("Bob's thread contains the private reply %s written after he lost access: %v", newReply, got)
+			}
+			if path == "/api/v1/inbox" {
+				if len(got) != 0 {
+					t.Errorf("the Inbox read Bob's thread once he had lost the ask's project, and it holds %v, want no reply: a slice reads the threads of the asks its caller may still see", got)
+				}
+			} else if !slices.Equal(got, []string{first.ID}) {
 				t.Errorf("Bob's thread contains %v, want only the public reply %s", got, first.ID)
 			}
-			if got := replyIDs("alice"); !slices.Equal(got, []string{first.ID, newReply}) {
-				t.Errorf("the owner's thread contains %v, want both replies %s and %s", got, first.ID, newReply)
+			var newer string
+			commits.Arm(func() {
+				newer = createThreadComment(t, writer, issue.Key,
+					map[string]any{"ask_id": ask, "body": "A reply after the owner's list was read."}, "alice").ID
+			})
+			got = replyIDs("alice")
+			if !commits.Fired() || newer == "" {
+				t.Fatal("no reply landed between the owner's list read and her thread's")
+			}
+			if !slices.Equal(got, []string{first.ID, newReply}) {
+				t.Errorf("the owner's thread contains %v, want the replies %s and %s written before her list was read, and not %s written after it", got, first.ID, newReply, newer)
 			}
 		})
 	}

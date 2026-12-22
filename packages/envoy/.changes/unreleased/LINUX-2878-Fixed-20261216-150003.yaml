@@ -4,11 +4,16 @@ body: |-
   Each figure was measured on the recipe's fixture with the shared buffers emptied first and each
   page read charged at production's 0.687 ms.
   - The Inbox and an issue's ask list read their asks' threads (replies, rewordings, followers,
-    and the claimant and route of each ask) 100 asks a statement, each statement its own
-    transaction. Over an Inbox of 998 asks the reach read was one statement that read the whole
-    issues table, 2,456 pages, 1.70 s, and the reply chain read 1,651 pages, 1.16 s. In slices of
-    100, the reach read's longest statement takes 0.12 to 0.16 s, the reply chain's 0.69 s, and
-    the two statements that read the replies' blocks 1.06 to 1.55 s in all.
+    and the claimant and route of each ask) 100 asks at a time. An issue's ask list sends each
+    read of 100 asks as a statement of its own, its own transaction. The Inbox reads them once
+    its list's transaction has committed, each slice of 100 asks in a read-only transaction of
+    its own, so a thread reflects a moment a little later than the list: a slice reads the
+    threads of the asks the caller can still see, so a caller who loses access to a project
+    during the read gets the threads of its asks empty, and it leaves out each reply written
+    after the list was read. Over an Inbox of 998 asks the reach read was one statement that
+    read the whole issues table, 2,456 pages, 1.70 s, and the reply chain read 1,651 pages,
+    1.16 s. In slices of 100, the reach read's longest statement takes 0.12 to 0.16 s, the reply
+    chain's 0.69 s, and the two statements that read the replies' blocks 1.06 to 1.55 s in all.
   - The block index's window write puts its own bounds on each transaction from its begin:
     statement_timeout 3.5 s and transaction_timeout 4.5 s, set to 0 first, with the client's
     deadline at 5 s. Before, the statements had 3.5 s from the start of the call, the

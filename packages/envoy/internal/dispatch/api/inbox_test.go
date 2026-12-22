@@ -364,49 +364,72 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 	}
 }
 
-// askThreadReads records, for each statement a traced server sends alone (Pool.Query) with an
-// argument that lists asks, every one of them among asks, how many asks it lists: the reads of
-// the asks' threads (loadAskThreads) are such statements.
+// askThreadReads records, for each statement a traced server sends alone (Query, not in a batch)
+// for a counted request (countedRead) with an argument that lists asks, every one of them among
+// asks, how many asks it lists, and the most asks such statements of one transaction list in all:
+// the reads of the Inbox's asks' threads (readInboxAskThreads) are such statements. A statement
+// that starts on an idle connection begins a transaction, its own implicit one or the one its begin
+// opens.
 type askThreadReads struct {
-	mu    sync.Mutex
-	asks  map[string]bool
-	named []int
+	mu     sync.Mutex
+	asks   map[string]bool
+	named  []int
+	open   map[*pgx.Conn]map[string]bool
+	widest int
 }
 
-func (r *askThreadReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *askThreadReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(countedRead{}) == nil {
+		return ctx
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if conn.PgConn().TxStatus() == 'I' {
+		delete(r.open, conn)
+	}
 	for _, arg := range data.Args {
 		ids, ok := arg.([]string)
 		if !ok || len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool { return !r.asks[id] }) {
 			continue
 		}
 		r.named = append(r.named, len(ids))
+		listed := r.open[conn]
+		if listed == nil {
+			listed = map[string]bool{}
+			r.open[conn] = listed
+		}
+		for _, id := range ids {
+			listed[id] = true
+		}
+		r.widest = max(r.widest, len(listed))
 	}
 	return ctx
 }
 
 func (r *askThreadReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers how many asks each statement recorded since the last take listed.
-func (r *askThreadReads) take() []int {
+// take answers how many asks each statement recorded since the last take listed, and the most
+// asks the statements of one transaction listed.
+func (r *askThreadReads) take() (named []int, widest int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	named := r.named
-	r.named = nil
-	return named
+	named, widest = r.named, r.widest
+	r.named, r.widest = nil, 0
+	clear(r.open)
+	return named, widest
 }
 
-// TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes: the Inbox reads its asks' threads (the
-// replies, the rewordings, the followers and the reach, loadAskThreads) in statements of at most
-// askThreadSlice asks each, each its own transaction, and every ask carries the thread one
-// statement over all of them gives. Seven asks, three of them with a reply, are read once with one
-// slice over all seven and once with slices of three, which divide seven unevenly: each statement
-// of the second read lists at most three of the asks, four reads of three slices, and each ask's
-// thread is the one the first read gave it.
+// TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes: the Inbox reads its asks' threads (the asks
+// the caller may see, the replies, the rewordings, the followers and the reach,
+// readInboxAskThreads) in slices of at most askThreadSlice asks, each slice a transaction of its
+// own once the list's has committed, and every ask carries the thread one slice over all of them
+// gives. Seven asks, three of them with a reply, are read once with one slice over all seven and
+// once with slices of three, which divide seven unevenly: each statement of the second read lists
+// at most three of the asks, and so do the statements of each of its transactions, five reads of
+// three slices, and each ask's thread is the one the first read gave it.
 func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
 	// Not parallel: it writes the package variable askThreadSlice.
-	reads := &askThreadReads{asks: map[string]bool{}}
+	reads := &askThreadReads{asks: map[string]bool{}, open: map[*pgx.Conn]map[string]bool{}}
 	database := storetest.Open(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, reads)})
 	issue := createInteractionIssue(t, handler, "SLICE", "Asks whose threads are read in slices", "spec")
@@ -424,14 +447,15 @@ func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
 	}
 	reads.mu.Unlock()
 	reads.take()
-	// read serves GET /api/v1/inbox as alice with askThreadSlice at slice, and answers each ask's
-	// thread and how many asks each statement listing them listed.
+	// read serves GET /api/v1/inbox as alice with askThreadSlice at slice, on a counted request, and
+	// answers each ask's thread and how many asks each statement listing them listed. No
+	// transaction may list more than one slice of them.
 	read := func(slice int) (map[string]any, []int) {
 		t.Helper()
 		bound := askThreadSlice
 		askThreadSlice = slice
 		defer func() { askThreadSlice = bound }()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		response := countedGet(t, handler, "/api/v1/inbox")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/inbox in slices of %d: status=%d body=%s", slice, response.Code, response.Body.String())
 		}
@@ -439,7 +463,11 @@ func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
 		for _, row := range decodeBody[[]map[string]any](t, response) {
 			threads[fmt.Sprint(row["id"])] = row["thread"]
 		}
-		return threads, reads.take()
+		named, widest := reads.take()
+		if widest > slice {
+			t.Fatalf("GET /api/v1/inbox in slices of %d read the threads of %d asks in one transaction, want at most %d: each slice a transaction of its own, so none grows with the Inbox", slice, widest, slice)
+		}
+		return threads, named
 	}
 	whole, wholeNamed := read(len(asks))
 	if len(whole) != len(asks) {
@@ -454,8 +482,8 @@ func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
 			t.Errorf("read in slices of three, a statement of the inbox listed %d of the asks, want at most three", named)
 		}
 	}
-	if len(slicedNamed) < 12 {
-		t.Errorf("read in slices of three, %d statements of the inbox listed the asks, want at least twelve: four reads of three slices", len(slicedNamed))
+	if len(slicedNamed) < 15 {
+		t.Errorf("read in slices of three, %d statements of the inbox listed the asks, want at least fifteen: five reads of three slices", len(slicedNamed))
 	}
 	for _, id := range asks {
 		if !reflect.DeepEqual(sliced[id], whole[id]) {

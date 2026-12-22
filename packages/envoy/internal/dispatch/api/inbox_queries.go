@@ -8,6 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,13 +115,13 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // chain still grows with the replies its asks hold.
 var askThreadSlice = 100
 
-// loadAskThreads batches the initial data each ask card renders, for the Inbox and for an
-// issue's ask list. Both write paths normalise a reply under an ask to that ask's ask_id, so the
-// recursive reply_to walk only picks up rows a pre-0043 server wrote or is still draining; it
-// matches loadReplyChain exactly either way. Answers are not among the reads: an Inbox row is an
-// open ask and can have none, so a caller that does want them (an issue's ask list asked for a
-// thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
-// Inbox load scan `events` for answers that cannot exist. The roster is filled once these
+// loadAskThreads batches the initial data each ask card of an issue's ask list renders (the Inbox
+// reads its own, readInboxAskThreads). Both write paths normalise a reply under an ask to that
+// ask's ask_id, so the recursive reply_to walk only picks up rows a pre-0043 server wrote or is
+// still draining; it matches loadReplyChain exactly either way. Answers are not among the reads: an
+// Inbox row is an open ask and can have none, so a caller that does want them (an issue's ask list
+// asked for a thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making
+// every Inbox load scan `events` for answers that cannot exist. The roster is filled once these
 // database reads are finished, because the roster may call the listener and write to the store.
 // The reads take the asks askThreadSlice at a time, each read of a slice a statement and so a
 // transaction of its own.
@@ -136,54 +139,148 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 }
 
 func (s *server) readAskThreads(ctx context.Context, q queryer, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	rows, err := s.readAskThreadRows(ctx, q, who, askIDs)
+	if err != nil {
+		return nil, err
+	}
+	return rows.shape(askIDs, reader), nil
+}
+
+// inboxVisibleAsksStatement reads which of the asks $1 names the caller whose credential $2 binds
+// may see, by the access filter of the Inbox's list (askProjectVisible).
+var inboxVisibleAsksStatement = `
+		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+		select a.id::text
+		from asks a
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
+		where a.id = any($1::uuid[])
+		  and ` + askProjectVisible(inboxViewer)
+
+// readInboxAskThreads reads the threads of the Inbox's asks once the list's transaction has
+// committed, askThreadSlice asks at a time, each slice in a read-only transaction of its own, so no
+// transaction grows with the Inbox. A slice reads at a later moment than the list did, so it keeps
+// to what the list could show: it reads the threads of the asks the caller may still see by the
+// list's access filter (inboxVisibleAsksStatement), which leaves the thread of an ask whose project
+// the caller lost after the list empty, and it leaves out each reply written after listedAt, the
+// list's statement time.
+func (s *server) readInboxAskThreads(ctx context.Context, who model.Actor, credential []byte, askIDs []string, listedAt time.Time, reader *displayTreeReader) (map[string]askThread, error) {
+	rows := newAskThreadRows(len(askIDs))
+	for slice := range slices.Chunk(askIDs, askThreadSlice) {
+		var read askThreadRows
+		err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+			visible, err := inboxVisibleAsks(ctx, tx, credential, slice)
+			if err != nil {
+				return err
+			}
+			read, err = s.readAskThreadRows(ctx, tx, who, visible)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		rows.add(read)
+	}
+	for askID, replies := range rows.replies {
+		rows.replies[askID] = slices.DeleteFunc(replies, func(reply model.Comment) bool { return reply.CreatedAt.After(listedAt) })
+	}
+	return rows.shape(askIDs, reader), nil
+}
+
+// inboxVisibleAsks reads which of askIDs the caller whose credential binds may see
+// (inboxVisibleAsksStatement).
+func inboxVisibleAsks(ctx context.Context, q queryer, credential []byte, askIDs []string) ([]string, error) {
+	rows, err := q.Query(ctx, inboxVisibleAsksStatement, askIDs, credential)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks the caller may see: %w", err)
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the asks the caller may see: %w", err)
+	}
+	return visible, nil
+}
+
+// askThreadRows is what the reads behind the threads of a list of asks give, by ask id, before
+// the threads are shaped (shape). An ask the reads did not reach has no entry.
+type askThreadRows struct {
+	replies   map[string][]model.Comment
+	edits     map[string][]model.AskEdit
+	followers map[string][]model.AskFollower
+	reaches   map[string]askReach
+}
+
+func newAskThreadRows(size int) askThreadRows {
+	return askThreadRows{
+		replies:   make(map[string][]model.Comment, size),
+		edits:     make(map[string][]model.AskEdit, size),
+		followers: make(map[string][]model.AskFollower, size),
+		reaches:   make(map[string]askReach, size),
+	}
+}
+
+// readAskThreadRows reads the replies, the rewordings and the followers of askIDs, askThreadSlice
+// asks a statement, and then their reach.
+func (s *server) readAskThreadRows(ctx context.Context, q queryer, who model.Actor, askIDs []string) (askThreadRows, error) {
+	rows := newAskThreadRows(len(askIDs))
+	for slice := range slices.Chunk(askIDs, askThreadSlice) {
+		replies, err := s.loadInboxAskReplyChains(ctx, q, who, slice)
+		if err != nil {
+			return askThreadRows{}, err
+		}
+		edits, err := s.loadAskEditsByAsk(ctx, q, slice)
+		if err != nil {
+			return askThreadRows{}, err
+		}
+		followers, err := s.loadInboxAskFollowers(ctx, q, slice)
+		if err != nil {
+			return askThreadRows{}, err
+		}
+		maps.Copy(rows.replies, replies)
+		maps.Copy(rows.edits, edits)
+		maps.Copy(rows.followers, followers)
+	}
+	reaches, err := scanAskReaches(ctx, q, askIDs)
+	if err != nil {
+		return askThreadRows{}, err
+	}
+	maps.Copy(rows.reaches, reaches)
+	return rows, nil
+}
+
+func (rows askThreadRows) add(more askThreadRows) {
+	maps.Copy(rows.replies, more.replies)
+	maps.Copy(rows.edits, more.edits)
+	maps.Copy(rows.followers, more.followers)
+	maps.Copy(rows.reaches, more.reaches)
+}
+
+// shape is the thread of each of askIDs, an ask the reads did not reach keeping an empty one. Every
+// read of asks' threads shapes them here, over the reader of the request that asked for them, so
+// the replies' and the rewordings' texts ride in that one read of the table and what it did not
+// hold is stored back once.
+func (rows askThreadRows) shape(askIDs []string, reader *displayTreeReader) map[string]askThread {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
-		threads[askID] = askThread{
+		thread := askThread{
 			Replies:   []shapedComment{},
 			Edits:     []askEditRead{},
 			Answers:   []displaymodel.AskAnswerWithTree{},
 			Followers: []model.AskFollower{},
+			askReach:  rows.reaches[askID],
 		}
-	}
-	if len(askIDs) == 0 {
-		return threads, nil
-	}
-
-	replies := make(map[string][]model.Comment, len(askIDs))
-	edits := make(map[string][]model.AskEdit, len(askIDs))
-	followers := make(map[string][]model.AskFollower, len(askIDs))
-	for slice := range slices.Chunk(askIDs, askThreadSlice) {
-		sliceReplies, err := s.loadInboxAskReplyChains(ctx, q, who, slice)
-		if err != nil {
-			return nil, err
+		if replies, ok := rows.replies[askID]; ok {
+			thread.Replies = shapedComments(replies, reader)
 		}
-		sliceEdits, err := s.loadAskEditsByAsk(ctx, q, slice)
-		if err != nil {
-			return nil, err
+		if edits, ok := rows.edits[askID]; ok {
+			thread.Edits = askEditReads(edits, reader)
 		}
-		sliceFollowers, err := s.loadInboxAskFollowers(ctx, q, slice)
-		if err != nil {
-			return nil, err
+		if followers, ok := rows.followers[askID]; ok {
+			thread.Followers = followers
 		}
-		maps.Copy(replies, sliceReplies)
-		maps.Copy(edits, sliceEdits)
-		maps.Copy(followers, sliceFollowers)
-	}
-	reaches, err := scanAskReaches(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	// Both the Inbox and an issue's ask list shape their threads here, over the reader of the
-	// request that asked for them, so the replies' and the rewordings' texts ride in that one
-	// read of the table and what it did not hold is stored back once.
-	for askID, thread := range threads {
-		thread.Replies = shapedComments(replies[askID], reader)
-		thread.Edits = askEditReads(edits[askID], reader)
-		thread.Followers = followers[askID]
-		thread.askReach = reaches[askID]
 		threads[askID] = thread
 	}
-	return threads, nil
+	return threads
 }
 
 // loadAskReaches reads every listed ask's askReach, keyed by ask id: the claimant only while a
