@@ -63,8 +63,10 @@ export function finishBlock(element: HTMLElement): void {
 
 // Chromium reports text paint for a layout container, not every ancestor of the text.
 // Use the first rendered Markdown block as well as the root (plain-text fallback).
-function markFirstTextBlock(root: HTMLElement, marker: string): void {
-  root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+export function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
+  if (marker !== null) {
+    root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+  }
 }
 
 /** Tags `built`, a piece of a paint not yet on the page, and every text holder in it with the
@@ -77,11 +79,19 @@ export function tagHolders(built: Node, identifier: string | undefined): void {
   }
 }
 
-/** The body whole, into `element`, which is not yet on the page. A task form's comment draws as
- *  nothing: the tree serialized is the one `drawnTree` answers, which is `parsed` itself where
- *  nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, identifier) => {
-  element.replaceChildren(serializer.serializeFragment(drawnTree(parsed, taskComments).content));
+/** The body whole. A task form's comment draws as nothing: the tree serialized is the one
+ *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
+const paintBlock: PaintMarkdown = (
+  element,
+  parsed,
+  { serializer },
+  taskComments,
+  beforeAttach,
+  identifier
+) => {
+  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  beforeAttach?.(fragment);
+  element.replaceChildren(fragment);
   finishBlock(element);
   for (const block of element.children) tagHolders(block, identifier);
 };
@@ -349,8 +359,9 @@ function inBodyOrder(first: ReferenceAnchor, second: ReferenceAnchor): number {
 
 /** What every body draws from: the text, the reading of it the server sent, and what the
  *  surface drawing it says about it. One shape for the public body and for the painted one it
- *  hands its props to (`PaintedBody`). */
-interface MarkdownBodyProps {
+ *  hands its props to (`PaintedBody`). The editor variant uses the editor's boxes and the host's
+ *  paint, with no card below the text. The host loads the editor stylesheet before drawing. */
+type MarkdownBodyProps = {
   /** Draw the first link to each issue as its chip in a host that permits links, and mark each
    *  line of a list that a chip begins (`markChipLine`). */
   chips?: boolean;
@@ -403,14 +414,23 @@ interface MarkdownBodyProps {
    *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
-  variant?: "block" | "inline";
   /** Whether the text this body's references are read from (`referenceText`) is a whole stored
    *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
    *  live turn - read past the one byte order mark it may start with, as the server reads it and
    *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
    *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
   wholeText?: boolean;
-}
+} & (
+  | {
+      variant: "editor";
+      editor: {
+        className: string;
+        paint: PaintMarkdown;
+        wrap: (body: ReactNode) => ReactNode;
+      };
+    }
+  | { variant?: "block" | "inline"; editor?: never }
+);
 
 /**
  * Renders Markdown text through Proof's own parser and schema, so every question, answer,
@@ -494,6 +514,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
   chips = false,
+  editor,
   knownIssueKeys,
   elementTiming,
   markdown,
@@ -515,6 +536,7 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const asEditor = variant === "editor";
   // An inline body's words are timed by the part around it, which builds its own text box.
   const inboxOpenTiming = inline ? undefined : scopedTiming;
   const markFirstBlock = useCallback(
@@ -523,11 +545,13 @@ function PaintedBody({
     },
     [elementTiming]
   );
-  const sliceOptions = inline
-    ? {}
-    : preservePaintedNodes
-      ? { buildInSlices: buildBlockInSlices, preservePaintedNodes: true as const }
-      : { buildInSlices: buildBlockInSlices, paintInSlices: replaceBlockInSlices };
+  // The editor's own DOM is built in one piece, so its stand-in is too.
+  const sliceOptions =
+    inline || asEditor
+      ? {}
+      : preservePaintedNodes
+        ? { buildInSlices: buildBlockInSlices, preservePaintedNodes: true as const }
+        : { buildInSlices: buildBlockInSlices, paintInSlices: replaceBlockInSlices };
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -591,7 +615,7 @@ function PaintedBody({
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : paintBlock,
+    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
     {
       // A body outside an Inbox scope marks the first text block it builds with its root's
       // `elementTiming`; a body inside one tags every text holder with its identifier instead.
@@ -599,7 +623,7 @@ function PaintedBody({
         inline || inboxOpenTiming !== undefined || elementTiming === undefined
           ? undefined
           : markFirstBlock,
-      pictures: variant,
+      pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       inboxOpenTiming,
       inInboxScope: scopedTiming !== undefined,
@@ -641,21 +665,27 @@ function PaintedBody({
       </span>
     );
   }
+  const block = (
+    <div
+      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      data-markdown-fallback={isFallback || undefined}
+      data-markdown-pending={isPending || undefined}
+      {...{
+        [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
+        elementtiming: elementTiming,
+      }}
+      ref={blockRoot}
+    >
+      {links}
+      {chipPortals}
+    </div>
+  );
+  if (editor !== undefined) {
+    return editor.wrap(block);
+  }
   return (
     <>
-      <div
-        className={`${markdownClassName} max-w-none`}
-        data-markdown-fallback={isFallback || undefined}
-        data-markdown-pending={isPending || undefined}
-        {...{
-          [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
-          elementtiming: elementTiming,
-        }}
-        ref={blockRoot}
-      >
-        {links}
-        {chipPortals}
-      </div>
+      {block}
       {/* A card is a link, so a body inside a link or a button draws none: there is nothing for
           the card to be. One line of a card has no room for one either, which is why the
           `inline` variant above ends there. The cards are read from the readings this body was

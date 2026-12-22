@@ -318,6 +318,14 @@ export function subscribeHeardRefreshes(
   };
 }
 
+/** How many refreshes this scheduler owes and no answer has paid yet (`owe`): each held back by
+ *  the one-a-second rule or by a hidden page, or waiting on a fetch of it still out, whose answer
+ *  pays it as it lands. The test build's activity reading counts them (`api/query-activity.ts`):
+ *  each starts or awaits a read with no further event. */
+export function owedRefreshes(queryClient: QueryClient): number {
+  return schedulers.get(queryClient)?.owed.size ?? 0;
+}
+
 function schedulerFor(queryClient: QueryClient): SchedulerState {
   const existing = schedulers.get(queryClient);
   if (existing !== undefined) {
