@@ -73,7 +73,9 @@ function paintWitness(target: Locator, property: "color" | "stroke" | "fill", ex
   );
 }
 
-test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async ({ page }, info) => {
+test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async ({
+  page,
+}, info) => {
   for (const scheme of SCHEMES) {
     await openRows(page, 1440, scheme);
     await page.getByRole("button", { name: "Show Proposed", exact: true }).click();
@@ -93,7 +95,9 @@ test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async
   }
 });
 
-test("the general Row follows the captured outline layout without overflow", async ({ page }, info) => {
+test("the general Row follows the captured outline layout without overflow", async ({
+  page,
+}, info) => {
   for (const width of [1440, 1024, 885, 390]) {
     await openRows(page, width);
     const row = page.getByTestId("general-row");
@@ -116,33 +120,33 @@ test("the general Row follows the captured outline layout without overflow", asy
     expect.soft(who.x, at("author follows kind")).toBeGreaterThan(tag.x);
     expect.soft(time.x, at("time follows author")).toBeGreaterThan(who.x);
     expect.soft(actions.x, at("actions align with words")).toBeCloseTo(words.x, 0);
-    expect.soft(actions.y, at("actions are under words")).toBeGreaterThanOrEqual(
-      words.y + words.height - 1
-    );
+    expect
+      .soft(actions.y, at("actions are under words"))
+      .toBeGreaterThanOrEqual(words.y + words.height - 1);
     if (width === 390) {
       expect.soft(attribution.x, at("phone metadata starts below words")).toBeCloseTo(words.x, 0);
-      expect.soft(tag.y, at("phone metadata follows actions")).toBeGreaterThanOrEqual(
-        actions.y + actions.height - 1
-      );
+      expect
+        .soft(tag.y, at("phone metadata follows actions"))
+        .toBeGreaterThanOrEqual(actions.y + actions.height - 1);
       expect.soft(state.x, at("phone state follows time")).toBeGreaterThan(time.x);
       expect
         .soft(Math.abs(middle(state) - middle(time)), at("phone state shares the metadata line"))
         .toBeLessThanOrEqual(2);
     } else {
-      expect.soft(tag.x, at("desktop metadata is right of words")).toBeGreaterThan(
-        words.x + words.width - 1
-      );
+      expect
+        .soft(tag.x, at("desktop metadata is right of words"))
+        .toBeGreaterThan(words.x + words.width - 1);
       expect
         .soft(tag.y, at("desktop metadata starts with words"))
         .toBeLessThan(words.y + words.height);
-      expect.soft(state.y, at("desktop status sits below attribution")).toBeGreaterThanOrEqual(
-        tag.y + tag.height - 1
-      );
+      expect
+        .soft(state.y, at("desktop status sits below attribution"))
+        .toBeGreaterThanOrEqual(tag.y + tag.height - 1);
     }
     for (const place of [words, mark, actions, tag, who, time, state]) {
-      expect.soft(place.x + place.width, at("each part stays within the row")).toBeLessThanOrEqual(
-        frame.x + frame.width + 1
-      );
+      expect
+        .soft(place.x + place.width, at("each part stays within the row"))
+        .toBeLessThanOrEqual(frame.x + frame.width + 1);
     }
     expect
       .soft(
@@ -228,7 +232,9 @@ test("the status form draws the rings set for every status", async ({ page }) =>
   }
 });
 
-test("issue rings use the reviewed palette and a 3:1 in-progress outline", async ({ page }, info) => {
+test("issue rings use the reviewed palette and a 3:1 in-progress outline", async ({
+  page,
+}, info) => {
   // PR #10136: status-glyph.ts role mapping and both built-theme fixtures at ac10e59b.
   const colors = {
     idle: ["#6b7280", "#99a1af"],
