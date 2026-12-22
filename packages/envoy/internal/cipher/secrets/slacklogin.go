@@ -45,7 +45,7 @@ type SlackLogin struct {
 	Retry       *Retry
 
 	mu      sync.Mutex
-	storing map[slackChainKey]struct{}
+	storing map[string]struct{}
 	waitFor time.Duration
 	onWait  func()
 }
@@ -82,6 +82,8 @@ type slackChain struct {
 	expires                   time.Time
 	count                     int64
 	team, user                string
+	claimID, lastCommittedID  string
+	createdAt                 time.Time
 }
 
 func (c slackChain) inFlight() bool { return c.markerLive && c.sentFrom == c.digest }
@@ -91,8 +93,9 @@ func (c slackChain) fresh(now time.Time) bool {
 
 func slackRead(ctx context.Context, tx secretstore.Tx, key slackChainKey, locked bool) (slackChain, error) {
 	query := `select sealed_pair, refresh_digest, access_expires_at, coalesce(refused_code,''),
-		coalesce(refresh_sent_from,''), coalesce(refresh_sent_at > now()-interval '2 minutes',false),
-		refresh_count, coalesce(team_id,''), coalesce(user_id,'')
+		coalesce(refresh_sent_from,''), coalesce(refresh_sent_at > clock_timestamp()-interval '2 minutes',false),
+		refresh_count, coalesce(team_id,''), coalesce(user_id,''),
+		coalesce(refresh_claim_id::text,''), coalesce(last_committed_claim_id::text,''), created_at
 		from slack_login_chains where source=$1 and seed_digest=$2`
 	if locked {
 		query += ` for update`
@@ -100,7 +103,7 @@ func slackRead(ctx context.Context, tx secretstore.Tx, key slackChainKey, locked
 	var row slackChain
 	var expires *time.Time
 	err := tx.QueryRow(ctx, query, key.source, key.seed).Scan(&row.sealed, &row.digest, &expires, &row.refused, &row.sentFrom,
-		&row.markerLive, &row.count, &row.team, &row.user)
+		&row.markerLive, &row.count, &row.team, &row.user, &row.claimID, &row.lastCommittedID, &row.createdAt)
 	if expires != nil {
 		row.expires = expires.UTC()
 	}
@@ -156,33 +159,62 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, slackSignIn(row.refused)
 	}
 	var deadAccess string
-	if row.fresh(m.now()) {
+	if row.fresh(m.now()) && (row.claimID == "" || row.markerLive) {
 		tokens, err := m.open(ctx, key, row)
 		if err != nil {
 			return Minted{}, err
 		}
-		code := m.authTest(ctx, client, tokens.Access).Error
-		switch code {
-		case "token_revoked", "invalid_auth", "account_inactive", "token_expired", "not_authed":
-			slog.WarnContext(ctx, SlackLoginRevokedMessage, "name", req.Name, "source", key.source, "seed", key.seed[:12], "code", code)
-			deadAccess = slackDigest(tokens.Access)
-		default:
-			return Minted{Value: tokens.Access, Expires: row.expires}, nil
+		cached := Minted{Value: tokens.Access, Expires: row.expires}
+		if m.checkCached(ctx, client, req.Name, key, cached) {
+			return cached, nil
 		}
+		deadAccess = slackDigest(tokens.Access)
 	}
-	for range 2 {
-		claim, err := m.claim(ctx, key, deadAccess)
-		if err != nil || claim.cached.Value != "" {
-			return claim.cached, err
+	observed := row.createdAt
+	for waits, rechecks := 0, 0; ; {
+		claim, err := m.claim(ctx, key, observed, deadAccess)
+		if err != nil {
+			return Minted{}, err
+		}
+		if claim.refused != "" {
+			return Minted{}, logSlackSignIn(ctx, req.Name, key, claim.refused)
+		}
+		observed = claim.createdAt
+		if claim.cached.Value != "" {
+			if m.checkCached(ctx, client, req.Name, key, claim.cached) {
+				return claim.cached, nil
+			}
+			// Check and act on a revoked token outside the claim transaction. Do not
+			// keep checking fresh tokens indefinitely if other replicas keep replacing them.
+			if rechecks == 1 {
+				return Minted{}, slackChainFailure("check the replacement of")
+			}
+			rechecks++
+			deadAccess = slackDigest(claim.cached.Value)
+			continue
 		}
 		if !claim.wait {
-			return m.refresh(ctx, client, req.Name, key, seed, claim.from, cmp.Or(claim.refresh, seed.RefreshToken), m.now().UTC())
+			return m.refresh(ctx, client, req.Name, key, seed, claim.id, cmp.Or(claim.refresh, seed.RefreshToken), m.now().UTC())
 		}
+		if waits == 1 {
+			return Minted{}, slackInFlight()
+		}
+		waits++
 		if err := m.wait(ctx, key); err != nil {
 			return Minted{}, err
 		}
 	}
-	return Minted{}, slackInFlight()
+}
+
+func (m *SlackLogin) checkCached(ctx context.Context, client *http.Client, name string, key slackChainKey, cached Minted) bool {
+	code := m.authTest(ctx, client, cached.Value).Error
+	switch code {
+	case "token_revoked", "invalid_auth", "account_inactive", "token_expired", "not_authed":
+		slog.WarnContext(ctx, SlackLoginRevokedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
+		return false
+	default:
+		return true
+	}
 }
 
 func slackChainFailure(action string) error {
@@ -193,35 +225,60 @@ func slackInFlight() error {
 }
 
 func slackSignIn(code string) error {
-	if !slackNeedsSignIn(code) {
+	if !slackNeedsSignIn(code) && code != "claim_expired" && code != "exchange_uncertain" {
 		code = "unknown"
 	}
 	return fmt.Errorf("%w: Slack login needs a new sign-in: %s", ErrMintRefused, code)
 }
 
-type slackClaim struct {
-	from, refresh string
-	cached        Minted
-	wait          bool
+func logSlackSignIn(ctx context.Context, name string, key slackChainKey, code string) error {
+	slog.WarnContext(ctx, SlackLoginSignInMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
+	return slackSignIn(code)
 }
 
-func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, deadAccess string) (claim slackClaim, err error) {
+type slackClaim struct {
+	id, refresh, refused string
+	createdAt            time.Time
+	cached               Minted
+	wait                 bool
+}
+
+// Hold the same transaction lock for a claim and a store, including a seed's first insert.
+func lockSlackSource(ctx context.Context, tx secretstore.Tx, source string) error {
+	if err := tx.Exec(ctx, `set local lock_timeout = '20s'`); err != nil {
+		return err
+	}
+	return tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('slack-login:' || $1, 0))`, source)
+}
+
+func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, observed time.Time, deadAccess string) (claim slackClaim, err error) {
 	err = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := tx.Exec(ctx, `set local lock_timeout = '20s'`); err != nil {
+		if err := lockSlackSource(ctx, tx, key.source); err != nil {
 			return err
 		}
-		if err := tx.Exec(ctx, `insert into slack_login_chains (source, seed_digest, refresh_digest) values ($1,$2,$2) on conflict do nothing`, key.source, key.seed); err != nil {
-			return err
+		if observed.IsZero() {
+			// A transaction may have started before it got the lock. Assign the order
+			// here, with a strict tie-break even when the database clock has not advanced.
+			if err := tx.Exec(ctx, `insert into slack_login_chains (source, seed_digest, refresh_digest, created_at)
+				select $1, $2, $2, greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')
+				from slack_login_chains where source=$1 on conflict do nothing`, key.source, key.seed); err != nil {
+				return err
+			}
 		}
 		row, err := slackRead(ctx, tx, key, true)
 		if err != nil {
 			return err
 		}
-		if row.digest == "" {
+		if row.digest == "" || !observed.IsZero() && !row.createdAt.Equal(observed) {
 			return slackChainFailure("claim a refresh of")
 		}
+		claim.createdAt = row.createdAt
 		if row.refused != "" {
 			return slackSignIn(row.refused)
+		}
+		if row.claimID != "" && !row.markerLive {
+			claim.refused = "claim_expired"
+			return finishSlackClaim(ctx, tx, key, row.claimID, claim.refused)
 		}
 		var tokens slackTokens
 		if row.fresh(m.now()) {
@@ -245,9 +302,10 @@ func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, deadAccess st
 				return err
 			}
 		}
-		claim.from, claim.refresh = row.digest, tokens.Refresh
-		return tx.Exec(ctx, `update slack_login_chains set refresh_sent_at=now(), refresh_sent_from=refresh_digest
-			where source=$1 and seed_digest=$2`, key.source, key.seed)
+		claim.refresh = tokens.Refresh
+		return tx.QueryRow(ctx, `update slack_login_chains
+			set refresh_sent_at=clock_timestamp(), refresh_sent_from=refresh_digest, refresh_claim_id=gen_random_uuid()
+			where source=$1 and seed_digest=$2 returning refresh_claim_id::text`, key.source, key.seed).Scan(&claim.id)
 	})
 	if err != nil && !errors.Is(err, ErrMintRefused) && !errors.Is(err, ErrMintUpstream) {
 		err = slackChainFailure("claim a refresh of")
@@ -285,14 +343,6 @@ func (m *SlackLogin) wait(ctx context.Context, key slackChainKey) error {
 	}
 }
 
-func slackRetriable(code string) bool {
-	switch code {
-	case "internal_error", "fatal_error", "service_unavailable", "request_timeout", "ratelimited":
-		return true
-	}
-	return false
-}
-
 func slackNeedsSignIn(code string) bool {
 	switch code {
 	case "invalid_refresh_token", "token_revoked", "token_expired", "invalid_auth", "account_inactive",
@@ -311,10 +361,8 @@ type slackAnswer struct {
 	User    string `json:"user_id"`
 }
 
-func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, from, token string, asked time.Time) (Minted, error) {
-	// A caller that stopped waiting cannot cancel a rotation Slack may already have applied.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
-	defer cancel()
+// exchange sends the token again only when Slack explicitly says it did not process the request.
+func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed SlackLoginValue, token string) (slackAnswer, string, int) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {seed.ClientID}}
 	if seed.Resource != "" {
 		form.Set("resource", seed.Resource)
@@ -322,73 +370,103 @@ func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name stri
 	if seed.ClientSecret != "" {
 		form.Set("client_secret", seed.ClientSecret)
 	}
-	encoded := form.Encode()
-	share := m.Retry.start(typeSlackLogin)
-	post := func() (answer slackAnswer, err error) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, seed.TokenURL, strings.NewReader(encoded))
-		if err != nil {
-			return answer, fmt.Errorf("%w: could not construct the Slack refresh request", ErrMintUpstream)
-		}
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		body, err := mintCall(share, client, request, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit, true, nil)
-		if err != nil {
-			return answer, withAttempts(fmt.Errorf("%w: Slack did not answer the refresh with a token", ErrMintUpstream), err)
-		}
-		if json.Unmarshal(body, &answer) != nil {
-			return answer, fmt.Errorf("%w: Slack returned an unreadable refresh answer", ErrMintUpstream)
-		}
-		return answer, nil
-	}
-	answer, err := post()
-	if err == nil && !answer.OK && slackRetriable(answer.Error) {
-		if err = cmp.Or(m.Retry, &Retry{}).sleep(ctx, time.Second); err == nil {
-			answer, err = post()
-		} else {
-			err = fmt.Errorf("%w: Slack refresh timed out before its retry", ErrMintUpstream)
-		}
-	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, seed.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		m.settle(ctx, key, from, "")
-		return Minted{}, err
+		return slackAnswer{}, "exchange_uncertain", 0
 	}
-	if !answer.OK {
-		if slackNeedsSignIn(answer.Error) {
-			m.settle(ctx, key, from, answer.Error)
-			slog.WarnContext(ctx, SlackLoginSignInMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", answer.Error)
-			return Minted{}, slackSignIn(answer.Error)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	share := m.Retry.start(typeSlackLogin)
+	for attempt := 1; ; attempt++ {
+		body, headers, err := mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+		if err != nil {
+			outcome, _ := classify(ctx, err)
+			share.count(outcome, attempt)
+			return slackAnswer{}, "exchange_uncertain", attempt
 		}
-		m.settle(ctx, key, from, "")
-		if slackRetriable(answer.Error) {
-			return Minted{}, fmt.Errorf("%w: Slack could not refresh: %s", ErrMintUpstream, answer.Error)
+		var answer slackAnswer
+		if json.Unmarshal(body, &answer) != nil {
+			share.count(attemptUpstream, attempt)
+			return slackAnswer{}, "exchange_uncertain", attempt
 		}
-		return Minted{}, fmt.Errorf("%w: Slack refused the refresh: unknown", ErrMintRefused)
+		if answer.OK && answer.Access != "" && answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
+			share.count(attemptOK, attempt)
+			return answer, "", attempt
+		}
+		// A missing or null "ok" is not a refusal, even if the body names a rate limit.
+		if !answer.OK && answer.Error == "ratelimited" && slackExplicitRefusal(body) {
+			share.count(attemptRateLimited, attempt)
+			wait, named := serverWait(http.Header{"Retry-After": headers.Values("Retry-After")}, false, m.Retry.now())
+			if attempt == 1 && named && share.again(ctx, attempt, &mintStatusError{wait: wait, waitNamed: true}) {
+				continue
+			}
+			return slackAnswer{}, "ratelimited", attempt
+		}
+		if !answer.OK && slackNeedsSignIn(answer.Error) {
+			share.count(attemptRefused, attempt)
+			return slackAnswer{}, answer.Error, attempt
+		}
+		share.count(attemptUpstream, attempt)
+		return slackAnswer{}, "exchange_uncertain", attempt
 	}
-	if answer.Access == "" || answer.Expires <= 0 || answer.Expires > int64(math.MaxInt64)/int64(time.Second) {
-		m.settle(ctx, key, from, "")
-		return Minted{}, fmt.Errorf("%w: Slack returned no access token or usable expiry", ErrMintUpstream)
+}
+
+func slackExplicitRefusal(body []byte) bool {
+	var status struct {
+		OK *bool `json:"ok"`
+	}
+	return json.Unmarshal(body, &status) == nil && status.OK != nil && !*status.OK
+}
+
+func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, claimID, token string, asked time.Time) (Minted, error) {
+	// A caller that stopped waiting cannot cancel a rotation Slack may already have applied.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	answer, code, attempts := m.exchange(ctx, client, seed, token)
+	if code != "" {
+		if code == "ratelimited" {
+			// A definitive rate limit leaves the token unspent. A later mint can try it.
+			err := m.settle(ctx, key, claimID, "")
+			if err == nil {
+				err = fmt.Errorf("%w: Slack rate limited the refresh", ErrMintUpstream)
+			}
+			return Minted{}, &attemptsError{err: err, attempts: attempts}
+		}
+		if err := m.settle(ctx, key, claimID, code); err != nil {
+			return Minted{}, &attemptsError{err: err, attempts: attempts}
+		}
+		return Minted{}, &attemptsError{err: logSlackSignIn(ctx, name, key, code), attempts: attempts}
 	}
 	answer.Refresh = cmp.Or(answer.Refresh, token)
 	pair := slackPair{tokens: answer.slackTokens, expires: asked.Add(time.Duration(answer.Expires) * time.Second)}
-	stored, err := m.store(ctx, key, from, &pair)
+	stored, err := m.store(ctx, key, claimID, &pair)
 	if err != nil {
 		m.logUnsaved(ctx, name, key, "store_failed")
-		m.storeLater(client, name, key, from, pair)
+		m.storeLater(client, name, key, claimID, pair)
 		return Minted{}, fmt.Errorf("%w: the refreshed Slack pair is not stored yet; this broker keeps trying to store it", ErrMintUpstream)
 	}
 	if !stored {
 		m.logUnsaved(ctx, name, key, "superseded")
-		if row, err := m.read(ctx, key); err == nil && row.refused == "" && row.fresh(m.now()) {
+		if row, err := m.read(ctx, key); err == nil {
+			if row.refused != "" {
+				return Minted{}, slackSignIn(row.refused)
+			}
+			if !row.fresh(m.now()) || (row.claimID != "" && !row.markerLive) {
+				return Minted{}, slackChainFailure("read the replacement of")
+			}
 			if tokens, err := m.open(ctx, key, row); err == nil {
-				return Minted{Value: tokens.Access, Expires: row.expires}, nil
+				cached := Minted{Value: tokens.Access, Expires: row.expires}
+				if m.checkCached(ctx, client, name, key, cached) {
+					return cached, nil
+				}
 			}
 		}
 		return Minted{}, slackChainFailure("read the replacement of")
 	}
-	m.after(ctx, client, name, key, pair, false)
+	m.after(ctx, client, name, key, claimID, pair, false)
 	return pair.minted(), nil
 }
 
-func (m *SlackLogin) store(ctx context.Context, key slackChainKey, from string, pair *slackPair) (stored bool, err error) {
+func (m *SlackLogin) store(ctx context.Context, key slackChainKey, claimID string, pair *slackPair) (stored bool, err error) {
 	plain, err := json.Marshal(pair.tokens)
 	if err != nil {
 		return false, err
@@ -399,36 +477,28 @@ func (m *SlackLogin) store(ctx context.Context, key slackChainKey, from string, 
 	}
 	digest := slackDigest(pair.tokens.Refresh)
 	err = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
+		if err := lockSlackSource(ctx, tx, key.source); err != nil {
+			return err
+		}
 		row, err := slackRead(ctx, tx, key, true)
 		if err != nil {
 			return err
 		}
-		if row.digest == digest {
-			// A commit can land before its reply is lost. When Slack did not replace the
-			// refresh token, the digest alone cannot tell the old and new pairs apart.
-			alreadyStored := digest != from
-			if !alreadyStored && pair.count != 0 && row.count == pair.count && row.expires.Equal(pair.expires.Truncate(time.Microsecond)) {
-				tokens, err := m.open(ctx, key, row)
-				if err != nil {
-					return err
-				}
-				alreadyStored = tokens == pair.tokens
-			}
-			if alreadyStored {
-				pair.count, pair.team, pair.user = row.count, row.team, row.user
-				stored = true
-				return nil
-			}
+		if row.lastCommittedID == claimID {
+			pair.count, pair.team, pair.user = row.count, row.team, row.user
+			stored = true
+			return nil
 		}
-		if row.digest != from {
+		if row.claimID != claimID {
 			return nil
 		}
 		if err := tx.Exec(ctx, `update slack_login_chains set sealed_pair=$3, refresh_digest=$4, access_expires_at=$5,
 			refreshed_at=now(), refresh_count=refresh_count+1, refused_code=null, refused_at=null,
-			refresh_sent_at=null, refresh_sent_from=null where source=$1 and seed_digest=$2`, key.source, key.seed, sealed, digest, pair.expires); err != nil {
+			refresh_sent_at=null, refresh_sent_from=null, refresh_claim_id=null, last_committed_claim_id=$6::text::uuid
+			where source=$1 and seed_digest=$2`, key.source, key.seed, sealed, digest, pair.expires, claimID); err != nil {
 			return err
 		}
-		if err := tx.Exec(ctx, `delete from slack_login_chains where source=$1 and seed_digest<>$2`, key.source, key.seed); err != nil {
+		if err := tx.Exec(ctx, `delete from slack_login_chains where source=$1 and created_at<$2`, key.source, row.createdAt); err != nil {
 			return err
 		}
 		pair.count, pair.team, pair.user = row.count+1, row.team, row.user
@@ -438,30 +508,30 @@ func (m *SlackLogin) store(ctx context.Context, key slackChainKey, from string, 
 	return stored, err
 }
 
-func (m *SlackLogin) storeLater(client *http.Client, name string, key slackChainKey, from string, pair slackPair) {
+func (m *SlackLogin) storeLater(client *http.Client, name string, key slackChainKey, claimID string, pair slackPair) {
 	m.mu.Lock()
-	if _, exists := m.storing[key]; exists {
+	if _, exists := m.storing[claimID]; exists {
 		m.mu.Unlock()
 		return
 	}
 	if m.storing == nil {
-		m.storing = make(map[slackChainKey]struct{})
+		m.storing = make(map[string]struct{})
 	}
-	m.storing[key] = struct{}{}
+	m.storing[claimID] = struct{}{}
 	m.mu.Unlock()
 	go func() {
-		defer func() { m.mu.Lock(); delete(m.storing, key); m.mu.Unlock() }()
+		defer func() { m.mu.Lock(); delete(m.storing, claimID); m.mu.Unlock() }()
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
 		for range tick.C {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			stored, err := m.store(ctx, key, from, &pair)
+			stored, err := m.store(ctx, key, claimID, &pair)
 			cancel()
 			if err != nil {
 				continue
 			}
 			if stored {
-				m.after(context.Background(), client, name, key, pair, true)
+				m.after(context.Background(), client, name, key, claimID, pair, true)
 			} else {
 				m.logUnsaved(context.Background(), name, key, "superseded")
 			}
@@ -470,16 +540,24 @@ func (m *SlackLogin) storeLater(client *http.Client, name string, key slackChain
 	}()
 }
 
-func (m *SlackLogin) settle(ctx context.Context, key slackChainKey, from, refused string) {
+func (m *SlackLogin) settle(ctx context.Context, key slackChainKey, claimID, refused string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	// UPDATE locks and rechecks the digest, so a different pair's marker is left alone.
-	_ = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-		return tx.Exec(ctx, `update slack_login_chains set refresh_sent_at=null, refresh_sent_from=null,
-			refused_at=case when $4<>'' then now() else refused_at end,
-			refused_code=coalesce(nullif($4,''),refused_code)
-			where source=$1 and seed_digest=$2 and refresh_digest=$3`, key.source, key.seed, from, refused)
-	})
+	if err := m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
+		return finishSlackClaim(ctx, tx, key, claimID, refused)
+	}); err != nil {
+		return slackChainFailure("settle a refresh of")
+	}
+	return nil
+}
+
+func finishSlackClaim(ctx context.Context, tx secretstore.Tx, key slackChainKey, claimID, code string) error {
+	var updated int
+	return tx.QueryRow(ctx, `update slack_login_chains
+		set refresh_sent_at=null, refresh_sent_from=null, refresh_claim_id=null,
+		refused_at=case when $4<>'' then now() end, refused_code=nullif($4,'')
+		where source=$1 and seed_digest=$2 and refresh_claim_id=$3::text::uuid returning 1`,
+		key.source, key.seed, claimID, code).Scan(&updated)
 }
 
 func (*SlackLogin) logUnsaved(ctx context.Context, name string, key slackChainKey, reason string) {
@@ -505,15 +583,16 @@ func (m *SlackLogin) authTest(ctx context.Context, client *http.Client, access s
 	return answer
 }
 
-func (m *SlackLogin) after(ctx context.Context, client *http.Client, name string, key slackChainKey, pair slackPair, late bool) {
+func (m *SlackLogin) after(ctx context.Context, client *http.Client, name string, key slackChainKey, claimID string, pair slackPair, late bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	auth := m.authTest(ctx, client, pair.tokens.Access)
 	if auth.OK && slackID(auth.Team, "T") && slackID(auth.User, "UW") {
 		pair.team, pair.user = auth.Team, auth.User
 		_ = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
-			return tx.Exec(ctx, `update slack_login_chains set team_id=$3, user_id=$4 where source=$1 and seed_digest=$2 and refresh_digest=$5 and refresh_count=$6`,
-				key.source, key.seed, pair.team, pair.user, slackDigest(pair.tokens.Refresh), pair.count)
+			return tx.Exec(ctx, `update slack_login_chains set team_id=$3, user_id=$4
+				where source=$1 and seed_digest=$2 and last_committed_claim_id=$5::text::uuid`,
+				key.source, key.seed, pair.team, pair.user, claimID)
 		})
 	}
 	slog.InfoContext(ctx, SlackLoginRefreshedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "refresh_count", pair.count,

@@ -1563,6 +1563,7 @@ The broker evaluates every name
   `type=anthropic-federation` or `type=slack-login`, and a current stored value.
   For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
   The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
+  If Slack may have accepted a refresh but the broker cannot use the reply, the broker requires a new sign-in instead of sending that refresh token again.
   A GitHub App value holds an App
   identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
   version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).

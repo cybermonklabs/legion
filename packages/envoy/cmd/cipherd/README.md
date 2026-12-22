@@ -430,13 +430,18 @@ It can also hold an HTTPS `resource` and a `client_secret`.
 Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
 Without the setting, releases of this type fail with `class=binding`.
 
-The first database transaction locks the chain and marks the refresh in flight before calling Slack.
-The second stores the new pair as ciphertext and clears the marker before the broker releases the access token.
-If Slack returns a pair but the second transaction fails, the broker returns no token and retries the store in the background.
-Other replicas wait for a live marker; after two minutes a replica can take over an abandoned refresh.
+The broker records a unique refresh claim before calling Slack. Only that claim can store the
+encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
+the database write in the background without contacting the Slack token endpoint again.
+When a replacement seed's first pair is stored, the broker removes chains for older seeds only.
 
 The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
-If Slack refuses further refreshes and a sign-in is needed, the broker keeps that refusal until the operator stores a new seed.
+If a refresh claim expires or Slack's exchange outcome is uncertain, the broker stops the chain
+instead of risking sending the same refresh token twice. The operator must sign in again and
+store a new seed. The only exchange retry is for a JSON `ratelimited` refusal, after Slack's
+`Retry-After` wait, if it fits within the same mint.
+A rate limit leaves the token unspent. If the mint cannot retry or Slack rate limits its retry,
+the broker leaves the chain available for a later mint.
 
 ## Test
 

@@ -1,9 +1,8 @@
 -- slack_login_chains: each slack-login secret's live Slack refresh chain (secrets.SlackLogin). The
 -- pair is Cloud KMS ciphertext (BROKER_SLACK_CHAIN_KMS_KEY); every other column is not secret. A new
--- stored seed is a new row, keyed by the SHA-256 of its refresh token. refresh_sent_at and
--- refresh_sent_from mark a refresh one broker has claimed and not yet stored: refresh_sent_from is
--- the refresh_digest the claim refreshes from, and a marker older than 2 minutes counts as lost. It
--- is a new table, so the release before this one, which knows nothing of it, runs as it did.
+-- stored seed is a new row, keyed by the SHA-256 of its refresh token. The exchange may keep the
+-- same refresh token, so only refresh_claim_id authorizes a write from an in-flight claim.
+-- last_committed_claim_id distinguishes a lost commit reply from a superseded claim.
 create table if not exists slack_login_chains (
   source text not null,
   seed_digest text not null check (seed_digest ~ '^[0-9a-f]{64}$'),
@@ -18,8 +17,11 @@ create table if not exists slack_login_chains (
   refused_at timestamptz,
   refresh_sent_at timestamptz,
   refresh_sent_from text check (refresh_sent_from ~ '^[0-9a-f]{64}$'),
+  refresh_claim_id uuid,
+  last_committed_claim_id uuid,
   created_at timestamptz not null default now(),
   primary key (source, seed_digest),
   check ((sealed_pair is null) = (access_expires_at is null)),
-  check ((refresh_sent_at is null) = (refresh_sent_from is null))
+  check ((refresh_sent_at is null) = (refresh_sent_from is null)),
+  check ((refresh_sent_at is null) = (refresh_claim_id is null))
 );

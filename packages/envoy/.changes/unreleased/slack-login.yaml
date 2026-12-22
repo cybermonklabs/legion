@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The `slack-login` secret type releases Slack access tokens under broker grants.
   The broker encrypts each rotating token pair with Cloud KMS and coordinates refreshes across replicas.
+  An uncertain refresh stops the chain and requires a new sign-in instead of resending the token.
 time: 2026-12-22T03:51:54Z
 custom:
   Issue: INFRA-9191
