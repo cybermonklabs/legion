@@ -840,7 +840,7 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 // gave.
 func readFunctionBody(f CreateFunction) (statementReader, error) {
 	var r statementReader
-	err := r.body(func() error {
+	err := r.body(true, func() error {
 		switch {
 		case f.Language != "plpgsql" && f.Language != "sql":
 			r.statements = append(r.statements, DynamicSQL{why: dynamicLanguage})
@@ -1002,10 +1002,12 @@ type statementReader struct {
 	// template is set while the reader reads the SQL of a format template, whose placeholders it
 	// wrote as quoted names (templatePlaceholder).
 	template bool
-	// templates holds the statements each execute's format template gave, and bodies those each do
-	// body or body of a function or procedure the text defines gave.
+	// templates holds the statements each execute's format template gave, bodies those each do
+	// body or body of a function or procedure the text defines gave, and functions those of a
+	// function's or procedure's body alone.
 	templates []statementRange
 	bodies    []statementRange
+	functions []statementRange
 }
 
 // statementRange is the statements from up to to of a reader.
@@ -1016,11 +1018,16 @@ func within(ranges []statementRange, i int) bool {
 	return slices.ContainsFunc(ranges, func(t statementRange) bool { return t.from <= i && i < t.to })
 }
 
-// body reads a body with read, keeping the statements it gives as a body's.
-func (r *statementReader) body(read func() error) error {
+// body reads a body with read, keeping the statements it gives as a body's, and as a function's
+// or procedure's where function is set.
+func (r *statementReader) body(function bool, read func() error) error {
 	from := len(r.statements)
 	err := read()
-	r.bodies = append(r.bodies, statementRange{from: from, to: len(r.statements)})
+	held := statementRange{from: from, to: len(r.statements)}
+	r.bodies = append(r.bodies, held)
+	if function {
+		r.functions = append(r.functions, held)
+	}
 	return err
 }
 
@@ -2534,7 +2541,7 @@ func (s *stmt) createFunction(i int) error {
 	if body < 0 {
 		return nil
 	}
-	return s.r.body(func() error {
+	return s.r.body(true, func() error {
 		switch {
 		case f.Language != "plpgsql" && f.Language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
@@ -3708,7 +3715,7 @@ func (s *stmt) do() error {
 		return nil
 	}
 	value, ok := literalValue(s.sql, s.toks[body])
-	return s.r.body(func() error {
+	return s.r.body(false, func() error {
 		switch {
 		case language != "plpgsql" && language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})

@@ -207,6 +207,54 @@ func TestAnySizeCatalogNamesAreTheTestServers(t *testing.T) {
 	}
 }
 
+// Each function RunsNoSQL admits is the test server's pg_catalog function, every overload of it
+// internal or C code, and none is one of those that run a query or read a relation given to them,
+// which a listed body's call can make fill a table it does not name. A call of public's, of a
+// placeholder or of a function off the list runs SQL as far as the guard knows.
+func TestRunsNoSQLNamesInternalFunctionsOfTheServer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	rows, err := conn.Query(ctx, `select p.proname::text, l.lanname::text
+		from pg_proc p join pg_language l on l.oid = p.prolang
+		where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = any($1)`, slices.Sorted(maps.Keys(noSQLFunctions)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for rows.Next() {
+		var name, language string
+		if err := rows.Scan(&name, &language); err != nil {
+			t.Fatal(err)
+		}
+		held[name] = true
+		if language != "internal" && language != "c" {
+			t.Errorf("%s has an overload in %s, which runs SQL", name, language)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name := range noSQLFunctions {
+		if !held[name] {
+			t.Errorf("%s is no pg_catalog function of the server", name)
+		}
+	}
+	for _, name := range []string{"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "schema_to_xml", "database_to_xml", "ts_stat", "ts_rewrite", "set_config", "nextval", "setval", "lo_import"} {
+		if noSQLFunctions[name] {
+			t.Errorf("%s runs a query, reads a relation it is given or writes, but RunsNoSQL admits it", name)
+		}
+	}
+	for _, call := range []RelationName{{Name: "fill_t"}, {Schema: "public", Name: "count"}, {Name: "count", Placeholder: "%I"}, {Schema: "pg_catalog", Name: "query_to_xml"}} {
+		if RunsNoSQL(call) {
+			t.Errorf("RunsNoSQL(%+v) = true; want false", call)
+		}
+	}
+	if !RunsNoSQL(RelationName{Name: "count"}) || !RunsNoSQL(RelationName{Schema: "pg_catalog", Name: "format"}) {
+		t.Error("RunsNoSQL refuses count or pg_catalog.format, which run no SQL")
+	}
+}
+
 // ReadPlaced places each statement of a do body, of a defined function's body and of an execute's
 // format template, a body of a language the reader does not read among them.
 func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {

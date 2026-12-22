@@ -2,15 +2,20 @@ package pgmigrate
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strconv"
 	"strings"
 )
 
 // Placed is a statement as ReadPlaced reads it in its text, with its place: InBody says that a do
-// body, or the body of a function or procedure the text defines, holds it, and Template that an
-// execute's format template gave it.
+// body, or the body of a function or procedure the text defines, holds it, Function that the body
+// is a function's or a procedure's, and Template that an execute's format template gave it.
 type Placed struct {
 	Statement Statement
 	InBody    bool
+	Function  bool
 	Template  bool
 }
 
@@ -22,9 +27,32 @@ func ReadPlaced(sql string) ([]Placed, []RelationName, error) {
 	}
 	placed := make([]Placed, len(r.statements))
 	for i, st := range r.statements {
-		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Template: r.templated(i)}
+		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i)}
 	}
 	return placed, r.calls, nil
+}
+
+// BodyDDL says whether p is DDL of a do body, written out or given by a format template in the
+// plain shape whose relation and object names are literal, that AnySizeRefusal refuses for its
+// place alone: the one refusal a new entry of AdmittedTexts lifts, after which the guard and
+// CheckAdded judge p as a top-level statement. A function's or a procedure's body, which a trigger
+// or a default can run at any later time, is never lifted.
+func BodyDDL(p Placed) bool {
+	if !p.InBody || p.Function || dataStatement(p.Statement) {
+		return false
+	}
+	if p.Template && placeholderName(p.Statement) {
+		return false
+	}
+	return AnySizeRefusal(Placed{Statement: p.Statement}) == ""
+}
+
+// placeholderName says whether a placeholder stands for a name st touches: a relation, an index,
+// or an object of a kind.
+func placeholderName(st Statement) bool {
+	return slices.ContainsFunc(Touches(st), func(t Touch) bool {
+		return t.Any || t.Relation.Placeholder != "" || t.Index.Placeholder != ""
+	})
 }
 
 // StatementTexts is each top-level statement of sql in order, split where the reader splits it
@@ -55,6 +83,7 @@ const (
 	fixBackslash    = "write the backslash in an E'…' literal, doubled, which reads alike whatever standard_conforming_strings says"
 	fixUnclassified = "the reader classifies the statement first, with its test"
 	fixDynamic      = "execute only a format template in the plain shape that holds a data statement, or move the statement to top level"
+	fixEntry        = "; or, for DDL that depends on data or on the server, write it out or as a plain-shape template whose names are literal, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
 )
 
 // The reasons the reader does not read the SQL of a DynamicSQL (DynamicSQL.why); "" is any other
@@ -170,11 +199,15 @@ func AnySizeRefusal(p Placed) string {
 	if refusal := textRefusal(p.Statement); refusal != "" {
 		return refusal
 	}
+	fix := fixTopLevel
+	if !p.Function {
+		fix += fixEntry
+	}
 	switch {
 	case p.Template && !dataStatement(p.Statement):
-		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body: " + fixTopLevel
+		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body: " + fix
 	case p.InBody && !dataStatement(p.Statement):
-		return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time: " + fixTopLevel
+		return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time: " + fix
 	}
 	return ""
 }
@@ -287,16 +320,82 @@ func ReadInPart(st Statement) string {
 	return ""
 }
 
-// AdmittedTexts is the list of landed texts that meet a rule of AnySizeRefusal and that the guard
-// and CheckAdded admit as written: by the sha256 of the text (Migration.Checksum), each with the
-// version it is admitted under, or 0 for a text admitted under any version.
-type AdmittedTexts map[string]int
-
-// Admits says whether the list admits m as written.
-func (a AdmittedTexts) Admits(m Migration) bool {
-	version, ok := a[m.Checksum]
-	return ok && (version == 0 || version == m.Version)
+// AdmittedText is a text that meets a rule of AnySizeRefusal and that the guard and CheckAdded
+// admit: a landed one, as written, or DDL that depends on data or on the server and so needs a do
+// body, whose pull request adds the entry beside its migration for the review to read, as a waiver
+// is, and which lifts only the refusal of that body's DDL (BodyDDL).
+type AdmittedText struct {
+	// Version is the version the text is admitted under, or 0 for a text admitted under any.
+	Version int
+	// Checksum is the text's TokenChecksum, so an edit of a statement fails until its entry moves,
+	// and an edit of a comment or of spacing between statements moves nothing.
+	Checksum string
+	// Reason says why the text needs a body and what each of its DDL statements changes, and that
+	// it builds no index on a table above the guard's bound.
+	Reason string
+	// Landed says that the text landed before these rules, so the guard and CheckAdded admit it as
+	// written and judge none of its statements.
+	Landed bool
 }
+
+// AdmittedTexts is a list of admitted texts.
+type AdmittedTexts []AdmittedText
+
+// Entry is the entry of a that names m: one with the TokenChecksum of m's text and its version, or
+// 0. A text the lexer refuses has none.
+func (a AdmittedTexts) Entry(m Migration) (AdmittedText, bool) {
+	checksum, err := TokenChecksum(m.SQL)
+	if err != nil {
+		return AdmittedText{}, false
+	}
+	for _, text := range a {
+		if text.Checksum == checksum && (text.Version == 0 || text.Version == m.Version) {
+			return text, true
+		}
+	}
+	return AdmittedText{}, false
+}
+
+// TokenChecksum is the sha256, in lower-case hex, of sql's tokens as the reader reads them, each
+// with its length, so a comment or spacing outside a token changes nothing and any change of a
+// token, a dollar-quoted body's text included, changes it. A text the lexer refuses is an error.
+func TokenChecksum(sql string) (string, error) {
+	tokens, err := significantTokens(sql)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	for _, token := range tokens {
+		text := sql[token.start:token.end]
+		sum.Write([]byte(strconv.Itoa(len(text)) + ":" + text))
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// RunsNoSQL says whether call is of a pg_catalog function that runs no SQL of its own and reads no
+// relation given to it as a value (noSQLFunctions). Any other call in a do body that a new entry
+// lists, a pg_catalog one such as query_to_xml or ts_stat included, can fill a table the body does
+// not name, so the guard counts each table of the body's DDL above the bound.
+func RunsNoSQL(call RelationName) bool {
+	return call.Placeholder == "" && (call.Schema == "" || call.Schema == "pg_catalog") && noSQLFunctions[call.Name]
+}
+
+// noSQLFunctions are pg_catalog functions, each of whose overloads is internal or C code that runs
+// no query, reads no relation named by an argument and calls no function given to it.
+// TestRunsNoSQLNamesInternalFunctionsOfTheServer holds the list to the server.
+var noSQLFunctions = wordSet(`
+	abs array_agg array_append array_cat array_length array_position array_to_string avg
+	bool_and bool_or btrim cardinality ceil char_length clock_timestamp concat concat_ws count
+	current_database current_schema current_setting date_trunc decode encode every floor format
+	format_type gen_random_uuid generate_series generate_subscripts jsonb_agg jsonb_array_elements
+	jsonb_build_object jsonb_each jsonb_extract_path_text jsonb_object_agg jsonb_set json_agg
+	json_build_object left length lower ltrim make_interval max md5 min mod now
+	pg_extension_update_paths pg_get_constraintdef pg_get_expr pg_get_indexdef pg_typeof power
+	quote_ident random regexp_match regexp_matches regexp_replace regexp_split_to_array repeat
+	replace right rtrim split_part sqrt
+	statement_timestamp string_agg string_to_array strpos substr sum to_char to_json to_jsonb
+	to_regclass to_regtype transaction_timestamp unnest upper
+`)
 
 // wordSet is the set of the space-separated words of words.
 func wordSet(words string) map[string]bool {
