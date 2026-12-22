@@ -29,6 +29,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/childwait",
+        "//packages/daemon/internal/core/jjrevset",
     ],
 )
 
