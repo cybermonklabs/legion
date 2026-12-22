@@ -77,8 +77,9 @@ func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 // and the root is still in the pipe for the bundle writer. The pipe is filled through an end the
 // test holds open read-write, which it closes once the decision's open has returned, so the bytes
 // are there and no writer is left, however the goroutines run.
+//
+//nolint:paralleltest // swaps trustSourceOpen
 func TestProxyRootsTrustedReadsNoBytesOfAPipeSwappedInAfterTheLook(t *testing.T) {
-	// Not parallel: swaps trustSourceOpen
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))

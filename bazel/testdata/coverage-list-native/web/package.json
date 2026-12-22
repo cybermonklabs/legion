@@ -1,5 +1,0 @@
-{
-  "scripts": {
-    "browser": "playwright test --project=chromium --project=iphone e2e/ask.e2e.ts"
-  }
-}
