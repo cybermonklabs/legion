@@ -217,6 +217,9 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 	step := t.Line[p-1]
 	claim := claimOf(st.s, view, p)
 	if step.Phase == Accepting {
+		// The owner step starts no worker. Retire any retained starts at this place.
+		st.mootAgentMember(t.ID, p, core.EntrySuperseded)
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p }, core.EntrySuperseded)
 		run := Run{Task: t.ID, Place: p, Role: step.Role, Claim: claim}
 		// A hand-off can repeat before the carrier has opened the owner's real run.
 		if fromAgent && slices.Contains(st.s.Runs, run) {
