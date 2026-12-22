@@ -825,7 +825,7 @@ The holds: one row for each program and `hold_id` of the messages' `holds_set`, 
 
 ## Each issue's timeline
 
-Migration `20261221105839_issue_timeline` makes the views below: each issue's life, its stage visits, the waits between them, its open time cut into the segments of its work, its events in order, and the figures of one project's issue types over a window.
+Migration `20261222010854_issue_timeline` makes the views below: each issue's life, its stage visits, the waits between them, its open time cut into the segments of its work, its events in order, and the figures of one project's issue types over a window.
 
 The per-issue views (`issue_lives`, `issue_state_spans`, `issue_pull_requests`, `person_waits`, `stage_visits`, `issue_intervals`, `issue_events`) are plain views, live at each read.
 Name the issues in the query's `WHERE`, by `project` and `issue_key` (`WHERE project = 'ACME' AND issue_key = 'ACME-12'`, or `issue_key LIKE 'ACME-%'`): ClickHouse moves that filter into each table the view reads, which it then reads by its sort key.

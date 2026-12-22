@@ -471,7 +471,7 @@ func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+
 // timelineStatement is the timeline migration's statement that starts with start.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261221105839_issue_timeline.up.sql")
+	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222010854_issue_timeline.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
