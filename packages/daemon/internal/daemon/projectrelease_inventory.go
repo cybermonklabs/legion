@@ -39,28 +39,10 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 			others = append(others, i)
 			continue
 		}
-		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue], nudge: make(chan struct{}, 1)}
-		pod.class, pod.why = classifyReleasePod(views[s.Issue])
+		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue], why: heldBy(views[s.Issue]), nudge: make(chan struct{}, 1)}
 		pods = append(pods, pod)
 	}
 	return pods, others
-}
-
-// classifyReleasePod is how the release takes an issue pod, from its claims: left when a
-// suspension that holds is over one of them, the operator's or the project's controller's
-// (heldBy), with the roles and their holder named; read through its launcher (launcherRead) when
-// no role process of it has said it is ready — none ever started, every claim failed, retired or
-// suspended, or its role is starting again — and read through a role otherwise. A pod where only
-// the reviewer runs takes that class too (releaseReads), since its reviewer runs and can be asked
-// (asks); no shim reads it, so its launcher reads it before its delete (read, stopAndDelete).
-func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
-	if why := heldBy(claims); why != "" {
-		return releaseLeaves, why
-	}
-	if len(runningClaims(claims)) == 0 {
-		return releaseByLauncher, ""
-	}
-	return releaseReads, ""
 }
 
 // heldBy says which of claims a suspension that holds is over (Claim.RuleHolds: suspended by an
@@ -91,12 +73,14 @@ func heldBy(claims []supervise.ClaimView) string {
 	return strings.Join(why, ", and ")
 }
 
-// runningClaims is every claim of claims whose role process runs and has said it is ready, the
-// roles a release asks, and reads through all but the reviewer.
+func runningReleaseClaim(c supervise.ClaimView) bool {
+	return supervise.SaidReady(c.State) && c.Locator != nil
+}
+
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {
-		if supervise.SaidReady(c.State) && c.Locator != nil {
+		if runningReleaseClaim(c) {
 			running = append(running, c)
 		}
 	}

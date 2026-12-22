@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -51,7 +49,7 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 // pausePreCheckSkipped is the real store with the release's first read of the pause answering no
 // refusal, as when a pause commits between that read and the release's own transaction: what then
 // refuses the release is the transaction's read (store.StartProjectRelease).
-type pausePreCheckSkipped struct{ releasingStore }
+type pausePreCheckSkipped struct{ *store.Store }
 
 func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) error {
 	return nil
@@ -102,7 +100,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
 		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
 	mark := &projectRelease{}
-	r := testReleaser(ctx, mark, releasingStore{st}, sup, pods)
+	r := testReleaser(ctx, mark, st, sup, pods)
 
 	refused := func(when string, wantPaused bool, dryRuns ...bool) {
 		t.Helper()
@@ -134,9 +132,9 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	refused("while the project is paused", true, true, false)
 
 	// A dry run records nothing, so only the release's own transaction reads the pause again.
-	r.store = pausePreCheckSkipped{releasingStore{st}}
+	r.store = pausePreCheckSkipped{st}
 	refused("with a pause committed after the release's first read", true, false)
-	r.store = releasingStore{st}
+	r.store = st
 
 	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now()}); err != nil {
 		t.Fatalf("resume: %v", err)
@@ -167,339 +165,38 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	}
 }
 
-// The term "Unpushed work": the release's read of an issue pod's
-// workspace carries what the shim tells the issue's own commits by. It names the issue, whether
-// the record holds its pull request merged, and each name of kind `session` or `file-id` that a
-// claim of the issue holds, of every role and whether or not its claim runs, sorted and each once.
-// A `file-name`, a name no trailer carries (claim.SessionIDRule) and a name of another issue's
-// claim are left out. Claims that hold more names than the frame carries are read through no
-// shim: the pod's read is a refusal that names both numbers, which asks the pod's roles, as a read
-// of the claims, of the names or of the record that failed is, with its error; names up to the
-// bound are read.
-func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestMerged(t *testing.T) {
+func TestProjectReleaseAsksAReviewerInATurnButNotAnIdleReviewer(t *testing.T) {
 	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	otherIssue := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
-	// A ready claim with a process is a running role, which the release reads the pod through.
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
-		Locator: workingPane(implementer)}, ""); err != nil {
-		t.Fatal(err)
-	}
-	// The reviewer runs no process, and its sessions made commits of the issue all the same.
-	claimsStore := sup.deps.Store.(*outboxClaimStore)
-	for _, c := range []supervise.Claim{
-		{Token: reviewer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateRetired},
-		{Token: otherIssue, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateIdle},
-	} {
-		if err := claimsStore.PutClaim(context.Background(), c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func(t *testing.T, records *releaseRecord) (releaseRead, []runtime.UnpushedRead) {
-		t.Helper()
-		records.claims = claimsStore
-		pods := &releasePods{}
-		r := &projectReleaser{ctx: context.Background(), project: "legion", store: records, machines: sup, pods: pods,
-			now: time.Now, log: quietLogger()}
-		got := r.read(context.Background(), "LEGION-208")
-		pods.mu.Lock()
-		defer pods.mu.Unlock()
-		return got, slices.Clone(pods.reads)
-	}
-	names := func(n int) []supervise.Hold {
-		holds := make([]supervise.Hold, n)
-		for i := range holds {
-			holds[i] = supervise.Hold{Kind: supervise.HoldSessionID, Name: fmt.Sprintf("ses_%04d", i)}
-		}
-		return holds
-	}
-
-	t.Run("the names of the issue's claims and the merge", func(t *testing.T) {
-		records := &releaseRecord{merged: true, holds: map[claim.Token][]supervise.Hold{
-			implementer: {
-				{Kind: supervise.HoldSessionID, Name: "ses_implementer"},
-				{Kind: supervise.HoldFileName, Name: "2026-11-17T00-00-00-000Z_ses_implementer.jsonl"},
-				{Kind: supervise.HoldFileID, Name: "ses_implementer"},
-			},
-			reviewer: {
-				{Kind: supervise.HoldSessionID, Name: "019a3f2e.reviewer"},
-				{Kind: supervise.HoldSessionID, Name: "a name no trailer carries"},
-			},
-			otherIssue: {{Kind: supervise.HoldSessionID, Name: "ses_another_issue"}},
-		}}
-		got, reads := read(t, records)
-		want := runtime.UnpushedRead{Issue: "LEGION-208", Merged: true, Sessions: []string{"019a3f2e.reviewer", "ses_implementer"}}
-		if len(reads) != 1 || reads[0].Issue != want.Issue || reads[0].Merged != want.Merged || !slices.Equal(reads[0].Sessions, want.Sessions) {
-			t.Fatalf("the release asked the shim to read %+v, want one read of %+v", reads, want)
-		}
-		if !got.read || got.refusal != "the test's pods read no workspace" {
-			t.Fatalf("the read is %+v, want the test pods' refusal", got)
-		}
-	})
-
-	t.Run("names up to the frame's bound are read, and one more is not", func(t *testing.T) {
-		_, reads := read(t, &releaseRecord{holds: map[claim.Token][]supervise.Hold{implementer: names(shimwire.MaxReadUnpushedSessions)}})
-		if len(reads) != 1 || len(reads[0].Sessions) != shimwire.MaxReadUnpushedSessions {
-			t.Fatalf("the release asked %d reads of claims holding %d names, want one carrying them all", len(reads), shimwire.MaxReadUnpushedSessions)
-		}
-		over := shimwire.MaxReadUnpushedSessions + 1
-		got, reads := read(t, &releaseRecord{holds: map[claim.Token][]supervise.Hold{implementer: names(over)}})
-		if len(reads) != 0 {
-			t.Fatalf("the release asked the shim to read with %d names, more than the frame carries", len(reads[0].Sessions))
-		}
-		if !got.read || !strings.Contains(got.refusal, fmt.Sprintf("hold %d session names, more than the %d", over, shimwire.MaxReadUnpushedSessions)) {
-			t.Fatalf("the read is %+v, want a refusal naming the %d names and the bound %d", got, over, shimwire.MaxReadUnpushedSessions)
-		}
-	})
-
-	t.Run("a read of the names that failed", func(t *testing.T) {
-		got, reads := read(t, &releaseRecord{holdsErr: errors.New("the store did not answer")})
-		if len(reads) != 0 || !got.read || !strings.Contains(got.refusal, "the store did not answer") {
-			t.Fatalf("the read is %+v after %d reads of the shim, want a refusal with the store's error and no read", got, len(reads))
-		}
-	})
-
-	t.Run("a read of the claims that failed", func(t *testing.T) {
-		got, reads := read(t, &releaseRecord{issueClaimsErr: errors.New("the store did not list the issue's claims")})
-		if len(reads) != 0 || !got.read || !strings.Contains(got.refusal, "the store did not list the issue's claims") {
-			t.Fatalf("the read is %+v after %d reads of the shim, want a refusal with the store's error and no read", got, len(reads))
-		}
-	})
-
-	t.Run("a read of the record that failed", func(t *testing.T) {
-		got, reads := read(t, &releaseRecord{mergedErr: errors.New("the record did not answer whether the pull request merged")})
-		if len(reads) != 0 || !got.read || !strings.Contains(got.refusal, "the record did not answer whether the pull request merged") {
-			t.Fatalf("the read is %+v after %d reads of the shim, want a refusal with the record's error and no read", got, len(reads))
-		}
-	})
-}
-
-// The release reads no workspace through a reviewer's shim (sandbox.Runtime.ReadUnpushed says
-// why), so it reads no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
-// sorts first, is read through the tester's shim alone; its shim refuses, so both its roles are
-// asked. LEGION-209's pod, where only the reviewer runs, is read through no shim: the release
-// reads it as a pod where no role process runs, through its launcher once, before its delete, and
-// the dry run once, and its line takes that read and its reason, a commit the launcher counted or
-// its refusal. Its reviewer is asked only while it is in a turn, in the dry run as in the release,
-// since no read found work or a refusal there. Each ask is answered at once, and each role's
-// activity report names nothing running, so only a turn holds a pod, until the bound; the stop set
-// holds no claim, so the release deletes each pod after its last read.
-func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
-	t.Parallel()
-	refused := errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")
-	for _, tc := range []struct {
-		name    string
-		answer  launcherAnswer
-		outcome api.ReleaseOutcome
-		reason  string
-		// commits is the count LEGION-209's line carries, -1 for none.
-		commits int
-	}{
-		{name: "the launcher counts a commit", outcome: api.ReleaseDeletedLost, reason: releaseLauncherRead, commits: 1,
-			answer: launcherAnswer{work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}}},
-		{name: "the launcher refuses the read", outcome: api.ReleaseDeletedUnread, reason: releaseLauncherUnread + refused.Error(), commits: -1,
-			answer: launcherAnswer{err: refused}},
-	} {
-		for _, reviewer := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking} {
-			for _, dryRun := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s, the reviewer %s, dry run %v", tc.name, reviewer, dryRun), func(t *testing.T) {
-					t.Parallel()
-					sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-					// A ready claim with a process is a running role, and one whose report since its
-					// last turn names nothing running holds no pod.
-					reported := time.Now()
-					for _, c := range []struct {
-						issue   string
-						role    claim.Role
-						session string
-						state   supervise.ClaimState
-					}{
-						{"LEGION-208", claim.RoleTester, "ses_tester", supervise.StateReady},
-						{"LEGION-208", claim.RoleReviewer, "ses_reviewer", supervise.StateReady},
-						{"LEGION-209", claim.RoleReviewer, "ses_reviewer_209", reviewer},
-					} {
-						token := mustClaimToken(t, c.issue, c.role)
-						if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: c.issue,
-							Issue: c.issue, Role: c.role, Generation: 1, Session: c.session, State: c.state,
-							Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
-							t.Fatal(err)
-						}
-					}
-					pods := &releasePods{sandboxes: []runtime.ProjectSandbox{
-						{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true},
-						{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue, Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true},
-					}, launcherAnswers: []launcherAnswer{tc.answer}}
-					records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-					release := api.ProjectReleaseResponse{}
-					if dryRun {
-						ctx, cancel := context.WithCancel(context.Background())
-						t.Cleanup(cancel)
-						view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
-						if err != nil || started || !view.DryRun {
-							t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
-						}
-						release = view
-					} else {
-						release.Result = runRelease(t, records, sup, pods, answerAtOnce(sup))
-					}
-
-					tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-					pods.mu.Lock()
-					reads, claimsRead, launcherReads := slices.Clone(pods.reads), slices.Clone(pods.readClaims), slices.Clone(pods.launcherReads)
-					pods.mu.Unlock()
-					if len(reads) == 0 || slices.ContainsFunc(reads, func(read runtime.UnpushedRead) bool { return read.Issue != "LEGION-208" }) ||
-						slices.ContainsFunc(claimsRead, func(tok claim.Token) bool { return tok != tester }) || (dryRun && len(reads) != 1) {
-						t.Errorf("the release read the shims of %+v through %v, want LEGION-208's through its tester %s alone, once in a dry run: the release reads no workspace through a reviewer",
-							reads, claimsRead, tester)
-					}
-					if !slices.Equal(launcherReads, []string{"LEGION-209"}) {
-						t.Errorf("the release read the launchers of %v, want LEGION-209's once: only the reviewer runs there, and its launcher reads it before its delete",
-							launcherReads)
-					}
-					if line := releaseLine(t, release, "legion-legion-legion-208"); line.Outcome != api.ReleaseDeletedReadRefused ||
-						line.Refusal != "the test's pods read no workspace" || !slices.Equal(askedRoles(line), []claim.Role{claim.RoleReviewer, claim.RoleTester}) {
-						t.Errorf("LEGION-208's line is %s, want the refusal of the tester's shim, and its reviewer and tester asked", lineJSON(line))
-					}
-					line := releaseLine(t, release, "legion-legion-legion-209")
-					switch {
-					case line.Outcome != tc.outcome || line.Reason != tc.reason || line.Refusal != "":
-						t.Errorf("LEGION-209's line is %s, want %s with the reason %q and no refusal", lineJSON(line), tc.outcome, tc.reason)
-					case tc.commits < 0 && line.Commits != nil:
-						t.Errorf("LEGION-209's line is %s, want no count: its launcher read nothing", lineJSON(line))
-					case tc.commits >= 0 && (line.Commits == nil || *line.Commits != tc.commits):
-						t.Errorf("LEGION-209's line is %s, want the launcher's count %d", lineJSON(line), tc.commits)
-					}
-					asked := askedRoles(line)
-					switch {
-					case reviewer != supervise.StateWorking && len(asked) != 0:
-						t.Errorf("LEGION-209's line is %s, want nobody asked: the release reads no workspace through a reviewer, and its idle reviewer is in no turn and its report names nothing running", lineJSON(line))
-					case reviewer == supervise.StateWorking && (!slices.Equal(asked, []claim.Role{claim.RoleReviewer}) || (!dryRun && line.Asked[0].AnsweredAt == nil)):
-						t.Errorf("LEGION-209's line is %s, want its reviewer asked, and in the release answered: it is in a turn", lineJSON(line))
-					}
-				})
-			}
-		}
-	}
-}
-
-// A pod where only the reviewer runs is read through no shim, so the release reads it through its
-// launcher once, before its delete, as a pod where no role process runs. The launcher answers its
-// first read with a commit and
-// every later one with a refusal, so only the one read before the delete counts the commit: the
-// idle reviewer is asked nothing, the launcher is read once, and the line is deleted_lost with
-// that commit and the launcher's read as its reason.
-func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t *testing.T) {
-	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
-		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
-		Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
-		t.Fatal(err)
-	}
-	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
-		Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true}},
-		launcherAnswers: []launcherAnswer{
-			{work: runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}},
-			{err: errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")},
-		}}
-	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-	line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}, "legion-legion-legion-209")
-	pods.mu.Lock()
-	launcherReads := slices.Clone(pods.launcherReads)
-	pods.mu.Unlock()
-	if !slices.Equal(launcherReads, []string{"LEGION-209"}) {
-		t.Errorf("the release read the pod's launcher %d times (%v), want once, before its delete", len(launcherReads), launcherReads)
-	}
-	if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 1 || len(line.Asked) != 0 {
-		t.Errorf("the pod's line is %s, want deleted_lost with the commit its launcher counted, that read as its reason, and nobody asked", lineJSON(line))
-	}
-}
-
-// A pod whose first read, through its implementer's shim, counts no commit while none of its roles
-// is in a turn is asked nothing then. Its implementer's process then ends and its reviewer starts a
-// turn, so its last read finds only the reviewer running and is made through no shim, and the
-// reviewer, in its turn, is asked. The line keeps the first read's count, as with an idle reviewer:
-// the launcher is never read, and the pod ends deleted_read_refused with releaseNoRoleAtLastRead as
-// its reason. Both changes come at the release's read of the reviewer's activity report (activityRead): it
-// is the one call the release makes between its first read's decision and its last read. The dry
-// run reads the pod once, before both, and gives deleted_clean with the shim's count and nobody
-// asked.
-func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(t *testing.T) {
-	t.Parallel()
-	for _, dryRun := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dry run %v", dryRun), func(t *testing.T) {
+	const issue = "LEGION-209"
+	const pod = "legion-legion-legion-209"
+	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking} {
+		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			implementer, reviewer := mustClaimToken(t, "LEGION-209", claim.RoleImplementer), mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
-			// A ready claim with a process is a running role, and one whose report since its last
-			// turn names nothing running holds no pod.
-			reported := time.Now()
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-				token := mustClaimToken(t, "LEGION-209", role)
-				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
-					Role: role, Generation: 1, Session: "ses_" + string(role), State: supervise.StateReady, Locator: workingPane(token),
-					ActivityAt: reported}, ""); err != nil {
-					t.Fatal(err)
-				}
+			token := mustClaimToken(t, issue, claim.RoleReviewer)
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion",
+				Tree: issue, Issue: issue, Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer",
+				State: state, Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
+				t.Fatal(err)
 			}
-			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
-				Issue: "LEGION-209", Tree: "LEGION-209", PodUID: "uid-209", ConfiguredImage: true}}, unpushed: &runtime.UnpushedWork{}}
-			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-			// At the first read's decision, after its check for a turn: the implementer's process
-			// ends, and the reviewer starts a turn.
-			var once sync.Once
-			records.activityRead = func(token claim.Token) {
-				if token != reviewer {
-					return
-				}
-				once.Do(func() {
-					ended, _ := sup.Machine(implementer)
-					if err := ended.Handle(ctx, supervise.RequestExit{Claim: implementer, Generation: 1, Session: "ses_implementer",
-						Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
-						t.Errorf("the implementer's exit answered %v and left it %s, want it no longer running", err, ended.View().State)
-					}
-					turn, _ := sup.Machine(reviewer)
-					if err := turn.Handle(ctx, supervise.StreamTurnStart{Claim: reviewer}); err != nil || turn.View().State != supervise.StateWorking {
-						t.Errorf("the reviewer's turn start answered %v and left it %s, want it in a turn", err, turn.View().State)
-					}
-				})
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
+				Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
+			st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+			var want []claim.Role
+			if state == supervise.StateWorking {
+				want = []claim.Role{claim.RoleReviewer}
 			}
-			release := api.ProjectReleaseResponse{}
-			if dryRun {
-				ctx, cancel := context.WithCancel(ctx)
-				t.Cleanup(cancel)
-				view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
-				if err != nil || started || !view.DryRun {
-					t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, started, err)
-				}
-				release = view
-			} else {
-				release.Result = runRelease(t, records, sup, pods, answerAtOnce(sup))
+			preview, started, err := testReleaser(t.Context(), &projectRelease{}, st, sup, pods).Start(t.Context(), time.Second, true)
+			if err != nil || started || !preview.DryRun {
+				t.Fatalf("dry run = %+v, started %v, error %v", preview, started, err)
 			}
-
-			pods.mu.Lock()
-			claimsRead, launcherReads := slices.Clone(pods.readClaims), slices.Clone(pods.launcherReads)
-			pods.mu.Unlock()
-			if !slices.Equal(claimsRead, []claim.Token{implementer}) || len(launcherReads) != 0 {
-				t.Errorf("the release read the pod through the shims of %v and the launchers of %v, want its implementer's shim %s once and no launcher: that read counted the pod",
-					claimsRead, launcherReads, implementer)
+			if got := askedRoles(releaseLine(t, preview, pod)); !slices.Equal(got, want) {
+				t.Errorf("preview asks %v, want %v", got, want)
 			}
-			line := releaseLine(t, release, "legion-legion-legion-209")
-			if dryRun {
-				if line.Outcome != api.ReleaseDeletedClean || line.Reason != "" || line.Commits == nil || *line.Commits != 0 || len(line.Asked) != 0 {
-					t.Errorf("the dry run's line is %s, want deleted_clean with its one read's count 0 and nobody asked", lineJSON(line))
-				}
-				return
-			}
-			if line.Outcome != api.ReleaseDeletedReadRefused || line.Reason != releaseNoRoleAtLastRead || line.Commits == nil || *line.Commits != 0 ||
-				line.Refusal != "" || !slices.Equal(askedRoles(line), []claim.Role{claim.RoleReviewer}) {
-				t.Errorf("the pod's line is %s, want deleted_read_refused with the first read's count 0, the reason %q, and its reviewer asked",
-					lineJSON(line), releaseNoRoleAtLastRead)
+			result := runRelease(t, st, sup, pods, answerAtOnce(sup))
+			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod)
+			if !line.Deleted() || !slices.Equal(askedRoles(line), want) {
+				t.Errorf("release reported %+v, want deletion and requests to %v", line, want)
 			}
 		})
 	}
@@ -526,8 +223,8 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
 			result := runRelease(t, records, sup, pods)
-			if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeletedUnread {
-				t.Fatalf("the pod's line is %+v, want it deleted with no read", result.Sandboxes)
+			if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeleted || len(result.Sandboxes[0].Asked) != 0 {
+				t.Fatalf("the pod's line is %+v, want it deleted without asking a stopped role", result.Sandboxes)
 			}
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
@@ -819,14 +516,11 @@ var releaseFarSideLong = releaseFarSideError + "\n" +
 // storetext.LogWhole. The release's result is stored (project_releases.result) and served (its
 // GET, the state's projectRelease). So each path by which an error's text enters the result keeps
 // it that way: the reason of an issue pod the release left because the runtime refused its delete
-// (leave), the reason of a repository cache whose delete the runtime refused (takeOthers), the
-// refusal on an issue pod's line when its role's shim refused the read of its workspace (read),
+// (leave), the reason of a repository cache whose delete the runtime refused (takeOthers),
 // the detail of a claim's line when the claims could not be read at the end (writeClaims), and the
 // release's failure when the project's Sandboxes could not be listed (fail). A text longer than
-// the store keeps leaves only its start in the result, and leave, takeOthers, read and fail log
-// the whole of it, in parts under projectReleaseErrorInFull, which join to the text whose start
-// the result keeps (keepWhole): leave, takeOthers and fail before their own line, and read at each
-// read the shim refused; writeClaims logs the failed read's error on its own line.
+// the store keeps leaves only its start in the result. For a failed delete or list, the logs
+// retain the whole redacted error under projectReleaseErrorInFull.
 func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -835,10 +529,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 		// releaser before it starts, and answers the text of its result that took the error's.
 		text func(t *testing.T, refused error, configure func(*projectReleaser)) string
 		// inFull is how many times the path logs the whole of a text it cuts under
-		// projectReleaseErrorInFull: once for leave, takeOthers and fail, once for each read a
-		// shim refused, which is the pod's first read and its last here, and none for writeClaims,
-		// which logs its read's error on its own line. names is what each of those parts names of
-		// its release, its Sandbox, its issue and its role, with nothing under a name it leaves out.
+		// projectReleaseErrorInFull: once for each delete or list failure, not for writeClaims.
 		inFull int
 		names  map[string]any
 	}{
@@ -874,28 +565,6 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 					t.Errorf("the cache's line is %+v, want it left for its refused delete", line)
 				}
 				return line.Reason
-			}},
-		{name: "the refusal of an issue pod's workspace read", inFull: 2,
-			names: map[string]any{"issue": "LEGION-208", "role": string(claim.RoleImplementer)},
-			text: func(t *testing.T, refused error, configure func(*projectReleaser)) string {
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-				// A ready claim with a process is a running role, which the release reads the pod
-				// through. The test has no outbox, so no role is asked, and the stop set holds no
-				// claim, so the pod is deleted after its last read with no stop to wait for.
-				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateReady,
-					Locator: workingPane(token)}, ""); err != nil {
-					t.Fatal(err)
-				}
-				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-				pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
-					Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}, readErr: refused}
-				line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, configure)}, "legion-legion-legion-208")
-				if line.Outcome != api.ReleaseDeletedReadRefused {
-					t.Errorf("the pod's line is %+v, want it deleted with its read refused", line)
-				}
-				return line.Refusal
 			}},
 		{name: "the detail of a claim's line when the claims could not be read at the end",
 			text: func(t *testing.T, refused error, configure func(*projectReleaser)) string {

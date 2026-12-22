@@ -440,7 +440,7 @@ func finishedView(view api.ProjectReleaseResponse, sandboxes []api.ReleasedSandb
 }
 
 var (
-	releasedCleanPod  = api.ReleasedSandbox{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: api.ReleaseDeletedClean}
+	releasedCleanPod  = api.ReleasedSandbox{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: api.ReleaseDeleted}
 	releasedCache     = api.ReleasedSandbox{Name: "legion-legion-cache-acme-widgets", Kind: "cache", Outcome: api.ReleaseDeleted}
 	releasedArchitect = api.ReleasedClaim{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: legionclaim.RoleArchitect,
 		Session: "ses_architect", Ended: "project_release", BootStarts: true}
@@ -502,7 +502,7 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	want := []string{
-		"sandbox legion-legion-legion-208 issue LEGION-208 deleted_clean",
+		"sandbox legion-legion-legion-208 issue LEGION-208 deleted",
 		"sandbox legion-legion-cache-acme-widgets cache - deleted",
 		"claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it)",
 		"claim legion-legion-legion-208-implementer LEGION-208 implementer ses_implementer project_release (the next boot starts it)",
@@ -531,7 +531,7 @@ func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		t.Fatalf("--json printed more than one value: %q", out)
 	}
-	if got.ID != 7 || got.FinishedAt == nil || len(got.Result.Sandboxes) != 1 || got.Result.Sandboxes[0].Outcome != api.ReleaseDeletedClean {
+	if got.ID != 7 || got.FinishedAt == nil || len(got.Result.Sandboxes) != 1 || got.Result.Sandboxes[0].Outcome != api.ReleaseDeleted {
 		t.Fatalf("--json printed %+v, want the finished release", got)
 	}
 }
@@ -556,38 +556,18 @@ func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
+func TestProjectReleasePrintsPushRequestAnswers(t *testing.T) {
 	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
-	commits, changed := 2, true
 	answered := time.Date(2026, 11, 15, 9, 4, 0, 0, time.UTC)
-	lost := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
-		Commits: &commits, WorkingCopyChanged: &changed,
+	deleted := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeleted,
 		Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer, AnsweredAt: &answered}, {Role: legionclaim.RoleTester, Bound: true}}}
-	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{lost}, []api.ReleasedClaim{releasedArchitect}))
-	code, out, errb := d.projectRelease(d.reach()...)
-	if code != 0 {
-		t.Fatalf("legion project release with work lost = %d, stderr %q; want 0", code, errb)
-	}
-	want := "sandbox legion-legion-legion-209 issue LEGION-209 deleted_lost: the workspace of LEGION-209 held 2 unpushed commit(s) and its working copy a change at the last read; " +
-		"asked implementer answered at 2026-11-15T09:04:00Z, tester did not answer by the bound"
-	if !strings.Contains(out, want+"\n") {
-		t.Fatalf("legion project release printed %q, want the line %q", out, want)
-	}
-}
-
-func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
-	commits, unchanged := 3, false
-	kept := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedReadRefused,
-		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process other than the reviewer's ran at the last read",
-		Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer, Bound: true}}}
-	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{kept}, []api.ReleasedClaim{releasedArchitect}))
+	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{deleted}, []api.ReleasedClaim{releasedArchitect}))
 	code, out, errb := d.projectRelease(d.reach()...)
 	if code != 0 {
 		t.Fatalf("legion project release = %d, stderr %q; want 0", code, errb)
 	}
-	want := "sandbox legion-legion-legion-209 issue LEGION-209 deleted_read_refused: the workspace of LEGION-209 held 3 unpushed commit(s) and its working copy no change at an earlier read; " +
-		"no role process other than the reviewer's ran at the last read; asked implementer did not answer by the bound"
+	want := "sandbox legion-legion-legion-209 issue LEGION-209 deleted: " +
+		"asked implementer answered at 2026-11-15T09:04:00Z, tester did not answer by the bound"
 	if !strings.Contains(out, want+"\n") {
 		t.Fatalf("legion project release printed %q, want the line %q", out, want)
 	}
@@ -649,12 +629,11 @@ func TestProjectReleaseTheWaitEndsBeforeTheStartIsAnsweredSaysItMayNotHaveStarte
 
 func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 	t.Parallel()
-	commits, unchanged := 1, false
 	finished := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	release := &scriptedRelease{dry: api.ProjectReleaseResponse{DryRun: true, StartedAt: finished, BoundAt: finished.Add(30 * time.Minute),
 		Bound: "30m0s", FinishedAt: &finished, Result: api.ProjectReleaseResult{
-			Sandboxes: []api.ReleasedSandbox{{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
-				Commits: &commits, WorkingCopyChanged: &unchanged, OtherImage: true, Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer}}},
+			Sandboxes: []api.ReleasedSandbox{{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeleted,
+				OtherImage: true, Asked: []api.ReleasedAsk{{Role: legionclaim.RoleImplementer}}},
 				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: api.ReleaseLeft, Reason: "an operator suspended its tester"}},
 			Claims: []api.ReleasedClaim{{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
 				Session: "ses_implementer", Ended: "project_release", BootStarts: true}},
@@ -671,7 +650,7 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 		t.Fatalf("the dry run sent %+v in %d requests, want one dry-run request", starts, len(d.operatorRequests()))
 	}
 	for _, want := range []string{
-		"sandbox legion-legion-legion-209 issue LEGION-209 deleted_lost: the workspace of LEGION-209 held 1 unpushed commit(s) and its working copy no change at the last read; its pod runs an image other than the daemon's own; a release would ask implementer",
+		"sandbox legion-legion-legion-209 issue LEGION-209 deleted: its pod runs an image other than the daemon's own; a release would ask implementer",
 		"sandbox legion-legion-legion-210 issue LEGION-210 left: left because an operator suspended its tester",
 		"claim legion-legion-legion-209-implementer LEGION-209 implementer ses_implementer project_release (the next boot would start it)",
 	} {

@@ -35,10 +35,6 @@ const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbb
 // daemon's own image (onAnotherAccount), the account being drift that breaks the pod.
 const moveOtherAccount = "legion-worker-before"
 
-// moveRefusal is what a shim older than the read answers it: it forwards the frame to Oh My Pi,
-// which knows no such command.
-const moveRefusal = "Unknown command: read-unpushed"
-
 type projectMove struct {
 	rig    *idleWakeRig
 	legion string
@@ -56,8 +52,7 @@ type projectMove struct {
 	//     whose claim retired;
 	//   - held: a claim an operator suspended in an open update round, with an unpushed commit
 	//     on the pod's disk;
-	//   - old: a pod an older daemon made, below the floor, running another image, in an open
-	//     update round, whose shim refuses the read;
+	//   - old: a pod an older daemon made, below the floor, running another image, in an open update round;
 	//   - unstarted: a pod in which no role process ever started, its claim's first launch in
 	//     flight at the first release;
 	//   - restarting: a pod whose role is starting again, its claim's launch on its session in
@@ -88,14 +83,14 @@ func newProjectMove(t *testing.T) *projectMove {
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
 	},
-		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
-		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
-		idleRigSeed{name: "silent", roles: implementer},
+		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, AnswerRelease: true, PushOnRelease: true}},
+		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, AnswerRelease: true}},
+		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: []string{"subagent"}}},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "held", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
+		idleRigSeed{name: "held", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, AnswerRelease: true, PushOnRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, AnswerRelease: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
@@ -415,7 +410,7 @@ func (m *projectMove) release(t *testing.T, name string, during func(rd *moveRel
 	rd := m.beginRelease(t, name)
 	done := m.runRelease(moveBound)
 	if during != nil {
-		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
+		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)

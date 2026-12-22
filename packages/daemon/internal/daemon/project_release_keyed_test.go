@@ -8,170 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a deployment-defined role's claim (checker) and two keyed
-// agents of one role (implementer-1, implementer-2) each have their sessions carried in
-// UnpushedRead.Sessions, while another issue's claim is left out.
-func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := outboxTreeStore(t, isolatedOutboxPool(t))
-
-	checker, err := claim.NewToken("legion", "LEGION-208", claim.Role("checker"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl1, err := claim.AgentToken("legion", "LEGION-208", claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", "LEGION-208", claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherIssue := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
-
-	for _, tc := range []struct {
-		token   claim.Token
-		issue   string
-		role    claim.Role
-		state   supervise.ClaimState
-		session string
-	}{
-		{checker, "LEGION-208", claim.Role("checker"), supervise.StateReady, "ses_checker"},
-		{impl1, "LEGION-208", claim.RoleImplementer, supervise.StateIdle, "ses_impl_1"},
-		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateRetired, "ses_impl_2"},
-		{otherIssue, "LEGION-209", claim.RoleImplementer, supervise.StateIdle, "ses_other_issue"},
-	} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
-			Role: tc.role, Generation: 1, Session: tc.session, State: tc.state}); err != nil {
-			t.Fatalf("seed claim %s: %v", tc.token, err)
-		}
-		if _, err := st.HoldSessions(ctx, "legion", tc.token, []supervise.Hold{{Kind: supervise.HoldSessionID, Name: tc.session}}); err != nil {
-			t.Fatalf("hold session for %s: %v", tc.token, err)
-		}
-	}
-
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: checker, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.Role("checker"), Generation: 1, Session: "ses_checker", State: supervise.StateReady, Locator: workingPane(checker)}, ""); err != nil {
-		t.Fatal(err)
-	}
-	pods := &releasePods{}
-	r := &projectReleaser{ctx: ctx, project: "legion", store: releasingStore{st}, machines: sup, pods: pods,
-		now: time.Now, log: quietLogger()}
-	got := r.read(ctx, "LEGION-208")
-	if !got.read {
-		t.Fatalf("the read = %+v, want a read through the checker's shim", got)
-	}
-	pods.mu.Lock()
-	reads := slices.Clone(pods.reads)
-	pods.mu.Unlock()
-	want := []string{"ses_checker", "ses_impl_1", "ses_impl_2"}
-	if len(reads) != 1 || reads[0].Issue != "LEGION-208" || !slices.Equal(reads[0].Sessions, want) {
-		t.Fatalf("the release asked the shim to read %+v, want LEGION-208 with sessions %v", reads, want)
-	}
-}
-
-// The release's read of an issue's workspace carries whether the issue's merge merged
-// (runtime.UnpushedRead.Merged), which decides the trailer term the shim counts the issue's commits
-// by, and the issue's merge is the pull request of the task that merges, the one task of its plan
-// that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
-// LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
-// at its merge. b took legion/LEGION-208.b at its start and a, which started after it in this
-// record, the issue's own branch legion/LEGION-208 (record.Store.AssignTaskBranch); a's pull
-// request is #43 and b's #45. With a's #43 merged and b's #45 open the read carries not merged;
-// once b's #45 merged too it carries merged. The cases run in that order because a write that does
-// not say merged, onto a row that merged, writes nothing (record.Store.PutPullRequest): GitHub
-// merges a pull request once.
-//
-// The fault it catches is another task's pull request read as the issue's merge (its control: the
-// read of the issue's own pull request, the row of its branch, which is a's #43).
-func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	st := outboxTreeStore(t, pool)
-	records := record.NewStore()
-	const key = "LEGION-208"
-	branches := map[string]string{}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-			Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
-			return err
-		}
-		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
-		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskDone,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", Needs: []string{"a"}, State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceMerge}},
-		}
-		steps := []record.PlanStep{
-			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		for _, task := range []string{"b", "a"} {
-			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
-			if err != nil {
-				return err
-			}
-			branches[task] = branch
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed %s and its two tasks: %v", key, err)
-	}
-	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
-		t.Fatalf("the tasks of %s took the branches %v, want a on legion/LEGION-208 and b on legion/LEGION-208.b", key, branches)
-	}
-	r := &projectReleaser{ctx: ctx, project: "legion", store: releasingStore{st}, now: time.Now, log: quietLogger()}
-	for _, tc := range []struct {
-		name   string
-		merged int
-		want   bool
-	}{
-		{name: "only the other task's pull request merged", merged: 43, want: false},
-		{name: "the merging task's pull request merged", merged: 45, want: true},
-	} {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			for number, branch := range map[int]string{43: branches["a"], 45: branches["b"]} {
-				pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: number, Branch: branch,
-					HeadSHA: fmt.Sprintf("head-%d", number), Failing: []string{}}
-				if number == tc.merged {
-					pr.State, pr.MergeSHA = record.PullRequestMerged, fmt.Sprintf("merge-%d", number)
-				}
-				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("%s: record the pull requests: %v", tc.name, err)
-		}
-		read, err := r.unpushedRead(ctx, key)
-		if err != nil || read.Merged != tc.want {
-			t.Errorf("%s: the read of %s's workspace = %+v, %v; want merged %t", tc.name, key, read, err, tc.want)
-		}
-	}
-}
 
 func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 	t.Parallel()
@@ -213,7 +58,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 		pods := &releasePods{
 			sandboxes: []runtime.ProjectSandbox{{Name: podName, Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue,
 				PodUID: "uid-208", ConfiguredImage: true}},
-			unpushed: &runtime.UnpushedWork{Commits: 1},
 		}
 		records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
 		mark := &projectRelease{}
@@ -513,8 +357,7 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	}
 }
 
-// A dry run lists every running keyed agent of a pod it would ask with each entry's own claim
-// token, and reads the pod through the picked keyed claim.
+// A dry run names each keyed agent separately when the pod has recorded activity.
 func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -536,7 +379,7 @@ func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 		session string
 	}{{impl1, "ses_impl_1"}, {impl2, "ses_impl_2"}} {
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: spec.token, Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateReady,
+			Role: claim.RoleImplementer, Generation: 1, Session: spec.session, State: supervise.StateWorking,
 			Locator: workingPane(spec.token), ActivityAt: reported}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -544,18 +387,11 @@ func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	pods := &releasePods{
 		sandboxes: []runtime.ProjectSandbox{{Name: podName, Kind: runtime.ProjectSandboxIssue, Issue: issue, Tree: issue,
 			PodUID: "uid-208", ConfiguredImage: true}},
-		unpushed: &runtime.UnpushedWork{Commits: 1},
 	}
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
 	view, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, true)
 	if err != nil || started || !view.DryRun {
 		t.Fatalf("dry run Start = %+v, started %v, %v; want a dry run", view, started, err)
-	}
-	pods.mu.Lock()
-	readClaims := slices.Clone(pods.readClaims)
-	pods.mu.Unlock()
-	if !slices.Equal(readClaims, []claim.Token{impl1}) {
-		t.Fatalf("dry run read the pod through %v, want %v", readClaims, []claim.Token{impl1})
 	}
 	line := releaseLine(t, view, podName)
 	wantAsked := []api.ReleasedAsk{

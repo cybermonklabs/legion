@@ -169,9 +169,9 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 				deleted.UTC().Format(time.RFC3339Nano), release.BoundAt.UTC().Format(time.RFC3339Nano))
 		}
 		line := releaseLine(t, release, background.pod)
-		if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].Role != background.role ||
+		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 1 || line.Asked[0].Role != background.role ||
 			line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-			t.Errorf("%s's line is %s, want deleted_clean with its %s answered before the bound", background.pod, lineJSON(line), background.role)
+			t.Errorf("%s's line is %s, want deleted with its %s answered before the bound", background.pod, lineJSON(line), background.role)
 		}
 		if asks := rig.releaseAsks(background.key, background.role); len(asks) != 1 {
 			t.Errorf("%s's %s was given %d release asks by the release's end, want one", background.pod, background.role, len(asks))
@@ -185,8 +185,8 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		}
 		release := finish(t)
 		line := releaseLine(t, release, ended.pod)
-		if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted_clean with no role asked", ended.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("%s's line is %s, want deleted with no role asked", ended.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(ended.key, ended.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", ended.pod, ended.role, len(asks))
@@ -203,7 +203,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			t.Fatalf("%s's Sandbox was seen gone at %s, but the first subtest stopped before %s's subagent ended, so nothing shows the release held %s meanwhile",
 				ended.pod, endedGone.UTC().Format(time.RFC3339Nano), background.pod, background.pod)
 		case !endedGone.Before(reportEnded):
-			t.Fatalf("%s's Sandbox was seen gone at %s, want it gone at once after its last read, while %s was still held by its report (until %s)",
+			t.Fatalf("%s's Sandbox was seen gone at %s, want it gone at once while %s was still held by its report (until %s)",
 				ended.pod, endedGone.UTC().Format(time.RFC3339Nano), background.pod, reportEnded.UTC().Format(time.RFC3339Nano))
 		}
 		t.Logf("%s: the release asked nothing of %s and deleted it %s after the release started, %s before %s's subagent ended",

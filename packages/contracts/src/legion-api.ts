@@ -2068,10 +2068,6 @@ const legionReleasedAsk = z.object({
  * at every plugin that reads the state's `projectRelease`. */
 export const LEGION_RELEASE_OUTCOMES = [
   "waiting",
-  "deleted_clean",
-  "deleted_unread",
-  "deleted_lost",
-  "deleted_read_refused",
   "deleted",
   "left",
 ] as const;
@@ -2105,31 +2101,38 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "unrecorded",
 ] as const;
 
-/** `api.ReleasedSandbox` — one Sandbox of the project as a project release ended it, or on a dry
- * run as a release would end it from the reads now, without the settle of replacement records: an
- * issue pod `deleted_clean`, `deleted_unread` (no role process other than the reviewer's
- * ran in it at any read, and its launcher did not read it, which its `reason` gives),
- * `deleted_lost` (with the unpushed `commits` and whether the working copy held a change at the
- * last read), `deleted_read_refused` (with the shim's `refusal`, or, when no role process other
- * than the reviewer's ran at the last read, with what an earlier read found and that as
- * its `reason`) or `left` (with its `reason`, such as an ask to its roles that could not be written
- * by the bound, so no role of it was asked); every other Sandbox `deleted` or `left`; `waiting`
- * until the release ends it. A pod no role process other than the reviewer's ran in at
- * any read is read through its launcher's ordinary workspace read, and its `reason` says so.
- * Several reasons are joined by `; `. `otherImage` marks
- * an issue pod whose pod runs an image other than the daemon's own. */
-const legionReleasedSandbox = z.object({
-  name: nonEmptyString.optional(),
-  kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
-  issue: issueKey.optional(),
-  outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
-  reason: nonEmptyString.optional(),
-  commits: z.number().int().nonnegative().optional(),
-  workingCopyChanged: z.boolean().optional(),
-  refusal: nonEmptyString.optional(),
-  otherImage: z.boolean().optional(),
-  asked: z.array(legionReleasedAsk).optional(),
-});
+// Older daemons report how they inspected the pod. Normalize those outcomes before validation.
+const legacyReleaseOutcomes: Record<string, true> = {
+  deleted_clean: true,
+  deleted_unread: true,
+  deleted_lost: true,
+  deleted_read_refused: true,
+};
+
+/** `api.ReleasedSandbox` — a Sandbox's outcome, optional push requests, and why it was left. */
+const legionReleasedSandbox = z.preprocess(
+  (raw) => {
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "outcome" in raw &&
+      typeof raw.outcome === "string" &&
+      Object.hasOwn(legacyReleaseOutcomes, raw.outcome)
+    ) {
+      return { ...raw, outcome: "deleted", reason: undefined };
+    }
+    return raw;
+  },
+  z.object({
+    name: nonEmptyString.optional(),
+    kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
+    issue: issueKey.optional(),
+    outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+    reason: nonEmptyString.optional(),
+    otherImage: z.boolean().optional(),
+    asked: z.array(legionReleasedAsk).optional(),
+  })
+);
 
 /** `api.ReleasedClaim` — one claim a project release stopped: how it `ended` as its own record
  * holds it at the end (`project_release` for a claim the release stopped, which the daemon's next
@@ -2153,8 +2156,8 @@ const legionReleasedClaim = z.object({
 
 /** `api.ProjectReleaseRequest`, the body of `POST /legion/v1/operator/project/release`: the bound
  * as a Go duration (`30m`; absent for the daemon's `pod_update_grace_minutes`), and whether this
- * is a dry run, which reads each pod's workspace and asks, stops and saves nothing. Once this
- * daemon process has run a release, the route answers that release, which starts nothing, whatever
+ * is a dry run, which asks, stops, deletes and records nothing. Once this process has run a
+ * release, the route answers that release, which starts nothing, whatever
  * the pause. Before that, while the project is paused, or a pod a pause stopped is still held, the
  * route answers 409 `PROJECT_PAUSED` (`LegionPauseFailureResponse`, with `heldPods`), a dry run's
  * included, and records, stops and deletes nothing. */
@@ -2165,8 +2168,8 @@ export const LegionProjectReleaseRequest = z.strictObject({
 
 /** `api.ProjectReleaseResponse`, the body of `POST` and `GET /legion/v1/operator/project/release`
  * and the state's `projectRelease`: the release's record id (none on a dry run),
- * when it started and when it deletes every pod still waiting (`boundAt`), that `bound` as a Go
- * duration, when it finished and when a boot ended it (`endedBy` `boot`), each absent until it
+ * when it started, its deadline for push answers (`boundAt`), that `bound` as a Go duration,
+ * when it finished and when a boot ended it (`endedBy` `boot`), each absent until it
  * happens, and its result: one line per Sandbox of the project and one per claim it stopped,
  * never null, and `failure`, what stopped it short, absent while nothing did. The daemon writes
  * `startedAt`, `boundAt`, `bound` and both lists of `result` on every body, and no plugin code

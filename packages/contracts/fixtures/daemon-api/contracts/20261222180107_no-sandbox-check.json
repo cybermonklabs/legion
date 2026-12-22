@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "projectRelease.result.sandboxes.*.commits",
+        "projectRelease.result.sandboxes.*.refusal",
+        "projectRelease.result.sandboxes.*.workingCopyChanged"
+      ],
+      "removeValues": {
+        "projectRelease.result.sandboxes.*.outcome": [
+          "deleted_clean",
+          "deleted_lost",
+          "deleted_read_refused",
+          "deleted_unread"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

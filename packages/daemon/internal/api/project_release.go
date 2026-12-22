@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -69,16 +68,16 @@ type ProjectRelease interface {
 }
 
 // ProjectReleaseRequest is the body of `POST /legion/v1/operator/project/release`: the bound, a
-// Go duration ("" for the daemon's pod_update_grace_minutes), and whether this is a dry run,
-// which reads each pod's workspace and asks, stops, deletes and records nothing.
+// Go duration ("" for the daemon's pod_update_grace_minutes), and whether to preview the
+// release without asking, stopping, deleting or recording anything.
 type ProjectReleaseRequest struct {
 	Bound  string `json:"bound,omitempty"`
 	DryRun bool   `json:"dryRun,omitempty"`
 }
 
 // ProjectReleaseResponse is one project release as the routes and the state show it: its record's
-// id (none on a dry run), when it started and when it deletes every pod still waiting (BoundAt),
-// that bound as a Go duration, when it finished its acts and when a boot ended it, each absent
+// id (none on a dry run), when it started, its deadline for push answers (BoundAt), that bound
+// as a Go duration, when it finished its acts and when a boot ended it, each absent
 // until it happens, who ended it (store.ProjectReleaseEndedByBoot), and its result as the release
 // last recorded it. A dry run is finished when it is answered and is never recorded.
 type ProjectReleaseResponse struct {
@@ -93,8 +92,8 @@ type ProjectReleaseResponse struct {
 	Result     ProjectReleaseResult      `json:"result"`
 }
 
-// ProjectReleaseResult is what the release did, or on a dry run what it would do from the reads
-// now, without the settle of replacement records: one line per Sandbox of the project, in name
+// ProjectReleaseResult is what the release did, or on a dry run what it would do from the
+// recorded activity: one line per Sandbox of the project, in name
 // order, followed in name order by any Sandbox the release found only when it listed the project
 // again from the API server, and one per claim of its stop set, in token order. Both are never
 // null. Failure is what stopped the release short of its acts, absent while nothing did.
@@ -107,30 +106,9 @@ type ProjectReleaseResult struct {
 // ReleaseOutcome is how the release ended a Sandbox's line (ReleasedSandbox.Outcome).
 type ReleaseOutcome string
 
-// The outcomes of a Sandbox's line. An issue pod ends as one of the four deleted_* outcomes
-// (deleted_clean, deleted_unread, deleted_lost or deleted_read_refused) or as left, and every
-// other Sandbox as deleted or left; a line not yet ended is waiting.
 const (
 	// ReleaseWaiting: the release has not ended this Sandbox yet.
 	ReleaseWaiting ReleaseOutcome = "waiting"
-	// ReleaseDeletedClean: deleted, its last read finding nothing unpushed; for a pod no role
-	// process other than the reviewer's ran in at any read, that read is its launcher's,
-	// whose narrower count the reason names.
-	ReleaseDeletedClean ReleaseOutcome = "deleted_clean"
-	// ReleaseDeletedUnread: deleted unread: no role process other than the reviewer's ran
-	// in it at any read, and its launcher did not answer the read or refused it, which the reason
-	// gives.
-	ReleaseDeletedUnread ReleaseOutcome = "deleted_unread"
-	// ReleaseDeletedLost: deleted with the work its last read found unpushed; for a pod no role
-	// process other than the reviewer's ran in at any read, that read is its launcher's,
-	// whose narrower count the reason names.
-	ReleaseDeletedLost ReleaseOutcome = "deleted_lost"
-	// ReleaseDeletedReadRefused: deleted with its workspace unread at the end: its shim refused
-	// the last read, or no role process other than the reviewer's ran at the last read
-	// while an earlier read reached one. The line then keeps that earlier read's count or
-	// refusal, and its reason says so.
-	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
-	// ReleaseDeleted: a controller's, a cache's or a probe's Sandbox deleted.
 	ReleaseDeleted ReleaseOutcome = "deleted"
 	// ReleaseLeft: the Sandbox stays, with its disk, for the reason the line gives.
 	ReleaseLeft ReleaseOutcome = "left"
@@ -142,41 +120,47 @@ const (
 // `packages/contracts/src/legion-api.test.ts` holds that file equal to `LEGION_RELEASE_OUTCOMES`,
 // the strict enum a plugin reads `outcome` through. An outcome added above and left out of this
 // list fails no test, so add every new outcome here as well.
-var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost,
-	ReleaseDeletedReadRefused, ReleaseDeleted, ReleaseLeft}
+var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeleted, ReleaseLeft}
 
-var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused, ReleaseDeleted}
-
-// ReleasedSandbox is one Sandbox's line of a release: its name, its kind (issue, controller, cache,
-// probe or unknown), its issue for an issue pod, and its outcome. A line of work lost carries the
-// count of unpushed commits and whether the working copy held a change at the last read; one of a
-// workspace unread, the shim's refusal. A deleted_read_refused line whose last read found no role
-// process that works in the issue workspace keeps the count, the flag or the refusal of the latest
-// read that reached one instead. A left line gives its reason — such as an ask to its roles that
-// could not be written by the bound, so no role of it was asked — and a deleted_read_refused line
-// whose last read found no such role process says that as its reason. The line of a pod no role
-// process other than the reviewer's ran in at any read gives as its reason that its
-// launcher made its ordinary workspace read, including local tags and clone-made side heads but
-// not the shim's issue attribution, or that the launcher did not read it and why; several
-// reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an image other than the
-// daemon's own. Asked is, until the bound, each claim the release's ask was written to, and from
-// the bound only those of them the ask reached a session of before the bound or that answered; on
-// a dry run it is each claim a release would ask. Each carries when it answered or whether the
-// bound passed first.
+// ReleasedSandbox is a project's Sandbox and its outcome. A left Sandbox gives the reason it
+// stayed. At the bound, Asked keeps only requests that a session received or answered. A dry
+// run names the claims that would receive requests, without sending any.
 type ReleasedSandbox struct {
 	Name               string                     `json:"name"`
 	Kind               runtime.ProjectSandboxKind `json:"kind"`
 	Issue              string                     `json:"issue,omitempty"`
 	Outcome            ReleaseOutcome             `json:"outcome"`
 	Reason             string                     `json:"reason,omitempty"`
-	Commits            *int                       `json:"commits,omitempty"`
-	WorkingCopyChanged *bool                      `json:"workingCopyChanged,omitempty"`
-	Refusal            string                     `json:"refusal,omitempty"`
 	OtherImage         bool                       `json:"otherImage,omitempty"`
 	Asked              []ReleasedAsk              `json:"asked,omitempty"`
 }
 
-func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
+func (s ReleasedSandbox) Deleted() bool { return s.Outcome == ReleaseDeleted }
+
+// UnmarshalJSON normalizes stored reports and responses from older daemons without changing
+// the original release record. The old deleted outcomes differ only in their checkout report.
+func (s *ReleasedSandbox) UnmarshalJSON(data []byte) error {
+	type wireSandbox ReleasedSandbox
+	var line wireSandbox
+	if err := json.Unmarshal(data, &line); err != nil {
+		return err
+	}
+	if legacyReleaseOutcome(line.Outcome) {
+		line.Outcome = ReleaseDeleted
+		line.Reason = ""
+	}
+	*s = ReleasedSandbox(line)
+	return nil
+}
+
+func legacyReleaseOutcome(outcome ReleaseOutcome) bool {
+	switch outcome {
+	case "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused":
+		return true
+	default:
+		return false
+	}
+}
 
 // ReleasedAsk is one asked claim on a pod's line (ReleasedSandbox.Asked): its token, its role, and
 // when it answered, or Bound once the bound passed with no answer; neither while it may still

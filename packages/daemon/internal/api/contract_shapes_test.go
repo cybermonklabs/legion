@@ -1091,6 +1091,9 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		admitted := []string{}
 		for _, value := range field.Values {
 			if value.Since <= contract {
+				if retiredReleaseOutcome(field, value, contract) {
+					continue
+				}
 				admitted = append(admitted, value.Value)
 			}
 		}
@@ -1098,6 +1101,11 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		domains[field.KeyPath] = admitted
 	}
 	return domains
+}
+
+func retiredReleaseOutcome(field EnumeratedField, value EnumeratedValue, contract int) bool {
+	return field.Answer == AnswerState && field.KeyPath == "projectRelease.result.sandboxes.*.outcome" &&
+		contract >= entryNumber(noSandboxCheckContract) && legacyReleaseOutcome(ReleaseOutcome(value.Value))
 }
 
 // callerKind is one of the two ways a caller's contract reaches the daemon: the caller states it
@@ -1668,7 +1676,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
+		if !carried[path] && !optionalKeyNoLongerWritten(key.answer, path) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1691,6 +1699,23 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	return problems
+}
+
+type answerKeyPath struct {
+	answer AnswerID
+	path   string
+}
+
+// These fields were optional for every reader. Filling them with guesses would report a read that did not happen.
+var optionalKeysNoLongerWritten = map[answerKeyPath]string{
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.commits"}:             "legacy checkout count was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.refusal"}:             "legacy checkout refusal was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.workingCopyChanged"}: "legacy checkout flag was optional",
+}
+
+func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
+	_, ok := optionalKeysNoLongerWritten[answerKeyPath{answer: answer, path: path}]
+	return ok
 }
 
 // unshapedServingDown is what a serving-down of kind, a band or a stand-in, needs before it
@@ -2538,6 +2563,9 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 			}
 			asked++
 			if carriedValues[field.Answer][field.KeyPath][value.Value] {
+				continue
+			}
+			if retiredReleaseOutcome(field, value, DaemonAPIVersion()) {
 				continue
 			}
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s` at `%s`, arriving at %d, and no fixture body carries that value there, so the value comparison never holds it to the records of the contracts below %d. Give a fixture body of the answer (answerFixtures) that value at that key path.",

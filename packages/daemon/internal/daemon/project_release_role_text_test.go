@@ -10,23 +10,23 @@ import (
 )
 
 // The release asks each running role of a pod once, the reviewer's included, with the one text
-// supervise.ReleaseTask builds for the release's round, the issue and the release's bound. Both
-// roles run in one pod with unpushed work, so the release asks both of them in one ask, and each
-// role is asked once. The issue has a pull request open, which the rig's GitHub answers, since a
-// reviewer's launch reads the head it reviews and its base from it and is refused without one.
+// supervise.ReleaseTask builds for its round and bound. The pull request lets the reviewer start.
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
-	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
+	plan := idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, AnswerRelease: true}
 	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}},
 		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
 	rig.launchAll()
 
 	rig.startRelease("45s")
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+		rig.finishBackgroundAfterReleaseAsk(pair, role)
+	}
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, pair.pod)
-	if line.Outcome != api.ReleaseDeletedLost || len(line.Asked) != 2 {
-		t.Fatalf("the pod's line is %+v, want deleted_lost with both roles asked", line)
+	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 2 {
+		t.Fatalf("the pod's line is %+v, want deleted with both roles asked", line)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		asks := rig.releaseAsks(pair.key, role)

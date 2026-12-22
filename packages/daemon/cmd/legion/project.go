@@ -271,9 +271,9 @@ func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 		Args:  noArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)
-	bound := c.flags.Duration("bound", 0, "how long the release waits for the roles it asks before it deletes every pod still waiting (default the daemon's pod_update_grace_minutes)")
+	bound := c.flags.Duration("bound", 0, "how long the release waits for push answers and role activity to end (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
-	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read each pod's workspace, and ask, stop and delete nothing")
+	dryRun := c.flags.Bool("dry-run", false, "preview the pods, stops and push requests without inspecting workspaces or making changes")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
 	})
@@ -305,9 +305,8 @@ const releaseDryRunStartsNothing = "a dry run records and starts nothing"
 // release, which a daemon that already ran one in this process answers with that release, reads
 // the release every projectReleasePoll until it finished or --wait ends, and prints it — one line
 // for each Sandbox of the project and one for each claim the release stopped. --dry-run asks for
-// the outcome a release would give from the reads now, without the settle of replacement records,
-// and stops nothing; a daemon that already ran a release in this process answers it with that
-// release, which the command then reads and prints as a release.
+// a preview based on recorded role activity and stops nothing. A daemon that already ran a release
+// answers with that release, which the command then reads and prints as a release.
 //
 // It exits 0 once the release finished and left no Sandbox of the project, and for a dry run's
 // answer. It exits 1 when the release names a pod it left or stopped short, when the daemon
@@ -460,23 +459,6 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	words := []string{"sandbox", line.Name, string(line.Kind), orNone(line.Issue), string(line.Outcome)}
 	var details []string
-	if line.Commits != nil {
-		changed := "no change"
-		if line.WorkingCopyChanged != nil && *line.WorkingCopyChanged {
-			changed = "a change"
-		}
-		// A refused last read writes no count, so a count on a deleted_read_refused line is the one
-		// an earlier read took, kept because no role process other than the reviewer's ran
-		// at the last (api.ReleasedSandbox).
-		read := "the last read"
-		if line.Outcome == api.ReleaseDeletedReadRefused {
-			read = "an earlier read"
-		}
-		details = append(details, fmt.Sprintf("the workspace of %s held %d unpushed commit(s) and its working copy %s at %s", orNone(line.Issue), *line.Commits, changed, read))
-	}
-	if line.Refusal != "" {
-		details = append(details, "the shim refused the read: "+line.Refusal)
-	}
 	if line.Reason != "" {
 		why := line.Reason
 		if line.Outcome == api.ReleaseLeft {

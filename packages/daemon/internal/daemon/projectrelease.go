@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -85,12 +83,6 @@ const releaseAskAtBound = "the ask to its running roles was written only at the 
 // (supervise.SaidReady), so nobody was asked to push the pod's work (wait, takePod).
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
-const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
-
-const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
-
-const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
-
 const releaseNoMachine = "the daemon supervises no machine for it"
 
 // reasonSeparator joins the reasons of a Sandbox's line, which is what the route promises of
@@ -99,20 +91,6 @@ const reasonSeparator = "; "
 
 const projectReleaseErrorInFull = "project release: an error in full; the result and the lines about it keep its start"
 
-// projectReleaseStore is what the project release reads and writes of the daemon's store: whether
-// the project's pause refuses it, its record, the stop set a dry run reads as the release's own
-// transaction reads it, each claim it stops or holds as the store holds it, which is what decides
-// that the claim is stored suspended (awaitSettled), every claim of the stop set's issues as the
-// store holds it (IssuesClaims), which is where each claim's line of the result is read from at the
-// end, the activity report of a claim's launch, which is where the background hold of an issue
-// pod is read from (background),
-// and the session names each claim of an issue holds and whether the record holds the issue's pull
-// request merged, which the read of the issue's workspace carries to the shim (unpushedRead); the
-// merged heads the record of an issue names, which its launcher's read leaves out (launcherRead);
-// the end of a deleted pod's hold streaks, which the idle pass the mark holds would otherwise end
-// only after the next boot (stopAndDelete); and the standing records of the replacements of the
-// project's issue pods, which the release settles before it deletes a pod, forgetting each one
-// whose act was not made (settleReplacements).
 type projectReleaseStore interface {
 	PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error
 	StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error)
@@ -122,79 +100,15 @@ type projectReleaseStore interface {
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
-	IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
-	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
-	PullRequestMerged(ctx context.Context, issue string) (bool, error)
-	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	EndPodHoldStreaks(ctx context.Context, project, issue string) error
 	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
-// releasingStore is the daemon's store as a project release reads it: the store itself, whether
-// the record holds the pull request of the issue's task that merges as merged
-// (record.Store.MergePullRequestRow), so a merged pull request of another task of its plan does
-// not count, and every stored claim of an issue (record.Store.IssueClaims). An issue the record
-// does not hold, and one with no such pull request recorded, has none merged.
-type releasingStore struct{ *store.Store }
-
-func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
-	return store.ReadOnly(ctx, s.Pool(), "read the merge pull request of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, issue)
-		return pr != nil && pr.State == record.PullRequestMerged, err
-	})
-}
-
-func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {
-	return store.ReadOnly(ctx, s.Pool(), "read the claims of "+issue, func(ctx context.Context, tx pgx.Tx) ([]record.IssueClaim, error) {
-		return record.NewStore().IssueClaims(ctx, tx, project, issue)
-	})
-}
-
-// projectReleaser is the daemon's project release: the operator's
-// `legion project release` starts it through the API (api.ProjectRelease), and it runs as one
-// goroutine of this process, since the next boot ends a release and never resumes one, so
-// nothing of its acts needs a durable retry. Its record is durable; its acts are not. One release
-// runs per process: a second start, a dry run's included, answers the first, whether or not a pause
-// holds the project. A pause that holds the project refuses every other start, a dry run's
-// included, before anything of the release acts (store.ProjectPausedError).
-//
-// The release does its acts in this order. It sets the daemon-wide mark, from when on the daemon
-// starts nothing of the project, waits for a pass of the supervision's sweep that read the
-// mark clear to end the acts the mark holds (projectRelease.awaitSweep), so that no pod update
-// round writes the record of a replacement after the settle below has read the records, and records
-// itself (Start). Its goroutine arms the backstop of each idle release it took over that had
-// stopped claims (armTakenOver). It lists every Sandbox of the project, a few times over some tens
-// of seconds while that list fails, and classifies each issue pod from its claims: left, when a
-// claim of it is suspended by an operator; read through its launcher, when no role process runs
-// there; read through a role otherwise. Each pod is then taken on a goroutine of its own: a pod
-// read through a role has its workspace read through the shim of one running role other than the
-// reviewer, which an earlier own-clone deployment may have started in a private clone of the
-// issue that it still works in, or through no shim where only the reviewer runs, and each running role of a pod
-// whose workspace holds unpushed work, whose shim
-// refused the read, that has a role in a turn, or that has a role whose activity report names
-// running background work or that has sent no report since its last turn started (background) is
-// asked; an ask that cannot be written is written again until the bound, and a pod whose ask
-// could still not be written then, or was written only at the bound, is left. Each asked pod waits
-// until each asked role answered and no role of it is in a turn or holds by its report, or the
-// bound; a role counts as asked only once the ask reached a session of it, and a pod whose ask
-// reached none of its roles by the bound is left too. Then its last read, its stop and its delete
-// (stopAndDelete). A pod no read through a role's shim reached, where no role process ran or only
-// the reviewer did, is read through its launcher before its delete (launcherRead), and the delete
-// settles the standing records of the replacements of the pod first (settleReplacements). Once
-// every issue pod ended, the project's Sandboxes are listed again from the API server, tried as the
-// first list is, and each one the first list did not hold is taken as the first list's are
-// (takeUnlisted). Then the controller's claim and pod, the repository caches and any probe go. Each
-// stop is waited for until the stop timeout after the later of the stop and the bound, since a
-// claim in a turn is stopped at the turn's end or at the bound (stopDeadline), and a claim counts
-// as stopped only once the store holds it so (awaitSettled). A pod it leaves, the controller's
-// among them, has its claims held for an operator (hold). The result grows on the record as each
-// Sandbox ends, and the release finishes once each claim it held for an operator is stored
-// suspended or its wait ran out; a finish whose write fails is written again until it lands
-// (writeFinish). Every goroutine it starts takes a pool mark of its own, in the supervise class
-// (pg.Worker), since its reads, stops and holds run side by side and the pool refuses a second
-// connection under one mark.
+// The release freezes starts before it records its stop set so each role is either held or in the
+// set. It waits for each already authorized sweep before settling pod replacements. The next
+// daemon boot ends the freeze and resumes eligible sessions from the stored suspensions.
 type projectReleaser struct {
 	// ctx is the release goroutine's lifetime, supervision's: a daemon that stops ends the release
 	// where it stands, and the next boot ends its record and starts the claims it had stopped.
@@ -249,7 +163,7 @@ type projectReleaser struct {
 // as is every start of a daemon that runs no workflow (api.ErrProjectReleaseRunsNoWorkflow).
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
-		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: st, machines: s.supervisor,
 		noWorkflow: w == nil,
 		// run fills the plan's enqueue beside repository before supervision opens, which the boot does
 		// before it serves.
@@ -313,39 +227,12 @@ type releaseAsk struct {
 	reached bool
 }
 
-// podClass is how a release takes an issue pod (classifyReleasePod).
-type podClass int
-
-const (
-	releaseReads podClass = iota
-	// releaseByLauncher is a pod in which no role process runs, so no shim reads it: the release
-	// reads it through its launcher before its delete (launcherRead), and a dry run reads it so at
-	// once (readAll), and asks none of its roles.
-	releaseByLauncher
-	releaseLeaves
-)
-
 type releasePod struct {
 	line    int
 	sandbox runtime.ProjectSandbox
 	stop    []store.ProjectReleaseClaim
-	class   podClass
 	why     string
 	nudge   chan struct{}
-}
-
-// releaseRead is one read of a pod's workspace: whether it was made, what it found, and why it was
-// not. A read through one running role's shim (read) is made where a role process other than the
-// reviewer was there to read it, and its refusal is then the shim's, or the daemon's where it could
-// not ask the shim. A read through the pod's launcher (launcherRead, launcher set) is made of a pod
-// no read through a role's shim reached, where no role process ran or only the reviewer did; it
-// counts ordinary workspace work without issue attribution. Its refusal explains why the read
-// could not be made (read is false).
-type releaseRead struct {
-	read     bool
-	launcher bool
-	work     runtime.UnpushedWork
-	refusal  string
 }
 
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
@@ -364,18 +251,8 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		view, _, err := r.Read(ctx)
 		return view, false, err
 	}
-	// A pause that holds the project refuses a new release and a dry run, before the mark, a list,
-	// a read or a record: the project paused, or a pod a pause stopped
-	// still held, which no role process runs in, so the release would read it only through its
-	// launcher (launcherRead), whose count is narrower than the release's own, before it deleted
-	// it. The release this process ran, running or finished, is answered before it, since that
-	// answer starts nothing: no pause commits while that release runs
-	// (store.ProjectReleasingError), so a pause that holds the project then was taken once it
-	// finished, and a refusal would say that nothing was stopped or deleted of a release that did
-	// both. The read is made under r.mu, as the record below is, so no release of this process
-	// starts between it and the answer. StartProjectRelease asks it again in the release's own
-	// transaction, which a pause cannot commit across, and refuses a pause that committed between
-	// the two reads; the mark is then cleared below.
+	// The start transaction repeats this check under the project lock because a pause can
+	// commit after this read. A preview only reads the current pause.
 	if err := r.store.PauseRefusesProjectRelease(ctx, r.dispatchProject); err != nil {
 		r.mu.Unlock()
 		return api.ProjectReleaseResponse{}, false, err
@@ -590,8 +467,7 @@ func (r *projectReleaser) release(run *releaseRun, takenOver []store.TakenOverId
 	}
 	r.record(ctx, run)
 
-	// Each pod is read and taken on a goroutine of its own, so its ask goes out as soon as its
-	// own read is done and one pod's slow shim delays no other pod's ask.
+	// A pod waiting for push answers must not hold up requests or deletion of other pods.
 	var wg sync.WaitGroup
 	r.takePods(ctx, run, pods, &wg)
 	// A claim of the stop set whose issue has no Sandbox of the project is starting where no pod

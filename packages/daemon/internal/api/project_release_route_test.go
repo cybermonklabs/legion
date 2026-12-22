@@ -181,14 +181,14 @@ func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T)
 		finished := fakeReleaseStarted.Add(10 * time.Minute)
 		release.progress(func(view *ProjectReleaseResponse) {
 			view.FinishedAt = &finished
-			view.Result.Sandboxes[0].Outcome = ReleaseDeletedClean
+			view.Result.Sandboxes[0].Outcome = ReleaseDeleted
 			view.Result.Claims = []ReleasedClaim{{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: claim.RoleArchitect,
 				Session: "ses_architect", Ended: "project_release", BootStarts: true}}
 		})
 		var done ProjectReleaseResponse
 		recorder = h.operator(http.MethodGet, ProjectReleaseRoute, nil)
 		decodeInto(t, recorder, &done)
-		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeletedClean || len(done.Result.Claims) != 1 {
+		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeleted || len(done.Result.Claims) != 1 {
 			t.Fatalf("GET after the release finished answered %+v, want its result", done)
 		}
 	})

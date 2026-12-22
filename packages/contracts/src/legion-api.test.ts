@@ -5346,6 +5346,28 @@ test("the state reader accepts the project release", () => {
   );
 });
 
+test("the state reader normalizes obsolete project release outcomes without the checkout report", () => {
+  const projectRelease = {
+    result: {
+      sandboxes: [
+        { name: "one", outcome: "deleted_clean", commits: 0 },
+        { name: "two", outcome: "deleted_unread", reason: "launcher refused" },
+        { name: "three", outcome: "deleted_lost", commits: 2, workingCopyChanged: true },
+        { name: "four", outcome: "deleted_read_refused", refusal: "shim refused" },
+        { name: "five", outcome: "left", reason: "delete failed" },
+      ],
+    },
+  };
+  const got = LegionStateResponse.parse({ ...fixtureBody("state.json"), projectRelease });
+  expect(JSON.parse(JSON.stringify(got.projectRelease?.result?.sandboxes))).toEqual([
+    { name: "one", outcome: "deleted" },
+    { name: "two", outcome: "deleted" },
+    { name: "three", outcome: "deleted" },
+    { name: "four", outcome: "deleted" },
+    { name: "five", outcome: "left", reason: "delete failed" },
+  ]);
+});
+
 // The release asks, and stops the claims of, every role its pods run, a role the deployment
 // defines among them, and its entry follows the deployment roles' contract entry, so the daemon
 // declares neither role field an enumeration and this module reads both by the role grammar

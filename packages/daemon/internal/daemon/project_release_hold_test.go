@@ -34,7 +34,7 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
 		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
-	r := testReleaser(ctx, &projectRelease{}, releasingStore{st}, sup, pods)
+	r := testReleaser(ctx, &projectRelease{}, st, sup, pods)
 	if _, started, err := r.Start(ctx, time.Second, false); err != nil || !started {
 		t.Fatalf("Start = started %v, %v; want the release recorded", started, err)
 	}

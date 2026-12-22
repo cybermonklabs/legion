@@ -123,7 +123,7 @@ var (
 	releaseEnders = valuesFrom(projectReleaseContract, store.ProjectReleaseEndedByBoot)
 
 	releaseOutcomes = valuesFrom(projectReleaseContract,
-		ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused,
+		ReleaseWaiting, "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused",
 		ReleaseDeleted, ReleaseLeft)
 
 	releasedSandboxKinds = valuesFrom(projectReleaseContract,

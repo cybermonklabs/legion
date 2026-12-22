@@ -47,35 +47,25 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIss
 			}
 		}
 	}
-	work := func(issue idleRigIssue, outcome api.ReleaseOutcome, commits int, changed bool) api.ReleasedSandbox {
+	deleted := func(issue idleRigIssue) api.ReleasedSandbox {
 		t.Helper()
 		line := releaseLine(t, release, issue.pod)
-		if line.Outcome != outcome || line.Commits == nil || *line.Commits != commits ||
-			line.WorkingCopyChanged == nil || *line.WorkingCopyChanged != changed || line.Issue != issue.key {
-			t.Errorf("the %s release's line of %s is %s, want %s naming %s with %d commits, changed=%v",
-				rd.name, issue.name, lineJSON(line), outcome, issue.key, commits, changed)
+		if line.Outcome != api.ReleaseDeleted || line.Issue != issue.key {
+			t.Errorf("the %s release's line of %s is %s, want deletion of %s", rd.name, issue.name, lineJSON(line), issue.key)
 		}
 		return line
 	}
-	// The working copy's change is no longer a commit the remote lacks once its role pushed it, and
-	// the empty working copy the push left counts for nothing.
-	asked(m.push, work(m.push, api.ReleaseDeletedClean, 0, false), true)
-	asked(m.answer, work(m.answer, api.ReleaseDeletedLost, 1, false), true)
-	asked(m.silent, work(m.silent, api.ReleaseDeletedLost, 1, false), false)
-	turn := releaseLine(t, release, m.turn.pod)
-	if turn.Outcome != api.ReleaseDeletedClean {
-		t.Errorf("the line of the pod in a turn is %s, want it deleted with nothing unpushed", lineJSON(turn))
-	}
-	asked(m.turn, turn, false)
-	old := releaseLine(t, release, m.old.pod)
-	if old.Outcome != api.ReleaseDeletedReadRefused || !strings.Contains(old.Refusal, moveRefusal) || old.Commits != nil || old.OtherImage != refusedImage {
-		t.Errorf("the line of the pod whose shim refuses the read is %s, want deleted_read_refused with the refusal %q, unread, another image=%v",
-			lineJSON(old), moveRefusal, refusedImage)
+	asked(m.push, deleted(m.push), true)
+	asked(m.answer, deleted(m.answer), true)
+	asked(m.silent, deleted(m.silent), false)
+	asked(m.turn, deleted(m.turn), false)
+	old := deleted(m.old)
+	if old.OtherImage != refusedImage {
+		t.Errorf("the older pod's line is %+v, want otherImage=%v", old, refusedImage)
 	}
 	asked(m.old, old, true)
-	if line := releaseLine(t, release, m.clean.pod); line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 0 ||
-		line.Commits == nil || *line.Commits != 0 || line.WorkingCopyChanged == nil || *line.WorkingCopyChanged {
-		t.Errorf("the line of the clean pod is %+v, want deleted_clean with nothing unpushed and nobody asked", line)
+	if line := deleted(m.clean); len(line.Asked) != 0 {
+		t.Errorf("the quiet pod's line is %+v, want no push request", line)
 	}
 	controllers := 0
 	for _, line := range release.Result.Sandboxes {
@@ -178,7 +168,7 @@ func (m *projectMove) checkAsks(t *testing.T, rd *moveRelease) {
 				continue
 			}
 			text := asks[len(asks)-1].Text
-			for _, want := range []string{round, "legion/" + issue.key, "ready_for_update", "is lost with the pod", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
+			for _, want := range []string{round, "legion/" + issue.key, "ready_for_update", "If the release deletes this pod", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the ask to %s's %s, %q, does not say %q", issue.name, role, text, want)
 				}
@@ -518,8 +508,8 @@ func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRig
 	if was.state != string(supervise.StateLaunching) || (was.session != "") != ran || (was.registered > 0) != ran {
 		t.Errorf("the claim of %s stood %+v at the %s release, want a launch in flight of a claim that ran before=%v", issue.name, was, rd.name, ran)
 	}
-	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil || line.Refusal != "" || len(line.Asked) != 0 {
-		t.Errorf("the line of the pod of %s is %s, want deleted_unread with no read and nobody asked: no role process and no launcher of it runs", issue.name, lineJSON(line))
+	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+		t.Errorf("the line of %s is %s, want deleted with no push request because no role runs", issue.name, lineJSON(line))
 	}
 	if line := releaseClaimLine(t, rd.release, token); line.Session != was.session || line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
 		t.Errorf("the %s release's line of the claim of %s, whose launch it cut short, is %+v, want the session %q, ended project_release, which the boot starts",
@@ -551,6 +541,7 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 
 func (m *projectMove) dryRun(t *testing.T) {
 	r := m.rig
+	r.awaitReportsSinceLastTurn()
 	before := m.claimsNow()
 	sandboxes := r.kube.sandboxNames()
 	asks := m.askCounts()
@@ -560,40 +551,24 @@ func (m *projectMove) dryRun(t *testing.T) {
 	}
 	t.Logf("the dry run printed %s", ran.stdout)
 
-	unpushed := func(issue idleRigIssue, commits int, changed bool) {
-		t.Helper()
+	for _, issue := range []idleRigIssue{m.push, m.answer, m.silent, m.old, m.turn} {
 		line := releaseLine(t, dry, issue.pod)
-		if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != commits ||
-			line.WorkingCopyChanged == nil || *line.WorkingCopyChanged != changed || !sameRoles(askedRoles(line), m.runningRoles(issue)) {
-			t.Errorf("the dry run's line of %s is %s, want deleted_lost with %d commits, changed=%v, asking %v",
-				issue.name, lineJSON(line), commits, changed, m.runningRoles(issue))
+		if line.Outcome != api.ReleaseDeleted || !sameRoles(askedRoles(line), m.runningRoles(issue)) {
+			t.Errorf("the dry run's line of %s is %s, want deletion with push requests to %v",
+				issue.name, lineJSON(line), m.runningRoles(issue))
 		}
 	}
-	// The working copy's change is a commit no remote holds, counted beside the two below it
-	// (shim.ReadUnpushed, the shim's own test of a working-copy change).
-	unpushed(m.push, 3, true)
-	unpushed(m.answer, 1, false)
-	unpushed(m.silent, 1, false)
-	if line := releaseLine(t, dry, m.old.pod); line.Outcome != api.ReleaseDeletedReadRefused || !strings.Contains(line.Refusal, moveRefusal) ||
-		!line.OtherImage || !sameRoles(askedRoles(line), m.runningRoles(m.old)) {
-		t.Errorf("the dry run's line of the older daemon's pod is %+v, want deleted_read_refused with the shim's refusal %q, marked as another image, asking its roles",
-			line, moveRefusal)
+	if line := releaseLine(t, dry, m.old.pod); !line.OtherImage {
+		t.Errorf("the dry run's line of the older pod lacks its image flag: %+v", line)
 	}
-	if line := releaseLine(t, dry, m.turn.pod); line.Commits == nil || *line.Commits != 0 || !sameRoles(askedRoles(line), m.runningRoles(m.turn)) {
-		t.Errorf("the dry run's line of the pod in a turn is %+v, want nothing unpushed and its roles asked", line)
-	}
-	if line := releaseLine(t, dry, m.clean.pod); line.Outcome != api.ReleaseDeletedClean || line.Commits == nil || *line.Commits != 0 ||
-		line.WorkingCopyChanged == nil || *line.WorkingCopyChanged || len(line.Asked) != 0 {
-		t.Errorf("the dry run's line of the clean pod is %+v, want deleted_clean with nothing unpushed and nobody asked", line)
-	}
-	if line := releaseLine(t, dry, m.stopped.pod); line.Outcome != api.ReleaseDeletedClean || line.Commits == nil || *line.Commits != 0 ||
-		line.Reason != releaseLauncherRead || len(line.Asked) != 0 {
-		t.Errorf("the dry run's line of the pod no role runs in is %s, want deleted_clean with no commit its launcher read, that read as its reason, and nobody asked",
-			lineJSON(line))
+	for _, issue := range []idleRigIssue{m.clean, m.stopped} {
+		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("the dry run's line of %s is %s, want deletion without a push request", issue.name, lineJSON(line))
+		}
 	}
 	for _, issue := range []idleRigIssue{m.unstarted, m.restarting} {
-		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil || len(line.Asked) != 0 {
-			t.Errorf("the dry run's line of the pod of %s is %+v, want deleted_unread with no read and nobody asked: no launcher of it runs", issue.name, line)
+		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("the dry run's line of %s is %+v, want deleted with no push request because no role runs", issue.name, line)
 		}
 		if token := r.token(issue); !slices.ContainsFunc(dry.Result.Claims, func(c api.ReleasedClaim) bool { return c.Token == token }) {
 			t.Errorf("the dry run names the claims %+v, want among them %s, whose launch is in flight", dry.Result.Claims, token)
@@ -643,8 +618,8 @@ func (m *projectMove) recover(t *testing.T) {
 		t.Fatalf("the recovery's release exited %d with %+v, want 0 and finished", rd.command.code, rd.release)
 	}
 	line := releaseLine(t, rd.release, m.held.pod)
-	if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].AnsweredAt == nil {
-		t.Errorf("the recovery's line of the once-left pod is %+v, want its role asked, answered, and the pod deleted with nothing unpushed", line)
+	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 1 || line.Asked[0].AnsweredAt == nil {
+		t.Errorf("the recovery's line of the once-left pod is %+v, want its role asked, answered, and the pod deleted", line)
 	}
 	if !r.work.remoteHolds(t, m.held.key, "held-unpushed.txt") {
 		t.Errorf("the remote's legion/%s lacks the work its role pushed when the recovery's release asked", m.held.key)
@@ -667,6 +642,9 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		release, _ := r.readRelease()
 		return release.ID > previous.ID
 	})
+	for _, issue := range []idleRigIssue{m.push, m.answer, m.held, m.old} {
+		r.finishBackgroundAfterReleaseAsk(issue, issue.role)
+	}
 	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.held, m.old, m.unstarted, m.restarting} {
 		m.awaitLine(t, issue.pod, api.ReleaseDeleted)
 	}
