@@ -8,13 +8,13 @@
  * with history, one dispatch per part and all of them one Undo step
  * (./structural-carry-parts.ts). Each plan's parts are first tried alone on the editor's state: a
  * plan the editor refuses, where what it writes into is gone or a host's filter refuses a part, is
- * dropped alone, and the others go in as that one step. A microtask after a remote change the view
- * did not redraw, as where the selection y-prosemirror restores cannot be made, dispatches
- * nothing: y-prosemirror has rewritten its mapping by then, and each dispatch has it write the
- * whole view, so any write would put that stale document back over the change. The progressive
- * writer handles those dispatches until the binding adopts; direct Yjs deletes wait for adoption
- * because the progressive writer skips ySyncPluginKey's origin. The row hold allows the
- * dispatches' STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
+ * dropped alone, and the others go in as that one step. Where the last remote change missed its
+ * redraw, as where the selection y-prosemirror restores cannot be made, no microtask dispatches
+ * until a later redraw lands: y-prosemirror has rewritten its mapping by then, and each dispatch
+ * has it write the whole view, so any write would put that stale document back over the change.
+ * The progressive writer handles those dispatches until the binding adopts; direct Yjs deletes
+ * wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row hold
+ * allows the dispatches' STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
  * synchronous dispatch, as its comment says. A carry marker names only its deleted item ids; a
@@ -46,7 +46,14 @@ import { dispatchPartsAsOwnUndoStep, type EditRefusal, partsRefusal } from "./sh
 import { planCarry } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog } from "./structural-carry-log";
-import { type Caret, type CarryWork, joined, partsOf, workOf } from "./structural-carry-parts";
+import {
+  type Caret,
+  type CarryWork,
+  holdsWork,
+  joined,
+  partsOf,
+  workOf,
+} from "./structural-carry-parts";
 import { PendingMoveStore } from "./structural-carry-pending";
 import { type AnswerReading, answerReading } from "./structural-carry-read";
 import type { CarryDelete, CarryDeleteKind, CarryPlan } from "./structural-carry-types";
@@ -165,7 +172,10 @@ export class StructuralCarry {
   private readonly parked = new WeakMap<Y.Transaction, Parked>();
   /** The editor's state as each remote transaction began, which `noteRedraw` compares. */
   private readonly statesBefore = new WeakMap<Y.Transaction, EditorState>();
-  /** Whether the view missed the redraw of a remote change since the last flush (`noteRedraw`). */
+  /**
+   * Whether the last remote change to the fragment the binding draws missed its redraw
+   * (`noteRedraw`).
+   */
   private redrawMissed = false;
   /**
    * The answer series of the connection that syncs the document, where the editor was given one.
@@ -223,16 +233,14 @@ export class StructuralCarry {
   /**
    * Writes the queued plans now. The microtask the listener queues calls it; a test calls it
    * inside a Yjs transaction of its own. Each plan's work is tried alone first, so a plan the
-   * editor refuses drops alone; the rest are written together, one Undo step. Where the view
-   * missed the redraw of a remote change since the flush before (`noteRedraw`), it dispatches no
-   * work, with one `console.warn` line; the compensating deletes, which name item ids and are not
-   * written from the view, still go in.
+   * editor refuses drops alone; the rest are written together, one Undo step. Where the last
+   * remote change to the fragment the binding draws missed its redraw (`noteRedraw`), it
+   * dispatches no work, with one `console.warn` line; the compensating deletes, which name item
+   * ids and are not written from the view, still go in.
    */
   flush(): void {
     const queue = this.queue;
-    const missed = this.redrawMissed;
     this.queue = [];
-    this.redrawMissed = false;
     if (this.destroyed || this.view.isDestroyed || !this.view.editable || queue.length === 0)
       return;
     const deletes = queue.flatMap((each) => each.deletes);
@@ -241,12 +249,10 @@ export class StructuralCarry {
     const open = this.doc._transaction !== null;
     if (!open) dropOnFailure("compensating deletes", () => this.delete(deletes));
     const works = queue.map(({ work }) => work);
-    if (!missed) {
+    if (!this.redrawMissed) {
       const taken = works.filter((work) => this.takes(work));
       if (taken.length > 0) dropOnFailure("carried content", () => this.write(joined(taken)));
-    } else if (
-      works.some((work) => work.units.length + work.attributes.length + work.blocks.length > 0)
-    ) {
+    } else if (works.some(holdsWork)) {
       console.warn(
         "structural carry: dropped carried content: the editor's view missed the redraw of a remote change, and a write would put the stale view back over it"
       );
@@ -334,9 +340,12 @@ export class StructuralCarry {
    * adopted binding draws. y-prosemirror's redraw (`_typeChanged`) always dispatches a replace of
    * the whole document, so a redraw that landed always leaves a new state; a redraw that threw, as
    * where the selection it restores cannot be made, one the binding's mutex skipped, and a view
-   * already destroyed leave the state the transaction began with, and count as missed, so the
-   * writes of the next flush drop. A view that leads its binding has redrawn, as where a plugin
-   * view gives a heading its derived id inside the redraw, and a write takes that along.
+   * already destroyed leave the state the transaction began with, and count as missed: every
+   * flush drops its writes until a later redraw lands, since until then each dispatch would write
+   * that stale view. A redraw that lands ends an earlier miss: it rebuilds every block from the
+   * binding's mapping, which the redraw that threw had already rewritten. A view that leads its
+   * binding has redrawn, as where a plugin view gives a heading its derived id inside the redraw,
+   * and a write takes that along.
    */
   private noteRedraw(transaction: Y.Transaction): void {
     const before = this.statesBefore.get(transaction);
@@ -519,8 +528,8 @@ export class StructuralCarry {
     const work = workOf(plan, caret, this.view.state.schema);
     this.pendingMoves.settle(plan);
     this.log.follow(plan.moves);
-    const { attributes, blocks, deletes, units } = plan;
-    if (units.length + attributes.length + blocks.length + deletes.length === 0) return;
+    const { deletes } = plan;
+    if (deletes.length === 0 && !holdsWork(work)) return;
     this.queue.push({ deletes, work });
     if (this.flushQueued) return;
     this.flushQueued = true;
@@ -602,10 +611,7 @@ export class StructuralCarry {
    */
   private write(work: CarryWork): void {
     const { missing, parts } = partsOf(this.view.state, this.doc, work);
-    if (!this.isAdopted) {
-      const { attributes, blocks, units } = missing;
-      if (units.length + attributes.length + blocks.length > 0) this.waitingWork.push(missing);
-    }
+    if (!this.isAdopted && holdsWork(missing)) this.waitingWork.push(missing);
     if (parts.length === 0) return;
     // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
     // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.

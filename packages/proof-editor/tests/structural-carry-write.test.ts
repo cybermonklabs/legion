@@ -9,18 +9,20 @@ import { expect, spyOn, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { endOfTask } from "../src/progressive-build";
 import { STRUCTURAL_CARRY_TR_META } from "../src/structural-carry-parts";
 import {
   elementById,
+  itemOf,
   nodeById,
   positionIn,
   textblockId,
   textOf,
   writeAsBinding,
 } from "./carry-documents";
-import { caretAt, typesAs, withRoom } from "./carry-test-room";
+import { caretAt, type Room, typesAs, withRoom } from "./carry-test-room";
 import { pressKey } from "./marks-editor";
 
 /** Each paragraph of `doc`, indented two spaces for each list item that holds it, in order. */
@@ -37,54 +39,65 @@ function outline(doc: Y.Doc): string[] {
   return lines;
 }
 
-/** The lines of `calls`, a spy's calls of `console.warn`, that the structural carry wrote. */
-function carryWarnings(calls: readonly unknown[][]): string[] {
-  return calls.map(([line]) => String(line)).filter((line) => line.startsWith("structural carry:"));
+/** The outline of each page's document, then the server's. */
+function outlines(room: Room): string[][] {
+  return [...room.pages.map((page) => page.doc), room.server].map(outline);
+}
+
+/** Runs `run` with `console.warn` silenced, and answers the lines the structural carry warned. */
+async function carryWarnings(run: () => Promise<void>): Promise<string[]> {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await run();
+    return warn.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith("structural carry:"));
+  } finally {
+    warn.mockRestore();
+  }
 }
 
 /** The line the carry warns where the page's view missed the redraw of a remote change. */
 const MISSED_REDRAW =
   "structural carry: dropped carried content: the editor's view missed the redraw of a remote change, and a write would put the stale view back over it";
 
+/** Selects, in `view`, the list item that holds the textblock with `blockId`, as a node. */
+function selectItemOf(view: EditorView, blockId: string): void {
+  const { doc } = view.state;
+  const item = doc.resolve(nodeById(doc, blockId).pos).before();
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(doc, item)));
+}
+
 test("writes nothing while its view misses the redraw of a remote change, as y-prosemirror leaves the view where restoring the page's node selection throws: in alpha and bravo, Bob types KEPT at the end of bravo, which Alice does not get, and selects bravo's item as a node; Alice Tabs bravo, whose redraw on his page throws: the Tab stands on every page, KEPT reads nowhere, and his page warns one line", async () => {
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const read: unknown[] = [];
-  try {
-    await withRoom("- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
+  const warnings = await carryWarnings(() =>
+    withRoom("- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
       const { alice, bob } = room;
       const unitId = textblockId(bob.view.state.doc, "bravo");
       typesAs(bob.view, unitId, 5, "KEPT", "human:bob");
-      const { doc } = bob.view.state;
-      const item = doc.resolve(nodeById(doc, unitId).pos).before();
-      bob.view.dispatch(bob.view.state.tr.setSelection(NodeSelection.create(doc, item)));
+      selectItemOf(bob.view, unitId);
       caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
       expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
       expect(() => room.send(alice)).toThrow();
       await endOfTask();
       await room.settle();
-      read.push(...[...room.pages.map((page) => page.doc), room.server].map(outline));
-    });
-    read.push(carryWarnings(warn.mock.calls));
-  } finally {
-    warn.mockRestore();
-  }
+      read.push(...outlines(room));
+    })
+  );
   const tabbed = ["  alpha", "    bravo"];
-  expect(read).toEqual([tabbed, tabbed, tabbed, [MISSED_REDRAW]]);
+  expect([...read, warnings]).toEqual([tabbed, tabbed, tabbed, [MISSED_REDRAW]]);
 });
 
 test("writes nothing while its view misses the redraw of a later remote change of the same task, which a write into another block would undo: in alpha, bravo, charlie and delta, Bob types KEPT at the end of bravo, which Alice does not get, and selects delta's item as a node; Alice Tabs bravo, then delta, which reach him as two frames in one task: the first plans the carry of KEPT, and the second's redraw on his page throws; both Tabs stand on every page, KEPT reads nowhere, and his page warns one line", async () => {
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const read: unknown[] = [];
-  try {
-    await withRoom("- alpha\n- bravo\n- charlie\n- delta\n", { relay: "sender" }, async (room) => {
+  const warnings = await carryWarnings(() =>
+    withRoom("- alpha\n- bravo\n- charlie\n- delta\n", { relay: "sender" }, async (room) => {
       const { alice, bob } = room;
       const [bravo, delta] = ["bravo", "delta"].map((text) =>
         textblockId(bob.view.state.doc, text)
       );
       typesAs(bob.view, bravo, 5, "KEPT", "human:bob");
-      const { doc } = bob.view.state;
-      const item = doc.resolve(nodeById(doc, delta).pos).before();
-      bob.view.dispatch(bob.view.state.tr.setSelection(NodeSelection.create(doc, item)));
+      selectItemOf(bob.view, delta);
       for (const unitId of [bravo, delta]) {
         caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
         expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
@@ -92,21 +105,107 @@ test("writes nothing while its view misses the redraw of a later remote change o
       expect(() => room.send(alice)).toThrow();
       await endOfTask();
       await room.settle();
-      read.push(...[...room.pages.map((page) => page.doc), room.server].map(outline));
-    });
-    read.push(carryWarnings(warn.mock.calls));
-  } finally {
-    warn.mockRestore();
-  }
+      read.push(...outlines(room));
+    })
+  );
   const tabbed = ["  alpha", "    bravo", "  charlie", "    delta"];
-  expect(read).toEqual([tabbed, tabbed, tabbed, [MISSED_REDRAW]]);
+  expect([...read, warnings]).toEqual([tabbed, tabbed, tabbed, [MISSED_REDRAW]]);
+});
+
+test("writes its carry where a remote change whose redraw threw is followed in the same task by one whose redraw lands, which draws every block again from the binding: in alpha, bravo, charlie and delta, Bob types KEPT at the end of bravo, which Alice does not get, and selects delta's item as a node; Alice Tabs delta, then bravo, which reach him as two frames in one task: the first's redraw on his page throws, and the second plans the carry of KEPT and its redraw lands; both Tabs stand on every page, KEPT reads in the tabbed bravo, and his page warns nothing", async () => {
+  const read: unknown[] = [];
+  const warnings = await carryWarnings(() =>
+    withRoom("- alpha\n- bravo\n- charlie\n- delta\n", { relay: "sender" }, async (room) => {
+      const { alice, bob } = room;
+      const [bravo, delta] = ["bravo", "delta"].map((text) =>
+        textblockId(bob.view.state.doc, text)
+      );
+      typesAs(bob.view, bravo, 5, "KEPT", "human:bob");
+      selectItemOf(bob.view, delta);
+      const frames: Uint8Array[] = [];
+      const keep = (update: Uint8Array) => frames.push(update);
+      alice.doc.on("update", keep);
+      for (const unitId of [delta, bravo]) {
+        caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+      }
+      alice.doc.off("update", keep);
+      expect(frames).toHaveLength(2);
+      expect(() => room.receive(bob, frames[0])).toThrow();
+      room.receive(bob, frames[1]);
+      await endOfTask();
+      await room.settle();
+      read.push(...outlines(room));
+    })
+  );
+  const carried = ["  alpha", "    bravoKEPT", "  charlie", "    delta"];
+  expect([...read, warnings]).toEqual([carried, carried, carried, []]);
+});
+
+/** A filter that refuses the next `count` redraws y-prosemirror makes of a remote change. */
+function refusesRedraws(count: number): Plugin {
+  let left = count;
+  return new Plugin({
+    filterTransaction: (tr) => {
+      if (left === 0 || tr.getMeta(ySyncPluginKey)?.isChangeOrigin !== true) return true;
+      left -= 1;
+      return false;
+    },
+  });
+}
+
+test("writes nothing while its view still misses a redraw, though a flush has dropped what came before: in alpha and bravo, Alice adds charlie, which every page gets; Bob, offline, types KEPT at the end of charlie, and a filter on his page refuses one redraw; Alice Tabs charlie, which deletes only her own items; Bob reconnects, and the state answer comes as one message, whose redraw the filter refuses, then a SyncStep2 that changes nothing: the flush between the two drops what the first plans, and the flush after the SyncStep2 drops what the whole answer plans; the Tab stands on every page, KEPT reads nowhere, and his page warns once for each flush", async () => {
+  const read: unknown[] = [];
+  const warnings = await carryWarnings(() =>
+    withRoom("- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
+      const { alice, bob } = room;
+      writeAsBinding(alice.doc, alice.view.state.schema, (state) => {
+        const { list_item, paragraph } = state.schema.nodes;
+        const charlie = list_item.create(
+          null,
+          paragraph.create(null, state.schema.text("charlie"))
+        );
+        const bravo = itemOf(state.doc, textblockId(state.doc, "bravo"));
+        return state.tr.insert(bravo.pos + bravo.node.nodeSize, charlie).doc;
+      });
+      room.sync();
+      const unitId = textblockId(bob.view.state.doc, "charlie");
+      room.disconnect(bob);
+      typesAs(bob.view, unitId, 7, "KEPT", "human:bob");
+      bob.view.updateState(
+        bob.view.state.reconfigure({ plugins: [...bob.view.state.plugins, refusesRedraws(1)] })
+      );
+      caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+      expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+      room.sync();
+      // Whether each transaction the answer applies on his page changes his document.
+      const applied: boolean[] = [];
+      const note = (transaction: Y.Transaction) => {
+        if (!transaction.local) applied.push(transaction.changed.size > 0);
+      };
+      bob.doc.on("afterTransaction", note);
+      room.reconnect(bob);
+      bob.doc.off("afterTransaction", note);
+      read.push(applied);
+      await endOfTask();
+      await room.settle();
+      read.push(...outlines(room));
+    })
+  );
+  const tabbed = ["  alpha", "  bravo", "    charlie"];
+  expect([...read, warnings]).toEqual([
+    [true, false],
+    tabbed,
+    tabbed,
+    tabbed,
+    [MISSED_REDRAW, MISSED_REDRAW],
+  ]);
 });
 
 test("writes its carry while a heading's derived id waits in its view: under a heading Plan, in alpha and bravo, Bob types KEPT at the end of bravo, which Alice does not get; Alice Tabs bravo, and a writer that derives no heading id, as the server, renames Plan to Plans in the same frame, so the redraw on his page gives the heading its new id where y-prosemirror does not write it: KEPT reads in the tabbed bravo on every page, and his page warns nothing", async () => {
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const read: unknown[] = [];
-  try {
-    await withRoom("# Plan\n\n- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
+  const warnings = await carryWarnings(() =>
+    withRoom("# Plan\n\n- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
       const { alice, bob } = room;
       const [heading, bravo] = ["Plan", "bravo"].map((text) =>
         textblockId(bob.view.state.doc, text)
@@ -126,14 +225,17 @@ test("writes its carry while a heading's derived id waits in its view: under a h
       });
       await endOfTask();
       await room.settle();
-      read.push(...[...room.pages.map((page) => page.doc), room.server].map(outline));
-    });
-    read.push(carryWarnings(warn.mock.calls));
-  } finally {
-    warn.mockRestore();
-  }
+      read.push(...outlines(room));
+    })
+  );
   const carried = ["  alpha", "    bravoKEPT"];
-  expect(read).toEqual([{ shown: "plans", written: "plan" }, carried, carried, carried, []]);
+  expect([...read, warnings]).toEqual([
+    { shown: "plans", written: "plan" },
+    carried,
+    carried,
+    carried,
+    [],
+  ]);
 });
 
 /** The rows of the first table `view` shows and of the first table `doc` holds. */
@@ -151,10 +253,9 @@ function tableRows(view: EditorView, doc: Y.Doc): { shown: number; written: numb
 }
 
 test("writes its carry while a table repair of a later remote change of the same task waits in its view: in alpha, bravo and a table with one body row, Bob types KEPT at the end of bravo, which Alice does not get; Alice Tabs bravo, then a writer that repairs no table, as the server, deletes the body row, which reach him as two frames in one task; the redraw of the second appends a body row on his page, whose write waits for a microtask queued after the carry's: KEPT reads in the tabbed bravo on every page, and his page warns nothing", async () => {
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const read: unknown[] = [];
-  try {
-    await withRoom(
+  const warnings = await carryWarnings(() =>
+    withRoom(
       "- alpha\n- bravo\n\n| H1 | H2 |\n| --- | --- |\n| a | b |\n",
       { relay: "sender" },
       async (room) => {
@@ -182,12 +283,13 @@ test("writes its carry while a table repair of a later remote change of the same
           )
         );
       }
-    );
-    read.push(carryWarnings(warn.mock.calls));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(read).toEqual([{ shown: 2, written: 1 }, ["bravoKEPT", "bravoKEPT", "bravoKEPT"], []]);
+    )
+  );
+  expect([...read, warnings]).toEqual([
+    { shown: 2, written: 1 },
+    ["bravoKEPT", "bravoKEPT", "bravoKEPT"],
+    [],
+  ]);
 });
 
 /** A filter that refuses every carried write that changes the text of the block with `blockId`. */
@@ -200,10 +302,9 @@ function refusesCarryInto(blockId: string): Plugin {
 }
 
 test("drops alone a plan the editor refuses, and writes the others of its microtask as one Undo step: in first, one, two and three, Bob types X, Y and Z at the ends of one, two and three, which Alice does not get, and a filter on his page refuses every carried write into two; Alice Tabs one, two and three, which reach him together: his carry writes X and Z and drops Y with one line naming the filter, and one Undo takes X and Z back", async () => {
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const read: unknown[] = [];
-  try {
-    await withRoom(
+  const warnings = await carryWarnings(() =>
+    withRoom(
       "- first\n- one\n- two\n- three\n",
       { relay: "sender", undo: "shared" },
       async (room) => {
@@ -232,12 +333,9 @@ test("drops alone a plan the editor refuses, and writes the others of its microt
         await room.settle();
         read.push(unitTexts());
       }
-    );
-    read.push(carryWarnings(warn.mock.calls));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(read).toEqual([
+    )
+  );
+  expect([...read, warnings]).toEqual([
     ["oneX", "two", "threeZ"],
     ["one", "two", "three"],
     ["structural carry: dropped carried content the editor refused: a filter refused it"],

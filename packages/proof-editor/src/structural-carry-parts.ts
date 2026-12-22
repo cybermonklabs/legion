@@ -53,6 +53,11 @@ export interface CarryWork {
   readonly caret: Caret | undefined;
 }
 
+/** Whether `work` writes anything: a run, an attribute value or a block. */
+export function holdsWork(work: CarryWork): boolean {
+  return work.units.length + work.attributes.length + work.blocks.length > 0;
+}
+
 /**
  * The work of `plan`, its runs anchored to the targets the plan resolved, as they stand now, and
  * its content built as ProseMirror nodes of `schema`.
