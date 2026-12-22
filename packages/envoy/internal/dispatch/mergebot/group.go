@@ -116,7 +116,7 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
