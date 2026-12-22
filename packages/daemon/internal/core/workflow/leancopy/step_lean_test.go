@@ -482,7 +482,7 @@ func generateMergeTake(seed uint64) (workflow.State, []workflow.Event) {
 		if place == 5 && r.IntN(3) == 0 {
 			events = append(events, workflow.NewReport(at, workflow.Report{Key: "retro", Claim: genClaim(workflow.Implementer),
 				Role: workflow.Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Summary: "retro",
-				Rating: 4, Reason: "fit", MustRate: true}))
+				Rating: 4, Reason: "fit"}))
 			continue
 		}
 		key, state, stacked := pull()
