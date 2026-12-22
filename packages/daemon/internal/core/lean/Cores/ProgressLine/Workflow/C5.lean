@@ -2902,6 +2902,19 @@ theorem report_cases (s : State) (r : Report) :
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
       ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
 
+theorem report_superseded_c5 {s : State} {t : Core.Time} {r : Report}
+    (h : OfTheWorker s r ∧
+      supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+        (Case.entry s r).entry > (Case.entry s r).entry) :
+    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+  have hT := h.1.1
+  obtain ⟨f0, _, _, _⟩ := Fresh.bools hT.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+  have fwk := OfTheWorker.bool h.1
+  simp only [Case.worker] at fwk
+  navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, h.2]
+  exact ⟨_, rfl⟩
+
 /-! ## The effects of every step -/
 
 theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied { s, effects := [], «at» := t } :=
@@ -3065,17 +3078,16 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
       Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inr (Or.inr (Or.inr hat))⟩⟩⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
-  rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact good_refuse (ok_init _ he)
-  · rw [report_appliedSame h]; exact good_nil
-  · rw [report_changedRetry h]; exact good_refuse (ok_init _ he)
-  · rw [report_writeFailed h]; exact good_refuse (ok_init _ he)
   · rw [report_noRun h]; exact good_servesNoRun he
   · obtain ⟨w, hw⟩ := report_stale (t := e.«at») h
     rw [hw]; exact good_refuseSpent (ok_init _ he)
   · obtain ⟨code, w, hw⟩ := report_noTask (t := e.«at») h
     rw [hw]; exact good_refuseSpent (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_author (t := e.«at») h
+    rw [hw]; exact good_refuse (ok_init _ he)
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
@@ -4538,18 +4550,8 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   rw [step_report_eq he]
   generalize e.«at» = t at hap ⊢
   generalize e.report = r at hap ⊢
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h, report_invalidReturnTo h]
-    exact noOpen_refuse
-  · rw [report_appliedSame h, report_appliedSame h]
-    simp
-  · rw [report_changedRetry h]
-    rw [report_changedRetry (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RETRY_CHANGED"
-      (retryChangedWords s.issue)).1) h]
-    exact noOpen_refuse
-  · rw [report_writeFailed h]
-    rw [report_writeFailed (s := (refuse { s, effects := [], «at» := t } 502 "DISPATCH_WRITE_FAILED"
-      (writeFailedWords s.issue)).1) h]
     exact noOpen_refuse
   · rw [report_noRun h] at hap ⊢
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -4576,6 +4578,12 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     rw [hw]
     obtain ⟨w', hw'⟩ := report_author (t := t) (s := (refuse { s, effects := [], «at» := t } 409
       "HANDOFF_NOT_THE_STEPS_WORKER" w).1) (AnotherAuthor.same rfl h)
+    rw [hw']
+    exact noOpen_refuse
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
+    rw [hw]
+    obtain ⟨w', hw'⟩ := report_superseded_c5 (t := t)
+      (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w).1) h
     rw [hw']
     exact noOpen_refuse
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
@@ -4998,7 +5006,9 @@ theorem run_end_coverage :
 /-- info: 'ProgressLine.Workflow.merge_base_cause_coverage' depends on axioms: [propext] -/
 #guard_msgs in #print axioms merge_base_cause_coverage
 /--
-info: 'ProgressLine.Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms merged_with_owed_refutes_old_moot_contract
 
@@ -5059,7 +5069,9 @@ info: 'ProgressLine.Workflow.restart_changes_nothing_coverage' depends on axioms
 /-- info: 'ProgressLine.Workflow.start_moot_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_moot_coverage
 /--
-info: 'ProgressLine.Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms start_point_refutes_old_work_point_contract
 
