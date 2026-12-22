@@ -1,16 +1,14 @@
 import type { RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
-import {
-  branchPosition,
-  isHandoffPrompt,
-  isPerRequestMessage,
-  leadingText,
-  messageKey,
-  sideTurnStart,
-  userTextMessage,
-} from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
 import { withinBudget } from "@legion/pi-shared/daemon-client";
+import { type RereadMemory, type RereadRequest, rereadMessages } from "./context-reread";
+
+export type { RereadMemory } from "./context-reread";
+
+type ControllerReread = Omit<RereadRequest, "read" | "lookbackMs"> & {
+  readonly project: string;
+  readonly read: (since: string) => Promise<RecordsRead>;
+};
 
 /**
  * The controller's re-read: after each compaction and each restart, the first model request of
@@ -578,152 +576,24 @@ export function rereadText(project: string, read: RecordsRead): string {
   ].join("\n");
 }
 
-/** One re-read message a request carried, as the session records it. */
-interface Reread {
-  readonly after: string;
-  readonly text: string;
-  readonly readAt?: string;
-}
-
-function isReread(data: unknown): data is Reread {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    "after" in data &&
-    typeof data.after === "string" &&
-    "text" in data &&
-    typeof data.text === "string" &&
-    data.text.startsWith(REREAD_MARKER) &&
-    (!("readAt" in data) || data.readAt === undefined || typeof data.readAt === "string")
-  );
-}
-
-/** What one re-read needs from its host. */
-export interface RereadRequest {
-  /** The messages the request is about to carry. */
-  readonly messages: readonly unknown[];
-  /** The session's branch (`sessionManager.getBranch`). */
-  readonly branch: readonly unknown[];
-  /** Whether the host is compacting the session now: its conversions carry nothing of this. */
-  readonly compacting: boolean;
-  /** The read of the records closed since `since` and the open ones (`readOpenRecords` with its
-   *  client and project bound), run only when the request reads them again. */
-  readonly read: (since: string) => Promise<RecordsRead>;
-  /** Records a custom entry in the session (`pi.appendEntry`). */
-  readonly record: (customType: string, data: unknown) => void;
-  /** The project's Dispatch key. */
-  readonly project: string;
-  /** The time now, in ms since the epoch. */
-  readonly now: () => number;
-}
-
-/** What the re-read keeps of one session between its requests. */
-export interface RereadMemory {
-  /** The text the last read gave, which a request that reads nothing compares with. */
-  text: string | undefined;
-  /** Whether the next request reads the records whatever the session holds: set at each process
-   *  start and session change, and kept set by a read that failed. */
-  due: boolean;
-  /** When the last read that answered started, which the next read takes closed records since. */
-  readAt: string | undefined;
-  /** Whether the session's last main-loop request was made while the host compacted, and so
-   *  carried no re-read: a side turn or the handoff after it carries none either. */
-  mainCompacting?: boolean;
-}
-
-/** The last message of `messages` the session's branch holds, which a new re-read message is
- *  anchored to: a message another handler added for this request alone is rebuilt by that handler
- *  at a place of its own, so it anchors nothing. */
-function anchorOf(messages: readonly unknown[]): unknown {
-  return messages.findLast((message) => !isPerRequestMessage(message)) ?? messages.at(-1);
-}
-
-/**
- * `messages` with every re-read message the branch records whose anchor they hold rebuilt where it
- * went (after its anchor and the messages other handlers added right after it), with those records
- * in branch order (`present`) and every record the branch holds (`recorded`).
- */
-function withRereadsSent(
-  messages: readonly unknown[],
-  branch: readonly unknown[]
-): { rebuilt: unknown[]; present: Reread[]; recorded: Reread[] } {
-  const lastAt = new Map<string, number>();
-  for (const [index, message] of messages.entries()) {
-    if (!isPerRequestMessage(message)) lastAt.set(messageKey(message), index);
-  }
-  const recorded = customEntries(branch, REREAD_ENTRY).filter(isReread);
-  const after = new Map<number, Reread[]>();
-  const present: Reread[] = [];
-  for (const reread of recorded) {
-    let index = lastAt.get(reread.after);
-    if (index === undefined) continue;
-    while (index + 1 < messages.length && isPerRequestMessage(messages[index + 1])) index += 1;
-    present.push(reread);
-    after.set(index, [...(after.get(index) ?? []), reread]);
-  }
-  const rebuilt: unknown[] = [];
-  for (const [index, message] of messages.entries()) {
-    rebuilt.push(message);
-    for (const reread of after.get(index) ?? []) rebuilt.push(userTextMessage(reread.text));
-  }
-  return { rebuilt, present, recorded };
-}
-
-/**
- * The messages one main-loop provider request of the controller carries: every re-read message the
- * branch records whose anchor the request holds, rebuilt where it went (`withRereadsSent`), and a
- * new one after the last message when the request holds none (the first request ever, or the first
- * after a compaction) or `memory.due` says so (the first request of a process or a session, or the
- * one after a read that failed). The read takes the records closed since the last read that
- * answered: this process's, else the one the branch records, else `FIRST_READ_LOOKBACK_MS` back.
- *
- * A side turn or the handoff goes out over the conversation the main loop sent: it carries the
- * re-read messages that conversation holds, where they went, before its own messages (a side turn's
- * notice, history and prompt, or the handoff prompt), and reads and records nothing. Without them
- * it would change bytes from the first of them on, and the provider would write the whole
- * conversation after it to its cache again. It repeats the main loop's last request,
- * so it carries none after a main-loop request made while the host compacted, and carries them
- * while a compaction that started after that request runs, as during Oh My Pi's handoff.
- *
- * Undefined when the request carries no re-read message, and for a conversion up to a compaction's
- * cut and any main-loop request while the host compacts.
- */
-export async function rereadRecords(
-  request: RereadRequest,
+export function rereadRecords(
+  request: ControllerReread,
   memory: RereadMemory
 ): Promise<unknown[] | undefined> {
-  const { messages, branch } = request;
-  const own =
-    sideTurnStart(messages) ?? (isHandoffPrompt(messages) ? messages.length - 1 : undefined);
-  if (own !== undefined) {
-    if (memory.mainCompacting === true) return undefined;
-    const sent = withRereadsSent(messages.slice(0, own), branch);
-    return sent.present.length === 0 ? undefined : [...sent.rebuilt, ...messages.slice(own)];
-  }
-  if (branchPosition(messages, branch).at === "before") return undefined;
-  memory.mainCompacting = request.compacting;
-  if (request.compacting) return undefined;
-  // A copy of the message the request already carries, as another handler left it, is not added
-  // twice.
-  if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
-  const { rebuilt, present, recorded } = withRereadsSent(messages, branch);
-  let text = memory.text;
-  if (memory.due || text === undefined || present.length === 0) {
-    const since =
-      memory.readAt ??
-      recorded.findLast((reread) => reread.readAt !== undefined)?.readAt ??
-      new Date(request.now() - FIRST_READ_LOOKBACK_MS).toISOString();
-    const read = await request.read(since);
-    text = rereadText(request.project, read);
-    memory.text = text;
-    memory.due = read.kind === "failed";
-    if (read.kind === "read") memory.readAt = read.at;
-  }
-  if (present.at(-1)?.text === text) return rebuilt;
-  request.record(REREAD_ENTRY, {
-    after: messageKey(anchorOf(messages)),
-    text,
-    ...(memory.readAt === undefined ? {} : { readAt: memory.readAt }),
-  } satisfies Reread);
-  return [...rebuilt, userTextMessage(text)];
+  return rereadMessages(
+    {
+      ...request,
+      lookbackMs: FIRST_READ_LOOKBACK_MS,
+      read: async (since) => {
+        const read = await request.read(since);
+        return {
+          text: rereadText(request.project, read),
+          failed: read.kind === "failed",
+          ...(read.kind === "read" ? { readAt: read.at } : {}),
+        };
+      },
+    },
+    memory,
+    { entry: REREAD_ENTRY, marker: REREAD_MARKER, keep: "all" }
+  );
 }
