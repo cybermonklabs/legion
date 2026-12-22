@@ -110,7 +110,7 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			start := rpAtMerge("h3", c.change)
-			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push"))
 			a := got.Tasks[0]
 			if told := rpMerger(effects); !slices.Equal(told, c.told) || got.PullRequest.Approval.Yes || got.PullRequest.ResetWhy != c.why ||
 				!slices.Equal(a.Reruns, c.reruns) || a.MergePull != c.mergePull {
@@ -154,7 +154,7 @@ func TestAReplacementAtAnotherHeadSupersedesADeliveredRerun(t *testing.T) {
 				s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
 				s.LastEffect = 3
 			})
-			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push"))
 			_, owed := rpStart(effects, Tester, 3)
 			if a := got.Tasks[0]; owed != c.owes || !slices.Equal(a.Reruns, []int64{3, 4}) {
 				t.Fatalf("the replacement owed the tester's start again %v with reruns %v; want owed %v with reruns [3 4]: %v", owed, a.Reruns, c.owes,
@@ -238,9 +238,9 @@ func TestAStaleStepIsToldWhyItsOwnTasksRerunsAreOwed(t *testing.T) {
 }
 
 // A request's reason is its own reset's (deep review of #11469, finding 4): a dismissal during the
-// reviewer's rerun resets the approval for a dismissal, and a later push of new work while the
-// approval already reads no makes the tester's pass stale too. The tester's start, and the approval's
-// reason, name the head move, not the dismissal before it.
+// reviewer's rerun resets the approval for a dismissal, and a later push while the approval already
+// reads no, which no approved head reads (readHead: an unread move), makes the tester's pass stale
+// too. The tester's start, and the approval's reason, name the head move, not the dismissal before it.
 func TestEachResetTellsItsOwnCause(t *testing.T) {
 	t.Parallel()
 	s, _ := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
@@ -249,13 +249,13 @@ func TestEachResetTellsItsOwnCause(t *testing.T) {
 	if s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != abWhyDismissed {
 		t.Fatalf("after the dismissal the approval reads yes %v for %q; want no for %q", s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, abWhyDismissed)
 	}
-	move := abChange(abGitHub("h4"), "synchronize", true)
+	move := abChange(abGitHub("h4"), "synchronize")
 	move.At = 400
 	s, effects := rrStep(t, s, move)
 	owe, owed := rpStart(effects, Tester, 3)
-	if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+abWhyNewWork+".") || s.PullRequest.ResetWhy != abWhyNewWork {
-		t.Fatalf("after the push of new work the tester's start at place 3 owed %v told %q, the approval's reason %q; want both to name %q: %v",
-			owed, owe.Reason, s.PullRequest.ResetWhy, abWhyNewWork, effectKinds(effects))
+	if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+abWhyUnread+".") || s.PullRequest.ResetWhy != abWhyUnread {
+		t.Fatalf("after the push the tester's start at place 3 owed %v told %q, the approval's reason %q; want both to name %q: %v",
+			owed, owe.Reason, s.PullRequest.ResetWhy, abWhyUnread, effectKinds(effects))
 	}
 }
 
@@ -289,7 +289,7 @@ func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t
 	t.Run("a replacement at the replaced pull request's last head", func(t *testing.T) {
 		t.Parallel()
 		start := rpAtMerge("h3", waitingRerun)
-		s, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+		s, effects := rrStep(t, start, abChange(start.PullRequest, "a push"))
 		if a := s.Tasks[0]; a.MergePull != 8 || !slices.Equal(a.Reruns, []int64{4}) || s.PullRequest.MergerTold != "hold@h3" {
 			t.Fatalf("#8's first event left the merge on #%d, reruns %v and the merger's mark %q; want the merge on #8, the rerun [4] owed and hold@h3: %v",
 				a.MergePull, a.Reruns, s.PullRequest.MergerTold, effectKinds(effects))

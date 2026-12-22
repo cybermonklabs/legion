@@ -260,7 +260,8 @@ type Task struct {
 	PullNumber int64
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
-	// of the task asked (EffectReadForward), From "" where none is.
+	// of the task, or the approval of its own pull request at an earlier head (readHead), asked
+	// (EffectReadForward), From "" where none is.
 	Forward Forward
 }
 
@@ -586,19 +587,19 @@ const EventPullRequest EventKind = "pull_request"
 // applied after its handler's write of the record. Whether the pull request is the task's own is
 // the core's judgement, from State.PullRequest (State.OwnsPullRequest). S3 widens it to "a pull
 // request of task T changed as the round reads it": Cause names the fact ("" for the implementing
-// gate's own event; CauseReview carries Review; any other word is a change of the pull request the
-// event carries, which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's
-// answer to D7): the head the event carries holds a new commit that is no merge of main (a rebase and
-// a force-push with new commits are such commits); a merge commit with main among its parents is a
-// merge of main, extra edits included, and the engine reads which from the commits' parents, with no
-// comparison.
+// gate's own event; CauseReview carries Review; CauseForwardRead is Dispatch's answer to the read of
+// whether only merges of main lead from the approved head to the head the pull request holds; any
+// other word is a change of the pull request the event carries, which names the notice it causes).
+// Whether a moved head holds new work is no field of the event: the core reads Dispatch's answer the
+// task holds (Task.Forward; readHead), and compares no commits (INFRA-3570 spec v117, R13: where only
+// merges of main lead from one head to the other, as Dispatch's base_merges_only answers, the approval
+// carries, whatever those merges change; a commit that merges nothing is new work).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
 	Cause       string
 	Review      Review
-	NewWork     bool
 }
 
 // Review is one review event of a pull request, as the engine decodes it and decides nothing of it
@@ -654,15 +655,19 @@ const EffectBindApproval EffectKind = "bind_approval"
 
 // The causes of a widened pull_request event the round reads by name (S3): a review event, a
 // merge-state read, a failed merge-state read, a change of the draft flag alone and a push to the
-// branch. Only the review round reads the last four: where no round stands they change nothing, so
-// at implementing none is the gate's event (roundEvent, roundOnly). Any other cause is a change of
-// the pull request, which names the notice it causes.
+// branch. Only the review round reads the four after the review: where no round stands they change
+// nothing, so at implementing none is the gate's event (roundEvent, roundOnly). CauseForwardRead is
+// Dispatch's answer to the read of whether only merges of main lead from one head of the task's own
+// pull request to the head it holds (the engine's forwardMergeComputed), which keeps the approval or
+// resets it (readHead). Any other cause is a change of the pull request, which names the notice it
+// causes.
 const (
 	CauseReview           = "review"
 	CauseMergeState       = "merge_state"
 	CauseMergeStateUnread = "merge_state_unread"
 	CauseDraft            = "draft"
 	CausePush             = "push"
+	CauseForwardRead      = "forward_read"
 )
 
 // HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict

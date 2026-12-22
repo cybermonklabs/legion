@@ -25,7 +25,7 @@ type CoreEvents interface {
 	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
 	// before the event, so the core sees the move. cause names the observation; use
 	// the core's Cause constants where it reads the cause by name. at is the source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, cause string, at time.Time) error
 	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
 	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
 	// (LEGION's Q5). The core alone judges who decides, of which run, and what.

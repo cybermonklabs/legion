@@ -50,7 +50,7 @@ func NewEvents(runner EventsRunner, c Core) Events {
 // commit of the implementer's held completion is told to the architect.
 // before is the head the record held before the handler's write. The core loads the state at
 // that head so it can see the move. at is the observation's source time, not its delivery time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error {
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, cause string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
 	}
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells, Cause: cause, NewWork: newWork})))
+		Tells: tells, Cause: cause})))
 	if err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}

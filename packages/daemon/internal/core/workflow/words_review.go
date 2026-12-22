@@ -10,8 +10,9 @@ const byCompletion = "the reviewer's completion"
 
 // The summaries of a round's notice S3 adds: the fact that caused it (INFRA-3570 spec v109, R27; the
 // engine's `by`). A pull-request event's own cause is its summary, but for a read of GitHub's merge
-// state, a failed read of it, a change of the draft flag alone and a push to the branch, whose words
-// are the engine's (summaryOf); the first two are the round's own.
+// state, a failed read of it, a change of the draft flag alone, a push to the branch and Dispatch's
+// answer of whether only merges of main lead to the head, whose words are the engine's (summaryOf);
+// the first two are the round's own.
 const (
 	byAnswer           = "the reviewer's review"
 	byOtherReview      = "a review that is not the reviewer's answer"
@@ -19,6 +20,7 @@ const (
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 	byDraft            = "GitHub's draft flag of the pull request"
 	byPush             = "a push"
+	byForwardRead      = "Dispatch's answer whether only merges of main lead to the head"
 )
 
 func mergeMayWords(pr PullRequest, head string) string {

@@ -136,9 +136,14 @@ func (st *stepping) oweRerun(ti int) {
 	st.s.Tasks = tasks
 }
 
-// An approval can be missing without ever having been reset, so the reason is optional.
+// An approval can be missing without ever having been reset, so the reason is optional. An approval
+// that reads yes at another head than pr's waits for Dispatch's answer to the read of that pair
+// (approvalAt, readHead).
 func holdWhy(pr PullRequest, t Task) string {
 	switch {
+	case rolePlace(t, Reviewer) != 0 && pr.Approval.Yes && !approvalAt(t, pr):
+		return fmt.Sprintf("its approval of head %s reaches head %s only once Dispatch answers that only merges of main lead from %s to %s",
+			pr.Approval.Head, pr.Head, pr.Approval.Head, pr.Head)
 	case rolePlace(t, Reviewer) != 0 && !pr.Approval.Yes:
 		why := ""
 		if pr.ResetWhy != "" {
@@ -149,6 +154,15 @@ func holdWhy(pr PullRequest, t Task) string {
 		return "a step whose pass went stale runs again"
 	}
 	return fmt.Sprintf("the approval reads yes at head %s", pr.Head)
+}
+
+// approvalAt says whether the approval of pr, t's own pull request, stands at pr's head: it reads yes
+// at that head, at no head (an approval saved with none), or at a head from which Dispatch answered
+// that only merges of main lead to pr's head (t.Forward, the read the passes of #11239 wait for; R13:
+// a merge of main carries the approval, whatever it changes).
+func approvalAt(t Task, pr PullRequest) bool {
+	from := pr.Approval.Head
+	return pr.Approval.Yes && (from == "" || from == pr.Head || t.Forward == Forward{From: from, To: pr.Head, Carries: true})
 }
 
 func (st *stepping) tellMerger(ti int) {
@@ -165,7 +179,7 @@ func (st *stepping) tellMerger(ti int) {
 	if needsReview && !pr.Approval.Yes && pr.ResetWhy == "" && len(t.Reruns) == 0 {
 		return
 	}
-	merges := len(t.Reruns) == 0 && (!needsReview || pr.Approval.Yes)
+	merges := len(t.Reruns) == 0 && (!needsReview || approvalAt(t, pr))
 	status := "hold"
 	if merges {
 		status = "merge"
@@ -194,7 +208,9 @@ func (st *stepping) tellMerger(ti int) {
 // recorded before the merge (an approval that reads no with its reason, resetOn) whose stale steps
 // run again here, as a reset at the merge runs them (rerunAgain), or the merger holds with nothing to
 // lift it: no round stands at the merge to set the approval yes again. The core keeps no cause of an
-// earlier reset, so the testing steps run again too, as for a new commit.
+// earlier reset, so the testing steps run again too, as for a new commit. An approval that reads yes
+// at another head than the pull request's is read at the entry as at any event of the pull request
+// (readHead): Dispatch's answer resets it or carries it, and until one does the merger holds.
 func (st *stepping) afterEntry(t Task, step LineStep) {
 	if step.Phase != Merging {
 		return
@@ -202,7 +218,17 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if len(t.Reruns) == 0 {
 		pr := st.s.PullRequest
-		if rolePlace(t, Reviewer) == 0 || pr.State != PullRequestOpen || pr.Approval.Yes || pr.ResetWhy == "" {
+		if rolePlace(t, Reviewer) == 0 || pr.State != PullRequestOpen {
+			return
+		}
+		if pr.Approval.Yes {
+			if !approvalAt(st.s.Tasks[ti], pr) {
+				st.readHead(ti, pr.Head)
+				st.tellMerger(ti)
+			}
+			return
+		}
+		if pr.ResetWhy == "" {
 			return
 		}
 		st.rerunAgain(ti, pr.ResetWhy, stalePlaces(st.s, t, true), true)
@@ -246,34 +272,81 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	st.tellMerger(ti)
 }
 
-// ownEvent carries either a review from a live round or a pull request head move.
-type ownEvent struct {
-	review   *Review
-	old, new PullRequest
-	work     bool
-}
-
 // ReviewDismissed identifies a GitHub review dismissal.
 const ReviewDismissed = "dismissed"
 
-// resetBy gives the reason to reset an approval and whether testing passes also go stale.
-// Changing the base alone resets nothing. Returning to the exact approved head does not
-// require a forward merge from the current head.
-func resetBy(e ownEvent) (why string, testing bool, ok bool) {
-	if e.review != nil {
-		switch e.review.State {
-		case ReviewDismissed:
-			return "a review was dismissed", false, true
-		case DecisionChangesRequested:
-			return "a request for changes", false, true
+// The reasons a head of the task's own pull request resets its approval (readHead): Dispatch answered
+// that a commit that is no merge of main leads from the approved head to it (newWorkWhy); or no answer
+// can read the move, since no approval names a head to read it from, the pull request merged at a head
+// no answer carried the approval to, or the task is no task of a plan the read can name (unreadMoveWhy).
+const (
+	newWorkWhy    = "the head changed without a forward merge of main"
+	unreadMoveWhy = "the head changed, and no read of Dispatch carried an approval to it"
+)
+
+// resetBy gives the reason a review resets an approval: a dismissal or a request for changes. A review
+// leaves the code unchanged, so no testing pass goes stale.
+func resetBy(rv Review) (why string, ok bool) {
+	switch rv.State {
+	case ReviewDismissed:
+		return "a review was dismissed", true
+	case DecisionChangesRequested:
+		return "a request for changes", true
+	}
+	return "", false
+}
+
+// readHead applies the head of the task at ti's own pull request, the state's, after an event of it or
+// at the task's entry into its merge; before is the head it stood at before the event (its own head
+// where nothing moved it). Whether a move from the approved head merges main or brings new work is
+// Dispatch's answer alone (Forward, the read the passes of #11239 wait for; R13: a commit that merges
+// nothing is new work), and the core compares no commits of its own:
+//   - an approval that reads yes stands at the approved head, and where Dispatch answered that only
+//     merges of main lead from that head to the pull request's (approvalAt);
+//   - where Dispatch answered that a commit that is no merge of main leads there, the head is new
+//     work (resetOn, newWorkWhy): the approval reads no, and at the merge the stale steps, testing
+//     ones among them, run again;
+//   - with no answer, the approval waits for the read, which is asked of the open pull request
+//     (readForward) unless the passes' read of another head holds the pull request's one read
+//     (forwardWaits), and the merger holds (tellMerger, approvalAt); a merged pull request is read no
+//     more, so a merge at a head no answer carried the approval to resets it (unreadMoveWhy), and a
+//     closed one waits for its reopen's event;
+//   - a move that no approval reads (none reads yes, the approval names no head, the task is no task
+//     of a plan the read can name, or a task that stood at its merge before the upgrade whose
+//     reviewer's decision proves no approval at the head the move left, carryLegacyApproval) resets
+//     as an unread one (unreadMoveWhy), which at the merge runs the stale steps again, testing ones
+//     among them.
+//
+// A pull request the state holds that is not t's own (another task's, or a merge bound to a pull
+// request a replacement took the place of) is not read here.
+func (st *stepping) readHead(ti int, before string) {
+	t, pr := st.s.Tasks[ti], st.s.PullRequest
+	if pr.State == "" || t.PullNumber != 0 && (pr.Repo != t.PullRepo || pr.Number != t.PullNumber) {
+		return
+	}
+	moved := before != pr.Head
+	if moved {
+		st.carryLegacyApproval(ti, before)
+		pr = st.s.PullRequest
+	}
+	from := pr.Approval.Head
+	if !pr.Approval.Yes || from == "" || t.ID == "" {
+		if moved {
+			st.resetOn(ti, unreadMoveWhy, true)
 		}
-		return "", false, false
+		return
 	}
-	if e.work && e.new.Head != e.old.Head &&
-		!(e.old.Approval.Yes && e.old.Approval.Head != "" && e.new.Head == e.old.Approval.Head) {
-		return "the head changed without a forward merge of main", true, true
+	switch {
+	case approvalAt(t, pr):
+	case t.Forward == (Forward{From: from, To: pr.Head}):
+		st.resetOn(ti, newWorkWhy, true)
+	case pr.State == PullRequestMerged:
+		st.resetOn(ti, unreadMoveWhy, true)
+	case pr.State == PullRequestOpen:
+		if head, _ := forwardWaits(st.s, t); head == "" || head == from {
+			st.readForward(t, from)
+		}
 	}
-	return "", false, false
 }
 
 // rerunAgain binds the task at ti to its own pull request at its merge where it is bound to none
@@ -421,17 +494,14 @@ func (st *stepping) supersedeReruns(t Task) {
 
 // A non-forward change at the merge makes the old passes stale even if they
 // already lack an approval. A dismissal without an approval has nothing to reset.
-// Each reset that applies names its own cause: the approval's reason and the reruns it owes are
+// Each reset that applies names its own cause, why: the approval's reason and the reruns it owes are
 // told why this reset happened, never an earlier reset's reason (a dismissal's where a head move
-// now makes the testing passes stale too). A task held at its merge (a hold keeps the task's place)
+// now makes the testing passes stale too); testing says whether the testing passes go stale too (a
+// head's new work does, a review does not). A task held at its merge (a hold keeps the task's place)
 // stands at it again once released, so its reruns are bound here too; their first start waits for
 // the release (oweRerun owes none while it is held, and the release's settle starts it,
 // oweCarriedReruns).
-func (st *stepping) resetOn(ti int, e ownEvent) {
-	why, testing, ok := resetBy(e)
-	if !ok {
-		return
-	}
+func (st *stepping) resetOn(ti int, why string, testing bool) {
 	t := st.s.Tasks[ti]
 	step, _ := stepAt(t, t.At)
 	atMerge := standing(t) == Merging || t.State == TaskHeld && step.Phase == Merging
@@ -491,7 +561,7 @@ func (st *stepping) startApproval(d ReviewDecision, rv Review) {
 		}
 		return
 	}
-	if why, _, ok := resetBy(ownEvent{review: &rv}); pr.Approval.Yes && ok {
+	if why, ok := resetBy(rv); pr.Approval.Yes && ok {
 		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
 	}
 }
@@ -559,8 +629,8 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 		if taken != nil {
 			st.s.Linked = taken
 		}
-		if own {
-			st.resetOn(ti, ownEvent{review: &rv})
+		if why, ok := resetBy(rv); own && ok {
+			st.resetOn(ti, why, false)
 		}
 		return
 	}
@@ -652,17 +722,15 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 
 // A GitHub snapshot cannot overwrite the core's approval or review freshness marks.
 // Linked decisions are scoped to the head they read, not to the own pull request's approval.
+// The task's own pull request's head is read as readHead reads it, Dispatch's answer to a move
+// among it (the event of CauseForwardRead).
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
 	if st.s.OwnsPullRequest(pr) {
 		old := st.s.PullRequest
 		pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
 		st.s.PullRequest = pr
-		if p.NewWork {
-			st.resetOn(ti, ownEvent{old: old, new: pr, work: true})
-		} else if old.Head != pr.Head {
-			st.carryLegacyApproval(ti, old.Head)
-		}
+		st.readHead(ti, old.Head)
 		st.tellMerger(ti)
 		return
 	}
@@ -672,17 +740,17 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	}
 	old := st.s.Linked[li]
 	pr.Decision, pr.SeenAt, pr.SeenID = old.Decision, old.SeenAt, old.SeenID
-	if pr.Decision.State != "" && !approvalStands(pr, false, pr.Decision.Head) {
+	if pr.Decision.State != "" && !approvalStands(pr, false, Forward{}, pr.Decision.Head) {
 		pr.Decision = takenBack(pr.Decision)
 	}
 	st.s.Linked = slices.Clone(st.s.Linked)
 	st.s.Linked[li] = pr
 }
 
-// carryLegacyApproval is used only for a forward head move while the task is at its merge.
-// A pre-upgrade decision can prove approval at the starting head, but a decision for any
-// other head proves nothing about this move. Without proof, owe the reviewer rather than
-// leave the merger waiting for a review that has no running round.
+// carryLegacyApproval gives a task that stood at its merge before the upgrade, with no approval
+// saved, the approval its reviewer's decision proves at from, the head its own pull request moved
+// from, so that readHead reads the move from that head as from any approved one. A decision for any
+// other head proves nothing about this move, which readHead then resets as one no approval reads.
 func (st *stepping) carryLegacyApproval(ti int, from string) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
 	place := rolePlace(t, Reviewer)
@@ -690,14 +758,9 @@ func (st *stepping) carryLegacyApproval(ti int, from string) {
 		pr.ResetWhy != "" || len(t.Reruns) != 0 {
 		return
 	}
-	d := rowAt(st.s.Rows, t.ID, place, Reviewer).Decision
-	if from != "" && d.State == DecisionApproved && d.Head == from {
+	if d := rowAt(st.s.Rows, t.ID, place, Reviewer).Decision; from != "" && d.State == DecisionApproved && d.Head == from {
 		st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
-		return
 	}
-	const why = "no recorded approval names the prior head"
-	st.s.PullRequest.ResetWhy = why
-	st.rerunAgain(ti, why, []int64{place}, false)
 }
 
 // CauseDeferredReviewExpired is the expiry of a deferred merge-state read, not a new GitHub answer.
@@ -714,6 +777,8 @@ func summaryOf(by string) string {
 		return byDraft
 	case CausePush:
 		return byPush
+	case CauseForwardRead:
+		return byForwardRead
 	}
 	return by
 }

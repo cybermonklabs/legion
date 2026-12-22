@@ -7,18 +7,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
+// ReadForward queues the read a pass of task, or the approval of its own pull request at an earlier
+// head, waits for (the workflow core's read_forward): of the
 // task's own open pull request at head to, whether only merges of main lead from from to it
 // (record.ForwardMergeRead.Carry), unless the pull request already holds an observation of that
 // pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries), or a Carry
 // read still pending whose outbox row has not finished (record.Store.ForwardMergeReadQueued). The
-// core asks it at each settle until a decided answer names the pair. A Carry read whose row
+// core asks it at each settle or event that reads the pair until a decided answer names it. A Carry read whose row
 // finished with no answer, as when the fence dropped it while the pull request was closed, a
 // pending merging observation (which the fence drops once the issue leaves merging, queued or
 // not), and one Dispatch could not read or whose answer decides nothing, are asked again as a
@@ -67,8 +69,11 @@ func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
 	return decided
 }
 
-// forwardMergeComputed records the answer alone. In particular it queues no message, starts no
-// role, changes no approval and moves no workflow state. A completed observation is immutable.
+// forwardMergeComputed records the answer, then hands it to the workflow core as an event of the
+// task's own pull request (CauseForwardRead): the core alone decides what the answer moves, the
+// approval of an earlier head among it, which only merges of main carry to the head the pull request
+// holds (the core's readHead). The engine itself queues no message, starts no role and moves no
+// workflow state. A completed observation is immutable.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
 	pr, err := forwardMergeReadAt(ctx, e.store, tx, e.store.TaskPullRequests, fact.Issue, fact.Read)
 	if err != nil {
@@ -83,7 +88,12 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	read.Answer = &fact.Answer
 	read.Clean = fact.Answer.Clean()
 	pr.ForwardRead = &read
-	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	}
+	at := e.now()
+	return intake.Result{}, pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, fact.Issue, pullRequestEventKey("forward_read", *pr, at), pr.Task,
+		*pr, false, "", coreworkflow.CauseForwardRead, at))
 }
 
 // ForwardMergeReadAt is the executor's read-only fence for a queued forward-merge read. It loads

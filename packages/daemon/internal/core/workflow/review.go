@@ -187,7 +187,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		pr := s.PullRequest
 		own = &pr
 	}
-	r := pullRound(at, row, row.Decision, own, true)
+	r := pullRound(at, row, row.Decision, own, true, t.Forward)
 	if r.outcome == roundRejected || !worksLinks(t) {
 		return r
 	}
@@ -196,7 +196,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
-		o := pullRound(at, row, other.Decision, &other, false)
+		o := pullRound(at, row, other.Decision, &other, false, Forward{})
 		o.other = i + 1
 		switch {
 		case o.outcome == roundRejected:
@@ -243,8 +243,9 @@ func worksLinks(t Task) bool {
 }
 
 // pullRound is the round of one pull request pr (nil for none), judged on d and on row, the
-// reviewer's row; own says whether pr is the task's own.
-func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
+// reviewer's row; own says whether pr is the task's own, and fwd is Dispatch's answer the task holds
+// of its own pull request (Task.Forward), which an approval of an earlier head reads.
+func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool, fwd Forward) round {
 	completed := row.Commit != "" || row.Record != ""
 	if d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
@@ -253,7 +254,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	}
 	switch {
-	case d.State == DecisionApproved && approvalStands(*pr, own, d.Head):
+	case d.State == DecisionApproved && approvalStands(*pr, own, fwd, d.Head):
 		if d.Person {
 			if !completed {
 				return round{}
@@ -268,7 +269,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		case PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr, own) {
+		if !roundWaitsOnMergeState(d, *pr, own, fwd) {
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
@@ -281,21 +282,34 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		return round{}
 	case d.State == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.Head, reason: undecidedWords(d, *pr)}
-	case approvalSetAside(*pr, own, d.Head):
+	case approvalSetAside(*pr, own, fwd, d.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: setAsideWords(d.Head, *pr)}
 	}
 	return round{}
 }
 
-// A kept approval can carry its own reviewed head through forward merges, not a different review.
-func approvalStands(pr PullRequest, own bool, reviewed string) bool {
-	return reviewed != "" && (reviewed == pr.Head || own && pr.Approval.Yes && reviewed == pr.Approval.Head) && !codeOnItsWay(pr)
+// A kept approval carries its own reviewed head to the head of the task's own pull request only
+// where Dispatch answered that only merges of main lead from the one to the other (fwd, the task's
+// Forward; readHead), not a different review.
+func approvalStands(pr PullRequest, own bool, fwd Forward, reviewed string) bool {
+	return reviewed != "" && (reviewed == pr.Head ||
+		own && pr.Approval.Yes && reviewed == pr.Approval.Head && fwd == Forward{From: reviewed, To: pr.Head, Carries: true}) && !codeOnItsWay(pr)
 }
 
-// approvalSetAside says whether an approval of reviewed is set aside: it does not stand and no push
-// is on its way (doc.go line 725).
-func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
+// approvalSetAside says whether an approval of reviewed is set aside: it does not stand, no push
+// is on its way (doc.go line 725), and it is no kept approval of the task's own open pull request that
+// waits for Dispatch's answer of whether only merges of main lead from reviewed to its head
+// (forwardOwed): that answer stands it or resets it (readHead).
+func approvalSetAside(pr PullRequest, own bool, fwd Forward, reviewed string) bool {
+	return reviewed != "" && !approvalStands(pr, own, fwd, reviewed) && !codeOnItsWay(pr) && !forwardOwed(pr, own, fwd, reviewed)
+}
+
+// forwardOwed says whether the kept approval of reviewed on pr, the task's own open pull request,
+// waits for Dispatch's answer of whether only merges of main lead from reviewed to pr's head: no
+// answer the task holds (fwd) names that pair.
+func forwardOwed(pr PullRequest, own bool, fwd Forward, reviewed string) bool {
+	return own && pr.State == PullRequestOpen && pr.Approval.Yes && reviewed == pr.Approval.Head && reviewed != pr.Head &&
+		(fwd.From != reviewed || fwd.To != pr.Head)
 }
 
 // reviewRerun says whether the review step of t runs again in place at its merge (S3; LEGION,
@@ -335,9 +349,10 @@ func conflictRound(pr PullRequest) bool {
 }
 
 // roundWaitsOnMergeState says whether an approval d of pr's head waits on GitHub's merge state, read
-// at the record's own read time; own says whether pr is the task's own (approvalStands).
-func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, own bool) bool {
-	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, d.Head) &&
+// at the record's own read time; own says whether pr is the task's own, and fwd is the task's answer
+// (approvalStands).
+func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, own bool, fwd Forward) bool {
+	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, fwd, d.Head) &&
 		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
 }
 
@@ -645,7 +660,7 @@ func roundWaits(s State, t Task) bool {
 // merge state (roundWaitsOnMergeState), judged on the decision of pr's round (roundDecision).
 func approvalWaits(t Task, row Row, pr PullRequest, own bool) bool {
 	d, member := roundDecision(t, row, pr, own)
-	return member && roundWaitsOnMergeState(d, pr, own)
+	return member && roundWaitsOnMergeState(d, pr, own, t.Forward)
 }
 
 // approvalReads says whether GitHub's next answer about pr's head can end the round of t on an
@@ -657,7 +672,7 @@ func approvalWaits(t Task, row Row, pr PullRequest, own bool) bool {
 // GitHub's next answer is the fact that ends it.
 func approvalReads(t Task, row Row, pr PullRequest, own bool) bool {
 	d, member := roundDecision(t, row, pr, own)
-	return member && pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, d.Head) && !conflictRound(pr)
+	return member && pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, own, t.Forward, d.Head) && !conflictRound(pr)
 }
 
 // roundDecision is the decision an approval of pr is judged on in the round of t, and whether pr is

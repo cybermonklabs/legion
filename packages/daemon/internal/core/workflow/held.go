@@ -5,15 +5,13 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // gatePull is the task's own pull request as the implementing gate's own event leaves it
 // (INFRA-3570 spec v117, R13; the owner's answer to D7; the copy's gatePull): the pull request the
 // event carries, with the fields the core alone writes kept from old (its approval, why it last
-// reset, the merger's mark and the reviews it consumed, as changeOn keeps them), and its approval set
-// to no, with why, where the change is a reset event (resetBy). No step goes stale here: the task
-// returns through its review.
+// reset, the merger's mark and the reviews it consumed, as changeOn keeps them). Its head is then read
+// as any event's (readHead): Dispatch's answer of whether only merges of main lead from the approved
+// head to it keeps the approval or resets it. No step goes stale here: the task returns through its
+// review.
 func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
 	pr := p.PullRequest
 	pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
-	if why, _, ok := resetBy(ownEvent{old: old, new: pr, work: p.NewWork}); ok && old.Approval.Yes {
-		pr.Approval, pr.ResetWhy = Approval{}, why
-	}
 	return pr
 }
 
@@ -40,6 +38,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if !found {
 		return st.s, nil
 	}
+	st.readHead(ti, s.PullRequest.Head)
 	if standing(s.Tasks[ti]) != Implementing {
 		st.tellMerger(ti)
 		return st.s, st.effects
@@ -48,14 +47,14 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// A passed task holds no completion, on main or not: its own pull request's event moves nothing
 	// and tells nothing (record.PhaseAt reads a passed task as done, so main's engine never raised it).
 	if stepsPassed(t) {
-		return st.s, nil
+		return st.s, st.effects
 	}
 	// The row of the step t stands at, as the settle reads it, and that step's run: another step's
 	// completion moves no step.
 	row := stepRow(s, t)
 	step, _ := stepAt(t, t.At)
 	if row.Commit == "" && row.Record == "" {
-		return st.s, nil
+		return st.s, st.effects
 	}
 	pr := p.PullRequest
 	switch {

@@ -93,7 +93,7 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			if err := store.TransactScoped(r.t.Context(), r.facts, "the opened's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return events.PullRequest(ctx, tx, issueKey, "pull_request:opened:sjawhar/legion#44:"+c.head44, "default",
 					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
-						HeadSHA: c.head44, State: record.PullRequestOpen}, true, "", false, "a push", r.clock.Now())
+						HeadSHA: c.head44, State: record.PullRequestOpen}, true, "", "a push", r.clock.Now())
 			}); err != nil {
 				t.Fatal(err)
 			}

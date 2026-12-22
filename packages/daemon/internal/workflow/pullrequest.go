@@ -481,11 +481,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		kind = "reopened"
 	}
 	// A reopen at another head than the record held (the head the core last saw, a close that moved
-	// it having told the core that move) hands the core the same classification as a synchronize.
+	// it having told the core that move) hands the core the move as a synchronize does.
 	var move headMove
 	if reopened && pr.HeadSHA != recorded.HeadSHA {
 		move.before = recorded.HeadSHA
-		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, !fact.ForCompletion, move, byPush, fact.UpdatedAt)
 }
@@ -610,13 +609,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	// The first fact that records the new head must carry the comparison; a later fact
-	// would see no move and could not tell the core that any pass went stale.
+	// The first fact that records the new head must hand the core the head it moved from; a later
+	// fact would see no move, and the core would read no move of the approval (its readHead).
 	cause, move := "", headMove{}
 	switch {
 	case moved:
 		cause, move.before = byPush, prior.HeadSHA
-		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	case draftMoves:
 		cause = coreworkflow.CauseDraft
 	}
@@ -637,12 +635,6 @@ func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 		"issue", pr.Issue, "pullRequest", pr.Number, "from", pr.Base, "to", fact.Base)
 	pr.Base = fact.Base
 	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
-}
-
-// A read is valid only for the exact move it classified. A missing or mismatched read counts as
-// new work.
-func newWorkOf(commits *intake.HeadCommits, from, to string) bool {
-	return commits == nil || commits.From != from || commits.To != to || commits.NewWork
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) on every open pull
@@ -787,10 +779,10 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
-// headMove gives the core the prior head so it can apply the move against its previous state.
+// headMove gives the core the prior head so it can apply the move against its previous state; whether
+// the move merges main is Dispatch's answer, which the core reads itself (its readHead).
 type headMove struct {
-	before  string
-	newWork bool
+	before string
 }
 
 // raisePullRequest hands the workflow core the change of pr that one fact made (the widened
@@ -798,8 +790,8 @@ type headMove struct {
 // as the implementing gate reads it, move where the fact moved pr's head (headMove), under the key of
 // kind's observation of pr at at (pullRequestEventKey): the core alone moves the task, settles the
 // review round and the approval. Inside settleRoundsAfter the event is held back, once for each task
-// and pull request, and raised on the record the whole batch left, with tells and new work where any
-// observation of the batch carried them, and the head before the first observation that moved one.
+// and pull request, and raised on the record the whole batch left, with tells where any observation
+// of the batch carried it, and the head before the first observation that moved one.
 // A core that holds the issue for its plan's unrecorded needs applies nothing, and the fact goes on
 // (pastTheSinksHold): the record keeps the rows the fact wrote, and the next load reads them again.
 func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, move headMove, by string, at time.Time) error {
@@ -807,7 +799,6 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 		for i, r := range held.raises {
 			if r.scope.issue.Key == s.issue.Key && r.scope.taskID == s.taskID && r.repo == pr.Repo && r.number == pr.Number {
 				held.raises[i].tells = r.tells || tells
-				held.raises[i].move.newWork = r.move.newWork || move.newWork
 				if r.move.before == "" {
 					held.raises[i].move.before = move.before
 				}
@@ -823,7 +814,7 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 		held.raises = append(held.raises, heldRaise{scope: s, kind: kind, repo: pr.Repo, number: pr.Number, tells: tells, move: move, by: by, at: at})
 		return nil
 	}
-	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, move.before, move.newWork, by, at))
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, move.before, by, at))
 }
 
 // Round-only causes rank lowest so a batch cannot hide a head move from the implementing gate.
@@ -879,7 +870,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 			continue
 		}
 		if err := pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, r.scope.issue.Key, pullRequestEventKey(r.kind, *pr, r.at), r.scope.taskID.String(),
-			*pr, r.tells, r.move.before, r.move.newWork, r.by, r.at)); err != nil {
+			*pr, r.tells, r.move.before, r.by, r.at)); err != nil {
 			return err
 		}
 	}
@@ -1000,7 +991,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	var move headMove
 	if fact.HeadSHA != "" {
 		if fact.HeadSHA != pr.HeadSHA {
-			move = headMove{before: pr.HeadSHA, newWork: newWorkOf(fact.Commits, pr.HeadSHA, fact.HeadSHA)}
+			move = headMove{before: pr.HeadSHA}
 			*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 		}
 		pr.Pushes = nil
@@ -2347,7 +2338,6 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	cause := ""
 	if moved {
 		move.before, cause = priorHead, byClose
-		move.newWork = newWorkOf(fact.Commits, move.before, pr.HeadSHA)
 	}
 	if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, move, cause, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
 		return intake.Result{}, err

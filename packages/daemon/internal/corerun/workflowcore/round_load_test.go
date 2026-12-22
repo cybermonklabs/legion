@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,21 +20,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// A task that stood at its merge before the upgrade holds no saved approval. A move of its own pull
+// request from the head its reviewer's decision approved gives it that approval at the prior head, and
+// the move is then Dispatch's to answer (the read the core asks, read_forward, which the engine queues
+// and whose answer, ForwardMergeComputed, it hands the core): a merge of main carries the approval, and
+// the merger may merge; a commit that is no merge of main resets it, and the stale steps run again. A
+// decision of another head proves no approval of the move, which no read then carries: it resets as
+// an unread move.
 func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 	t.Parallel()
 	const repo, before, after = "sjawhar/legion", "h2", "h3"
+	carries, newWork := true, false
 	for _, tc := range []struct {
 		name, decisionHead string
-		newWork            bool
+		answer             *bool
 		want               record.Approval
 		reruns             []int64
 		role               claim.Role
 	}{
-		{name: "forward_from_the_approved_head", decisionHead: before,
+		{name: "forward_from_the_approved_head", decisionHead: before, answer: &carries,
 			want: record.Approval{Yes: true, Head: before, MergerTold: "merge@" + after}},
 		{name: "forward_with_only_the_destination_approved", decisionHead: after,
-			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
-		{name: "new_work_from_the_approved_head", decisionHead: before, newWork: true,
+			want:   record.Approval{ResetWhy: "the head changed, and no read of Dispatch carried an approval to it", MergerTold: "hold@" + after},
+			reruns: []int64{3, 4}, role: claim.RoleTester},
+		{name: "new_work_from_the_approved_head", decisionHead: before, answer: &newWork,
 			want: record.Approval{ResetWhy: "the head changed without a forward merge of main", MergerTold: "hold@" + after}, reruns: []int64{3, 4}, role: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,8 +57,26 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: tc.decisionHead}})
 			})
 			applyRoundLoadFact(r, "synchronize", intake.PullRequestSynchronized{Repo: repo, Number: 42,
-				Before: before, HeadSHA: after, Base: "main", UpdatedAt: r.clock.Now(),
-				Commits: &intake.HeadCommits{From: before, To: after, NewWork: tc.newWork}})
+				Before: before, HeadSHA: after, Base: "main", UpdatedAt: r.clock.Now()})
+			reads := payloads[record.ForwardMergeRead](r, record.OutboxKindForwardMergeRead)
+			if tc.answer == nil {
+				if len(reads) != 0 {
+					t.Fatalf("a move no approval reads queued the reads %+v, want none", reads)
+				}
+			} else {
+				if len(reads) != 1 || reads[0].From != before || reads[0].Head != after || !reads[0].Carry {
+					t.Fatalf("the move queued the reads %+v, want one Carry read of %s to %s", reads, before, after)
+				}
+				if told := payloads[record.RoleMessage](r, record.OutboxKindRoleMessage); slices.ContainsFunc(told, func(m record.RoleMessage) bool {
+					return strings.Contains(m.Body, ": merge that head only")
+				}) {
+					t.Fatalf("the merger was told to merge before Dispatch answered: %+v", told)
+				}
+				baseMergesOnly := *tc.answer
+				applyRoundLoadFact(r, "forward-merge-read", intake.ForwardMergeComputed{Issue: issueKey, Read: reads[0],
+					Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "base-main", From: before, To: after, BaseMergesOnly: &baseMergesOnly,
+						ConflictMerges: []string{}}})
+			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				pr, err := records.PullRequestByNumber(ctx, tx, repo, 42)
 				if err != nil {

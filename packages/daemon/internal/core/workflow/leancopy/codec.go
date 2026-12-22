@@ -963,7 +963,7 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
-// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells, Cause, Review and NewWork.
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells, Cause and Review.
 // Whether the pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
@@ -971,19 +971,17 @@ func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.Bool(p.Tells)
 	w.String(p.Cause)
 	PutReview(w, p.Review)
-	w.Bool(p.NewWork)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool(), Cause: r.String(),
-		Review: GetReview(r), NewWork: r.Bool()}
+		Review: GetReview(r)}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
 		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells),
-		Cause: leancodec.MarkString(at+4, p.Cause), Review: MarkReview(at+5, p.Review),
-		NewWork: leancodec.MarkBool(at+6, p.NewWork)}
+		Cause: leancodec.MarkString(at+4, p.Cause), Review: MarkReview(at+5, p.Review)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {

@@ -102,7 +102,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	task := s.taskID.String()
 	kind := fmt.Sprintf("%s:%d:%s:%s:%d", cause, issue.Generation, task, row.HandoffRecord, row.HandoffVersion)
 	key := pullRequestEventKey(kind, *pr, row.CompletedAt)
-	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, key, task, *pr, false, "", false, cause, e.now()))
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, key, task, *pr, false, "", cause, e.now()))
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it: it answers

@@ -1355,10 +1355,6 @@ type PullRequestOpened struct {
 	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
 	// message's position is its point.
 	StreamAt StreamPoint
-	// Commits is the read of the commits a reopen at another head than the record holds brought
-	// (HeadCommits; ConsumerSpec.ReadHeadCommits or the daemon's own read), nil where nothing read
-	// them.
-	Commits *HeadCommits
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1424,17 +1420,6 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
-	// Commits classifies a moved head outside the workflow transaction, which cannot read GitHub.
-	// Nil leaves the move unclassified; it cannot prove a forward merge.
-	Commits *HeadCommits
-}
-
-// HeadCommits classifies a pull request's move from From to To. NewWork is false only when the
-// head did not change or a chain of forward merges of the repository's default branch connects
-// the two heads. The workflow uses the classification only when both heads match the move.
-type HeadCommits struct {
-	From, To string
-	NewWork  bool
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1660,9 +1645,6 @@ type PullRequestMerged struct {
 	HeadSHA  string
 	Base     string
 	MergedAt time.Time
-	// Commits classifies a head first seen in the merge. When unread, the changed head
-	// cannot inherit a pass without proof of a forward merge.
-	Commits *HeadCommits
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1676,8 +1658,6 @@ type PullRequestClosed struct {
 	HeadSHA   string
 	UpdatedAt time.Time
 	ClosedAt  time.Time
-	// Commits classifies the moved head for a webhook or daemon read. Nil proves no forward merge.
-	Commits *HeadCommits
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -1941,10 +1921,6 @@ type PullRequestLinkReadDone struct {
 	// StreamAt is the notification stream's position read just before the read of GitHub began,
 	// the point at which the read records its pull request (kept.go).
 	StreamAt StreamPoint
-	// Commits is the read of the commits a head the read found, other than the one the record
-	// holds, brought (HeadCommits), which the daemon's read made before the fact; nil where nothing
-	// read them. The synchronize, close or reopen the read applies carries it (linkReadOf).
-	Commits *HeadCommits
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

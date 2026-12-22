@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -15,11 +16,12 @@ import (
 
 const abBase = "main"
 
-// The reasons resetBy gives, as the merger and each stale step are told them.
+// The reasons resetBy and readHead give, as the merger and each stale step are told them.
 const (
 	abWhyDismissed = "a review was dismissed"
 	abWhyChanges   = "a request for changes"
 	abWhyNewWork   = "the head changed without a forward merge of main"
+	abWhyUnread    = "the head changed, and no read of Dispatch carried an approval to it"
 	abMergeWords   = "The approval of pull request o/r#7 reads yes at head "
 )
 
@@ -98,23 +100,30 @@ func TestASameHeadObservationDoesNotHoldALegacyMerger(t *testing.T) {
 	}
 }
 
+// A task that stood at its merge before the upgrade holds no saved approval. A move of its own pull
+// request from the head its reviewer's decision approved gives it that approval at the prior head,
+// which Dispatch's answer then carries to the new head or resets (readHead); with no answer yet the
+// approval waits and the merger holds. A move no approved head reads (no decision, a decision of
+// another head, a line with no review step) is new work as an unread move: the stale steps, testing
+// ones among them, run again.
 func TestAMergeWithoutAStoredApprovalCanStillProceed(t *testing.T) {
 	t.Parallel()
+	carries, newWork := true, false
 	for _, tc := range []struct {
 		name         string
 		decisionHead string
 		noReviewer   bool
-		newWork      bool
+		answer       *bool
 		wantYes      bool
 		wantStatus   string
 		wantReruns   []int64
 	}{
-		{name: "forward from the recorded approved head", decisionHead: "h2", wantYes: true, wantStatus: "merge@h3"},
-		{name: "forward without a recorded approval", wantStatus: "hold@h3", wantReruns: []int64{4}},
-		{name: "forward from a head the review did not approve", decisionHead: "h1", wantStatus: "hold@h3", wantReruns: []int64{4}},
-		{name: "new work without a recorded approval", decisionHead: "h2", newWork: true, wantStatus: "hold@h3", wantReruns: []int64{3, 4}},
-		{name: "forward without a review step", noReviewer: true, wantStatus: "merge@h3"},
-		{name: "new work without a review step", noReviewer: true, newWork: true, wantStatus: "hold@h3", wantReruns: []int64{3}},
+		{name: "Dispatch carries the move from the recorded approved head", decisionHead: "h2", answer: &carries, wantYes: true, wantStatus: "merge@h3"},
+		{name: "no answer yet of the move from the recorded approved head", decisionHead: "h2", wantYes: true, wantStatus: "hold@h3"},
+		{name: "Dispatch answers new work from the recorded approved head", decisionHead: "h2", answer: &newWork, wantStatus: "hold@h3", wantReruns: []int64{3, 4}},
+		{name: "a move without a recorded approval", answer: &carries, wantStatus: "hold@h3", wantReruns: []int64{3, 4}},
+		{name: "a move from a head the review did not approve", decisionHead: "h1", answer: &carries, wantStatus: "hold@h3", wantReruns: []int64{3, 4}},
+		{name: "a move without a review step", noReviewer: true, answer: &carries, wantStatus: "hold@h3", wantReruns: []int64{3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -134,8 +143,11 @@ func TestAMergeWithoutAStoredApprovalCanStillProceed(t *testing.T) {
 					}
 				}
 			}
+			if tc.answer != nil {
+				before = abAnswered(before, cmp.Or(tc.decisionHead, "h2"), "h3", *tc.answer)
+			}
 
-			got, effects := Step(before, abChange(abGitHub("h3"), "synchronize", tc.newWork))
+			got, effects := Step(before, abChange(abGitHub("h3"), "synchronize"))
 			v := abViewOf(got, effects)
 			if v.Head != "h3" || v.Approval.Yes != tc.wantYes || v.MergerTold != tc.wantStatus || !slices.Equal(v.Reruns, tc.wantReruns) {
 				t.Fatalf("head %q, approval yes=%v, merger told %q, reruns %v; want h3, yes=%v, %q and %v",
@@ -145,6 +157,10 @@ func TestAMergeWithoutAStoredApprovalCanStillProceed(t *testing.T) {
 				return e.Kind == EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == tc.wantReruns[0]
 			}) {
 				t.Fatalf("the first stale step %d has no start: %+v", tc.wantReruns[0], effects)
+			}
+			asked := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectReadForward && e.Forward.From == "h2" })
+			if wantAsked := tc.wantYes && tc.wantStatus == "hold@h3"; asked != wantAsked {
+				t.Fatalf("the read of whether only merges of main lead from h2 asked=%v, want %v: %+v", asked, wantAsked, effects)
 			}
 		})
 	}
@@ -191,6 +207,9 @@ func TestALinkedDismissalDuringReviewTakesBackOnlyTheMatchingDecision(t *testing
 	}
 }
 
+// A push during the review round, Dispatch's answer of it already held: a push back to an earlier head
+// Dispatch answers is no merge of main resets the approval, and the round cannot end on it; a merge of
+// main Dispatch carries keeps it, and GitHub's clean merge state ends the round.
 func TestAForcePushToAnEarlierHeadCannotEndReview(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -206,14 +225,65 @@ func TestAForcePushToAnEarlierHeadCannotEndReview(t *testing.T) {
 				pr.Base, pr.MergeState, pr.Approval = abBase, "", Approval{Yes: true, Head: "h2"}
 			}))
 			before.Rows[3] = reviewedRow(DecisionApproved, "h2")
+			before = abAnswered(before, "h2", tc.head, !tc.newWork)
 			pr := abGitHub(tc.head)
 			pr.MergeState = ""
-			waiting, _ := Step(before, abChange(pr, "synchronize", tc.newWork))
+			waiting, _ := Step(before, abChange(pr, "synchronize"))
 			pr.MergeState = MergeStateClean
 			got, _ := Step(waiting, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
 			if got.Tasks[0].At != tc.wantAt || got.PullRequest.Approval.Yes == tc.newWork {
 				t.Fatalf("at %s: task at %d, approval yes=%v; want place %d and approval yes=%v",
 					tc.head, got.Tasks[0].At, got.PullRequest.Approval.Yes, tc.wantAt, !tc.newWork)
+			}
+		})
+	}
+}
+
+// A push during the review round before Dispatch answers it: the kept approval of h2 reaches h3 only
+// on Dispatch's answer (readHead), so GitHub's clean merge state ends no round and tells nobody it
+// is stuck while the read is asked; the answer, an event of its own (CauseForwardRead), then ends the
+// round where only merges of main lead from h2 to h3, and resets the approval where a commit that is
+// no merge of main does. The fault it catches: a kept approval that stands at a new head before any
+// answer, the second decider of the move that the core's own compare of commits was.
+func TestARoundWaitsForDispatchsAnswerOfAMovedHead(t *testing.T) {
+	t.Parallel()
+	for _, carries := range []bool{true, false} {
+		t.Run(fmt.Sprintf("carries=%t", carries), func(t *testing.T) {
+			t.Parallel()
+			before := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Review: 21}, pull(func(pr *PullRequest) {
+				pr.Base, pr.MergeState, pr.Approval = abBase, "", Approval{Yes: true, Head: "h2"}
+			}))
+			before.Rows[3] = reviewedRow(DecisionApproved, "h2")
+			before = with(before, func(s *State) {
+				a := &s.Tasks[0]
+				a.PullState, a.PullHead, a.PullRepo, a.PullNumber = PullRequestOpen, "h3", "o/r", 7
+			})
+			pr := abGitHub("h3")
+			pr.MergeState = ""
+			waiting, effects := Step(before, abChange(pr, "synchronize"))
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h2", To: "h3"})
+			}) {
+				t.Fatalf("the push asked no read of whether only merges of main lead from h2 to h3: %v", effectKinds(effects))
+			}
+			pr.MergeState = MergeStateClean
+			clean, effects := Step(waiting, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
+			if clean.Tasks[0].At != 4 || !clean.PullRequest.Approval.Yes || clean.PullRequest.ResetWhy != "" {
+				t.Fatalf("before Dispatch answers: task at %d, approval %+v, resetWhy %q; want it at its review, the approval kept and not reset",
+					clean.Tasks[0].At, clean.PullRequest.Approval, clean.PullRequest.ResetWhy)
+			}
+			if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRoleMessage || e.Kind == EffectPost }) {
+				t.Fatalf("the round told someone something before Dispatch answered: %v", effectKinds(effects))
+			}
+			answered := abAnswered(clean, "h2", "h3", carries)
+			got, _ := Step(answered, NewPullRequest(500, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseForwardRead}))
+			wantAt, wantApproval := int64(5), Approval{Yes: true, Head: "h2"}
+			if !carries {
+				wantAt, wantApproval = 4, Approval{}
+			}
+			if got.Tasks[0].At != wantAt || got.PullRequest.Approval != wantApproval {
+				t.Fatalf("after Dispatch answered carries=%t: task at %d, approval %+v; want place %d and approval %+v",
+					carries, got.Tasks[0].At, got.PullRequest.Approval, wantAt, wantApproval)
 			}
 		})
 	}
@@ -243,7 +313,7 @@ func TestOnlyTheApprovedOriginOrCurrentHeadCanEndReviewAfterAForwardMerge(t *tes
 			}
 			pr := abGitHub("h3")
 			pr.MergeState = ""
-			forward, _ := Step(first, abChange(pr, "synchronize", false))
+			forward, _ := Step(abAnswered(first, "h2", "h3", true), abChange(pr, "synchronize"))
 			reviewed, _ := Step(forward, abReview(forward, abPerson(22, DecisionApproved, tc.reviewed)))
 			pr.MergeState = MergeStateClean
 			got, _ := Step(reviewed, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
@@ -265,12 +335,15 @@ func TestReturningToTheApprovedHeadKeepsApproval(t *testing.T) {
 		{head: "h1"},
 	} {
 		t.Run(tc.head, func(t *testing.T) {
-			before := abAtMerge(abYes("h2"))
-			forward, _ := Step(before, abChange(abGitHub("h3"), "synchronize", false))
+			before := abAnswered(abAtMerge(abYes("h2")), "h2", "h3", true)
+			forward, _ := Step(before, abChange(abGitHub("h3"), "synchronize"))
 			if !forward.PullRequest.Approval.Yes || forward.PullRequest.MergerTold != "merge@h3" {
 				t.Fatalf("forward-merge control lost approval: %+v", forward.PullRequest)
 			}
-			got, effects := Step(forward, abChange(abGitHub(tc.head), "synchronize", true))
+			if !tc.keep {
+				forward = abAnswered(forward, "h2", tc.head, false)
+			}
+			got, effects := Step(forward, abChange(abGitHub(tc.head), "synchronize"))
 			wantApproval, wantReruns := Approval{}, []int64{3, 4}
 			status := "hold@" + tc.head
 			if tc.keep {
@@ -452,10 +525,16 @@ func abReview(s State, rv Review) Event {
 }
 
 // abChange is the pull_request event of a change of task a's own pull request to pr, by cause ("" for
-// the implementing gate's own event), newWork saying whether the head pr carries brought a commit that
-// is no merge of main.
-func abChange(pr PullRequest, cause string, newWork bool) Event {
-	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr, Tells: true, Cause: cause, NewWork: newWork})
+// the implementing gate's own event). Whether a moved head merges main is Dispatch's answer, which
+// the state holds (abAnswered), never the event.
+func abChange(pr PullRequest, cause string) Event {
+	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr, Tells: true, Cause: cause})
+}
+
+// abAnswered is s with task a holding Dispatch's answer to the read of whether only merges of main
+// lead from from to to on its own pull request (Task.Forward).
+func abAnswered(s State, from, to string, carries bool) State {
+	return with(s, func(s *State) { s.Tasks[0].Forward = Forward{From: from, To: to, Carries: carries} })
 }
 
 // abAppApproves is the review App's approval of head for the reviewer's claim and entry, GitHub's
@@ -482,6 +561,12 @@ func abReadsNo(why string) string {
 }
 
 func abMerge(head string) string { return abMergeWords + head + ": merge that head only." }
+
+// abWaits is the merger's hold while the approval of from waits for Dispatch's answer of the move to to.
+func abWaits(from, to string) string {
+	return "Do not merge pull request o/r#7 now: its approval of head " + from + " reaches head " + to +
+		" only once Dispatch answers that only merges of main lead from " + from + " to " + to + "."
+}
 
 func abCases() []abCase {
 	atMerge := abAtMerge(abYes("h2"))
@@ -529,41 +614,48 @@ func abCases() []abCase {
 	}, {
 		name:    "d_a_change_of_base_keeps_yes",
 		start:   atMerge,
-		event:   abChange(rebased, "edited", false),
+		event:   abChange(rebased, "edited"),
 		want:    abView{Approval: yes, Head: "h2", Base: "release", MergerTold: "merge@h2"},
 		control: "a change of the base branch resets nothing (resetBy names no change of base)",
 	}, {
 		name:  "e_a_new_commit_that_is_no_merge_of_main_resets",
-		start: atMerge,
-		event: abChange(pushed, "synchronize", true),
+		start: abAnswered(atMerge, "h2", "h3", false),
+		event: abChange(pushed, "synchronize"),
 		want: abView{Head: "h3", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h3", Reruns: []int64{3, 4},
 			Effects: []Effect{abMerger(3, abReadsNo(abWhyNewWork))}},
-		control: "a push whose new commit is no merge of main (newWork) sets the approval to no; the tester and the reviewer run again in place, and the merger holds (resetOn)",
+		control: "a push Dispatch answers holds a commit that is no merge of main sets the approval to no; the tester and the reviewer run again in place, and the merger holds (readHead, resetOn)",
 	}, {
 		name:  "f_a_merge_of_main_keeps_yes",
-		start: atMerge,
-		event: abChange(pushed, "synchronize", false),
+		start: abAnswered(atMerge, "h2", "h3", true),
+		event: abChange(pushed, "synchronize"),
 		want: abView{Approval: yes, Head: "h3", Base: abBase, MergerTold: "merge@h3",
 			Effects: []Effect{abMerger(1, abMerge("h3"))}},
-		control: "a push whose new commits are merges of main keeps the approval, and the merger is told to merge the new head (changeOn, tellMerger)",
+		control: "a push Dispatch answers holds only merges of main keeps the approval, and the merger is told to merge the new head (readHead, tellMerger)",
+	}, {
+		name:  "f1_a_move_with_no_answer_holds_the_merger",
+		start: atMerge,
+		event: abChange(pushed, "synchronize"),
+		want: abView{Approval: yes, Head: "h3", Base: abBase, MergerTold: "hold@h3",
+			Effects: []Effect{abMerger(2, abWaits("h2", "h3"))}},
+		control: "a push no answer of Dispatch reads yet keeps the approval of h2 but does not carry it: the merger holds while the read is asked (readHead, approvalAt); the core's own compare of commits once told it to merge here",
 	}, {
 		name:    "f2_a_force_push_to_the_approved_head_keeps_yes",
 		start:   atMergeH3,
-		event:   abChange(back, "synchronize", true),
+		event:   abChange(back, "synchronize"),
 		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2", Effects: []Effect{abMerger(1, abMerge("h2"))}},
 		control: "the approval stands at the exact head the step read without a forward chain back from h3",
 	}, {
 		name:    "h_the_implementing_gate_keeps_the_approval_across_a_merge_of_main",
-		start:   returned,
-		event:   abChange(pushed, "", false),
+		start:   abAnswered(returned, "h2", "h3", true),
+		event:   abChange(pushed, ""),
 		want:    abView{Approval: yes, Head: "h3", Base: abBase, MergerTold: "merge@h2"},
 		control: "the implementing gate's own event keeps the fields the core alone writes, as the engine's pull request carries none (pullRequestEvent)",
 	}, {
 		name:    "h2_the_implementing_gate_resets_on_new_work",
-		start:   returned,
-		event:   abChange(pushed, "", true),
+		start:   abAnswered(returned, "h2", "h3", false),
+		event:   abChange(pushed, ""),
 		want:    abView{Head: "h3", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "merge@h2"},
-		control: "the implementing gate's own event resets on a new commit that is no merge of main, and owes no rerun: the task comes back through its review (pullRequestEvent)",
+		control: "the implementing gate's own event resets where Dispatch answers a commit that is no merge of main, and owes no rerun: the task comes back through its review (pullRequestEvent)",
 	}, {
 		name:  "i1_merge_told_with_yes_and_no_rerun",
 		start: rerun,

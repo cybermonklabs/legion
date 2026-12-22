@@ -254,11 +254,6 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
-	// ReadHeadCommits classifies pull request head moves outside their transaction, within AckWait.
-	// A GitHub comparison failure cannot delay recording an actual merge. Other lifecycle
-	// observations retry the comparison, then apply unread at exhaustion. An error reading
-	// the daemon's own record is not a comparison failure.
-	ReadHeadCommits func(ctx context.Context, repo string, number int, to string) (*HeadCommits, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -1639,11 +1634,10 @@ const (
 // itself, so its caller can stop the progress keeper before the one terminal call, and so a
 // replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay).
 type messageOutcome struct {
-	kind            outcomeKind
-	what            string
-	nakWhat         string
-	err             error
-	applyUnreadHead func(context.Context, *streamPosition) messageOutcome
+	kind    outcomeKind
+	what    string
+	nakWhat string
+	err     error
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
@@ -1726,26 +1720,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		}
 		decoded.Fact = fact
 	}
-	fact, err := readHeadCommits(work, spec, decoded.Fact)
-	if err != nil {
-		outcome := nakOutcome("read the commits of the moved head", "nak the pull request's commit read", err)
-		var compare *HeadComparisonError
-		if errors.As(err, &compare) {
-			if _, merged := decoded.Fact.(PullRequestMerged); merged {
-				log(slog.LevelWarn, "intake: applying the merge without a head comparison", "event_id", decoded.EventID, "error", err)
-				return applyMessageFact(work, log, position, pool, decoded, handlers)
-			}
-			outcome.applyUnreadHead = func(ctx context.Context, position *streamPosition) messageOutcome {
-				return applyMessageFact(ctx, log, position, pool, decoded, handlers)
-			}
-		}
-		return outcome
-	}
-	decoded.Fact = fact
-	return applyMessageFact(work, log, position, pool, decoded, handlers)
-}
 
-func applyMessageFact(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
@@ -2025,60 +2000,6 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 		return nil, err
 	}
 	return review, nil
-}
-
-// HeadComparisonError means GitHub could not classify a known head move. It does not cover
-// reading the recorded head: a failure to read the daemon's own record must not be bypassed.
-type HeadComparisonError struct{ Err error }
-
-func (e *HeadComparisonError) Error() string { return e.Err.Error() }
-func (e *HeadComparisonError) Unwrap() error { return e.Err }
-
-func readHeadCommits(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	if spec.ReadHeadCommits == nil {
-		return fact, nil
-	}
-	var repo, to string
-	var number int
-	switch f := fact.(type) {
-	case PullRequestSynchronized:
-		repo, number, to = f.Repo, f.Number, f.HeadSHA
-	case PullRequestClosed:
-		repo, number, to = f.Repo, f.Number, f.HeadSHA
-	case PullRequestMerged:
-		repo, number, to = f.Repo, f.Number, f.HeadSHA
-	case PullRequestOpened:
-		if !f.Reopened {
-			return fact, nil
-		}
-		repo, number, to = f.Repo, f.Number, f.HeadSHA
-	default:
-		return fact, nil
-	}
-	if to == "" {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	commits, err := spec.ReadHeadCommits(read, repo, number, to)
-	if err != nil {
-		return nil, err
-	}
-	switch f := fact.(type) {
-	case PullRequestSynchronized:
-		f.Commits = commits
-		return f, nil
-	case PullRequestClosed:
-		f.Commits = commits
-		return f, nil
-	case PullRequestMerged:
-		f.Commits = commits
-		return f, nil
-	case PullRequestOpened:
-		f.Commits = commits
-		return f, nil
-	}
-	return fact, nil
 }
 
 // ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
