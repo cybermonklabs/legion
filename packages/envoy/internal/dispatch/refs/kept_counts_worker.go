@@ -81,8 +81,7 @@ const (
 // its client stalled between two, and each later statement at keptCountStatementBound ($2).
 // transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
 // armed at the begin when a positive value replaces it, and arms one anew only from 0.
-const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
-	set_config('statement_timeout', $2, true)`
+const keptCountBounds = `select $1::text, $2::text`
 
 // keptCountBoundArguments are keptCountBounds' arguments.
 var keptCountBoundArguments = []any{
