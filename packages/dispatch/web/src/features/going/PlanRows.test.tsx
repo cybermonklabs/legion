@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
+import type { IssueReferenceSummary } from "../../api/types";
 import { pillShapeClassName } from "../../components/Pill";
 import { badgeSelectBadge } from "../issue/badge-select";
 import { PlannedChanges } from "./PlannedChanges";
@@ -143,6 +144,57 @@ test("the standalone waiting card numbers the changes from one and shows the cur
   expect(drawnRow(0).getByRole("checkbox")).not.toBeChecked();
   expect(drawnRow(1).getByRole("checkbox")).toBeChecked();
   expect(drawnRow(2).getByRole("checkbox")).not.toBeChecked();
+});
+
+test("showing a waiting plan and changing its draft send only issue summary reads", async () => {
+  const user = userEvent.setup();
+  issueSummary?.mockRestore();
+  issueSummary = undefined;
+  const requests: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    requests.push(`${method} ${path}`);
+    const key = /^\/api\/v1\/issues\/(DEMO-1[012])\/summary$/u.exec(path)?.[1];
+    if (method !== "GET" || key === undefined) throw new Error(`Unexpected ${method} ${path}`);
+    return Response.json({
+      documents: [],
+      key,
+      project: "DEMO",
+      status: "in_progress",
+      title: `Issue ${key}`,
+    } satisfies IssueReferenceSummary);
+  }) as typeof globalThis.fetch);
+
+  try {
+    renderCard(plan);
+    await card().findByText("Issue DEMO-10");
+    await card().findByText("Issue DEMO-11");
+    await card().findByText("Issue DEMO-12");
+    expect(fieldOf(0, "priority").getByTestId("going-plan-now")).toHaveTextContent("No priority");
+    expect(fieldOf(0, "priority").getByTestId("going-plan-next")).toHaveTextContent("P2");
+    const reads = [
+      "GET /api/v1/issues/DEMO-10/summary",
+      "GET /api/v1/issues/DEMO-11/summary",
+      "GET /api/v1/issues/DEMO-12/summary",
+    ];
+    expect([...requests].sort()).toEqual(reads);
+
+    await user.click(drawnRow(1).getByRole("checkbox"));
+    await user.click(fieldOf(0, "priority").getByRole("button", { name: "Edit priority" }));
+    const options = await screen.findByRole("listbox", { name: "Priority of DEMO-10 options" });
+    await user.click(within(options).getByRole("option", { name: "P1" }));
+
+    expect(drawnRow(1).getByRole("checkbox")).not.toBeChecked();
+    expect(fieldOf(0, "priority").getByTestId("going-plan-next")).toHaveTextContent("P1");
+    expect([...requests].sort()).toEqual(reads);
+  } finally {
+    cleanup();
+    fetch.mockRestore();
+  }
 });
 
 test("editing the first row updates only that draft value and preserves the other rows", async () => {
