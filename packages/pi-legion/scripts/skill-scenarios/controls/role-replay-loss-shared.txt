@@ -1,0 +1,3 @@
+drop packages/daemon/internal/prompts/roles/pod.md controls/drops/role-replay-loss-shared-1.txt
+drop packages/daemon/internal/prompts/roles/pod.md controls/drops/role-replay-loss-shared-2.txt
+drop packages/daemon/internal/prompts/roles/pod.md controls/drops/role-replay-loss-shared-3.txt
