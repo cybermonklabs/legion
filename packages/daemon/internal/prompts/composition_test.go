@@ -54,16 +54,14 @@ var subOwnerRows = []subOwnerRow{
 	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
 }
 
-// controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
-// part, then the common part, then the part for how it was launched. The controller works in no
-// issue, so it joins no pod part.
+// controllerRows are the controller's own part and the part for how it was launched.
 var controllerRows = []struct {
 	name     string
 	headless bool
 	parts    []string
 }{
-	{"started by the operator", false, []string{"controller.md", "common.md", "controller-interactive.md"}},
-	{"launched by the daemon", true, []string{"controller.md", "common.md", "controller-headless.md"}},
+	{"started by the operator", false, []string{"controller.md", "controller-interactive.md"}},
+	{"launched by the daemon", true, []string{"controller.md", "controller-headless.md"}},
 }
 
 // syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
@@ -189,10 +187,8 @@ func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *tes
 	}
 }
 
-// The controller's text is its role part, then the common part, then the part for how this
-// controller was launched: in the operator's terminal by `legion controller start`, or headless in a
-// pod or tmux pane the daemon launched.
-func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testing.T) {
+// Neither controller launch joins the guidance for roles that work inside issues.
+func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	for _, row := range controllerRows {

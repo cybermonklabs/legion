@@ -40,8 +40,8 @@ Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daem
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
 The file's front matter selects the mode. With `mode: overlay` or no `mode`, the file follows the whole role text.
-With `mode: replace`, issue roles keep `roles/pod.md` and `roles/common.md`. Architects also keep the root goal-check instructions. Task and wake messages supply the instructions for each step.
-The controller keeps `roles/common.md` and its launch part. The repository file replaces the other parts.
+With `mode: replace`, issue roles keep `roles/pod.md` and `roles/common.md`. Architects also keep the operations part, which includes the root goal-check instructions. Task and wake messages supply the instructions for each step.
+The controller keeps only its headless or terminal launch part. The repository file follows the parts Legion keeps.
 Legion's text for a role is its files joined whole, in a fixed order, with one blank line between two of them: the daemon reads no heading in them.
 The daemon ignores `role_prompt_files` in `legion.yaml` and warns; use the repository's built-in role file instead.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.

@@ -458,7 +458,7 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 // Both architects keep the root goal-check part. The controller in this proof runs headlessly.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
-		return []string{"common.md", "controller-headless.md"}
+		return []string{"controller-headless.md"}
 	}
 	if role == claim.RoleArchitect {
 		return []string{"architect-operations.md", "pod.md", "common.md"}

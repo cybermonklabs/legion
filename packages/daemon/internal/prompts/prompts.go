@@ -28,7 +28,7 @@ const partsDir = "roles"
 
 // The parts more than one composition joins.
 const (
-	// commonPart is every role's.
+	// commonPart is the guidance shared by roles that work inside issues.
 	commonPart = "common.md"
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
@@ -278,9 +278,7 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
-// ControllerReplacedPromptPaths is ControllerPromptPaths for a controller whose repository's role
-// file says `mode: replace` (RepositoryRole): the file takes the place of the controller's own
-// part, and the launch keeps the common part and the part that says how it runs.
+// ControllerReplacedPromptPaths keeps only the part for how the controller runs.
 func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -289,11 +287,11 @@ func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error
 }
 
 func controllerParts(headless bool) []string {
-	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+	return []string{controllerPart, controllerLaunchPart(headless)}
 }
 
 func controllerReplacedParts(headless bool) []string {
-	return []string{commonPart, controllerLaunchPart(headless)}
+	return []string{controllerLaunchPart(headless)}
 }
 
 func controllerLaunchPart(headless bool) string {
@@ -308,10 +306,9 @@ func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
 
-// compositions are the parts Compose joins for each role it takes, before the part of every role
-// in an issue and every role's part (issueParts), so each prompt opens with its role's job. isRoot
-// changes the architect's alone. It is the one list of those roles: ComposedRoles lists its roles,
-// so a role added here is composed and listed with no second edit.
+// compositions are the parts Compose joins before the shared issue guidance, so a prompt opens
+// with the role's job. isRoot changes the architect's own parts.
+// ComposedRoles lists the roles in this map.
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {

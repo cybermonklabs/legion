@@ -2056,6 +2056,17 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		// What the daemon composes, as the launch's harness puts it in its request (sent).
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
+		if w.role == claim.RoleController {
+			for _, part := range []string{"common.md", "pod.md"} {
+				body, err := os.ReadFile(l.expected.Part(part))
+				if err != nil || len(body) == 0 {
+					r.t.Fatalf("read the issue prompt part %s: %v (%d bytes)", part, err, len(body))
+				}
+				if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
+					c.failFor(w, "%s's first request contains the issue prompt part %s", w.token, part)
+				}
+			}
+		}
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))
 		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
 		if err != nil {

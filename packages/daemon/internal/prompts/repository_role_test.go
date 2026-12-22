@@ -124,6 +124,8 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	}
 }
 
+// Replace keeps the shared issue parts, plus operations for architects. The controller keeps
+// only its launch part. Each role drops its own text.
 func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

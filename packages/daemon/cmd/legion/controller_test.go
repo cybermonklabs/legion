@@ -1038,8 +1038,7 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 
 // The operator's controller composes the daemon's repository role file after the role text
 // its mode keeps, before the addressing: Legion's whole text where the file's mode is overlay,
-// and only the parts the controller shares, the common part and the part of how it runs, where it
-// is replace. The skills the daemon answers are written into the controller's working directory
+// and only the launch part in replace mode. The skills the daemon answers go in the working directory
 // where its Oh My Pi finds a repository's, each reference file beside its SKILL.md and a script
 // git holds executable left executable, and a skill an earlier start wrote that the repository no
 // longer holds is gone. An answer that carries none, including one from before the field, adds no
@@ -1058,11 +1057,11 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 	}
 	for _, tc := range []struct {
-		mode string
-		role func(headless bool) ([]string, error)
+		mode  string
+		parts []string
 	}{
-		{"overlay", composer.ControllerPromptPaths},
-		{"replace", composer.ControllerReplacedPromptPaths},
+		{"overlay", []string{"controller.md", "controller-interactive.md"}},
+		{"replace", []string{"controller-interactive.md"}},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
@@ -1083,16 +1082,17 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			paths, err := tc.role(false)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
+			var parts []string
+			for _, name := range tc.parts {
+				role, err := os.ReadFile(composer.Part(name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				parts = append(parts, strings.TrimRight(string(role), "\n"))
 			}
-			role, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
+			role := strings.Join(parts, "\n\n")
+			if !strings.HasPrefix(prompt, role+"\n\n"+runtime.RepositoryRolePreamble) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want only %v before the repository part under %s", prompt, tc.parts, tc.mode)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
