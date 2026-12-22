@@ -202,6 +202,30 @@ test("writes nothing while its view still misses a redraw, though a flush has dr
   ]);
 });
 
+test("writes its carry where the compensating delete of the same flush redraws the view that missed a remote change: in alpha and bravo, Bob deletes the b of bravo and types KEPT at its end, which Alice does not get, and a filter on his page refuses one redraw; Alice, stale, Tabs bravo, whose redraw on his page the filter refuses; his flush deletes her copy of the b by its item, which y-prosemirror redraws from its binding, then writes KEPT: the Tab stands on every page, bravo reads ravoKEPT, and his page warns nothing", async () => {
+  const read: unknown[] = [];
+  const warnings = await carryWarnings(() =>
+    withRoom("- alpha\n- bravo\n", { relay: "sender" }, async (room) => {
+      const { alice, bob } = room;
+      const unitId = textblockId(bob.view.state.doc, "bravo");
+      const at = positionIn(bob.view.state.doc, unitId, 0);
+      bob.view.dispatch(bob.view.state.tr.delete(at, at + 1));
+      typesAs(bob.view, unitId, 4, "KEPT", "human:bob");
+      bob.view.updateState(
+        bob.view.state.reconfigure({ plugins: [...bob.view.state.plugins, refusesRedraws(1)] })
+      );
+      caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+      expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+      room.send(alice);
+      await endOfTask();
+      await room.settle();
+      read.push(...outlines(room));
+    })
+  );
+  const carried = ["  alpha", "    ravoKEPT"];
+  expect([...read, warnings]).toEqual([carried, carried, carried, []]);
+});
+
 test("writes its carry while a heading's derived id waits in its view: under a heading Plan, in alpha and bravo, Bob types KEPT at the end of bravo, which Alice does not get; Alice Tabs bravo, and a writer that derives no heading id, as the server, renames Plan to Plans in the same frame, so the redraw on his page gives the heading its new id where y-prosemirror does not write it: KEPT reads in the tabbed bravo on every page, and his page warns nothing", async () => {
   const read: unknown[] = [];
   const warnings = await carryWarnings(() =>

@@ -8,13 +8,14 @@
  * with history, one dispatch per part and all of them one Undo step
  * (./structural-carry-parts.ts). Each plan's parts are first tried alone on the editor's state: a
  * plan the editor refuses, where what it writes into is gone or a host's filter refuses a part, is
- * dropped alone, and the others go in as that one step. Where the last remote change missed its
- * redraw, as where the selection y-prosemirror restores cannot be made, no microtask dispatches
- * until a later redraw lands: y-prosemirror has rewritten its mapping by then, and each dispatch
- * has it write the whole view, so any write would put that stale document back over the change.
- * The progressive writer handles those dispatches until the binding adopts; direct Yjs deletes
- * wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row hold
- * allows the dispatches' STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
+ * dropped alone, and the others go in as that one step. Where the last change y-prosemirror was
+ * to redraw missed its redraw, as where the selection it restores cannot be made, no microtask
+ * dispatches until a later redraw lands: y-prosemirror has rewritten its mapping by then, and each
+ * dispatch has it write the whole view, so any write would put that stale document back over the
+ * change. The progressive writer handles those dispatches until the binding adopts; direct Yjs
+ * deletes wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row
+ * hold allows the dispatches' STRUCTURAL_CARRY_TR_META because the carried text was the person's
+ * own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
  * synchronous dispatch, as its comment says. A carry marker names only its deleted item ids; a
@@ -170,12 +171,15 @@ export class StructuralCarry {
   private readonly carets = new WeakMap<Y.Transaction, Caret>();
   /** What the store parked as each remote transaction began, for the relay-race guard. */
   private readonly parked = new WeakMap<Y.Transaction, Parked>();
-  /** The editor's state as each remote transaction began, which `noteRedraw` compares. */
-  private readonly statesBefore = new WeakMap<Y.Transaction, EditorState>();
   /**
-   * Whether the last remote change to the fragment the binding draws missed its redraw
-   * (`noteRedraw`).
+   * The editor's state, and the binding that draws it, as each transaction that y-prosemirror is
+   * to redraw began (`noteRedraw`).
    */
+  private readonly statesBefore = new WeakMap<
+    Y.Transaction,
+    { readonly binding: ProsemirrorBinding; readonly state: EditorState }
+  >();
+  /** Whether the last change y-prosemirror was to redraw missed its redraw (`noteRedraw`). */
   private redrawMissed = false;
   /**
    * The answer series of the connection that syncs the document, where the editor was given one.
@@ -234,9 +238,9 @@ export class StructuralCarry {
    * Writes the queued plans now. The microtask the listener queues calls it; a test calls it
    * inside a Yjs transaction of its own. Each plan's work is tried alone first, so a plan the
    * editor refuses drops alone; the rest are written together, one Undo step. Where the last
-   * remote change to the fragment the binding draws missed its redraw (`noteRedraw`), it
-   * dispatches no work, with one `console.warn` line; the compensating deletes, which name item
-   * ids and are not written from the view, still go in.
+   * change y-prosemirror was to redraw missed its redraw (`noteRedraw`), it dispatches no work,
+   * with one `console.warn` line; the compensating deletes, which name item ids and are not
+   * written from the view, still go in.
    */
   flush(): void {
     const queue = this.queue;
@@ -281,14 +285,20 @@ export class StructuralCarry {
   }
 
   /**
-   * Notes where the caret stood before a remote transaction, since a carry may move it after its
-   * run, what the store parked then, which the relay-race guard compares with what it parks after
-   * (`planCarry`), and the editor's state, which `noteRedraw` compares with the state after.
+   * Notes the editor's state as each transaction that y-prosemirror is to redraw begins, which
+   * `noteRedraw` compares with the state after; and, as a remote transaction begins, where the
+   * caret stood, since a carry may move it after its run, and what the store parked then, which
+   * the relay-race guard compares with what it parks after (`planCarry`).
    */
   private readonly beforeTransaction = (transaction: Y.Transaction): void => {
+    const binding: ProsemirrorBinding | undefined = this.isAdopted
+      ? (ySyncPluginKey.getState(this.view.state)?.binding ?? undefined)
+      : undefined;
+    if (binding !== undefined && outsideMutex(binding)) {
+      this.statesBefore.set(transaction, { binding, state: this.view.state });
+    }
     if (transaction.local || this.view.isDestroyed) return;
     this.parked.set(transaction, parkedOf(this.doc));
-    this.statesBefore.set(transaction, this.view.state);
     const { selection } = this.view.state;
     if (!(selection instanceof TextSelection) || !selection.empty) return;
     const { $head } = selection;
@@ -321,7 +331,7 @@ export class StructuralCarry {
    * then hands over those the transaction deleted, past the deletes the plan queued.
    */
   private read(transaction: Y.Transaction): void {
-    if (!transaction.local) this.noteRedraw(transaction);
+    this.noteRedraw(transaction);
     this.promotions.onTransaction(transaction);
     const reading = answerReading(
       transaction,
@@ -336,28 +346,31 @@ export class StructuralCarry {
   }
 
   /**
-   * Notes whether the view redrew `transaction`, a remote one, where it changed the fragment the
-   * adopted binding draws. y-prosemirror's redraw (`_typeChanged`) always dispatches a replace of
+   * Notes whether the view redrew `transaction` where it changed the fragment the adopted binding
+   * draws and began outside the binding's mutex (`beforeTransaction`). y-prosemirror skips a
+   * change only inside that mutex: remote changes, the compensating deletes, the promotion yield
+   * and an Undo begin outside it, while the binding's own writes and the deletes `_typeChanged`
+   * makes as it reads begin inside it. Yjs's `transact` is synchronous, so a transaction begun
+   * outside the mutex has its observers run outside it too, and the probe as it begins gives the
+   * redraw's own decision. y-prosemirror's redraw (`_typeChanged`) always dispatches a replace of
    * the whole document, so a redraw that landed always leaves a new state; a redraw that threw, as
-   * where the selection it restores cannot be made, one the binding's mutex skipped, and a view
-   * already destroyed leave the state the transaction began with, and count as missed: every
-   * flush drops its writes until a later redraw lands, since until then each dispatch would write
-   * that stale view. A redraw that lands ends an earlier miss: it rebuilds every block from the
-   * binding's mapping, which the redraw that threw had already rewritten. A view that leads its
-   * binding has redrawn, as where a plugin view gives a heading its derived id inside the redraw,
-   * and a write takes that along.
+   * where the selection it restores cannot be made, a change of that set skipped anyway, and a
+   * view already destroyed leave the state the transaction began with, and count as missed, which
+   * only drops writes: every flush drops its writes until a later redraw lands, since until then
+   * each dispatch would write that stale view. A redraw that lands ends an earlier miss: it
+   * rebuilds every block from the binding's mapping, which the redraw that threw had already
+   * rewritten. A view that leads its binding has redrawn, as where a plugin view gives a heading
+   * its derived id inside the redraw, and a write takes that along.
    */
   private noteRedraw(transaction: Y.Transaction): void {
     const before = this.statesBefore.get(transaction);
+    if (before === undefined) return;
     this.statesBefore.delete(transaction);
-    const binding: ProsemirrorBinding | undefined = this.isAdopted
-      ? (ySyncPluginKey.getState(this.view.state)?.binding ?? undefined)
-      : undefined;
     // Yjs keys this map by `AbstractType<YEvent<any>>`, which the fragment's type, invariant in
     // the event it emits, is not.
     const changed: ReadonlyMap<unknown, unknown> = transaction.changedParentTypes;
-    if (binding === undefined || !changed.has(binding.type)) return;
-    this.redrawMissed = before === undefined || this.view.state === before;
+    if (!changed.has(before.binding.type)) return;
+    this.redrawMissed = this.view.state === before.state;
   }
 
   /**
@@ -742,6 +755,18 @@ function excludedItems(transaction: Y.Transaction): ItemRange[] {
   const carried: readonly ItemRange[] = transaction.meta.get(STRUCTURAL_CARRY_META) ?? [];
   const yielded: readonly ItemRange[] = transaction.meta.get(PROMOTION_YIELD_META) ?? [];
   return [...carried, ...yielded];
+}
+
+/**
+ * Whether `binding`'s mutex is free. The probe changes nothing: lib0's `createMutex` runs the
+ * function it is given only while the mutex is free, and runs nothing while it is held.
+ */
+function outsideMutex(binding: ProsemirrorBinding): boolean {
+  let free = false;
+  binding.mux(() => {
+    free = true;
+  });
+  return free;
 }
 
 /**
