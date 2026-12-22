@@ -2,7 +2,7 @@ kind: Fixed
 body: >-
   A version of the owner's plan given while an issue verifies no longer starts a task at the
   generation whose work ended, and no ready task starts while a task of the issue verifies. Each
-  entry into verifying now names the task the verifying stands over (`plan_tasks.verifying_over`):
+  entry into verifying of a run with plan rows now names the task the verifying stands over (`plan_tasks.verifying_over`):
   the merge names the task that merged, and the end of a next change with no pull request names the
   change's task. Where rows an earlier release wrote name none, the engine names the task before it
   writes a version. The workflow core reads that task as verifying while the issue's close waits,
@@ -10,7 +10,7 @@ body: >-
   version's guard both see the issue verifying. A version that adds a task starts one next change of
   the issue, and the plan goes on in it with its run state; where the issue's tree is not live the
   request is kept, and the judge of the close carries the plan the same way when it starts the
-  change. Any other version while a task verifies is written and starts nothing. A task of the ended
+  change. Any other later version taken while a task verifies is written and starts nothing. A task of the ended
   change whose work did not merge is marked (`plan_tasks.ended_unmerged`): no join and no attester
   reads it as an input, so a task that needs it joins only what merged, the base where nothing did,
   until the task returns to its own work, which ends the mark. A version over an issue moved to
@@ -21,10 +21,9 @@ body: >-
   says that a later version of the plan that adds a task opens the issue's next change. A todo on a
   root that a release before held for a task stopped while a task verified leaves the stop standing
   and writes the root's status back with why, where it restarted the task at the generation whose
-  work merged. A next change that carries a task
-  waiting on a passed need keeps the ended run's attestation rules until its own run starts
-  (`issue_plans.carried_task_attestations`), so the need counts at the change's gate and the task
-  starts, where nothing started. The migrations `20261221042130` and `20261221042131` add the two
+  work merged. A next change that carries a task waiting on a passed need keeps the ended run's
+  attestation rules until its own run starts (`issue_plans.carried_task_attestations`), so the need
+  counts at the change's gate and the task starts. The migrations `20261221042130` and `20261221042131` add the two
   `plan_tasks` columns and `20261221181800` adds the `issue_plans` column; each way back is in its
   header.
 time: 2026-12-19T07:55:40Z

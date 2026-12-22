@@ -39,8 +39,8 @@ type line struct {
 // which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
 // refuses with more than one such task and only rows no writer of a plan stores hold.
 // The task the issue's verifying stands over (record.PlanTask.VerifyingOver) keeps the retro and
-// the merge of the line it merged on, once a version gave the plan another task no task needs, so
-// its place at its merge is still a place of its line.
+// the merge of its line once a version gave the plan another task no task needs, so its place at
+// its merge is still a place of its line.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
