@@ -24298,6 +24298,53 @@ describe("envoy OMP extension", () => {
     return { boot, heartbeats, parent, parentFile };
   }
 
+  test("parent registration does not reopen an exact topic the child removed from its wildcard", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child";
+    const wildcard = `${topic}.>`;
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/subscribe") {
+        for (const subject of body.topics) listenerTopics.add(subject);
+      } else if (route === "/v1/interests/unsubscribe") {
+        for (const subject of body.topics) listenerTopics.delete(subject);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess(
+      "subagent-keeps-wildcard-only",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const call = async (target: typeof child, operation: string, topics: string[]) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        expect(
+          (await tool.execute("", { topics }, undefined, undefined, target.context)).isError
+        ).toBeFalsy();
+      };
+      await call(child, "subscribe", [wildcard]);
+      expect(listenerTopics.has(topic)).toBe(true);
+      await call(child, "unsubscribe", [topic]);
+      await call(host.parent, "subscribe", ["notifications.team.parent"]);
+      expect(listenerTopics.has(topic)).toBe(false);
+      expect(listenerTopics.has(wildcard)).toBe(true);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect([...listenerTopics].filter((subject) => subject.startsWith(topic))).toEqual([]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("task subagent topics reach only their subscribers and close on unsubscribe and shutdown", async () => {
     const fixture = transcriptFixture();
     const removed: string[] = [];

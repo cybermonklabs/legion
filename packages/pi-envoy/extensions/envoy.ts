@@ -6113,6 +6113,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           sessionID: registeringFor,
           directory: sessionDirectory,
           topics,
+          exactTopics: hasRelayedSubagentTopics,
           port: 0,
           // Read at every registration: the heartbeat re-registers, which picks up
           // titles assigned after session_start and later renames.
