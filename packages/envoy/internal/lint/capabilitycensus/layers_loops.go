@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 )
 
@@ -11,10 +12,10 @@ import (
 // in the order a request meets them: judgeStep's `for _, layer := range routeLayerTable`, and
 // routeLayers' `for i := len(routeLayerTable) - 1; i >= 0; i-- { layer := routeLayerTable[i] … }`,
 // whose body writes i nowhere, each a statement of n's own body that no statement before it can
-// branch past. Each other loop of loops, n's loops whose header names table, is a fault. The
-// loop's body is held by readRowBody, and the arguments of its calls of the row's fields by
-// readRowArguments.
-func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node) {
+// branch past. Each other loop of loops, n's loops whose header names table, is a fault. rows is
+// each local readLayerLoop read a row into, by the statement that defines it. The loop's body is
+// held by readRowBody, and the arguments of its calls of the row's fields by readRowArguments.
+func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node, rows map[ast.Node]loopRow) {
 	field, form := "judge", "`for _, layer := range routeLayerTable`"
 	if n.name == routeLayersName {
 		field, form = "wrap", "`for i := len(routeLayerTable) - 1; i >= 0; i-- { layer := routeLayerTable[i] … }`, whose body writes i nowhere"
@@ -24,7 +25,7 @@ func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node) {
 		if !slices.Contains(loops, ast.Node(statement)) {
 			continue
 		}
-		row, body := r.rowLoop(statement, table, field)
+		row, body := r.rowLoop(n, statement, table, field, rows)
 		if row == nil {
 			continue
 		}
@@ -48,7 +49,8 @@ func (r *reader) readLoopForm(n *node, table *types.Var, loops []ast.Node) {
 
 // rowLoop is the row local of loop, and the statements of its body after the row's definition,
 // where loop has the form readLoopForm holds the function that calls field to; nil otherwise.
-func (r *reader) rowLoop(loop ast.Stmt, table *types.Var, field string) (types.Object, []ast.Stmt) {
+// rows gives the local a range's value or a statement of the loop's body defines (readLayerLoop).
+func (r *reader) rowLoop(n *node, loop ast.Stmt, table *types.Var, field string, rows map[ast.Node]loopRow) (types.Object, []ast.Stmt) {
 	info := r.pass.TypesInfo
 	names := func(expression ast.Expr, object types.Object) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
@@ -56,15 +58,14 @@ func (r *reader) rowLoop(loop ast.Stmt, table *types.Var, field string) (types.O
 	}
 	if field == "judge" {
 		x, ok := loop.(*ast.RangeStmt)
-		if !ok || x.Tok != token.DEFINE || !names(x.X, table) {
+		row, held := rows[loop]
+		if !ok || !held {
 			return nil, nil
 		}
-		key, _ := x.Key.(*ast.Ident)
-		value, _ := x.Value.(*ast.Ident)
-		if key == nil || key.Name != "_" || value == nil || info.Defs[value] == nil {
+		if key, _ := x.Key.(*ast.Ident); key == nil || key.Name != "_" {
 			return nil, nil
 		}
-		return info.Defs[value], x.Body.List
+		return row.object, x.Body.List
 	}
 	x, ok := loop.(*ast.ForStmt)
 	if !ok || len(x.Body.List) == 0 {
@@ -78,23 +79,21 @@ func (r *reader) rowLoop(loop ast.Stmt, table *types.Var, field string) (types.O
 	start, _ := ast.Unparen(init.Rhs[0]).(*ast.BinaryExpr)
 	condition, _ := ast.Unparen(x.Cond).(*ast.BinaryExpr)
 	post, _ := x.Post.(*ast.IncDecStmt)
-	define, _ := x.Body.List[0].(*ast.AssignStmt)
-	if index == nil || start == nil || condition == nil || post == nil || define == nil || define.Tok != token.DEFINE || len(define.Lhs) != 1 || len(define.Rhs) != 1 {
+	row, held := rows[x.Body.List[0]]
+	if index == nil || start == nil || condition == nil || post == nil || !held {
 		return nil, nil
 	}
-	counter := info.Defs[index]
-	local, _ := define.Lhs[0].(*ast.Ident)
-	element, _ := ast.Unparen(define.Rhs[0]).(*ast.IndexExpr)
+	counter, _ := info.Defs[index].(*types.Var)
 	switch {
-	case counter == nil || local == nil || info.Defs[local] == nil || element == nil,
+	case counter == nil,
 		start.Op != token.SUB || !r.measures(start.X, table) || !intLiteral(start.Y, "1"),
 		condition.Op != token.GEQ || !names(condition.X, counter) || !intLiteral(condition.Y, "0"),
 		post.Tok != token.DEC || !names(post.X, counter),
-		!names(element.X, table) || !names(element.Index, counter),
-		writesVar(info, x.Body, counter, true):
+		!names(row.index, counter),
+		slices.ContainsFunc(r.varWrites(n, counter), func(write varWrite) bool { return x.Body.Pos() <= write.at && write.at < x.Body.End() }):
 		return nil, nil
 	}
-	return info.Defs[local], x.Body.List[1:]
+	return row.object, x.Body.List[1:]
 }
 
 // measures reports whether expression is len(table).
@@ -112,30 +111,6 @@ func (r *reader) measures(expression ast.Expr, table *types.Var) bool {
 func intLiteral(expression ast.Expr, value string) bool {
 	literal, ok := ast.Unparen(expression).(*ast.BasicLit)
 	return ok && literal.Kind == token.INT && literal.Value == value
-}
-
-// writesVar reports whether node assigns variable, steps it or ranges into it, its declaration
-// aside, or, where address is set, takes its address.
-func writesVar(info *types.Info, node ast.Node, variable types.Object, address bool) bool {
-	names := func(expression ast.Expr) bool {
-		ident, ok := ast.Unparen(expression).(*ast.Ident)
-		return ok && info.Uses[ident] == variable
-	}
-	written := false
-	ast.Inspect(node, func(visited ast.Node) bool {
-		switch x := visited.(type) {
-		case *ast.AssignStmt:
-			written = written || slices.ContainsFunc(x.Lhs, names)
-		case *ast.IncDecStmt:
-			written = written || names(x.X)
-		case *ast.RangeStmt:
-			written = written || x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value)
-		case *ast.UnaryExpr:
-			written = written || address && x.Op == token.AND && names(x.X)
-		}
-		return !written
-	})
-	return written
 }
 
 // readRowBody holds the body of n's table loop, statements after the row's definition, to meeting
@@ -283,15 +258,17 @@ func (r *reader) readAfterRow(n *node, field string, results map[types.Object]bo
 				"let each row's wrap run to the loop's end")
 		default:
 			r.layerFault(statement.Pos(), n.name, "it leaves routeLayerTable's loop here after the row's judge other than by a return in a branch that judge's answer decides, "+
-				"so the loop skips the rows after it though the call meets them: return after the judge only where its answer (a refusal, an error, a verdict) holds")
+				"so the loop skips the rows after it though the call meets them: return after the judge only where its error, or an answer Census.LayerVerdicts names, holds")
 		}
 	}
 }
 
-// answers reports whether condition holds only where the row's judge answered something, read off
-// results, the variables its call's results are assigned to: one of them, or a field of one, that
-// is not nil or that is true; errors.Is or errors.As of one against a target that is not nil; an
-// && of which one side answers, or an || of which both do.
+// answers reports whether condition holds only where the row's judge ended the step, read off
+// results, the variables its call's results are assigned to: the judge's error not nil, or
+// errors.Is or errors.As of it against a target that is not nil; a field of a result that
+// Census.LayerVerdicts names (verdictField) not nil or true; an && of which one side answers, or
+// an || of which both do. Any other field of the judge's answer, one that marks the step for the
+// layers after it among them, lets the step go on, so a return on it skips layers the call meets.
 func (r *reader) answers(condition ast.Expr, results map[types.Object]bool) bool {
 	info := r.pass.TypesInfo
 	switch x := ast.Unparen(condition).(type) {
@@ -302,38 +279,119 @@ func (r *reader) answers(condition ast.Expr, results map[types.Object]bool) bool
 		case token.LOR:
 			return r.answers(x.X, results) && r.answers(x.Y, results)
 		case token.NEQ:
-			return isNil(info, x.Y) && readsResult(info, x.X, results) || isNil(info, x.X) && readsResult(info, x.Y, results)
+			decides := func(operand ast.Expr) bool { return r.judgeError(operand, results) || r.verdictField(operand, results) }
+			return isNil(info, x.Y) && decides(x.X) || isNil(info, x.X) && decides(x.Y)
 		}
 	case *ast.CallExpr:
 		fn := r.valueFunc(x.Fun)
 		return fn != nil && (fn.FullName() == "errors.Is" || fn.FullName() == "errors.As") && len(x.Args) == 2 &&
-			readsResult(info, x.Args[0], results) && !isNil(info, x.Args[1])
-	case *ast.Ident, *ast.SelectorExpr:
+			r.judgeError(x.Args[0], results) && !isNil(info, x.Args[1])
+	case *ast.SelectorExpr:
 		t := info.TypeOf(x)
 		if t == nil {
 			return false
 		}
 		basic, ok := t.Underlying().(*types.Basic)
-		return ok && basic.Info()&types.IsBoolean != 0 && readsResult(info, x, results)
+		return ok && basic.Info()&types.IsBoolean != 0 && r.verdictField(x, results)
 	}
 	return false
 }
 
-// readsResult reports whether expression is one of results, or a field of one.
-func readsResult(info *types.Info, expression ast.Expr, results map[types.Object]bool) bool {
-	for {
-		switch x := ast.Unparen(expression).(type) {
-		case *ast.Ident:
-			return results[info.Uses[x]]
-		case *ast.SelectorExpr:
-			if selection, ok := info.Selections[x]; !ok || selection.Kind() != types.FieldVal {
-				return false
+// judgeError reports whether expression is one of results of the error type: the row judge's
+// error.
+func (r *reader) judgeError(expression ast.Expr, results map[types.Object]bool) bool {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	variable := r.pass.TypesInfo.Uses[ident]
+	return results[variable] && types.Identical(variable.Type(), types.Universe.Lookup("error").Type())
+}
+
+// verdictField reports whether expression is a field of one of results that Census.LayerVerdicts
+// names, as "<package>.<type>.<field>".
+func (r *reader) verdictField(expression ast.Expr, results map[types.Object]bool) bool {
+	info := r.pass.TypesInfo
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection, ok := info.Selections[selector]
+	owner, isIdent := ast.Unparen(selector.X).(*ast.Ident)
+	if !ok || selection.Kind() != types.FieldVal || !isIdent || !results[info.Uses[owner]] {
+		return false
+	}
+	answer := namedOf(selection.Recv())
+	return answer != nil && r.layerTable.verdicts[fieldKey(answer, selector.Sel.Name)] != ""
+}
+
+// fieldKey names field of the named type answer as the census table does,
+// "<package>.<type>.<field>".
+func fieldKey(answer *types.Named, field string) string {
+	return answer.Obj().Pkg().Name() + "." + answer.Obj().Name() + "." + field
+}
+
+// readVerdicts holds Census.LayerVerdicts to the answers of the row judges judgeStep, n, calls: an
+// entry that names no field of a struct of package api such a call answers is a fault at n.
+func (r *reader) readVerdicts(n *node) {
+	info := r.pass.TypesInfo
+	fields := map[string]bool{}
+	for c, settled := range r.layerTable.calls {
+		if settled.in != n || settled.runs != "judge" {
+			continue
+		}
+		t := info.TypeOf(c.expr.Fun)
+		if t == nil {
+			continue
+		}
+		signature, ok := t.Underlying().(*types.Signature)
+		if !ok {
+			continue
+		}
+		for result := range signature.Results().Variables() {
+			answer := namedOf(result.Type())
+			if answer == nil || answer.Obj().Pkg() != r.pass.Pkg {
+				continue
 			}
-			expression = x.X
-		default:
-			return false
+			if structure, isStruct := answer.Underlying().(*types.Struct); isStruct {
+				for field := range structure.Fields() {
+					fields[fieldKey(answer, field.Name())] = true
+				}
+			}
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(r.layerTable.verdicts)) {
+		if !fields[name] {
+			r.layerFault(n.at, n.name, "Census.LayerVerdicts names "+name+", which is no field of the answer of a row's judge it calls: take the entry out")
+		}
+	}
+}
+
+// readLayerExits reports each defer, recover and panic in the body of n, routeLayers or judgeStep,
+// its literals' among them: a panic leaves routeLayerTable's loop by no statement readRowBody
+// reads, skipping the rows after it, and a deferred call, a recover's among them, runs after any
+// exit and can change what n answers for the rows it skipped.
+func (r *reader) readLayerExits(n *node) {
+	info := r.pass.TypesInfo
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.DeferStmt:
+			r.layerFault(x.Pos(), n.name, "it defers a call here, which runs however it ends, by a panic among others, so the census cannot hold what it answers "+
+				"to routeLayerTable's loop: defer nothing in routeLayers or judgeStep")
+		case *ast.CallExpr:
+			builtin, ok := info.Uses[namingIdent(x.Fun)].(*types.Builtin)
+			switch {
+			case !ok:
+			case builtin.Name() == "panic":
+				r.layerFault(x.Pos(), n.name, "it panics here, which leaves routeLayerTable's loop by no statement the census reads and skips the rows after it: "+
+					"answer the failure as an error")
+			case builtin.Name() == "recover":
+				r.layerFault(x.Pos(), n.name, "it recovers a panic here, which goes on after routeLayerTable's loop was left by no statement the census reads: "+
+					"recover in neither routeLayers nor judgeStep")
+			}
+		}
+		return true
+	})
 }
 
 // isNil reports whether expression is nil.

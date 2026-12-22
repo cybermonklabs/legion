@@ -3,7 +3,8 @@ package capabilitycensus
 // The census's stops at functions and sites: the walk stops, the site stops and the kinds of
 // unread origin they hold (Origins), the calls a route that sets HidesRow may make before its read
 // check (RowIndependent), the calls judgeStep makes outside routeLayerTable's loop
-// (JudgeStepCalls), and the stops of reads of one row (OneRow, Built, SameRead).
+// (JudgeStepCalls) and the answers of a row's judge that end the step (LayerVerdicts), and the
+// stops of reads of one row (OneRow, Built, SameRead).
 
 // walkStops are the functions of the server the walk does not enter, but the writers.
 var walkStops = map[string]WalkStop{
@@ -522,6 +523,19 @@ var judgeStepCalls = map[string]string{
 	"errors.As":                                  "the read of the body member a refusal of the body names",
 	"errors.Is":                                  "the read of the judge's answer that a target is missing or unreadable (errStepTargetUnreadable)",
 	"fmt.Errorf":                                 "the check's own failure, where a judge answers both a rule at call and an error",
+}
+
+// layerVerdicts are the fields of the answer of a row's judge that end the step
+// (Census.LayerVerdicts).
+var layerVerdicts = map[string]string{
+	"api.layerJudgement.refusal": "the refusal the call answers at this layer, which judgeStep answers as the step's denial: the call stops there, " +
+		"and meets no layer after it",
+	"api.layerJudgement.inputRefusal": "the decoder's refusal of the call's body, which judgeStep answers at-call INPUT_REFUSED: the call stops at " +
+		"the decoder, and meets no layer after it",
+	"api.layerJudgement.unreadable": "a target the call answers as not found, or one the caller cannot read, which judgeStep answers at-call " +
+		"TARGET_NOT_READABLE: the call answers it at this layer, and meets no layer after it",
+	"api.layerJudgement.atCall": "a rule the layer applies that the check cannot judge, which judgeStep answers at-call: whether the call goes " +
+		"past this layer is what the check cannot read, so it judges no layer after it",
 }
 
 // answerEncodingReason is why the error of json.Marshal of a 2xx answer's body carries no refusal.
