@@ -28,8 +28,8 @@ A model stand-in of the driver tells each session which command to run:
 
 Each create passes `--force`, which skips only the command's check for a possible duplicate, so Dispatch's answer to the create itself, not a `409 POSSIBLE_DUPLICATE`, is what each session reads.
 The stand-in drives a session's calls on any turn of that session, and the controller's only once the architect is done.
-Each session's turn comes from a kept message the driver publishes to its role topic, which the listener holds for that role's first holder: the architect's at the start, the controller's once the architect is done.
-A turn of the controller's before then, such as the one the daemon's start message gives it, ends with no call.
+The driver requests each session's turn with a kept message to its role topic, which the listener holds for that role's first holder: the architect's at the start, the controller's once the architect is done.
+A turn of the controller's before then, such as the one the daemon's start message gives it, ends with no call, and a wake of the daemon's between the architect's end and the driver's message can run the controller's calls first.
 The stand-in knows the controller's requests by that start message, since the controller's system prompt names no role topic of its own.
 A launch that the daemon fails ends the run with its cause.
 

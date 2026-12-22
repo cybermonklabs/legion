@@ -282,11 +282,12 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
 	// controller's only once the architect has finished its own: a turn of the controller's before
 	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
-	// call. Each script's turn comes from a kept message to its launch's role topic, which the
-	// listener holds for that role's first holder, so the probe takes no turn of the seeded task or
-	// the daemon's own wakes on trust: the architect's now, the controller's once the architect is
-	// done.
-	awaitScript := func(what string, token claim.Token, bound time.Duration) {
+	// call. The driver requests each script's turn with a kept message to its launch's role topic,
+	// which the listener holds for that role's first holder, so the probe waits on no turn of the
+	// seeded task or the daemon's own wakes: the architect's now, the controller's once the
+	// architect is done. A wake of the daemon's between the architect's end and that message can
+	// run the controller's calls first.
+	awaitScript := func(what string, scripted claim.Token, bound time.Duration) {
 		r.await(what, bound, func() bool {
 			// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
 			for _, token := range []claim.Token{architect, controller} {
@@ -294,7 +295,7 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 					t.Fatalf("%s failed before its scripted calls: %s (%s)", token, c.Failure, c.FailureCause)
 				}
 			}
-			return standin.finished(token)
+			return standin.finished(scripted)
 		})
 	}
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
