@@ -83,7 +83,12 @@ export function PasskeyLinkForm(): ReactNode {
             </time>
           </p>
           <div className="flex flex-wrap items-center gap-3">
-            <CopyButton key={link.data.link} label="Copy" value={link.data.link} what="passkey link">
+            <CopyButton
+              key={link.data.link}
+              label="Copy"
+              value={link.data.link}
+              what="passkey link"
+            >
               Copy
             </CopyButton>
             <button className={secondaryButtonCompact} onClick={close} type="button">

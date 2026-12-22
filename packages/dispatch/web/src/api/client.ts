@@ -3150,7 +3150,6 @@ export class DispatchApiClient {
     return this.passkeyStep("login/finish", credential);
   }
 
-
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the
    *  same however often it is made, so it goes with no key. */
   logout(): Promise<{ ok: true }> {

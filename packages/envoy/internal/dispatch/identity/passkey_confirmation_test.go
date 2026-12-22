@@ -270,7 +270,7 @@ func (f passkeyConfirmerFunc) Confirm(ctx context.Context, email string) error {
 func TestPasskeyMembershipAgesItsSeparateConfirmationByTheDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	now := time.Now().Add(-2 * time.Hour)
+	now := time.Now().Truncate(time.Second).Add(-2 * time.Hour)
 	pool := fixedDatabaseClock(t, database, now)
 	at := now.Add(-MembershipMaxAge + time.Second)
 	seedConfirmedPasskey(t, pool, memberEmail, 1, &at, true, true)

@@ -32,7 +32,10 @@ async function expectProjects(page: Page, keys: string[]): Promise<void> {
   const answer = await page.request.get("/api/v1/projects", { maxRedirects: 0 });
   expect(answer.status(), `GET /api/v1/projects returns [${keys.join(", ")}]`).toBe(200);
   const projects = (await answer.json()) as { key: string }[];
-  expect(projects.map(({ key }) => key), "all project keys in the real API answer").toEqual(keys);
+  expect(
+    projects.map(({ key }) => key),
+    "all project keys in the real API answer"
+  ).toEqual(keys);
 }
 
 async function expectRestrictedSession(page: Page, combined: boolean): Promise<void> {
@@ -96,7 +99,8 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         DISPATCH_E2E_FILE_STORE_ENDPOINT: "",
         DISPATCH_E2E_NATS_URLS: "",
         DISPATCH_E2E_PG_RELAY_PORT: "",
-        DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE: process.env.DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE ?? "",
+        DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE:
+          process.env.DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE ?? "",
         DISPATCH_E2E_PORT: "",
         DISPATCH_E2E_SERVER_URL: "http://localhost:{port}",
         FAKE_ENVOY_PORT: String(ports.fakeEnvoy.port),
@@ -215,7 +219,12 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
           async ({ path, key, data, contentType }) => {
             const headers = new Headers({ "Idempotency-Key": key });
             if (contentType) headers.set("Content-Type", contentType);
-            const reply = await fetch(path, { method: "POST", headers, body: data, redirect: "error" });
+            const reply = await fetch(path, {
+              method: "POST",
+              headers,
+              body: data,
+              redirect: "error",
+            });
             return { status: reply.status, body: await reply.text() };
           },
           {
