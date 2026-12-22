@@ -689,7 +689,7 @@ Its Dispatch rows carry the events of the issues its pull requests link, of any 
 
 The window journals each write of `merge-window:held` in `merge_window_label_writes`: the pull request, the head it judged, the action (`add` or `remove`), its time and its outcome (`written`; `absent` for a removal of a label the pull request did not hold; `failed` for a write GitHub refused with a 4xx other than 408, or one never sent, such as one the shared rate limit held, which changed nothing; or `unknown` for one that ended with no answer, a 408, a server error or an unreadable answer, which may have landed).
 The last counted write of each pull request is kept, since the removal of the window's own labels when a repository leaves `DISPATCH_MERGE_WINDOW_CI_GATE` reads it.
-`GET /api/v2/merge-window/labels?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's writes of a repository, oldest first, to any authenticated caller, and writes nothing.
+`GET /api/v2/merge-window/labels?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's writes of a repository, oldest first, to every authenticated full member, and writes nothing; the sight gate refuses a restricted member `403 RESTRICTED_MEMBER` (`sightOpenOnly`), as it does the merge bot's reads.
 
 An issue's design gates change with no Dispatch event, on purpose: an event would feed the daemon's intake with facts it caused.
 `writeDesignGates`, which both `PUT /api/v1/issues/{key}/design-gates` and the issue `PATCH` go through, records each change of the stored record, its gates and its publication's `open`, in `design_gate_changes` (id, issue, `changed_at`) in the write's own transaction, and a write that leaves the record as it was records nothing.
