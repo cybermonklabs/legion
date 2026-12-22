@@ -235,14 +235,14 @@ func startFenceOrderStatus(t *testing.T, r *causalRig, client dispatch.Client, s
 	})
 }
 
-func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Client) *fenceOrderHTTP {
+func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Client, head string) *fenceOrderHTTP {
 	t.Helper()
 	grant, err := r.grants.Mint(r.architect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return startFenceOrderHTTP(t, fenceOrderAPI(r, client), "/legion/v1/signoff", map[string]any{
-		"grantId": grant.ID, "issue": mnwChild, "commit": stepRecordsHead,
+		"grantId": grant.ID, "issue": mnwChild, "commit": head,
 	})
 }
 
@@ -278,13 +278,13 @@ func fenceOrderRequests(t *testing.T, r *causalRig) []string {
 // acceptance (standAtAcceptance), at a real needs_review reading, with the request still carried. A
 // todo there reasserts status; it must not invent a second request (the causal matrix's same
 // oracle).
-func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
+func newFenceOrderRig(t *testing.T, accepting bool) (*causalRig, string) {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
 	d.patch(mnwChild, map[string]any{"labels": []string{"legion"}})
 	r := newCausalRig(t, d, client, rootSeq, isolatedOutboxPool(t))
 	if !accepting {
-		return r
+		return r, ""
 	}
 	initial := r.beginCausalRoute(t, claim.RoleController, causalLanded)
 	initial.releaseOnce.Do(func() { close(initial.release) })
@@ -301,7 +301,7 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	r.started(mnwChild, 2, claim.RoleController)
 	sequence := d.patch(mnwChild, map[string]any{"status": "needs_review"})
 	standAtAcceptance(t, r, sequence)
-	return r
+	return r, seedAcceptanceReview(t, r.pool, mnwChild)
 }
 
 // standAtAcceptance stands the child's started change at its owner's acceptance as the workflow's
@@ -434,7 +434,7 @@ func (c fenceOrderChange) holds(t *testing.T, r *causalRig, when string) {
 
 func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	t.Helper()
-	r := newFenceOrderRig(t, accepting)
+	r, acceptedHead := newFenceOrderRig(t, accepting)
 	reading, err := r.client.IssueRow(r.ctx, mnwChild)
 	if err != nil {
 		t.Fatal(err)
@@ -463,7 +463,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	var acceptance *fenceOrderHTTP
 	var outboxDone chan error
 	if accepting {
-		acceptance = startFenceOrderAcceptance(t, r, writer)
+		acceptance = startFenceOrderAcceptance(t, r, writer, acceptedHead)
 	} else {
 		enqueueFenceOrderStatus(t, r, reading.Status)
 		r.runner.dispatch = writer
@@ -628,7 +628,7 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 			name = "acceptance"
 		}
 		t.Run(name, func(t *testing.T) {
-			r := newFenceOrderRig(t, accepting)
+			r, acceptedHead := newFenceOrderRig(t, accepting)
 			reading, err := r.client.IssueRow(r.ctx, mnwChild)
 			if err != nil {
 				t.Fatal(err)
@@ -640,7 +640,7 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 			var outboxDone chan error
 			var operation string
 			if accepting {
-				acceptance = startFenceOrderAcceptance(t, r, active)
+				acceptance = startFenceOrderAcceptance(t, r, active, acceptedHead)
 			} else {
 				id := enqueueFenceOrderStatus(t, r, reading.Status)
 				operation = fmt.Sprintf("legion:outbox:%d", id)

@@ -471,7 +471,7 @@ func (r *doneByChecksRig) walkToReview(head string) {
 func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
 	r.t.Helper()
 	r.walkReview(number, head)
-	r.walkSignOff()
+	r.walkSignOff(head)
 	r.walkRetro(head)
 }
 
@@ -540,9 +540,13 @@ func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
 }
 
 // walkSignOff is the tree architect's sign-off of the walk's issue.
-func (r *doneByChecksRig) walkSignOff() {
+func (r *doneByChecksRig) walkSignOff(head string) {
 	r.t.Helper()
-	r.walk("the architect's sign-off", r.accept)
+	r.walk("the architect's sign-off", func() {
+		if into, want := r.signOffAt(r.key, head), r.lastStepInto(); into != want {
+			r.t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, want)
+		}
+	})
 }
 
 // walkRetro is the implementer's retro at head, which rates the plan.

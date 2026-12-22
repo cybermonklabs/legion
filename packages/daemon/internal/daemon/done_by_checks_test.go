@@ -791,7 +791,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.t.Helper()
 	r.on(third)
-	r.walkSignOff()
+	r.walkSignOff(doneByChecksSprocketHead)
 	r.walkRetro(doneByChecksSprocketHead)
 	merged := r.mergeOf(third, doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitCloseRead(third, "the third issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksSprocketMerge))
