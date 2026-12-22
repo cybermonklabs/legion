@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1522,7 +1522,6 @@
+           (hasDecision && !writes() ? questionTurn(questionHost, target, column) : undefined) ??
+           turnInView(host, column);
+       }
+-      moveThreadHost(host, target);
+       placedRef.current = true;
+       standingOpen.current = undefined;
+       fallenOutside.current = false;

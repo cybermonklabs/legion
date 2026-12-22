@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/pane-placement.ts
++++ b/packages/dispatch/web/src/features/inbox/pane-placement.ts
+@@ -132,7 +132,6 @@
+   const acted = () => {
+     still = 0;
+     theirs ??= window.requestAnimationFrame(aFrame);
+-    letGo();
+   };
+   const scrolled = (event: Event) => {
+     // A box inside the column that scrolls - a wide table, a code block - moves nothing of the
