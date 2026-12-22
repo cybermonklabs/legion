@@ -1068,9 +1068,9 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// QueueOpenAttestations queues missing Dispatch publications for the current generation
-	// of open issues in project. It replays saved publications or rebuilds older ones from
-	// their recorded step. It returns the number of outbox rows queued.
+	// QueueOpenAttestations recovers missing Dispatch writes at boot, including verdicts an
+	// older daemon saved without queuing. It skips pending writes for each open issue's
+	// current generation in the project and returns the number of rows queued.
 	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),

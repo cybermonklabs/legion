@@ -693,8 +693,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
-	// An attestation carries its key, both heads and a verdict. Its step record ID must be a
-	// UUID if present; older queued rows can have no step ID.
+	// Malformed attestation records are daemon defects. Refuse them when queued and let
+	// Dispatch judge the rest. An older row may omit the step ID and end without a write.
 	case AttestationRecord:
 		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
 			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",

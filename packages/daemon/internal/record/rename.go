@@ -287,11 +287,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	if err != nil {
 		return RenameWrite{}, err
 	}
-	// A saved selection follows its pull request only if that row survived the rename.
-	if _, err := tx.Exec(ctx, `update step_starts s set given_pull_repo = $3 where s.issue = $1 and s.given_pull_known and lower(s.given_pull_repo) = lower($2)
-		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.given_pull_number)`, issue, from, to); err != nil {
-		return RenameWrite{}, fmt.Errorf("write %s over %s on the saved pull requests of the runs of %s: %w", to, from, issue, err)
-	}
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)
@@ -343,7 +338,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 // already hold the old name. If no write covers the new name, replay the last publication.
 func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (renamed, republished int, err error) {
 	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
-	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
+	const given = `s.given_pull_known and lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
 	launch := hasMovedAttestationPullSQL("s.attestation_pulls")
 	const moved = `with moved as (
 		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)
