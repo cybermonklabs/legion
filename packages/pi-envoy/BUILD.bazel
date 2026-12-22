@@ -54,23 +54,16 @@ _SAME_TEST_SCRIPT = same_test_script(
     "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
 )
 
-# What each lane reads beside its test files. The retention regression's real role takeover
-# preflight checks bin/envoy-channel.ts for readability; the fixture exits at trap installation
-# without running the server.
-_SUITE_DATA = _TEST_DATA + [
-    "//packages/claude-envoy:bin/envoy-channel.ts",
-]
-
 # The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
 # the Oh My Pi of the declared omp tool (bazel/tools/defs.bzl), whose path with-tools.sh sets in
 # LEGION_TEST_OMP, against stand-ins on the sandbox's loopback, and refuses on GitHub Actions
-# without it. The tool is x86_64 alone, so each lane carries that tag. They stay in bun_test's
-# copy, since src/fixture-secrets.test.ts reads every test file of the package.
+# without it. The tool is x86_64 alone, so each lane carries that tag.
 _ANSWERS_OMP = [
     "extensions/session-answers-omp.test.ts",
     "extensions/stale-asks-omp.test.ts",
     "extensions/ask-nudge-omp.test.ts",
     "extensions/dispatch-first-omp.test.ts",
+    "extensions/worker-thread-session-omp.test.ts",
 ]
 
 _DELIVERY_OMP = [
@@ -96,7 +89,7 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
+    data = _TEST_DATA + _PACKS,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
@@ -113,13 +106,14 @@ bun_test(
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
-# a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
+# a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill;
+# and the address a `task` subagent sends as when the host runs it on a worker thread.
 bun_test(
     name = "bun_test_answers_omp",
     timeout = "long",
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA,
+    data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:answers-omp",
     tags = ["x86_64"],
@@ -138,7 +132,7 @@ bun_test(
     timeout = "long",
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA,
+    data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:delivery-omp",
     services = ["nats"],
@@ -315,8 +309,9 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

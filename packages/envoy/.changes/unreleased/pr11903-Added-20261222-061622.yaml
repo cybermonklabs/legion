@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `merge-groups` plans groups of approved pull requests that merge cleanly together, for a train
+  run by hand: round 1 is the largest set with no conflict, ties broken by rank, with the
+  candidates named by `--first` placed first, checked as a chain of merges onto the base, and each
+  candidate's standing and what its owner must do. The merge bot can call its package,
+  `internal/dispatch/mergebot/cleangroups`.
+time: 2026-12-22T06:16:22Z
+custom:
+  Issue: pr11903

@@ -89,6 +89,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -544,7 +545,7 @@ func (r *dispatchBrokerRig) during(do func()) []proxyRecord {
 	r.t.Helper()
 	mark := r.proxy.count()
 	do()
-	records := r.proxy.since(mark)
+	records := r.proxy.since(r.t, mark)
 	for _, record := range records {
 		if record.Scheme == "DPoP" {
 			r.introspect(record.Token)
@@ -699,23 +700,24 @@ func (run rigRun) outcome() string {
 // as an Oh My Pi session's shell runs `dispatch` (handoff_records_live_test.go's cliOut).
 func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, stdout, stderr := r.dispatchCommand(role, env, args...)
-	return r.ran(args, command.Run(), stdout, stderr)
+	run := r.dispatchCommand(nil, role, env, args...)
+	return r.ran(run, run.command.Run())
 }
 
-// commandIntrospecting runs the dispatch command as command does, and reads each broker token
-// that a request from mark on carries back at the broker's introspection while the command runs,
-// as soon as the request reaches the proxy. The broker names no session and no expiry of a token
-// that has expired, and a run longer than a token's life outlives the tokens it presented first,
-// so a reading after the run would find those expired. Introspect fails the test with t.Fatalf,
-// which must run on the test's goroutine, so the reads run here: another goroutine waits for the
-// command, and this one reads at each arrival the proxy signals and once more after the command
-// exits.
-func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []string, args ...string) rigRun {
+// commandIntrospecting runs the dispatch command as command does, under span, which the caller
+// sizes to its run, and reads each broker token that a request from mark on carries back at the
+// broker's introspection while the command runs, as soon as the request reaches the proxy. The
+// broker names no session and no expiry of a token that has expired, and a run longer than a
+// token's life outlives the tokens it presented first, so a reading after the run would find those
+// expired. Introspect fails the test with t.Fatalf, which must run on the test's goroutine, so the
+// reads run here: another goroutine waits for the command, and this one reads at each arrival the
+// proxy signals and once more after the command exits.
+func (r *dispatchBrokerRig) commandIntrospecting(mark int, span testwait.Span, role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, stdout, stderr := r.dispatchCommand(role, env, args...)
+	run := r.dispatchCommand([]testwait.Span{span}, role, env, args...)
+	command := run.command
 	if err := command.Start(); err != nil {
-		return r.ran(args, err, stdout, stderr)
+		return r.ran(run, err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
@@ -723,7 +725,7 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 	defer func() {
 		if !done {
 			_ = command.Process.Kill()
-			<-exited
+			testwait.Receive(r.t, "the dispatch command to exit after its kill", exited)
 		}
 	}()
 	next := mark
@@ -741,31 +743,48 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 		case err := <-exited:
 			done = true
 			read()
-			return r.ran(args, err, stdout, stderr)
+			return r.ran(run, err)
 		}
 	}
 }
 
-// dispatchCommand is the command that runs `bun packages/envoy-client/bin/dispatch.ts args...` in
-// env, from the role's home, and the buffers its standard output and standard error go to.
-func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-	command := exec.Command(r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+// dispatchRun is one run of `bun packages/envoy-client/bin/dispatch.ts args...`: the command, the
+// context that bounds it (testwait.Context: its end kills the command, and a second after it the
+// pipes a child of the command still holds are closed), and the buffers its standard output and
+// standard error go to.
+type dispatchRun struct {
+	args           []string
+	command        *exec.Cmd
+	bound          context.Context
+	stdout, stderr *bytes.Buffer
+}
+
+// dispatchCommand is the dispatch command with args in env, from the role's home, under
+// testwait.Context of spans.
+func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
+	bound := testwait.Context(r.t, spans...)
+	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+	command.WaitDelay = time.Second
 	command.Dir = role.home
 	command.Env = env
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	return command, &stdout, &stderr
+	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr}
 }
 
-// ran is the run of the dispatch command with args that ended with err and printed stdout and
-// stderr. An error other than the command's own exit status fails the test.
-func (r *dispatchBrokerRig) ran(args []string, err error, stdout, stderr *bytes.Buffer) rigRun {
+// ran is the dispatch run call, which ended with err. A run its bound ended, and an error other
+// than the command's own exit status, fail the test.
+func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	r.t.Helper()
-	run := rigRun{stdout: stdout.String(), stderr: stderr.String()}
+	run := rigRun{stdout: call.stdout.String(), stderr: call.stderr.String()}
+	if call.bound.Err() != nil {
+		r.t.Fatalf("dispatch %s under bun did not exit before testwait.Context ended (%v); it printed:\n%s\n%s",
+			strings.Join(call.args, " "), err, run.stdout, run.stderr)
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(args, " "), err)
+			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(call.args, " "), err)
 		}
 		run.code = exit.ExitCode()
 	}
@@ -798,7 +817,7 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(context.Background(), cfg, getenv, quietLogger())
+	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
@@ -859,7 +878,7 @@ func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 // proves.
 func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	r.t.Helper()
-	return dispatch.New(r.url, cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
+	return dispatch.New(r.url, api.DaemonAPIVersion(), cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
 }
 
 // rigClients is scripts/e2e/dispatch-broker-clients.ts running in a role's environment: the
@@ -949,9 +968,9 @@ func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClient
 		case <-read:
 		case <-time.After(10 * time.Second):
 			_ = command.Process.Kill()
-			<-read
+			testwait.Receive(t, "the clients' driver's stdout reader to end after its kill", read)
 		}
-		_ = command.Wait()
+		testwait.Returns(t, "the clients' driver to exit", func() { _ = command.Wait() })
 	})
 	var ready struct {
 		Ready   bool   `json:"ready"`
@@ -1086,8 +1105,8 @@ func (p *recordingProxy) at(address string) http.Handler {
 		answer := &answerRecorder{ResponseWriter: w}
 		// The record lands on every way out of this handler. ReverseProxy, under an HTTP server,
 		// aborts the handler with panic(http.ErrAbortHandler) when an answer breaks off part way,
-		// so a landing after ServeHTTP would never run and every since() from its mark would wait
-		// for good. The deferred landing records what the proxy saw, and the panic goes on to the
+		// so a landing after ServeHTTP would never run and every landedSince() from its mark would
+		// wait for good. The deferred landing records what the proxy saw, and the panic goes on to the
 		// server as before.
 		defer func() {
 			record.Status = answer.status
@@ -1159,10 +1178,20 @@ func (p *recordingProxy) tokensFrom(index int) ([]string, int) {
 	return digests, len(p.records)
 }
 
-// since is every request recorded after the first mark, once each of them has landed. A caller
-// reads it after the writes it made returned, so each request of those writes has reached the
-// proxy and taken its place; only its answer can still be going out, and that ends.
-func (p *recordingProxy) since(mark int) []proxyRecord {
+// since is every request recorded after the first mark, once each of them has landed
+// (landedSince), waited for within testwait's span on t's goroutine. A caller reads it after the
+// writes it made returned, so each request of those writes has reached the proxy and taken its
+// place; only its answer can still be going out, and that ends.
+func (p *recordingProxy) since(t *testing.T, mark int) []proxyRecord {
+	t.Helper()
+	var records []proxyRecord
+	testwait.Returns(t, fmt.Sprintf("every request the proxy recorded from %d on to land", mark), func() { records = p.landedSince(mark) })
+	return records
+}
+
+// landedSince is every request recorded after the first mark, once each of them has landed, with
+// no bound of its own.
+func (p *recordingProxy) landedSince(mark int) []proxyRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for p.inFlightFrom(mark) {
@@ -1524,7 +1553,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		return err
 	})
 	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1639,16 +1668,16 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 // k3Lifetime is how long an access token of K3's broker lives.
 const k3Lifetime = 420 * time.Second
 
-// k3Writes are the times after its start each client of K3 writes at: twice inside the first
-// token's renewal window (renewed 120 s after it is traded, k3Lifetime less
-// cipherclient.DefaultRenewBefore, token-client.ts's DEFAULT_RENEW_BEFORE_MS), once past it, and
-// once past the first token's expiry.
-var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * time.Second}
+// k3Writes are the times after its start each client of K3 writes at: twice before the first
+// token's renewal, which every client trades at half the token's life, 210 s after it lands
+// (cipherclient's renewalAt, and renewalAt of packages/cipher-client/src/token-client.ts), once
+// past that renewal and before the first token's expiry, and once past that expiry.
+var k3Writes = []time.Duration{0, 60 * time.Second, 300 * time.Second, 450 * time.Second}
 
 // TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
 // three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
 // scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing an
-// issue message - each write at their start, after 60 s, after 200 s and after 450 s; the result
+// issue message - each write at their start, after 60 s, after 300 s and after 450 s; the result
 // holds each write's time, status and the expiry of the token it carried. Then each subject token
 // file is rewritten with a token for an account the rig does not list, so the exchange is refused
 // for good; each client tries one more write once the token it holds has expired, and the
@@ -1662,9 +1691,9 @@ var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * tim
 // not 0, and the proxy records no request at all from the refusal on.
 //
 // It takes about fifteen minutes, so it runs only when LEGION_E2E_TOKEN_RENEWAL=1.
+//
+//nolint:paralleltest // its clients write at fixed moments of a 420 s token's life (k3Writes after its start, k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
-	// Not parallel: its clients write at fixed moments of a 420 s token's life (k3Writes after its start,
-	// k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 	if os.Getenv("LEGION_E2E_TOKEN_RENEWAL") != "1" {
 		t.Skip("LEGION_E2E_TOKEN_RENEWAL is not 1: this check waits out three token lifetimes, about fifteen minutes, so it runs only when that variable asks for it")
 	}
@@ -1741,7 +1770,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 	}
 	command := r.command(role, env, "comment", "--issue", r.pIssue, "--body", "A comment of the dispatch command's own process, after the refusal.")
 	refused = append(refused, rigWrite{write: "dispatch comment, a process of its own", client: "the dispatch command", at: time.Since(start), ok: command.code == 0, outcome: command.outcome()})
-	after := r.proxy.since(mark)
+	after := r.proxy.since(t, mark)
 
 	report := r.report("K3: every client renews its token, and a refused renewal stops its writes")
 	var offsets []string
@@ -1966,7 +1995,9 @@ func daemonPlan() dispatch.PlanWrite {
 // each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
 // record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
 // PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
-// PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
+// PutPlan writes a fresh default plan of the run.
+// PutAttestation writes a pass of that plan's tester, its task's third step, on the task at
+// rigCommit under that step record's id. PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
 // (TestBrokerDaemonPublishesProjectController); Dispatch refuses the same clear from a credential
 // that is neither its project's daemon's nor a person's. SetAcceptanceStatus is sign_off's
@@ -2064,7 +2095,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
-	call("PutProjectController", false, func() error { _, err := client.PutProjectController(ctx, rigP, nil, 0); return err })
+	call("PutProjectController", false, func() error {
+		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
+		return err
+	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -2076,13 +2110,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepCommits", false, func() error {
 		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
 	})
-	call("PutAttestation", false, func() error {
-		key := dispatch.AttestationKey{Generation: 1, Task: "implementation", Attester: step.Task, Place: 1}
-		return client.PutAttestation(ctx, issueKey, key, dispatch.AttestationWrite{
-			Step: stepID, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass",
-		})
-	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
+	call("PutAttestation", false, func() error {
+		return client.PutAttestation(ctx, issueKey, dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3},
+			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
+	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("IssueRow", true, readIssue)
 	call("SetAcceptanceStatus", false, func() error {
@@ -2188,6 +2220,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
+	call("VersionBlocks", true, func() error { _, err := client.VersionBlocks(ctx, refs.document, 1); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("WriteHandoff", false, func() error {
 		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,
@@ -2243,9 +2276,10 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, commits, attestation and plan are refused 403 STEP_WRITER, and its role holders 403
-// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its clear of P's
-// controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
+// experiment, its commits, its plan and its attestation are refused 403 STEP_WRITER, and its
+// role holders 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session;
+// its clear of P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a
+// person clears it;
 // its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
 // takes a token of P alone; its step handoff, which names a step's session, is refused 403
 // HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one; and its four
@@ -2339,7 +2373,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; and on the thread of the plugin's ask %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
@@ -2379,7 +2413,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		}
 	}
 	// The control's refused rows, each with the code it is refused with and the rule that
-	// refuses it: only a Legion daemon's session writes the six records, only P's daemon or a person
+	// refuses it: only a Legion daemon's session writes the seven records, only P's daemon or a person
 	// clears P's controller, and other-project-worker is none of them; and each of the four replies
 	// names P's daemon's session, which other-project-worker's token does not prove.
 	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
@@ -2388,9 +2422,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStep":              {steprecord.CodeWriter, daemonOnly},
 		"PutStepRating":        {steprecord.CodeWriter, daemonOnly},
 		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
-		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
+		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},
@@ -2705,13 +2739,16 @@ func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
 // proxyLifetime is how long an access token of C2's broker lives: L in C2's bound.
 const proxyLifetime = 420 * time.Second
 
-// proxyRenewBefore is DEFAULT_RENEW_BEFORE_MS of packages/cipher-client/src/token-client.ts, the
-// rule dispatch://INFRA-4799's R4 holds the proxy to. The proxy's one client trades again this
-// long before a token's expiry, and never before half of the life the token had when it landed
-// (renewalAt). A 420 s token has less than twice this, so the client renews it at its half life,
-// about 210 s after it landed. C2's bound, 1 + T / (L - 300 s), allows one renewal every 120 s,
-// so a client that renews later than that keeps to it.
-const proxyRenewBefore = 300 * time.Second
+// proxyTradeBound is the most trades a run of wall time T may make, one for the first token and one
+// for each half life after it: 1 + T / (L / 2 - proxyHalfLifeSlack). The proxy's one client trades
+// again once half of the life a token had when it landed has passed (renewalAt of
+// packages/cipher-client/src/token-client.ts), about 210 s after a 420 s token landed. C2 wrote its
+// bound, 1 + T / (L - 300 s), for the renewal 300 s before a token's expiry that INFRA-7414
+// replaced with the half life; for a token longer than 600 s a client that renews at its half life
+// trades more often than that, so the check holds the proxy to the half life's bound instead.
+func proxyTradeBound(wall time.Duration) float64 {
+	return 1 + wall.Seconds()/(proxyLifetime/2-proxyHalfLifeSlack).Seconds()
+}
 
 // proxyHalfLifeSlack is how far before a token's half life, reckoned from the expiry the broker's
 // introspection names, C2 lets the proxy renew it. The broker writes that expiry and the
@@ -2912,7 +2949,7 @@ type proxyClientRun struct {
 // requests; the bytes read back hash as the bytes uploaded; both comment POSTs answer 201, the
 // second replayed (Idempotency-Replayed: ?1), and the issue holds the comment once; the run
 // outlives two renewal periods of the first token, T > L; the distinct tokens the role's session
-// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L - 300 s), so the proxy
+// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L / 2 - 0.5 s), so the proxy
 // traded for its first token and once for each of its two renewals, and never once for each
 // request; each token after the first was first presented no earlier than the half life of the
 // token before it, that token's expiry less L / 2 (less proxyHalfLifeSlack), and before that
@@ -2924,10 +2961,9 @@ type proxyClientRun struct {
 // and sends Dispatch nothing.
 //
 // It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
+//
+//nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
-	// Not parallel: it holds each renewal to the half life of a 420 s token (proxyLifetime, within
-	// proxyHalfLifeSlack) and the run's trades to 1 + T / (L - 300 s), wall-clock bounds the load of a rig
-	// beside it could push past.
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}
@@ -2992,9 +3028,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 
 	mark := r.proxy.count()
 	start := time.Now()
-	run := r.commandIntrospecting(mark, role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
+	// The client reads for proxyReads, longer than the default span.
+	run := r.commandIntrospecting(mark, testwait.Span(proxyReads+testwait.DefaultSpan), role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
 	wall := time.Since(start)
-	after := r.proxy.since(mark)
+	after := r.proxy.since(t, mark)
 
 	var got proxyClientRun
 	if written, err := os.ReadFile(filepath.Join(clientDir, "output.json")); err != nil {
@@ -3025,7 +3062,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			requestsOfSession += len(presented[digest])
 		}
 	}
-	bound := 1 + wall.Seconds()/(proxyLifetime-proxyRenewBefore).Seconds()
+	bound := proxyTradeBound(wall)
 
 	stderrLines := strings.Split(strings.TrimRight(run.stderr, "\n"), "\n")
 	exitLine := stderrLines[len(stderrLines)-1]
@@ -3073,13 +3110,13 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	marker := filepath.Join(r.dir, "proxy-control-ran")
 	controlMark := r.proxy.count()
 	control := r.command(role, r.environment(role, shared), "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", "touch", marker)
-	controlRecords := r.proxy.since(controlMark)
+	controlRecords := r.proxy.since(t, controlMark)
 	_, markerErr := os.Stat(marker)
 	controlRan := !errors.Is(markerErr, os.ErrNotExist)
 
 	report := r.report("C2: a tool run's reads through dispatch proxy, with one trade for each renewal")
-	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again %.0f s before a token's expiry, but never before half the token's life, so it renews a token of that lifetime at its half life, about %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
-		role.session, rigP, client, proxyLifetime.Seconds(), proxyRenewBefore.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
+	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again once half a token's life has passed, about %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
+		role.session, rigP, client, proxyLifetime.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
 	exitCell := exitLine
 	if exit == nil {
 		exitCell = "none: the last line on standard error is " + strconv.Quote(exitLine)
@@ -3091,7 +3128,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	report.table("The run", []string{"quantity", "value"}, [][]string{
 		{"T, the proxy run's wall time", fmt.Sprintf("%.1f s", wall.Seconds())},
 		{"L, an access token's lifetime", fmt.Sprintf("%.0f s", proxyLifetime.Seconds())},
-		{"1 + T / (L - 300 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
+		{"1 + T / (L / 2 - 0.5 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
 		{"the proxy's exit status", strconv.Itoa(run.code)},
 		{"the proxy's exit line", exitCell},
 		{"the client's requests", fmt.Sprintf("%d in %.1f s: %d reads, %d of them answered 200, and %d comment POSTs", len(got.Answers), got.Seconds, reads, reads-len(unread), len(got.Comments))},
@@ -3171,11 +3208,11 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			}
 		}
 	}
-	// R4's bound, in C2's own words. With exactly 3 tokens and T > L the bound is above 4.5, so
-	// this check fails only where one of the checks above fails too; it stays because C2 states
-	// the bound.
+	// The bound of one trade for each half life (proxyTradeBound). With exactly 3 tokens and T > L the
+	// bound is above 3, so this check fails only where one of the checks above fails too; it stays
+	// because C2 states a bound.
 	if float64(len(sessionTokens)) > bound {
-		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L - 300 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
+		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L / 2 - 0.5 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
 	}
 	for _, digest := range sessionTokens {
 		expiry := r.tokens[digest].expiry()
@@ -3211,10 +3248,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 // The rig's proxy lands the record of a request whose answer breaks off part way through its body.
 // httputil.ReverseProxy, running under an HTTP server, aborts the handler with
 // http.ErrAbortHandler when it cannot copy the whole body, so a record landed only after
-// forward.ServeHTTP returns never lands, its request stays in flight, and since() waits for it
-// until the test's own -timeout. Dispatch whose connection drops mid-answer, or a client that
-// gives up while the answer is still going out, is that case. A table must name such a request
-// with what the proxy saw of it, and since() must return once the client's call has.
+// forward.ServeHTTP returns never lands, its request stays in flight, and landedSince waits for
+// it for good (since, to the end of its span). Dispatch whose connection drops mid-answer, or a
+// client that gives up while the answer is still going out, is that case. A table must name such
+// a request with what the proxy saw of it, and landedSince must return once the client's call has.
 func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -3237,13 +3274,13 @@ func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
 		_ = answer.Body.Close()
 	}
 	read := make(chan []proxyRecord, 1)
-	go func() { read <- proxy.since(mark) }()
+	go func() { read <- proxy.landedSince(mark) }()
 	select {
 	case records := <-read:
 		if len(records) != 1 || records[0].Route != "/api/v1/whoami" {
-			t.Fatalf("since(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
+			t.Fatalf("landedSince(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("since(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits until the test times out", mark)
+		t.Fatalf("landedSince(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits out its span", mark)
 	}
 }
