@@ -31,7 +31,7 @@ const failureSecret = "hunter2pwFAILURE"
 func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, parseErr := url.Parse("https://user:" + failureSecret + "@host.example/%zz")
+	parseErr := &url.Error{Op: "parse", URL: "https://user:" + failureSecret + "@host.example/%zz", Err: url.EscapeError("%zz")}
 	// A port the test holds and nothing listens on: a closed listener's port is any process's to
 	// take, and one that takes it answers the request.
 	closed := testport.Refused(t)

@@ -195,9 +195,9 @@ const blockCallsAllocsChildEnv = "ENVOY_TEST_BLOCK_CALLS_ALLOCS_CHILD"
 // whatever the other tests of this package leave running included. So the test runs the test
 // binary again, for this test alone (alonetest), and the measurement is that run's; it fails
 // unless that run reports the measurement.
+//
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
 func TestABlocksCallsCostNothingForEachLabelItsDocumentDefines(t *testing.T) {
-	// Not parallel: its run alone counts allocations with testing.AllocsPerRun, which panics
-	// during a parallel test.
 	if !alonetest.Child(blockCallsAllocsChildEnv) {
 		alonetest.Run(t, blockCallsAllocsChildEnv, 1)
 		return

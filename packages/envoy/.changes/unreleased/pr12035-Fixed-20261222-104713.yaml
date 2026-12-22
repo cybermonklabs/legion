@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A complete pass of the merge window now reads first the changed-file lists of pull requests whose readiness answers their code owners unread, such as an approved pull request whose required checks passed: those of every repository it read, in the order it read them, before the rest of any. Each part keeps the earlier order: lists whose read never failed first, by number, then the least recently failed. Before, that order took no account of readiness, so a backlog of approved pull requests with failed checks, in the same repository or in one whose turn came first, could keep an approved pull request whose checks passed "Not judged: the code owners" for hours.'
+time: 2026-12-22T10:47:13.603212942Z
+custom:
+    Issue: pr12035

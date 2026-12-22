@@ -18,8 +18,9 @@ const ROOT = import.meta.dir;
 const PACKAGE = resolve(ROOT, "..");
 
 /** What a file is, which decides the packages it may name: a page source names React and the
- *  package alone; a row or a build file names its tools too, but no other workspace package; a
- *  stylesheet names Tailwind and the package; the page's HTML names only files. */
+ *  package alone; a row, what the rows share (`rows.ts`) or a build file names its tools too, but
+ *  no other workspace package; a stylesheet names Tailwind and the package; the page's HTML names
+ *  only files. */
 type Kind = "page" | "tool" | "css" | "html";
 
 const BARE: Readonly<Record<Exclude<Kind, "html">, RegExp>> = {
@@ -37,7 +38,9 @@ function kindOf(path: string): Kind | undefined {
   if (path.endsWith(".css")) return "css";
   if (path.endsWith(".html")) return "html";
   if (!/\.([cm]?[jt]s|[jt]sx)$/.test(path)) return undefined;
-  const tool = /\.(e2e|test)\.[cm]?[jt]sx?$/.test(path) || basename(path) === "vite.config.ts";
+  const tool =
+    /\.(e2e|test)\.[cm]?[jt]sx?$/.test(path) ||
+    ["rows.ts", "vite.config.ts"].includes(basename(path));
   return tool ? "tool" : "page";
 }
 

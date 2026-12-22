@@ -34,7 +34,7 @@ Each way prints the log of the commits it read and `git status --short`, records
 `--client <k>` goes with `--commit <c>` alone or with `--merge-main`, never with `--base` or with `c` itself, and with no stub project (`stub`, `stub-…`).
 A stub project loads its page from its own file server, `e2e/stub/static-server.ts`, which serves `webDistOf("a")` of `e2e/harness-processes.ts`: the dist `DISPATCH_E2E_WEB_DIST` names, or the tree's `web/dist`.
 It never reads `DISPATCH_E2E_SERVER_WEB_DIST`, the variable the Job hands `k`'s dist in, so a stub run with `--client` would test the tree's own client and read as a control of `k`'s.
-After the tree's builds, the Job fetches `k` at depth one into a repository of its own and prints its log, runs `bun install --frozen-lockfile --ignore-scripts` there with the tree's Bun, and `bun run build:contracts` and `bun run build:web` in its `packages/dispatch`.
+After the tree's builds, the Job fetches `k` at depth one into a repository of its own and prints its log, runs `bun install --frozen-lockfile --ignore-scripts` there with the tree's Bun, and `bun run build:contracts` and `bun --bun run build:web` in its `packages/dispatch`, so `k`'s Vite runs on Bun whether or not `k`'s own script says `--bun`.
 It hands that `web/dist` to the harness as `DISPATCH_E2E_SERVER_WEB_DIST`, which `e2e/run-server.sh` serves in place of the tree's own (`packages/dispatch/e2e/README.md`), so the tree's server and specs run against `k`'s client.
 `run.txt` records `client=` and the command with that variable before it.
 A step of it that fails stops the run in its stage: `client-checkout`, `client-install`, `client-contracts` or `client-web`.
@@ -58,7 +58,7 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 The Job's container runs `lib/dispatch-spec-job-container.sh`, which the script writes into the manifest, all of it after the header that ends at its first blank line, since a Job holds no checkout.
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
 in `packages/envoy`, `go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
-in `packages/dispatch`, `bun run build:contracts` and `bun run build:web`;
+in `packages/dispatch`, `bun run build:contracts` and `DISPATCH_TEST_HOOKS=1 bun --bun run build:web`, the test build (`build:web:test` spelled out, since the commit the Job checks out may predate that script);
 with `--client`, the client's tree and its build ([The client](#the-client));
 then, from `packages/dispatch`, with the image's PostgreSQL 18:
 

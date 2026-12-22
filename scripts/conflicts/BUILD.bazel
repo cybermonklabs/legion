@@ -1,25 +1,5 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-
-# Job test-arm64: the conflict measurement script's test (`bun test --timeout 100000
-# scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
-bun_test(
-    name = "bun_test",
-    timeout = "eternal",
-    srcs = glob(["**/*.test.ts"]),
-    bun_args = [
-        "--timeout",
-        "100000",
-        "scripts/conflicts",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
-    deadline = 3600,
-    directory = "",
-    script = None,
-)
 
 # Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings
 # --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the root), with the root

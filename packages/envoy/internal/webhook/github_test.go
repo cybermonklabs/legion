@@ -274,7 +274,7 @@ func TestGitHubHandler(t *testing.T) {
 			wantRecorded:  1,
 		},
 		{
-			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records nothing",
+			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records no attributed observation",
 			method:        "POST",
 			body:          actionsJob,
 			delivery:      "d-job",
@@ -803,7 +803,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		t.Fatalf("purge the stream: %v", err)
 	}
 	if status, lines = post("d-room", "stored"); status != http.StatusOK || len(lines) != 1 ||
-		!strings.HasPrefix(lines[0], `github published delivery="d-room" `) || !strings.HasSuffix(lines[0], " result=stored resent=false") {
+		!strings.HasPrefix(lines[0], `github published delivery="d-room" `) || !strings.Contains(lines[0], " result=stored resent=false ") {
 		t.Fatalf("after the purge, the redelivery answered %d and logged %v, want 200 and its one github published line, stored", status, lines)
 	}
 	info, err := js.StreamInfo(bus.Stream)
@@ -1274,8 +1274,10 @@ func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
 }
 
 // A check run GitHub names no pull request for is attributed by its check suite's head branch:
-// the handler records it under the pull request refs/pull/<n>/head names, and records nothing for
-// a suite on any other branch. A verdict so attributed passes the verdict App's rule like any other.
+// the handler records it under the pull request refs/pull/<n>/head names, and makes no attributed
+// record for a suite on any other branch, which goes to the records held of its commit instead
+// (TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords). A verdict so attributed passes the
+// verdict App's rule like any other.
 func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	const (
 		secret       = "s"
@@ -1354,10 +1356,10 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		{name: "an empty head branch", suite: map[string]any{"id": 900, "head_branch": ""}},
 		{name: "no check suite at all", suite: nil},
 	} {
-		t.Run("a run on "+head.name+" records nothing", func(t *testing.T) {
+		t.Run("a run on "+head.name+" records nothing attributed", func(t *testing.T) {
 			pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", head.suite))
 			if n := len(rec.calls) + len(rec.suiteCalls); n != 0 {
-				t.Fatalf("recorder calls = %d, want 0: %+v", n, rec.calls)
+				t.Fatalf("attributed recorder calls = %d, want 0: %+v", n, rec.calls)
 			}
 			if len(pub.published) != 0 {
 				t.Fatalf("published = %+v, want none", pub.published)
@@ -1412,6 +1414,7 @@ func largePushPayload(t *testing.T, commits int) []byte {
 		"ref":         "refs/heads/main",
 		"before":      fmt.Sprintf("%040x", 0),
 		"after":       fmt.Sprintf("%040x", commits),
+		"forced":      true,
 		"compare":     "https://example-host/acme/widgets/compare",
 		"commits":     list,
 		"head_commit": list[len(list)-1],
@@ -1457,7 +1460,10 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	if payload["commit_count"] != "1000" {
 		t.Fatalf("push payload commit_count = %q, want 1000", payload["commit_count"])
 	}
-	for _, key := range [...]string{"changed_paths", "changed_paths_truncated", "forced"} {
+	if payload["forced"] != "true" {
+		t.Errorf("push payload forced = %q, want true", payload["forced"])
+	}
+	for _, key := range [...]string{"changed_paths", "changed_paths_truncated"} {
 		if value, ok := payload[key]; ok {
 			t.Errorf("push payload carries %q = %q; no daemon reads it", key, value)
 		}

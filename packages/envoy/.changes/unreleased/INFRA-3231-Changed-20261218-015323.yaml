@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Rewrite and Define mark the end of their system prompt for the provider's prompt cache, so the
+  part every press shares, the prompt with its rules, is read back on a press of any ask instead
+  of being written again with that ask's record; the record's own part keeps its mark after it,
+  for the next call about the same record. `agentloop.Request.CacheSystem` asks for the mark, and
+  a run that sets it marks one boundary fewer in its history, so a call still carries at most the
+  four marks Anthropic allows. Each run record of Rewrite and Define now logs `first_piece_ms`, how
+  long after the run began the model began to answer, beside `first_text_ms`, when the page could
+  draw the words. A command bar card's record, which measures neither its first piece nor its
+  queue time, logs neither `first_piece_ms` nor `queued_ms`: a value nobody measured is absent.
+  Every `agentloop` run with effort `off` on an Anthropic endpoint (`anthropic-messages` and
+  `azure-anthropic`) now sends `output_config.effort: "low"` beside `thinking: disabled`, since
+  the model still thought before its first word with thinking disabled alone: Rewrite, Define and
+  every other caller of an `anthropic` model group of `DISPATCH_REWRITE_DEFINE_MODEL_*` or of
+  `DISPATCH_TEST_MODELS`, whose default effort is `off`. Effort `low`, `medium` and `high` keep
+  adaptive thinking, and a run that names no effort sends what it sent.
+time: 2026-12-18T01:53:23Z
+custom:
+  Issue: INFRA-3231
