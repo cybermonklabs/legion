@@ -6,8 +6,9 @@ import Cores.Codec
 
 `cores_workflow_acquire` answers type number 0 with the decision `acquire` makes of an encoded
 `workflow.AcquireRequest`: its outcome's string and its holder, in the order `workflow.AcquireDecision`
-declares them. It answers type number 1 with `takenInMayStart` of two encoded Booleans.
-`acquire_leancopy_test.go` compares both with the Go.
+declares them. Type number 1 runs `takenInMayStart` on two Booleans. Type number 2 runs `claim`
+on an encoded `workflow.ClaimRequest`, returning outcome, task and holder. Type number 3 runs
+`claimedMayStart` on a Boolean. `acquire_leancopy_test.go` compares the answers with Go.
 -/
 
 namespace Workflow.Acquire.Link
@@ -93,6 +94,50 @@ private instance : Wire Answer where
     pure ({ outcome, holder }, bs)
   get_put a rest := by simp [bind, Option.bind]
 
+private instance : Wire ClaimTask where
+  put t rest := Wire.put t.id <| Wire.put t.state <| Wire.put t.acting <| Wire.put t.claim <|
+    Wire.put t.found <| Wire.put t.awaitsAgent <| Wire.put t.ran <| Wire.put t.unmet rest
+  get bs := do
+    let (id, bs) ← Wire.get bs
+    let (state, bs) ← Wire.get bs
+    let (acting, bs) ← Wire.get bs
+    let (claim, bs) ← Wire.get bs
+    let (found, bs) ← Wire.get bs
+    let (awaitsAgent, bs) ← Wire.get bs
+    let (ran, bs) ← Wire.get bs
+    let (unmet, bs) ← Wire.get bs
+    pure ({ id, state, acting, claim, found, awaitsAgent, ran, unmet }, bs)
+  get_put t rest := by simp [bind, Option.bind]
+
+private instance : Wire ClaimRequest where
+  put r rest := Wire.put r.issue <| Wire.put r.tree <| Wire.put r.within <| Wire.put r.pending <|
+    Wire.put r.done <| Wire.put r.treeChain <| Wire.put r.issueChain <| Wire.put r.tasks rest
+  get bs := do
+    let (issue, bs) ← Wire.get bs
+    let (tree, bs) ← Wire.get bs
+    let (within, bs) ← Wire.get bs
+    let (pending, bs) ← Wire.get bs
+    let (done, bs) ← Wire.get bs
+    let (treeChain, bs) ← Wire.get bs
+    let (issueChain, bs) ← Wire.get bs
+    let (tasks, bs) ← Wire.get bs
+    pure ({ issue, tree, within, pending, done, treeChain, issueChain, tasks }, bs)
+  get_put r rest := by simp [bind, Option.bind]
+
+private structure ClaimAnswer where
+  outcome : String
+  task : String
+  holder : String
+
+private instance : Wire ClaimAnswer where
+  put a rest := Wire.put a.outcome <| Wire.put a.task <| Wire.put a.holder rest
+  get bs := do
+    let (outcome, bs) ← Wire.get bs
+    let (task, bs) ← Wire.get bs
+    let (holder, bs) ← Wire.get bs
+    pure ({ outcome, task, holder }, bs)
+  get_put a rest := by simp [bind, Option.bind]
+
 @[export cores_workflow_acquire]
 def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   if kind == 0 then
@@ -104,6 +149,12 @@ def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
     let (selected, bs) ← Wire.get (α := Bool) bs
     guard bs.isEmpty
     pure (encode (takenInMayStart takenIn selected))
+  else if kind == 2 then
+    (decode (α := ClaimRequest) b).map fun r =>
+      let d := claim r
+      encode ({ outcome := d.outcome.text, task := d.task, holder := d.holder } : ClaimAnswer)
+  else if kind == 3 then
+    (decode (α := Bool) b).map (fun pending => encode (claimedMayStart pending))
   else none
 
 end Workflow.Acquire.Link

@@ -161,6 +161,7 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	if unselectedCaught == 0 {
 		t.Error("the plant startUnselected agrees with the copy on every input, so the comparison cannot catch it")
 	}
+	compareClaims(t, planted, &cases, differ)
 }
 
 // acquireWithLean is the copy's decision of r: type number 0 of Cores.Workflow.Acquire.Link.
@@ -239,6 +240,178 @@ func takenInMayStartWithLean(t *testing.T, takenIn, selected bool) bool {
 		t.Fatalf("read the copy's TakenInMayStart(%t, %t): %v", takenIn, selected, err)
 	}
 	return may
+}
+
+// compareClaims uses the Go decisions as the oracle, including the holder bytes and the task ID.
+// Each plant comes with an overlap or boundary input that distinguishes it from the real rule.
+func compareClaims(t *testing.T, planted bool, cases *int, differ func(string, ...any)) {
+	t.Helper()
+	rows := claimRows()
+	compare := func(where string, r ClaimRequest) ClaimDecision {
+		*cases++
+		got := claimWithLean(t, r)
+		if want := Claim(r); got != want {
+			differ("Claim %s: %+v: Go %+v, Lean %+v", where, r, want, got)
+		}
+		return got
+	}
+	for _, row := range rows {
+		compare("row "+row.name, row.request())
+	}
+	for seed := range uint64(acquireSeeds) {
+		compare(fmt.Sprintf("seed %d", seed), randomClaimRequest(rand.New(rand.NewPCG(seed, 1))))
+	}
+
+	// To make a lower-priority check win, clear the higher-priority blocker on an input where
+	// both checks would refuse. The input itself is sent unchanged to Lean.
+	for _, p := range []struct {
+		name      string
+		input     func(*ClaimRequest)
+		breakRule func(*ClaimRequest)
+	}{
+		{"takenBeforeDone", func(r *ClaimRequest) { r.Done, r.Within = true, r.Tree },
+			func(r *ClaimRequest) { r.Done = false }},
+		{"pendingBeforeTaken", func(r *ClaimRequest) { r.Within, r.Pending = r.Tree, "other" },
+			func(r *ClaimRequest) { r.Within = "" }},
+		{"outsideBeforePending", func(r *ClaimRequest) { r.Pending, r.TreeChain = "other", nil },
+			func(r *ClaimRequest) { r.Pending = "" }},
+		{"missingBeforeOutside", func(r *ClaimRequest) { r.IssueChain, r.Tasks[0].Found = nil, false },
+			func(r *ClaimRequest) { r.IssueChain = r.TreeChain }},
+		{"claimBeforeMissing", func(r *ClaimRequest) { r.Tasks[0].Found, r.Tasks[0].Claim = false, "claim" },
+			func(r *ClaimRequest) { r.Tasks[0].Found = true }},
+		{"actingBeforeClaim", func(r *ClaimRequest) { r.Tasks[0].Claim, r.Tasks[0].Acting = "claim", "start" },
+			func(r *ClaimRequest) { r.Tasks[0].Claim = "" }},
+		{"ranBeforeActing", func(r *ClaimRequest) { r.Tasks[0].Acting, r.Tasks[0].Ran = "start", true },
+			func(r *ClaimRequest) { r.Tasks[0].Acting = "" }},
+		{"unmetBeforeState", func(r *ClaimRequest) { r.Tasks[0].State, r.Tasks[0].Unmet = "done", []string{"build"} },
+			func(r *ClaimRequest) { r.Tasks[0].State = "waiting" }},
+		{"ignoreUnmet", func(r *ClaimRequest) { r.Tasks[0].Unmet = []string{"build"} },
+			func(r *ClaimRequest) { r.Tasks[0].Unmet = nil }},
+		{"ignoreRan", func(r *ClaimRequest) { r.Tasks[0].Ran = true },
+			func(r *ClaimRequest) { r.Tasks[0].Ran = false }},
+		{"ignoreAwaitingAgent", func(r *ClaimRequest) { r.Tasks[1].AwaitsAgent = false },
+			func(r *ClaimRequest) { r.Tasks[1].AwaitsAgent = true }},
+	} {
+		r := (claimRow{edit: p.input}).request()
+		lean := compare("plant control "+p.name, r)
+		p.breakRule(&r)
+		checkClaimPlant(t, planted, differ, p.name, Claim(r), lean)
+	}
+	r := (claimRow{edit: func(r *ClaimRequest) { r.Done = true }}).request()
+	lean := compare("plant control closedHolderWord", r)
+	wrong := Claim(r)
+	wrong.Holder = r.Issue + " was done"
+	checkClaimPlant(t, planted, differ, "closedHolderWord", wrong, lean)
+
+	for _, pending := range []bool{false, true} {
+		*cases++
+		var w leancodec.Writer
+		w.Bool(pending)
+		rd := claimRoundTrip(t, 3, &w, pending)
+		got := rd.Bool()
+		if err := rd.Done(); err != nil {
+			t.Fatalf("read ClaimedMayStart(%t): %v", pending, err)
+		}
+		if want := ClaimedMayStart(pending); got != want {
+			differ("ClaimedMayStart(%t): Go %t, Lean %t", pending, want, got)
+		}
+		if pending {
+			checkClaimPlant(t, planted, differ, "startWhileClaimPending", true, got)
+		}
+	}
+	fmt.Printf("compared %d subset claim table rows, %d random requests, 12 plant control requests and 2 start inputs\n",
+		len(rows), acquireSeeds)
+}
+
+func checkClaimPlant[T comparable](t *testing.T, planted bool, differ func(string, ...any), name string, plant, lean T) {
+	t.Helper()
+	if plant == lean {
+		t.Errorf("plant %s agrees with the copy: %+v", name, lean)
+		return
+	}
+	fmt.Printf("plant %s: Lean %+v, plant %+v\n", name, lean, plant)
+	if planted {
+		differ("plant %s: plant %+v, Lean %+v", name, plant, lean)
+	}
+}
+
+func claimWithLean(t *testing.T, r ClaimRequest) ClaimDecision {
+	t.Helper()
+	var w leancodec.Writer
+	putStrings := func(ss []string) {
+		w.Len(len(ss))
+		for _, s := range ss {
+			w.String(s)
+		}
+	}
+	w.String(r.Issue)
+	w.String(r.Tree)
+	w.String(r.Within)
+	w.String(r.Pending)
+	w.Bool(r.Done)
+	putStrings(r.TreeChain)
+	putStrings(r.IssueChain)
+	w.Len(len(r.Tasks))
+	for _, task := range r.Tasks {
+		w.String(task.ID)
+		w.String(task.State)
+		w.String(task.Acting)
+		w.String(task.Claim)
+		w.Bool(task.Found)
+		w.Bool(task.AwaitsAgent)
+		w.Bool(task.Ran)
+		putStrings(task.Unmet)
+	}
+	rd := claimRoundTrip(t, 2, &w, r)
+	d := ClaimDecision{Outcome: ClaimOutcome(rd.String()), Task: rd.String(), Holder: rd.String()}
+	if err := rd.Done(); err != nil {
+		t.Fatalf("read the copy's decision of %+v: %v", r, err)
+	}
+	return d
+}
+
+func claimRoundTrip(t *testing.T, kind uint32, w *leancodec.Writer, input any) *leancodec.Reader {
+	t.Helper()
+	b, err := acquirelean.Copy.RoundTrip(kind, w.Bytes())
+	if err != nil {
+		t.Fatalf("the copy's claim output (kind %d) of %+v: %v", kind, input, err)
+	}
+	return leancodec.NewReader(b)
+}
+
+func randomClaimRequest(rng *rand.Rand) ClaimRequest {
+	word := func() string { return acquireWords[rng.IntN(len(acquireWords))] }
+	words := func(n int) []string {
+		ss := make([]string, n)
+		for i := range ss {
+			ss[i] = word()
+		}
+		return ss
+	}
+	r := ClaimRequest{Issue: word(), Tree: word(), Within: word(), Done: rng.IntN(5) == 0,
+		TreeChain: words(rng.IntN(5)), IssueChain: words(rng.IntN(5))}
+	if rng.IntN(5) == 0 {
+		r.Pending = word()
+	}
+	if len(r.TreeChain) > 0 && len(r.IssueChain) > 0 && rng.IntN(5) != 0 {
+		r.IssueChain[len(r.IssueChain)-1] = r.TreeChain[len(r.TreeChain)-1]
+	}
+	states := []string{"waiting", "waiting", "running", "running", "done", word()}
+	for range rng.IntN(7) {
+		task := ClaimTask{ID: word(), State: states[rng.IntN(len(states))], Found: rng.IntN(5) != 0,
+			AwaitsAgent: rng.IntN(2) == 0, Ran: rng.IntN(5) == 0}
+		if rng.IntN(5) == 0 {
+			task.Claim = word()
+		}
+		if rng.IntN(5) == 0 {
+			task.Acting = word()
+		}
+		if rng.IntN(4) == 0 {
+			task.Unmet = words(1 + rng.IntN(4))
+		}
+		r.Tasks = append(r.Tasks, task)
+	}
+	return r
 }
 
 // acquireLists is every list of at most most elements of values.
