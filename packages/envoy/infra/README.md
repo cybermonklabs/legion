@@ -4918,6 +4918,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
 | `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
@@ -4940,6 +4941,19 @@ for a first apply: on a running deployment it deletes the service, the backup sc
 service's and the backup's log groups with their logs, as the preview shows. To stop a running
 Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
 `image` does, starts it again.
+
+### The event store
+
+With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and
+`DISPATCH_CLICKHOUSE_SCHEMA_USER` (`schemaUser`), and ECS injects
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
+reads. Dispatch applies the event schema in the background once its own migrations have run, and
+tries again every 5 minutes until the store answers, so it starts and serves whether the store
+does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
+(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
+with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in. A
+`url` that is not `http` or `https` with a host, and a `schemaUser` that is blank or holds a space
+or a control character, are refused once they resolve, as Dispatch's own start refuses them.
 
 ### Outputs
 
@@ -4980,7 +4994,8 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed; and an
+`eventStore` missing any of its three fields.
 
 ### The login
 
@@ -5415,7 +5430,7 @@ envoy-infra render nats-start-script --authorization-file <json> [--config-heade
 Prints the script `aws:NatsService`'s `nats` container runs under `/bin/sh -c`, exactly as the
 component registers it, with no newline after it. The file holds the component's `authorization`
 input as JSON, keyed as the schema spells it (`users`, each with `name`, `nkey`, `publish` and
-`subscribe` with `allow` and `deny`, and `hasSeed`; `noAuthUser`), and `core.Authorization`'s
+`subscribe` with `allow` and `deny`, `hasSeed` and `clickHouse`; `noAuthUser`), and `core.Authorization`'s
 `callout` (with `issuer`, `xkey` and `serviceUser`) and `privateProjects` (see
 [NATS authorization](#nats-authorization)); a key it does not have, a key in another letter case,
 or anything after the one JSON value, is refused. Give `--config-header` once per line, none for
@@ -6472,6 +6487,7 @@ none.
 | `users[].nkey` | The user's public key, `U` and 55 more characters, as `envoy-infra seed generate` prints it. Empty for a pending user. |
 | `users[].publish`, `users[].subscribe` | Each an `allow` list and an optional `deny` list of subject patterns. A subscribe `allow` entry may instead be `<subject> <queue>`, which scopes it to that queue group. |
 | `users[].hasSeed` | The consumer stores a seed for this user. |
+| `users[].clickHouse` | Optional: the user is the event store's reader, Redpanda Connect, which `envoy-infra:aws:EventStore` runs with its seed from `natsSeedSecretArn`. Its rules are `core.ClickHousePermissions()` (`natsgrant.ClickHouse`): the info, pull and acknowledgement of the durables `clickhouse-notifications` and `clickhouse-ci`, and `_INBOX.>`. It needs `nkey` and takes neither `publish` nor `subscribe`. |
 | `noAuthUser` | Optional: the name of a keyed user without a seed, whom a client presenting no credential becomes. |
 | `callout.issuer` | With a callout: the public key of the account, `A` and 55 more characters, whose seed signs the auth service's answers. The server admits only a user whose JWT that key issued. |
 | `callout.xkey` | With a callout: a curve public key, `X` and 55 more characters. The server seals each request to the auth service with it, so only the service reads a client's token. Required: without it nats-server sends each connecting client's token to the auth service unsealed, on `$SYS.REQ.USER.AUTH`. |
@@ -6494,7 +6510,9 @@ An authorization is refused, with an error naming the field and, for a user's fi
   authentication at all;
 - a name that is not of the form above, or a name or a key two users share;
 - a pending user without `hasSeed`, or with `publish` or `subscribe`;
-- a keyed user without `publish` or without `subscribe`;
+- a keyed user without `publish` or without `subscribe`, but a `clickHouse` user, whose grant they
+  are; a `clickHouse` user with either, or without `nkey` (`users[<index>].publish`,
+  `.subscribe` or `.nkey`);
 - an `nkey` that is not a user public key: `U` and 55 base32 characters, whose bytes are the user
   prefix, the key and a valid CRC-16 checksum. A seed given there is refused too;
 - an empty `allow`: nats-server reads an empty subscribe allow list as no restriction. Write

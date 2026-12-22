@@ -90,7 +90,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
 		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
