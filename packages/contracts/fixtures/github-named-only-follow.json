@@ -9,12 +9,12 @@
     {
       "topic": "notifications.github.acme.widgets.>",
       "subject": "notifications.github.acme.widgets.stream.7.read",
-      "follows": true
+      "follows": false
     },
     {
       "topic": "notifications.github.acme.widgets.*.>",
       "subject": "notifications.github.acme.widgets.stream.7.read",
-      "follows": true
+      "follows": false
     },
     {
       "topic": "notifications.github.acme.widgets.>",
