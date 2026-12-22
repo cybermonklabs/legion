@@ -109,8 +109,7 @@ func TestAStackedChildsProvenCarrierOutlivesTheCarriersRow(t *testing.T) {
 	rig := stackedChildRig(t)
 	rig.mergeRoot()
 	proved := answerOf(waitChild, nil, onRootsBranch(noResult("c-child", waitChildMerge)))
-	proved.Carried = &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge,
-		Head: headOne, Base: "main", MergedAt: rig.now}, Holds: waitChildMerge}
+	proved.Carried = rig.proofOfRootCarrier()
 	rig.read(waitChild, proved)
 	rig.stands(waitChild, phase.Verifying, "testing")
 	rig.holdsUncarried("after the read that proves #42 carries it on", false)
@@ -167,12 +166,20 @@ func TestAStackedChildKeepsWaitingAfterItsOwnNextChange(t *testing.T) {
 	rig.readAt(waitChild, changeGeneration, answer)
 	rig.stands(waitChild, phase.Verifying, "testing")
 
+	rig.ranOut(waitChild, "close_read")
 	rig.mergeRoot()
-	answer.Carried = &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber,
-		SHA: waitRootMerge, Head: headOne, Base: "main", MergedAt: rig.now}, Holds: waitChildMerge}
+	if reads := issueOutboxOf(t, rig.pool, waitChild, "close_read"); len(reads) != 1 || !reads[0].nextAt.Equal(rig.now) {
+		t.Fatalf("after the carrier merges, %s's reads = %+v, want one due now at %s", waitChild, reads, rig.now)
+	}
+	answer.Carried = rig.proofOfRootCarrier()
 	rig.readAt(waitChild, changeGeneration, answer)
 	rig.holdsUncarried("after the read proves the carrier of the cleared merge", false)
 	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Number != waitRootNumber || check.MergeSHA != waitRootMerge {
 		t.Errorf("production check after the proof = %+v, want it open on #%d at %s", check, waitRootNumber, waitRootMerge)
 	}
+}
+
+func (r *waitRig) proofOfRootCarrier() *record.WaitCarried {
+	return &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge,
+		Head: headOne, Base: "main", MergedAt: r.now}, Holds: waitChildMerge}
 }

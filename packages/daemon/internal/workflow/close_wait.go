@@ -267,9 +267,8 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	}
 	stored.Stacked = view.carry.own
 	if proof := view.carry.proof; proof != nil {
-		if !proof.Since.IsZero() {
-			stored.Carried = proof
-		} else {
+		stored.Carried = proof
+		if proof.Since.IsZero() {
 			kept := *proof
 			kept.Since = now
 			stored.Carried = &kept
@@ -1541,8 +1540,8 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 	return e.writeWait(ctx, tx, issue, old, stored)
 }
 
-// writeWait writes the stored wait where its JSON changed. Only a change of the terms
-// close-wait.md renders queues its row. Internal read state and carrier proof alone queue no version.
+// writeWait stores changed wait data and queues a close-wait.md version only for a rendered change.
+// Read markers, the stored stacked merge and its proof are not rendered.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {

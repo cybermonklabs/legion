@@ -27,6 +27,9 @@ type Store interface {
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
 	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// VerifyingStackedOnBases lists the project's verifying issues whose stored stacked merge
+	// targets one of bases, in any of repos (case-insensitive). It does not require a live PR row.
+	VerifyingStackedOnBases(ctx context.Context, tx pgx.Tx, project string, repos, bases []string) ([]Issue, error)
 	// PublicationIssues is every issue of project that Dispatch does not show as done, with each
 	// done root an unfinished issue of its tree still names, by key.
 	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)

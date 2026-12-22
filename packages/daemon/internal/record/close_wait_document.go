@@ -83,7 +83,8 @@ type StoredWait struct {
 	Carried *WaitCarried `json:"carried,omitempty"`
 }
 
-// WaitMerge is a merge snapshot stored with an issue's wait or its close read.
+// WaitMerge has the same fields and order as Merge, with JSON names for the stored wait
+// and close read formats, so it can be converted directly to or from Merge.
 type WaitMerge struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head,omitempty"`
@@ -93,6 +94,7 @@ type WaitMerge struct {
 	MergedAt time.Time `json:"mergedAt"`
 }
 
+// Merge returns the snapshot in the record and close judge's form.
 func (m WaitMerge) Merge() Merge { return Merge(m) }
 
 // WaitCarried names a merge that a read proved contains the child's stacked merge.
@@ -104,13 +106,13 @@ type WaitCarried struct {
 }
 
 // PullRequest is the merged pull request this snapshot names, even if its row has been cleared.
-func (c WaitMerge) PullRequest() PullRequest {
-	return PullRequest{Repo: c.Repo, Number: c.Number, HeadSHA: c.Head, MergeSHA: c.SHA, Base: c.Base, MergedAt: c.MergedAt,
+func (m WaitMerge) PullRequest() PullRequest {
+	return PullRequest{Repo: m.Repo, Number: m.Number, HeadSHA: m.Head, MergeSHA: m.SHA, Base: m.Base, MergedAt: m.MergedAt,
 		State: PullRequestMerged}
 }
 
-// Carries says whether c is the proof for merge, an issue's own merge commit: a stored proof of an
-// earlier merge of the issue carries no later one.
+// Carries tests whether the proof names a containing pull request and the given child's merge.
+// An empty snapshot or proof for an earlier merge does not satisfy the wait.
 func (c WaitCarried) Carries(merge string) bool {
 	return c.Number > 0 && sameCommit(c.Holds, merge)
 }

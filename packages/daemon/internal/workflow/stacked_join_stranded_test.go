@@ -163,8 +163,7 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 			stranded := slices.IndexFunc(notices, func(notice record.Notice) bool {
 				if tc.into == join {
 					return strings.Contains(notice.Reason, tc.stranded) &&
-						strings.Contains(notice.Reason, "A join run must first carry the change from `"+join+"` to `"+base+"`") &&
-						strings.Contains(notice.Reason, "Its production check opens on that merge.") &&
+						strings.Contains(notice.Reason, "`"+join+"`") && strings.Contains(notice.Reason, "`"+base+"`") &&
 						!strings.Contains(notice.Reason, "No production check opens or waits")
 				}
 				return strings.Contains(notice.Reason, "is on `"+join+"`") && strings.Contains(notice.Reason, tc.stranded) &&

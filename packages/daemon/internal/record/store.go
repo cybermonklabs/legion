@@ -212,6 +212,12 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
+var verifyingStackedOnBasesSQL builtSQL = "select " + issueColumns + ` from issues
+	where project = $1 and phase = 'verifying'
+		and lower(close_wait->'stacked'->>'repo') in (select lower(name) from unnest($2::text[]) as repos(name))
+		and (close_wait->'stacked'->>'base') = any($3)
+	order by key`
+
 var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 	where project = $1 and (dispatch_status <> 'done' or key in
 		(select tree from issues where project = $1 and dispatch_status <> 'done'))

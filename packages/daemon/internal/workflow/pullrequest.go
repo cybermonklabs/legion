@@ -1489,10 +1489,9 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 // the project checks production and whether or not the issue is done. A merge into another
 // issue's branch carries nothing on.
 //
-// On the same walk it asks a read of the checks of each child in verifying whose own merge into
-// another issue's branch is such a merge (StackedMergeToProve, askCloseRead), which waits for a
-// merge that carries it on (record.PullRequestHoldUncarried). The read compares the merges on
-// GitHub (daemon's readCarriers), so GitHub's answers, not the merges' times, prove the carrier.
+// It also asks for checks of a verifying issue whose stacked merge waits on one of those branches,
+// even if the child's next change cleared the merge row. The read uses GitHub's comparisons to
+// prove whether the carrier contains that merge; the wake does not supply that proof.
 func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) error {
 	if merged.MergedIntoIssueBase {
 		return nil
@@ -1502,6 +1501,7 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 		repos = append(repos, other.String())
 	}
 	seen := map[string]bool{merged.Branch: true}
+	asked := make(map[string]bool)
 	for frontier := []string{merged.Branch}; len(frontier) > 0; {
 		base := frontier[0]
 		frontier = frontier[1:]
@@ -1527,7 +1527,7 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 				if issue == nil {
 					continue
 				}
-				if issue.Phase == phase.Verifying {
+				if issue.Phase == phase.Verifying && !asked[issue.Key] {
 					own, err := StackedMergeToProve(ctx, tx, e.store, *issue)
 					if err != nil {
 						return err
@@ -1536,6 +1536,7 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 						if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 							return err
 						}
+						asked[issue.Key] = true
 					}
 				}
 				path, err := e.stackedMergePath(ctx, tx, pr)
@@ -1548,6 +1549,28 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 				if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	bases := make([]string, 0, len(seen))
+	for base := range seen {
+		bases = append(bases, base)
+	}
+	waiting, err := e.store.VerifyingStackedOnBases(ctx, tx, e.cfg.Project, repos, bases)
+	if err != nil {
+		return err
+	}
+	for _, issue := range waiting {
+		if asked[issue.Key] {
+			continue
+		}
+		own, err := StackedMergeToProve(ctx, tx, e.store, issue)
+		if err != nil {
+			return err
+		}
+		if own != nil && seen[own.Base] && e.sameRepository(own.Repo, merged.Repo) {
+			if err := e.askCloseRead(ctx, tx, issue); err != nil {
+				return err
 			}
 		}
 	}
@@ -1597,8 +1620,6 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 // and its words say that its close waits for a merge out of other issues' branches that carries
 // the merge commit on (record.PullRequestHoldUncarried, record.CarrierPaths) and for its checks,
 // so nobody writes its status.
-// A merge into another issue's join branch says the change is on that join branch
-// (stackedJoinClause) in place of the base's merge.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction, takes bool) string {
 	join := claim.JoinedBranch(pr.Base) != pr.Base
 	if pr.Linked && issue.Phase != phase.Done {

@@ -687,7 +687,7 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 	return paths, nil
 }
 
-// stackedCarrierAtClose uses the same carrier evidence as the automatic close.
+// stackedCarrierAtClose returns the carrier that a kept or read proof shows carries pr's merge, nil for none.
 func (e *Engine) stackedCarrierAtClose(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (*record.PullRequest, error) {
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {

@@ -67,6 +67,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 		{"two_merges_into_the_same_intermediate_base", "converging", false, false, false},
 		{"carrier_event_before_the_childs_merge", "containing", false, true, false},
 		{"merge_event_under_the_partner_name", "containing", false, false, true},
+		{"carrier_event_after_the_childs_merge_row_is_cleared", "after_clear", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,7 +158,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 					githubtest.Unexpected(t, w, r)
 				}
 			}})
-			runner := &outbox{log: quietLogger(), pool: pool, records: records,
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatchProject: "LEGION",
 				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: child}},
 				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: api, repositories: repositories}
 			reads := int64(0)
@@ -282,9 +283,37 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			noCheck("before any merge carries its change on")
 			noDoneWritten("before any merge carries its change on")
 
+			if tc.carrier == "after_clear" {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := records.ClearChangeGeneration(ctx, tx, child, 1); err != nil {
+						return err
+					}
+					pr, err := records.PullRequestByNumber(ctx, tx, repoName, 43)
+					if err != nil {
+						return err
+					}
+					if pr != nil {
+						t.Fatalf("premise: child's merge row still exists after clear: %+v", pr)
+					}
+					_, err = tx.Exec(ctx, "delete from outbox where issue = $1 and kind = $2", child, record.OutboxKindCloseRead)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			carrierMerged()
 			down.Store(tc.carrier == "unavailable")
-			read("after the first carrier merged")
+			if tc.carrier == "after_clear" {
+				due, err := runner.listDue(ctx, child, []record.OutboxKind{record.OutboxKindCloseRead}, now)
+				if err != nil || len(due) != 1 {
+					t.Fatalf("the carrier's merge left %+v due reads for %s, want one: %v", due, child, err)
+				}
+				if err := runner.execute(ctx, due[0]); err != nil {
+					t.Fatalf("run the read queued by the carrier's merge: %v", err)
+				}
+			} else {
+				read("after the first carrier merged")
+			}
 			switch tc.carrier {
 			case "unavailable":
 				stands("while GitHub cannot compare its carrier", phase.Verifying)
