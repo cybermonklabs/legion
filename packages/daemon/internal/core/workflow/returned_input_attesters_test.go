@@ -12,9 +12,10 @@ import (
 //
 // x implements, then tests, and lists a in attests; its tester passed a at a1. c's tester fails a,
 // done and not on main, which returns a to its implementer; a's repair passes. Each finished x, passed,
-// done or waiting for its attestation at its merge, rejoins at its tester (place 2) at its next
-// join attempt, and a join of that step is asked. The controls stay where they stand: an x whose
-// work is on main, and an x that lists b, which no one returned.
+// done or waiting for its attestation at its merge's gate (its tester, the last step before its retro
+// and merge), rejoins at its tester (place 2) at its next join attempt, and a join of that step is
+// asked. The controls stay where they stand: an x whose work is on main, and an x that lists b, which
+// no one returned. An attester that still runs a step is the settle's to rejoin, not this rule's.
 //
 // The fault it catches: no rule rejoins an implementing attester that finished, so x keeps an
 // attestation of a1 after a passes at a2 (only a running attester rejoins, staleListedJoin).
@@ -37,8 +38,8 @@ func TestAReturnedInputsRepairRejoinsEachFinishedAttesterAtItsFirstAttestingStep
 			x: Task{Line: line, At: 2, State: TaskPassed}},
 		{name: "a done attester rejoins", rejoins: true,
 			x: Task{Line: line, At: 2, State: TaskDone}},
-		{name: "an attester waiting for its attestation at its merge rejoins", rejoins: true,
-			x: Task{Line: merging, At: 4, State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "x1"}},
+		{name: "an attester waiting for its attestation at its merge's gate rejoins", rejoins: true,
+			x: Task{Line: merging, At: 2, State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "x1"}},
 		{name: "an attester whose work is on main stays",
 			x: Task{Line: line, At: 2, State: TaskDone, PullState: PullRequestMerged, PullHead: "x1"}},
 		{name: "an attester of b, which no one returned, stays",

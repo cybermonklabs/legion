@@ -1629,24 +1629,22 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	st.emit(Effect{Kind: EffectJoin, Join: join})
 }
 
-// rejoinAttestersOf rejoins each attester of input, a task whose last implementation step just
-// passed, that already stands at or past its first attesting step (R24):
-// input was returned, so the step at which it passes again is a later pass than the one each such
-// attester read. A finished attester is included, passed, done or waiting for its attestation at
-// its merge, as is one that runs a step of its own, since no settle reads a finished task's join
-// again. The rule keys on the step reports alone: an attester of input is one whose first attesting
-// step attests it in the current plan (plannedAttestedInputs). An attester that still waits for its
-// join reads input's new pass with that join; one whose work is on main, or whose join is blocked,
-// stays, as a stale listed join leaves it (staleListedJoin).
+// rejoinAttestersOf rejoins each finished attester of input, a task whose last implementation step
+// just passed (R24): input was returned, so the step at which it passes again is a later pass than
+// the one each such attester read. A finished attester is one that passed, is done, or waits for its
+// attestation at its merge's gate (WaitsAtMergeGate), whose join no settle reads again. An attester
+// that still runs one of its steps is left to the settle's own rules (staleListedJoin, and the join
+// and review guards of settlePass), as is one that waits for its join. The rule keys on the step
+// reports alone: an attester of input is one whose first attesting step attests it in the current
+// plan (plannedAttestedInputs). One whose work is on main, or whose join is blocked, stays.
 func (st *stepping) rejoinAttestersOf(input string) {
 	for _, x := range slices.Clone(st.s.Tasks) {
 		if x.ID == input || x.At == 0 || onMain(x) || x.JoinBlocked {
 			continue
 		}
-		finished := x.State == TaskPassed || x.State == TaskDone
-		standing := x.State == TaskRunning && (x.Wait == "" || x.Wait == WaitAttestation)
+		finished := x.State == TaskPassed || x.State == TaskDone || x.State == TaskRunning && WaitsAtMergeGate(x)
 		first := firstAttesting(x)
-		if !finished && !standing || x.At < first || !slices.Contains(plannedAttestedInputs(st.s.Tasks, x, first), input) {
+		if !finished || x.At < first || !slices.Contains(plannedAttestedInputs(st.s.Tasks, x, first), input) {
 			continue
 		}
 		if xi, ok := taskIndex(st.s.Tasks, x.ID); ok {
