@@ -314,8 +314,8 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	}
 	pushWarning(t, logged, pushesUncoveredMessage,
 		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
-	if due, err := importer.ListDue(context.Background()); err != nil || len(due) != 1 {
-		t.Fatalf("after Close the sources due at the next pass are %v (err %v); want the pushed source, which its last sync does not cover", due, err)
+	if sources, err := importer.scheduledSources(context.Background()); err != nil || len(sources) != 1 || !sources[0].due {
+		t.Fatalf("after Close the schedule is %v (err %v); want the pushed source due, which its last sync does not cover", sources, err)
 	}
 	if imported := logged.Lines(importedAfterPushMessage); imported != "" {
 		t.Fatalf("the log names an import after the push; want none, since Close cut it short:\n%s", imported)

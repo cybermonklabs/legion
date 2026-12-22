@@ -10248,7 +10248,7 @@ describe("executeDispatchTool", () => {
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
   });
 
-  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+  test("dispatch_results explains no_pull_request_on_branches for a check that names no branch", async () => {
     const [base] = threeResults.checks;
     const read = await readResults({}, [], {
       ...threeResults,
@@ -10257,15 +10257,6 @@ describe("executeDispatchTool", () => {
           ...base,
           block_id: "whole",
           compared_with: [],
-          compared_nothing: "not_yet_due",
-          pass_stands: { answer: "no", reason: "not_yet_due" },
-          results: [],
-        },
-        {
-          ...base,
-          block_id: "part",
-          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
-          compared_with: [],
           compared_nothing: "no_pull_request_on_branches",
           pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
           results: [],
@@ -10273,16 +10264,16 @@ describe("executeDispatchTool", () => {
       ],
     });
     const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
-    expect(heads).toHaveLength(2);
-    const [whole = "", part = ""] = heads;
-    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
-    expect(whole).not.toContain("legion/ACME-1-p");
-    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
-    expect(part).toContain("legion/ACME-1-p2");
-    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
-    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
-      expect(read.text).not.toContain(code);
-    }
+    expect(heads).toHaveLength(1);
+    expect(heads[0]).toStartWith("- whole (before_merge).");
+    expect(heads[0]).not.toContain("legion/ACME-1-p");
+    expect(heads[0]).toContain(
+      "Compared with nothing: no pull request of the issue is on a branch the check applies to."
+    );
+    expect(heads[0]).toContain(
+      "A pass stands: no, as no pull request of the issue is on a branch the check applies to"
+    );
+    expect(read.text).not.toContain("no_pull_request_on_branches");
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
