@@ -17,8 +17,9 @@ import (
 // graph_tuples, which the census reads its read sequence from before any kind, in access exclusive
 // mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The
 // census must then return a report and no error.
+//
+//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheStoreCensusRunsWithNoStatementTimeout(t *testing.T) {
-	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)

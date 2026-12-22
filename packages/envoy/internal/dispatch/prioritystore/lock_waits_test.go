@@ -10,8 +10,9 @@ import (
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait):
 // the move ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRankAllocationsLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
 		{Name: "the priority order (lockRankAllocation)", Hold: lockRankAllocation, Wait: lockRankAllocation},
 	})

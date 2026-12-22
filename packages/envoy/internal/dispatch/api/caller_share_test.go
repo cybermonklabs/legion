@@ -179,8 +179,9 @@ func seedShareProject(t *testing.T, handler http.Handler) string {
 // lines carrying two keys for two tokens of one owner), no share line names B, the /metrics counter
 // of A's kind rose by the sum of db_ms on that kind's access lines to within 1 ms a line, and every
 // answer keeps the route's own status with no 429.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	type singleRig struct {
 		handler    http.Handler
 		logged     *logBuffer
@@ -528,8 +529,9 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 // statement of its own (GET /api/v1/whoami) is charged its lookup's time under kind token and its
 // token id, and a refused token's request (401) is charged its lookup's time under kind address and
 // its client address.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAuthenticationsStatementsAreCharged(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
 	fake := clocktest.New(callerShareStartMinute)
 	registry := metrics.New()
@@ -616,8 +618,9 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 
 // TestTheChargeSendsNoStatement: the same request with and without a Shares writes the same
 // db_calls.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheChargeSendsNoStatement(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
 	withoutShares, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	shares := accesslog.NewShares(metrics.New(), clocktest.New(callerShareStartMinute))

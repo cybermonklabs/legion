@@ -13,8 +13,9 @@ import (
 // transaction back the bound in force before (store.ExecLockWait): another move or create of the
 // project, or the move that met a contended key, holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheBoardRankLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	project := func(ctx context.Context, tx pgx.Tx) error { return Lock(ctx, tx, "WAIT") }
 	key := distinctKeys(t, database, "WAIT")[0]

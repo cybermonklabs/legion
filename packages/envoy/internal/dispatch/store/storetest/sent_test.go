@@ -349,6 +349,7 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 // statement of that connection is, the same text sent again included, and the first statement of a
 // second connection is.
 func TestSentStatementsMarkEachConnectionsFirstStatement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := Open(t)
 	sent := &SentStatements{}

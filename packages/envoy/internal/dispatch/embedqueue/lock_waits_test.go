@@ -11,8 +11,9 @@ import (
 // the one ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). In production the counts transaction sets its
 // own bound first (countsTransaction), which the wait keeps.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheCoverageCountsLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
 		{Name: "the coverage counts (lockCounts)", Hold: lockCounts, Wait: lockCounts},
 	})
