@@ -151,9 +151,9 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 }
 
 // childReopenNeedsController covers a closed child in, or under an issue in, a listed project.
-// A person's own writes and Dispatch's startup repair do not use the published controller. A
-// person's pod's token is no person (model.Credential.IsPerson), so its reopen needs the
-// controller as an agent's does.
+// A person's own writes (model.Credential.IsPerson) and Dispatch's startup repair do not use the
+// published controller. A person's pod's token is no person, so its reopen needs the controller
+// as an agent's does.
 func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
 	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.IsPerson() {
 		return false
