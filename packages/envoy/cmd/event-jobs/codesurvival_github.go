@@ -40,15 +40,8 @@ func newTokenGitHubClient(base string, token githubToken, reserve int, transport
 	return githubClient{base: base, token: token, reserve: held, client: &http.Client{
 		Transport: tokenTransport{base: base, token: token, reserve: held, next: transport},
 		Timeout:   time.Minute,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if !sameOrigin(next.URL, via[0].URL) {
-				return fmt.Errorf("GitHub redirect refused: token stays on %s://%s", via[0].URL.Scheme, via[0].URL.Host)
-			}
-			if len(via) >= 10 {
-				return fmt.Errorf("GitHub redirect limit reached")
-			}
-			return nil
-		},
+		// send follows each redirect itself, after the reserve's wait.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
@@ -284,40 +277,78 @@ func (g githubClient) pullBody(ctx context.Context, repository string, number ui
 	return read.Body, nil
 }
 
-// get answers the page the answer's Link header names next, "" where none. It sends nothing to an
-// address off the base's scheme and host, which a Link header can name, so the token, which
-// tokenTransport sets, goes to the base alone.
+// get answers the page the answer's Link header names next, "" where none.
 func (g githubClient) get(ctx context.Context, address string, into any) (string, error) {
-	base, err := url.Parse(g.base)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return "", err
-	}
-	if !sameOrigin(req.URL, base) {
-		return "", fmt.Errorf("GitHub GET %s: refused: the token goes to %s://%s alone", address, base.Scheme, base.Host)
-	}
-	// The wait is outside the request: the client's timeout would end it.
-	if err := g.reserve.hold(ctx); err != nil {
-		return "", fmt.Errorf("GitHub GET %s: waiting for the rate limit's reset: %w", req.URL.Path, err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := g.client.Do(req)
+	resp, path, err := g.send(ctx, address)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("GitHub GET %s: %s: %s", req.URL.Path, resp.Status, detail)
+		return "", fmt.Errorf("GitHub GET %s: %s: %s", path, resp.Status, detail)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
-		return "", fmt.Errorf("GitHub GET %s: %w", req.URL.Path, err)
+		return "", fmt.Errorf("GitHub GET %s: %w", path, err)
 	}
 	return nextLink(resp.Header.Get("Link")), nil
+}
+
+// maxRedirects is how many redirects one read follows.
+const maxRedirects = 10
+
+// send sends a GET of address and follows each redirect GitHub answers, and answers the last
+// answer and the path it answers. Each request, a redirected one too, first waits on the reserve,
+// outside the client's timeout, which would end the wait. It sends nothing to an address off the
+// base's scheme and host, which a Link header or a redirect can name, so the token, which
+// tokenTransport sets, goes to the base alone.
+func (g githubClient) send(ctx context.Context, address string) (*http.Response, string, error) {
+	base, err := url.Parse(g.base)
+	if err != nil {
+		return nil, "", err
+	}
+	for redirects := 0; ; redirects++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		if !sameOrigin(req.URL, base) {
+			if redirects > 0 {
+				return nil, "", fmt.Errorf("GitHub redirect refused: token stays on %s://%s", base.Scheme, base.Host)
+			}
+			return nil, "", fmt.Errorf("GitHub GET %s: refused: the token goes to %s://%s alone", address, base.Scheme, base.Host)
+		}
+		if err := g.reserve.hold(ctx); err != nil {
+			return nil, "", fmt.Errorf("GitHub GET %s: waiting for the rate limit's reset: %w", req.URL.Path, err)
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		location := resp.Header.Get("Location")
+		if !isRedirect(resp.StatusCode) || location == "" {
+			return resp, req.URL.Path, nil
+		}
+		resp.Body.Close()
+		if redirects == maxRedirects {
+			return nil, "", fmt.Errorf("GitHub GET %s: redirect limit reached", req.URL.Path)
+		}
+		next, err := req.URL.Parse(location)
+		if err != nil {
+			return nil, "", fmt.Errorf("GitHub GET %s: the redirect's Location: %w", req.URL.Path, err)
+		}
+		address = next.String()
+	}
+}
+
+func isRedirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
 }
 
 func nextLink(header string) string {
