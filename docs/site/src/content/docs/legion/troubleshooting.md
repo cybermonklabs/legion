@@ -1684,7 +1684,7 @@ A `git commit` gets them from the git wrapper first on the role's `PATH`, which 
 Read the two lines of each commit on a branch with this template:
 
 ```sh
-jj log --no-graph -r 'trunk()..<branch>@origin' -T '
+jj log --no-graph -r 'trunk()..remote_bookmarks(exact:"<branch>", exact:"origin")' -T '
   commit_id.short() ++ " " ++ description.first_line() ++ "\n"
   ++ trailers.filter(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")
     .map(|t| "  " ++ t.key() ++ ": " ++ t.value() ++ "\n").join("")'
@@ -2448,7 +2448,7 @@ These arrive as messages on the Dispatch issue:
   the two cases below. The `legion` tool holds an implementing round's report `head` to `@-`, which
   `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
   pull request's head holds it, a newer commit is on the branch: the implementer stands on it
-  (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a report whose
+  (`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose
   `head` names it. When the completion's commit is newer, GitHub did not move the pull request onto
   the push: the implementer carries it with an empty commit
   (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
@@ -3141,7 +3141,7 @@ reports, so a pull request that opens, reopens or is pushed at another head afte
 leaves the issue waiting, and so does one recorded at another head when the completion was
 applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
 pull request's head holds the completion's commit, the implementer stands on that head
-(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a report whose `head`
+(`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose `head`
 names it; where the completion's commit is newer, GitHub did not move the pull request onto the
 push, and the implementer carries it with an empty commit of its own, pushes it and completes at
 that new commit. The daemon then moves the issue on. This notice comes each time the pull request
@@ -3243,9 +3243,19 @@ tells nothing: that completion decides the issue.
     request, held on a workflow run waiting for approval or not, and a head whose record a
     listener of a release before #6376 wrote, until a webhook of a listener that marks records
     marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
-    that commit. Beside a listener that marks records it reads it 10 minutes after its first read
-    and then on a wait that doubles up to 6 hours, and writes `ci reconcile reads a head again
-    later: its record carries nothing on by itself` with `retry_in` at each read. Beside a listener
+    that commit. Beside a listener that marks records it does so only while its read shows that a
+    check run or suite names the head's pull request in no webhook of the repository (one that
+    lists pull requests but not the head's with the repository read as its base, whatever its head
+    branch, or one that lists none and is in no `refs/pull/<number>/head` suite, as for a fork's
+    pull request whose CI has started), GitHub answered commit statuses alone where its token holds
+    Commit statuses, the head's CI still runs, a commit status is pending, its status listing
+    failed or a verify stop holds it; otherwise it stamps the head, also where GitHub answered
+    nothing at all, a fork's head included, and writes `ci reconcile stamped a head from its read`
+    with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
+    after such a stamp with no push reaches the record at that time. A head it does read itself it
+    reads 10 minutes after its first read and then on a wait that doubles up to 6 hours, and writes
+    `ci reconcile reads a head again later: its record carries nothing on by itself` with
+    `retry_in` at each read. Beside a listener
     of the release before, which marks no record, it reads every open head again in turn, stamped
     or not, those it has not read first, the newest event first, and then those it read longest
     ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener

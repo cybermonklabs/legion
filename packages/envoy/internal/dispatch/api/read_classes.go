@@ -218,7 +218,7 @@ const asOfCallerDescription = "This route describes the caller now and keeps no 
 	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
 	"The reads of several records pass that token to each single read named. " +
 	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
-	"GET /ws/live also returns that refusal."
+	"GET /ws/live and GET /ws/doc/{room} also return that refusal."
 
 // asOfMemberReadsDescription is what the reads of several records say of as_of and of a
 // read-only token that carries a cut. Both mounts decode the query, so both refuse as_of as an
