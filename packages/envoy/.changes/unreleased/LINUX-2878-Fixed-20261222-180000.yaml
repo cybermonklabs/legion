@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The project repositories read (`GET /api/v2/access/projects/{key}/repositories`) sets its 3.5 s
+  `statement_timeout` in its transaction's `BEGIN`. Its read of the project's row ran before any
+  bound, so a table lock on `projects` held it for as long as the lock was held; it now ends at the
+  read's bound and the route answers 500.
+time: 2026-12-22T18:00:00Z
+custom:
+  Issue: LINUX-2878

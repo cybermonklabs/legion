@@ -7,6 +7,7 @@ package api
 // issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,13 +17,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -349,4 +353,35 @@ func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
 	if got, err := unlisted.Repositories(ctx, "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
 		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
 	}
+}
+
+// The read of the project's row runs under the read's bound (refs.ProjectRepositoriesBegin): the
+// statement_timeout the transaction's BEGIN carries is in force before PostgreSQL parses that read,
+// so while another transaction holds projects ACCESS EXCLUSIVE, PostgreSQL ends the read waiting
+// for the table with SQLSTATE 57014. The caller gives up at 6 s, past the bound, so a read that
+// runs before any bound answers the caller's end instead.
+func TestTheReadOfTheProjectsRowEndsAtTheRepositoriesReadsBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ('WID', 'WID project', 'alice')`)
+	reader := storetest.SingleConnection(t, database)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table projects in access exclusive mode`); err != nil {
+		t.Fatalf("hold projects: %v", err)
+	}
+	caller, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	started := time.Now()
+	_, err = readProjectRepositories(caller, reader.Pool, "WID", false)
+	elapsed := time.Since(started)
+	if code := store.ReadSQLState(err).Code(); code != "57014" {
+		t.Fatalf("the read beside the held projects answered after %s with %v; want PostgreSQL to end it at the read's %s bound with 57014",
+			elapsed, err, refs.ProjectRepositoriesBound)
+	}
+	t.Logf("the read ended after %s with %v", elapsed, err)
 }

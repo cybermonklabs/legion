@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PullRequestURLPattern is a pull request's own URL as an issue's external link names it,
@@ -115,6 +118,17 @@ const (
 	ProjectRepositoriesBound    = 3500 * time.Millisecond
 	projectRepositoriesDeadline = 4500 * time.Millisecond
 )
+
+// ProjectRepositoriesBegin is the BEGIN of the read's route transaction (pgx.TxOptions.BeginQuery):
+// REPEATABLE READ and READ ONLY, with ProjectRepositoriesBound the statement_timeout of each of its
+// statements, in the one message pgx sends for a statement with no argument. So the bound is in
+// force before the transaction reads the project's row, which, and the read after it, PostgreSQL
+// parses waiting for the lock of each table it names: on a connection that has not prepared a
+// statement, pgx sends its parse in a round trip before the one that runs it.
+var ProjectRepositoriesBegin = strings.Join([]string{
+	"begin isolation level repeatable read read only",
+	store.StatementTimeoutSetting(ProjectRepositoriesBound),
+}, "; ")
 
 // projectRepositoriesBoundSetting is what the read sends before its statement, in one batch: its
 // statement_timeout, local to the transaction it reads in.
