@@ -73,7 +73,7 @@ func (d *disagreement) String() string {
 // are distinct, as the loader's are: plan intake refuses two tasks with one ID
 // (packages/daemon/internal/plan/plan_test.go:398-411, "two tasks, one id"), and plan_tasks is keyed
 // by (issue, generation, task) (packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95).
-// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ.
+// Agreement on an out-of-contract fixture does not extend this claim.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
@@ -3868,8 +3868,14 @@ func stepCases() []stepCase {
 		// and takes nothing; with the reviewer's step still stale it owes that start and takes nothing. Go's rerun is
 		// S3's: these fail against a Go before 1d26d7c0 and run on the branch that pairs S3's Go with the copy.
 		{
-			name:   "last_rerun_open_tells_merger",
-			start:  rerunAtMerge(func(s *workflow.State) { s.PullRequest.Approval.Yes = true }),
+			name: "last_rerun_open_tells_merger",
+			start: rerunAtMerge(func(s *workflow.State) {
+				// A saved yes needs a completed approval for this task (approval.go:168–180; review.go:313–316).
+				s.PullRequest.Task = "a"
+				s.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h2"}
+				row := &s.Rows[len(s.Rows)-1]
+				row.Verdict, row.Decision.Entry = workflow.VerdictPass, 1
+			}),
 			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				rerunTakeCheck(t, states[0], effects[0], true, 0)
@@ -4778,11 +4784,7 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// A request for changes during the rejoin's join, then a held approval, through the settle: after the
-			// rejoin a maintainer requested changes again (a returned, c waiting for its attestation), then approved c1
-			// while c waited, and a passed again. c's row holds only the kept completion, no report on this join, so the
-			// settle joins c again at attempt 3, the person's approval held on its row. A Go whose settle passes a
-			// person's approval on the kept completion moves c on; one that does not rejoin on it leaves c waiting.
+			// A rejoin starts a new review, clearing the earlier decision (review.go:1109–1122).
 			name:   "rejoin_unreported_person_approval_rejoins",
 			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 			events: []workflow.Event{workflow.NewSettle(300)},
@@ -4790,32 +4792,38 @@ func stepCases() []stepCase {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.Wait != workflow.WaitJoin || c.JoinAttempt != 3 {
 					t.Errorf("after a passed again c = state %s, wait %q, attempt %d; want it joined again at attempt 3", c.State, c.Wait, c.JoinAttempt)
 				}
-				if d := states[0].Rows[0].Decision; d.State != workflow.DecisionApproved || !d.Person {
-					t.Errorf("c's reviewer's row's decision after the rejoin = %+v, want the person's approval held", d)
+				if d := states[0].Rows[0].Decision; !reflect.DeepEqual(d, workflow.ReviewDecision{}) {
+					t.Errorf("c's reviewer's row's decision after the rejoin = %+v, want the previous decision cleared", d)
 				}
 			},
 		},
 		{
-			// The held approval's end: after that rejoin c's join ended and its reviewer, on the new join (entry 2),
-			// reports at c1: the held approval decides the round on that report, and c passes.
+			// A completion cannot reuse the old human approval instead of giving a verdict (step.go:177–178).
 			name:   "rejoin_held_approval_decides",
 			start:  rejoinRoundHeld(false),
 			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
-					t.Errorf("after c's reviewer's report on the new join c = state %s, wait %q; want it passed on the held approval", c.State, c.Wait)
+				if c, fx := states[0].Tasks[1], effects[0]; c.State != workflow.TaskRunning ||
+					len(fx) != 1 || fx[0].Kind != workflow.EffectRefuse || fx[0].Refuse.Code != "REVIEWER_VERDICT_REQUIRED" {
+					t.Errorf("after c's verdict-less report, c = state %s, effects %+v; want no pass and REVIEWER_VERDICT_REQUIRED", c.State, fx)
 				}
 			},
 		},
 		{
-			// The head check, the control of rejoin_held_approval_decides: the new join moved c's head to c2, and its
-			// reviewer reports at c2. The held approval of c1 approves nothing there: c stays at its reviewer.
-			name:   "rejoin_held_approval_moved_head_control",
-			start:  rejoinRoundHeld(true),
-			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReportAt("c2"))},
+			// A verdict from the new run still has to name the current head (step.go:208–209).
+			name:  "rejoin_held_approval_moved_head_control",
+			start: rejoinRoundHeld(true),
+			events: []workflow.Event{workflow.NewReport(400, func() workflow.Report {
+				r := rejoinRoundReport()
+				r.Verdict = workflow.VerdictPass
+				return r
+			}())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Wait != "" {
 					t.Errorf("after c's reviewer's report at the moved head c = state %s, place %d, wait %q; want it running at its reviewer", c.State, c.At, c.Wait)
+				}
+				if fx := effects[0]; len(fx) != 1 || fx[0].Kind != workflow.EffectRefuse || fx[0].Refuse.Code != "REVIEW_HEAD_MOVED" {
+					t.Fatalf("old-head verdict answered %+v, want REVIEW_HEAD_MOVED", fx)
 				}
 			},
 		},
@@ -4849,11 +4857,14 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The rejoined reviewer's report, other control: the reviewer's own approval of c1, then its completion,
-			// passes c.
-			name:   "rejoined_own_approval_control",
-			start:  rejoinRoundJoined(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "lgtm"}),
-			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
+			// The authorized completion supplies its own verdict (step.go:247–257).
+			name:  "rejoined_own_approval_control",
+			start: rejoinRoundJoined(workflow.ReviewDecision{}),
+			events: []workflow.Event{workflow.NewReport(300, func() workflow.Report {
+				r := rejoinRoundReport()
+				r.Verdict = workflow.VerdictPass
+				return r
+			}())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
 					t.Errorf("after the reviewer's own approval and report c = state %s; want it passed", c.State)
@@ -6727,8 +6738,8 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
-// A start with duplicate IDs and an implementing merge place lies outside the loader's contract.
-// Its mismatch is not part of the copy's agreement claim; a distinct-ID control checks agreement.
+// The plan_tasks primary key prevents the loader from producing this fixture's duplicate IDs.
+// Agreement on this out-of-contract fixture is incidental. The distinct-ID control stays separate.
 func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 	requireLean(t)
 
@@ -6794,14 +6805,8 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 			effects[0].Merge != (workflow.PullRequestKey{Repo: "o/r", Number: 7}) {
 			t.Fatalf("effects = %+v; want only the first duplicate's take-merge", effects)
 		}
-		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d == nil || d.event != 0 || d.kind != workflow.EventSettle || d.field != "State.Tasks[2].State" ||
-			d.goValue != fmt.Sprintf("%#v", reflect.ValueOf(workflow.TaskPassed)) ||
-			d.leanValue != fmt.Sprintf("%#v", reflect.ValueOf(workflow.TaskRunning)) {
-			t.Fatalf("out-of-contract settle disagreement = %v; want event 0, State.Tasks[2].State passed in Go and running in Lean", d)
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+			t.Fatalf("out-of-contract fixture differs: %v %v", d, err)
 		}
 	})
 }
