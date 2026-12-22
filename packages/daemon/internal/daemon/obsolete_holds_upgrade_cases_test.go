@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -144,20 +145,45 @@ const (
 //     and its claim is suspended. A reported member needs no start, so the migration writes none.
 //     It is the control of TestAHeldJoinedGroupWithNoIdentifiableInterruptedMemberStopsTheMigration.
 //
+// A member's claim the idle rule released (suspended_by released) is read as admit's entry rule
+// reads it (entryCovered). Given its run's entry in its own tree, or a later entry, it holds that
+// entry's work, as a live claim does:
+//   - tester_lead_released_at_its_entry, reviewer_member_released_at_its_entry and
+//     reviewer_member_released_above_its_entry: the migration writes no start and no obligation.
+//
+// Given an entry below its run's, or its run's entry in another tree, it is sent the run's entry,
+// as a failed member's claim is:
+//   - tester_lead_released_below_its_entry: the tester's entry 3 is resent once, as for
+//     tester_lead_failed.
+//   - reviewer_member_released_below_its_entry and reviewer_member_released_at_its_entry_in_another_tree:
+//     the reviewer's entry 5 is staged with no start, as for reviewer_member_failed.
+//
 // In each case the task is released to running, the issue's copy stands at testing, and the runs,
 // the claims and the join's reports stay as they were.
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
+	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}
+	suspended := joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}
+	released := func(givenOffset int64, tree string) joinedClaim {
+		return joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, givenOffset: givenOffset, tree: tree}
+	}
 	for _, tc := range []struct {
 		name             string
-		tester, reviewer supervise.ClaimState
+		tester, reviewer joinedClaim
 		reported         []int32
 		recovered        claim.Role
 	}{
-		{name: "reviewer_member_failed", tester: supervise.StateWorking, reviewer: supervise.StateFailed, recovered: claim.RoleReviewer},
-		{name: "tester_lead_failed", tester: supervise.StateFailed, reviewer: supervise.StateWorking, recovered: claim.RoleTester},
-		{name: "every_member_live", tester: supervise.StateWorking, reviewer: supervise.StateWorking},
-		{name: "reported_member_not_live", tester: supervise.StateWorking, reviewer: supervise.StateSuspended, reported: []int32{3}},
+		{name: "reviewer_member_failed", tester: working, reviewer: failed, recovered: claim.RoleReviewer},
+		{name: "tester_lead_failed", tester: failed, reviewer: working, recovered: claim.RoleTester},
+		{name: "every_member_live", tester: working, reviewer: working},
+		{name: "reported_member_not_live", tester: working, reviewer: suspended, reported: []int32{3}},
+		{name: "tester_lead_released_at_its_entry", tester: released(0, ""), reviewer: working},
+		{name: "reviewer_member_released_at_its_entry", tester: working, reviewer: released(0, "")},
+		{name: "reviewer_member_released_above_its_entry", tester: working, reviewer: released(1, "")},
+		{name: "tester_lead_released_below_its_entry", tester: released(-1, ""), reviewer: working, recovered: claim.RoleTester},
+		{name: "reviewer_member_released_below_its_entry", tester: working, reviewer: released(-1, ""), recovered: claim.RoleReviewer},
+		{name: "reviewer_member_released_at_its_entry_in_another_tree", tester: working, reviewer: released(0, "LEGION-500"),
+			recovered: claim.RoleReviewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -167,14 +193,14 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 }
 
 // heldJoinedGroup seeds the held joined group (seedHeldJoinedGroup) with the tester's and the
-// reviewer's claims in the states named and the join's reports, migrates once, and reads the rows
-// before any daemon boots. recovered is the member the migration owes its saved entry, "" for none.
-func heldJoinedGroup(t *testing.T, testerState, reviewerState supervise.ClaimState, reported []int32, recovered claim.Role) {
+// reviewer's claims as named and the join's reports, migrates once, and reads the rows before any
+// daemon boots. recovered is the member the migration owes its saved entry, "" for none.
+func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, reported []int32, recovered claim.Role) {
 	t.Helper()
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool := st.Pool()
-	tester, reviewer := seedHeldJoinedGroup(t, st, testerState, reviewerState, reported)
+	tester, reviewer := seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported)
 	testerOwe := obsoleteHoldOwe{task: joinedTask, place: 2, role: claim.RoleTester, phase: phase.Testing,
 		entry: joinedTesterEntry, claim: tester.Claim}
 	reviewerOwe := obsoleteHoldOwe{task: joinedTask, place: 3, role: claim.RoleReviewer, phase: phase.Reviewing,
@@ -250,13 +276,16 @@ func heldJoinedGroup(t *testing.T, testerState, reviewerState supervise.ClaimSta
 // migration stops, naming the issue and the group's places, and commits nothing: the task and the
 // issue's copy stay held, no start or obligation is written, and the version stays unrecorded.
 // TestAHeldJoinedGroupThroughMigration/reported_member_not_live is the control: the same
-// suspended reviewer, whose report the join took, needs no start, and the migration passes.
+// suspended reviewer, whose report the join took, needs no start, and the migration passes. So is
+// TestAHeldJoinedGroupThroughMigration/reviewer_member_released_at_its_entry: the same reviewer's
+// claim, suspended by the idle rule's release rather than the daemon's, holds its entry.
 func TestAHeldJoinedGroupWithNoIdentifiableInterruptedMemberStopsTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool := st.Pool()
-	seedHeldJoinedGroup(t, st, supervise.StateWorking, supervise.StateSuspended, nil)
+	seedHeldJoinedGroup(t, st, joinedClaim{state: supervise.StateWorking},
+		joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}, nil)
 	runs, claims := obsoleteHoldRuns(t, pool, joinedKey), obsoleteHoldClaims(t, pool, joinedKey)
 
 	_, err := st.Migrate(ctx)
@@ -287,13 +316,23 @@ func TestAHeldJoinedGroupWithNoIdentifiableInterruptedMemberStopsTheMigration(t 
 	}
 }
 
+// joinedClaim is the claim seedHeldJoinedGroup records for one member of the group: its state, the
+// source of a suspended claim's suspension, the entry it was given and served as an offset from its
+// run's entry (0 for the run's entry), and its tree, the issue's own where empty.
+type joinedClaim struct {
+	state       supervise.ClaimState
+	suspendedBy supervise.SuspendSource
+	givenOffset int64
+	tree        string
+}
+
 // seedHeldJoinedGroup seeds the shape an earlier release left at a joined step: a plan of
 // implementer, tester and a reviewer together with the tester; the task held for a failed claim
 // at the tester's step 2 with the join's reports reported; the tester's open run at step 2 with
 // entry 3 and its task, the reviewer's open run at step 3 with entry 5 and its task; the issue's
-// copy held from testing with its hold time; and each member's claim in the state named, given and
-// served its entry. It reads the rows back and answers the tester's and the reviewer's runs.
-func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerState, reviewerState supervise.ClaimState, reported []int32) (tester, reviewer record.Run) {
+// copy held from testing with its hold time; and each member's claim as named (joinedClaim). It
+// reads the rows back and answers the tester's and the reviewer's runs.
+func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32) (tester, reviewer record.Run) {
 	t.Helper()
 	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
 	testerToken, reviewerToken := mustClaimToken(t, joinedKey, claim.RoleTester), mustClaimToken(t, joinedKey, claim.RoleReviewer)
@@ -368,27 +407,26 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerState, reviewerSta
 	}); err != nil {
 		t.Fatalf("load the predecessor's held joined group: %v", err)
 	}
-	for _, member := range []struct {
+	members := []struct {
 		token claim.Token
 		role  claim.Role
-		state supervise.ClaimState
+		claim joinedClaim
 		entry int64
 	}{
-		{testerToken, claim.RoleTester, testerState, joinedTesterEntry},
-		{reviewerToken, claim.RoleReviewer, reviewerState, joinedReviewerEntry},
-	} {
-		c := supervise.Claim{Token: member.token, Project: "legion", Issue: joinedKey, Tree: joinedKey, TreeEpoch: 1,
-			Role: member.role, Generation: 1, ServingGeneration: joinedGeneration, GivenEntry: member.entry, ServedEntry: member.entry,
-			State: member.state, Session: "ses-joined-" + string(member.role)}
-		switch member.state {
-		case supervise.StateFailed:
+		{testerToken, claim.RoleTester, testerClaim, joinedTesterEntry},
+		{reviewerToken, claim.RoleReviewer, reviewerClaim, joinedReviewerEntry},
+	}
+	for _, member := range members {
+		given := member.entry + member.claim.givenOffset
+		c := supervise.Claim{Token: member.token, Project: "legion", Issue: joinedKey, Tree: cmp.Or(member.claim.tree, joinedKey), TreeEpoch: 1,
+			Role: member.role, Generation: 1, ServingGeneration: joinedGeneration, GivenEntry: given, ServedEntry: given,
+			State: member.claim.state, SuspendedBy: member.claim.suspendedBy, Session: "ses-joined-" + string(member.role)}
+		if member.claim.state == supervise.StateFailed {
 			c.Failure, c.FailureCause, c.FailedAt = "the launch budget ran out", supervise.CauseLaunchRefused, now
 			c.Budgets = supervise.Budgets{LaunchFailures: 3}
-		case supervise.StateSuspended:
-			c.SuspendedBy = supervise.SuspendedByDaemon
 		}
 		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("record the %s %s claim: %v", member.state, member.role, err)
+			t.Fatalf("record the %s %s claim: %v", member.claim.state, member.role, err)
 		}
 	}
 
@@ -408,10 +446,14 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerState, reviewerSta
 		t.Fatalf("predecessor task %s for %q at %s %d with reports %v, issue %s from %s, %d matching open member runs; want a failed-claim hold at the tester's step 2 with reports %v, the copy held from testing, and both members' open runs",
 			taskState, reason, kind, position, joined, issuePhase, from, open, reported)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{testerToken: testerState, reviewerToken: reviewerState} {
-		var state string
-		if err := pool.QueryRow(ctx, `select state from claims where token=$1`, string(token)).Scan(&state); err != nil || state != string(want) {
-			t.Fatalf("predecessor claim %s is %q (%v); want %s", token, state, err, want)
+	for _, member := range members {
+		var state, by, tree string
+		var given int64
+		if err := pool.QueryRow(ctx, `select state, suspended_by, given_entry, tree from claims where token=$1`, string(member.token)).
+			Scan(&state, &by, &given, &tree); err != nil || state != string(member.claim.state) || by != string(member.claim.suspendedBy) ||
+			given != member.entry+member.claim.givenOffset || tree != cmp.Or(member.claim.tree, joinedKey) {
+			t.Fatalf("predecessor claim %s is %q by %q, given entry %d, in tree %s (%v); want %+v at run entry %d",
+				member.token, state, by, given, tree, err, member.claim, member.entry)
 		}
 	}
 	if rows := entryStartRows(t, pool, joinedKey); len(rows) != 0 {
