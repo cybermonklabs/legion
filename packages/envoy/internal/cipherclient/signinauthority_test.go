@@ -567,15 +567,17 @@ func TestAnAuthorityWithNoMachineIdentityTradesNothing(t *testing.T) {
 
 // TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife: the broker renews a
 // sign-in's session only while its launcher credential is live, and the credential lasts an hour
-// from each trade, while the access token lives BROKER_ACCESS_TOKEN_SECONDS, which may be an hour
-// too. agent-secrets-helper asks for the sign-in every SignInAskEvery (helper.Broker.keepSignIns),
+// from each trade, while the access token lives BROKER_ACCESS_TOKEN_SECONDS, up to an hour too.
+// agent-secrets-helper asks for the sign-in every SignInAskEvery (helper.Broker.keepSignIns),
 // as this test does on a clock of its own, with the broker minting access tokens of an hour.
 // Rows: every trade goes through, so no ask finds less than two asks' worth of the credential
 // left; and every trade after the first fails, so the asks before the credential lapses each
-// trade again, and the failure is said at WARN, naming when the credential expires. A client
-// that traded by the access token alone traded once, five minutes before the credential lapsed,
-// and said its failure at INFO. The ask is SignInAskEvery itself, so a change of it or of
-// CredentialRenewBefore that leaves fewer than three asks inside the window fails here.
+// trade again, and the failure is said at WARN once the credential is due, naming when it expires.
+// The broker here mints a credential of 40 minutes beside an access token of an hour, so the
+// credential falls due, 25 minutes on (CredentialRenewBefore ahead of its expiry, later than its
+// half life), before the access token's half life, 30 minutes on (renewalAt): the asks trade about
+// every 25 minutes, and a failed trade is tried again at each ask from then until the credential
+// lapses. A SignInAskEvery that leaves fewer than three asks in those 15 minutes fails here.
 func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *testing.T) {
 	t.Parallel()
 	const ask = SignInAskEvery
@@ -608,7 +610,7 @@ func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *
 				if row.fails && n > 0 {
 					return 503, map[string]any{"error": "unavailable"}
 				}
-				expires = at.Add(time.Hour)
+				expires = at.Add(40 * time.Minute)
 				return 200, map[string]any{
 					"access_token": fmt.Sprintf("access-token-%d", n+1), "token_type": "DPoP", "expires_in": 3600,
 					"credential_id": "credential-1", "credential_expires_at": expires.Format(time.RFC3339),
@@ -644,8 +646,8 @@ func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *
 				if least < 2*ask {
 					t.Fatalf("an ask found %s of the credential left; want two asks' worth (%s) at least, so a failed trade is tried again before it lapses", least, 2*ask)
 				}
-				if trades > 6 {
-					t.Fatalf("three hours of asks made %d trades; want one about every 45 minutes, not one at every ask", trades)
+				if trades > 9 {
+					t.Fatalf("three hours of asks made %d trades; want one about every 25 minutes, not one at every ask", trades)
 				}
 				return
 			}

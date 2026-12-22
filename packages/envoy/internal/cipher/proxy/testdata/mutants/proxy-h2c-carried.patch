@@ -3,9 +3,11 @@
 # must fail: TestNoProtocolSwitchIsCarriedOnADecryptedConnection
 # Applied with patch -p1 from a copy.
 
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index 26d0a168268..dd8cf3dc290 100644
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -231,9 +231,7 @@
+@@ -374,9 +374,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
  	case r.Method == http.MethodConnect:
  		s.refuse(w, r, info.callFor(pair{}), http.StatusForbidden, codeProtocolSwitch, "refusing a CONNECT inside a connection the proxy decrypted: it would open a tunnel to the service whose bytes the proxy does not read")
  		return
@@ -14,5 +16,5 @@
 -		return
 +	// MUTANT: an upgrade to h2c is decided and carried like any request.
  	}
- 	// The grant behind this connection's password, read again for this request. A grant that
- 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
+ 	// The route of a call to GitHub's API (githubRoute), which every call line of the request names:
+ 	// its path alone until its GraphQL body, if it is one, is read below.
