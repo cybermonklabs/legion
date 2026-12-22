@@ -140,7 +140,7 @@ func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 		if want := "roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"; err == nil || err.Error() != want {
 			t.Errorf("Load of roles.%s = %v, want %q", name, err, want)
 		}
-		p := plan.Plan{Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}}}, Roles: []plan.PlanRole{{Name: name, Type: plan.TypeTesting}}}
+		p := plan.Plan{Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}}, Roles: []plan.PlanRole{{Name: name, Type: plan.TypeTesting}}}
 		want := []plan.Refusal{{Reason: "the plan defines the role " + name + ", which the deployment or Legion defines already; a role of a plan takes a name of its own."}}
 		if got := plan.Validate(p, deployment); !reflect.DeepEqual(got, want) {
 			t.Errorf("Validate of a plan role %s = %+v, want %+v", name, got, want)

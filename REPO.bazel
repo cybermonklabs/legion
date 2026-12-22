@@ -10,12 +10,16 @@ ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",
     ".jj",
+    # The linked worktrees some setups keep at the repository's root (.gitignore's /.worktrees/):
+    # each is a whole checkout, whose BUILD files would otherwise be packages of this one, and so
+    # subpackages of the root's tree aggregates (bazel/go/defs.bzl).
+    ".worktrees",
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
-    # What the airlock model's lake build writes beside its sources (`models run airlock`, and
-    # //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
-    # leaves the package's files as they were.
+    # What a developer's own lake build in the airlock model's lean/ writes beside its sources, so
+    # a build leaves the package's files as they were; `models run airlock` and
+    # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock build in copies.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
     # What lake build writes beside the daemon cores' Lean copies (internal/core/lean, run from the
     # checkout as its README.md runs it; the Bazel targets build in copies of their own) and beside
