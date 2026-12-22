@@ -151,7 +151,7 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	}
 	var unanswered error
 	for _, value := range installations {
-		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token)
+		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value)
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 			if err != nil {
@@ -178,16 +178,20 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 
 // askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
 // full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error.
-func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, githubRate, error) {
+func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, credential githubInstallation) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
 		return 0, "", githubRate{}, err
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Authorization", "Bearer "+credential.token)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
+	}
+	if quota := s.gitHubQuota; quota != nil {
+		installation := (githubQuotaReply{installation: credential.installation, token: credential.token}).installationOf(request.Header)
+		quota.ObserveWireResponse(installation, request.Method, request.URL.Path, answer)
 	}
 	defer answer.Body.Close()
 	rate := githubRateOf(answer.Header)

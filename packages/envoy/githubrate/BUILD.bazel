@@ -4,9 +4,11 @@ go_library(
     name = "githubrate",
     srcs = [
         "githubrate.go",
+        "graphql_quota.go",
         "limits.go",
         "native.go",
         "native_reader.go",
+        "proxyquota.go",
         "quota.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
