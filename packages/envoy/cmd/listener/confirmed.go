@@ -435,6 +435,13 @@ func (s *roleSend) matchesRegistration(resolved roles.Resolution) bool {
 		s.expectedInstance = resolved.HolderClientInstanceID
 		return true
 	}
+	if resolved.State == roles.Live && resolved.Holder == s.expectedHolder && resolved.Entry.LegionLaunch == 0 {
+		s.record.refuseWith(s.w, http.StatusConflict, outcomeSessionStopped, listenerwire.APIError{
+			Code:  listenerwire.CodeLegionLaunchRegistrationRequired,
+			Error: fmt.Sprintf("the Envoy plugin for role %s and session %s did not register its Legion launch", s.role, s.expectedHolder),
+		})
+		return false
+	}
 	s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 		fmt.Sprintf("role %s is not held by session %s at Legion launch %d", s.role, s.expectedHolder, s.expectedLaunch))
 	return false

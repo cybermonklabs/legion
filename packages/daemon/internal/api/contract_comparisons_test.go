@@ -208,6 +208,7 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
 		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "pending.MinPluginContract == task.MinPluginContract"),
 		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
+		comparedIn("internal/daemon/owner_step_notice.go", "ownerStepPluginFloor", "notice.MinPluginContract > 0"),
 		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
 		comparedIn("internal/store/claims.go", "upsertClaim", "c.Start.MinPluginContract < 0", "c.Start.MinPluginContract != 0"),
 		comparedIn("internal/store/claims.go", "scanClaim", "start.MinPluginContract < 0"),

@@ -1,6 +1,10 @@
 kind: Fixed
 body: |-
-  The daemon records the exact commit an architect accepts. It refuses `sign_off` when the supplied commit differs from the commit being passed. It restarts an owner on an older plugin before sending acceptance work, including an acceptance already open at upgrade.
+  The daemon records the exact commit an architect accepts.
+  It refuses `sign_off` when the supplied commit differs from the commit being passed.
+  An older plugin must restart before taking acceptance work, including an acceptance already open at upgrade.
+  Upgrade the Envoy listener before the daemon.
+  Until then, an architect's acceptance notice waits with one warning and later notices still go out.
 time: 2026-12-22T04:26:41Z
 custom:
   Issue: INFRA-3570

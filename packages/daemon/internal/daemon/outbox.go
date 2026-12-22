@@ -655,6 +655,9 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
 		return
 	}
+	if ownerStepOfRow(row) != nil {
+		return
+	}
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
@@ -746,7 +749,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if step != nil {
-			err := r.finishOwnerStep(ctx, tx, row, *step)
+			err := r.finishOwnerStep(ctx, tx, row, *step, ownerStepDelivery{})
 			if errors.Is(err, record.ErrOutboxLeaseLost) {
 				return nil
 			}
@@ -1089,7 +1092,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 			}
 		}
 		if step := ownerStepOfRow(row); step != nil {
-			if err := r.finishOwnerStep(ctx, tx, row, *step); err != nil {
+			if err := r.finishOwnerStep(ctx, tx, row, *step, ownerStepDelivery{}); err != nil {
 				return err
 			}
 		} else if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
@@ -3110,12 +3113,15 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
 // running the row is the wake only if the architect is given the catch-up to read.
 //
-// An owner-step row ends its notice when its row finishes, told or not, in the finish's own
-// transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
-// its notice out. A told one has its mark written at the publish (ownerStepTold), before that end.
+// A successful bound publish writes its receipt and finishes the row together. A refused or
+// stale notice still records when it left the queue, without a receipt.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	if err := r.deliverNotice(ctx, row, payload); err != nil {
+	var delivered ownerStepDelivery
+	if err := r.deliverNotice(ctx, row, payload, &delivered); err != nil {
 		return err
+	}
+	if step := payload.OwnerStep; step != nil {
+		return r.settleOwnerStep(ctx, row, *step, delivered)
 	}
 	return r.settleTold(ctx, row, payload)
 }
@@ -3224,7 +3230,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
 // attempt whose text withholds it until the key is told (withheldKept, which says why the mark
 // does not wait for the answer).
-func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice, delivered *ownerStepDelivery) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
 	}
@@ -3447,6 +3453,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		recipient, published = r.notices.PublishRegistered(ctx, topic, summary, notice, dedupeKey,
 			notify.Registration{Session: told.Session, Launch: told.Generation})
+		if errors.Is(published, notify.ErrEnvoyLaunchNotRegistered) {
+			return r.refreshOwnerStepEnvoy(ctx, row, issue, architect, told, payload, published)
+		}
+		if errors.Is(published, notify.ErrRegisteredPublishUnavailable) {
+			return r.waitForOwnerStepEnvoy(row, architect, "Envoy listener too old", published)
+		}
 		if errors.Is(published, notify.ErrRegistrationChanged) {
 			return routineWaiting{err: fmt.Errorf("%w: %w", errNoticeWaits, published)}
 		}
@@ -3454,8 +3466,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		recipient, published = r.publishTo(ctx, topic, summary, notice, dedupeKey)
 	}
 	if published == nil && payload.OwnerStep != nil {
-		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
-			return err
+		if mark, ok := ownerToldMark(told, recipient); ok {
+			*delivered = ownerStepDelivery{owner: architect, told: mark}
 		}
 	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)

@@ -99,7 +99,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
-		Reason: task, OwnerStep: &run})
+		Reason: task, OwnerStep: &run, MinPluginContract: e.cfg.AcceptancePluginContract})
 }
 
 // reissueOpenAcceptances queues a notice for a live owner acceptance that has none pending.

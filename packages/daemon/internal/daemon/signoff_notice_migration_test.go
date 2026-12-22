@@ -394,7 +394,7 @@ func runSignoffProjectBoot(t *testing.T, st *store.Store, records record.Store, 
 	}
 	engine := workflow.New(records, workflow.Config{
 		Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Pods: pods, Clock: func() time.Time { return at },
+		Pods: pods, Clock: func() time.Time { return at }, AcceptancePluginContract: api.AcceptancePluginContract(),
 	}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: st.Pool(), dispatchProject: project, handlers: []intake.Handler{engine}, log: quietLogger()}
 	w.runBooted(t.Context(), boot)

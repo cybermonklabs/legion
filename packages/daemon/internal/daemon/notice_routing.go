@@ -319,8 +319,8 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // start or end while it waits, and by the rule its own publish follows (noticeArchitect). An
 // earlier row whose architect cannot be resolved is no architect's, so it holds back no later
 // notice; it finishes on its own attempt (notice).
-// An acceptance with an unavailable plugin also holds nothing back: it stays owed, but
-// waiting for a compatible launch must not stop the owner from receiving other work.
+// An acceptance the registered plugins or listener cannot deliver stays owed without stopping
+// the owner from receiving other notices.
 //
 // The moment is what the row behind it waits for: an earlier row the wake pacing holds is due
 // minutes out — at the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or, for
@@ -338,7 +338,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 			continue
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok || notice.OwnerStep != nil && strings.HasPrefix(other.LastError, ownerStepPluginUnavailable) {
+		if !ok || notice.OwnerStep != nil && ownerStepUnavailable(other.LastError) {
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]

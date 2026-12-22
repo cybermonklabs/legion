@@ -13,13 +13,16 @@ The replacement's first task prompt gives the relaunch record before the task in
 The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
 A registration below the minimum is accepted, a launch's included, and keeps its recorded contract: the work's delivery decides the relaunch, which runs once for that work, and a relaunched process that still registers below the minimum is not relaunched again; its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed` (`registered`, `required`) and the work stays owed.
 
-The daemon uses entry `20261222042641` (`signoff-read-commit`) to decide which plugin can receive an owner's acceptance.
-The notice waits until the owner registers a compatible plugin and that launch holds the owner's role in Envoy.
-An incompatible owner restarts with the notice.
+Each owner's acceptance notice names its minimum Legion plugin contract, from entry `20261222042641` (`signoff-read-commit`).
+The notice waits until the owner registers a compatible Legion plugin and that launch holds the owner's role in Envoy.
+The daemon may restart the owner once to load plugins that meet both requirements.
 On its first boot after upgrade, each project's daemon tells its open acceptances again if they have no notice waiting.
 The shared schema migration queues no notices.
 Upgrade the Envoy listener before the daemon.
-An older listener does not accept a publish bound to a registration, so the daemon keeps the notice queued instead of sending it without the check.
+An older listener does not serve registered publication.
+The daemon logs one warning and leaves the acceptance queued without blocking later notices.
+Use a `pi-envoy` or `claude-envoy` release that sends `legion_launch` on registration.
+If the registered Envoy plugin lacks this capability, the daemon warns and leaves the acceptance queued without blocking other notices.
 
 When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
 `claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.

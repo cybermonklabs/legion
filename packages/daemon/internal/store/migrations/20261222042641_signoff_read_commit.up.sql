@@ -2,6 +2,9 @@
 -- An older sign-off has no recorded read commit. Do not invent one.
 --
 -- A rollback of one project stops only its daemon, then runs:
+-- update outbox set payload = payload - 'minPluginContract'
+-- where kind = 'notice' and payload->>'kind' = 'owner-step' and payload ? 'minPluginContract'
+-- and issue in (select key from issues where project = '<PROJECT>');
 -- delete from processed_events where source = 'daemon' and event_id = 'owner-sign-off-upgrade:<PROJECT>';
 -- Replace <PROJECT> with that project's key. The next upgrade requeues its open acceptances.
 -- Leave the schema while another project runs this release.
@@ -10,6 +13,8 @@
 -- Completed acceptance runs keep their end commit.
 --
 -- begin;
+-- update outbox set payload = payload - 'minPluginContract'
+-- where kind = 'notice' and payload->>'kind' = 'owner-step' and payload ? 'minPluginContract';
 -- delete from processed_events where source = 'daemon' and event_id like 'owner-sign-off-upgrade:%';
 -- alter table if exists step_sign_offs drop column if exists read_commit;
 -- delete from schema_version where version = 20261222042641;

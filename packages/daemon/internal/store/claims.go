@@ -695,9 +695,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	if c.Start.MinPluginContract < 0 {
 		return fmt.Errorf("put claim %s: negative start plugin contract floor %d", c.Token, c.Start.MinPluginContract)
 	}
-	if c.Start.Obligation != (supervise.StartObligation{}) || c.Start.MinPluginContract != 0 {
+	if c.Start.Obligation != (supervise.StartObligation{}) || c.Start.MinPluginContract != 0 || c.EnvoyNoticeRelaunched {
 		if startObligation, err = json.Marshal(storedStartWork{
 			StartObligation: c.Start.Obligation, MinPluginContract: c.Start.MinPluginContract,
+			EnvoyNoticeRelaunched: c.EnvoyNoticeRelaunched,
 		}); err != nil {
 			return fmt.Errorf("put claim %s: encode its start work: %w", c.Token, err)
 		}
@@ -1973,6 +1974,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask,
 		Obligation: start.StartObligation, MinPluginContract: start.MinPluginContract,
 	}
+	c.EnvoyNoticeRelaunched = start.EnvoyNoticeRelaunched
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
 	}
@@ -2195,7 +2197,8 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 // when it writes a start, so its replacement has no inherited floor.
 type storedStartWork struct {
 	supervise.StartObligation
-	MinPluginContract int `json:"minPluginContract,omitempty"`
+	MinPluginContract     int  `json:"minPluginContract,omitempty"`
+	EnvoyNoticeRelaunched bool `json:"envoyNoticeRelaunched,omitempty"`
 }
 
 // A pending delivery's floor belongs to that delivery, not its claim. An

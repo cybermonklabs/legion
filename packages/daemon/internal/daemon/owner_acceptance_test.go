@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -634,6 +635,88 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 			t.Fatalf("the ready after the retry queued %d owner-steps, want one", told)
 		}
 	})
+}
+
+func TestAReplacementReadyBeforeTheOldNoticeSettlesStillGetsTheAcceptance(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: now, started: now})
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf("default", 1, 0), now))
+	owner, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found {
+		t.Fatalf("read the owner: found %t, error %v", found, err)
+	}
+	publisher := &registeredReplyHook{}
+	publisher.afterStored = func(registration notify.Registration) error {
+		if registration.Launch != owner.Generation {
+			return nil
+		}
+		replacement := owner
+		replacement.Generation++
+		replacement.ServingGeneration = replacement.Generation
+		if err := r.st.PutClaim(r.ctx, replacement); err != nil {
+			return fmt.Errorf("record the replacement: %w", err)
+		}
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", "replacement-ready-before-publish-answer",
+			intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: replacement.Generation},
+			ownerEngine(t, r.st, r.records, now)); err != nil {
+			return fmt.Errorf("apply the replacement's ready: %w", err)
+		}
+		if queued, _ := r.told(); queued != 1 {
+			t.Errorf("while the old publish is in flight, %d acceptance notices are queued, want the original row only", queued)
+		}
+		return nil
+	}
+	run := func(registered supervise.Claim, at time.Time) {
+		t.Helper()
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		if _, _, err := createPinnedForTest(t, sup, r.ctx, registered, ""); err != nil {
+			t.Fatalf("supervise launch %d: %v", registered.Generation, err)
+		}
+		if err := ownerRunner(r.pool, r.records, publisher, sup, func() time.Time { return at }).RunOnce(r.ctx); err != nil {
+			t.Fatalf("run the outbox at launch %d: %v", registered.Generation, err)
+		}
+	}
+	run(owner, now)
+	if queued, _ := r.told(); queued != 1 {
+		t.Errorf("after the old publish returned, %d acceptance notices are queued, want one owed to the replacement", queued)
+	}
+	if at := noticeEndedOf(t, r.pool, r.issue.Key, 1); !at.IsZero() {
+		t.Errorf("the old forward ended the notice at %v before the replacement received it", at)
+	}
+	replacement, found, err := r.st.ReadClaim(r.ctx, r.token)
+	if err != nil || !found || replacement.Generation != owner.Generation+1 {
+		t.Fatalf("the replacement did not finish ready before settlement: %+v, found %t, error %v", replacement, found, err)
+	}
+	run(replacement, now.Add(time.Minute))
+	want := []notify.Registration{{Session: owner.Session, Launch: owner.Generation}, {Session: replacement.Session, Launch: replacement.Generation}}
+	if !slices.Equal(publisher.registered, want) {
+		t.Fatalf("without the silence sweep, the publishes reached %+v, want %+v", publisher.registered, want)
+	}
+	if queued, _ := r.told(); queued != 0 {
+		t.Fatalf("after the replacement receives its acceptance, %d notices are still queued", queued)
+	}
+	var got record.OwnerTold
+	if err := r.pool.QueryRow(r.ctx, `select owner_told_launch, owner_told_session from step_starts
+		where issue = $1 and task = 'default' and place = 5 and starts = 1`, r.issue.Key).
+		Scan(&got.Launch, &got.Session); err != nil || got != (record.OwnerTold{Launch: replacement.Generation, Session: replacement.Session}) {
+		t.Fatalf("durable receipt = %+v (%v), want the replacement %s at launch %d", got, err, replacement.Session, replacement.Generation)
+	}
+}
+
+type registeredReplyHook struct {
+	outboxPublisher
+	registered  []notify.Registration
+	afterStored func(notify.Registration) error
+}
+
+func (p *registeredReplyHook) PublishRegistered(ctx context.Context, topic, message string, payload any, key string, registration notify.Registration) (string, error) {
+	holder, err := p.outboxPublisher.PublishRegistered(ctx, topic, message, payload, key, registration)
+	if err != nil {
+		return holder, err
+	}
+	p.registered = append(p.registered, registration)
+	return holder, p.afterStored(registration)
 }
 
 // markOwnerStepTold records the recipient of notice, refusing a notice with no stored run.

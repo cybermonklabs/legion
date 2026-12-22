@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A Pi Envoy plugin running under Legion registers its launch generation.
+  The Legion daemon requires this information to send an owner's acceptance to the correct process.
+time: 2026-12-22T13:05:49Z
+custom:
+    Issue: pr12045

@@ -173,6 +173,9 @@ const CodeRoleClaimNotWritten = "role_claim_not_written"
 // publish that names no source session leaves the code out.
 const CodeRoleNotKept = "role_not_kept"
 
+// CodeLegionLaunchRegistrationRequired distinguishes an old Envoy plugin from a changed holder.
+const CodeLegionLaunchRegistrationRequired = "legion_launch_registration_required"
+
 // CodeMalformedRecord is the code of the Legion agent registry routes' FaultStatus for a record
 // the legion_agents bucket holds that the listener cannot decode (a session's entry, an index
 // key's or a project's answering record): on a read that meets it, and on an entry write, PUT

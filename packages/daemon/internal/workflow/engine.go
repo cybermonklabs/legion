@@ -66,7 +66,8 @@ type Config struct {
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
-	WorkerSilence time.Duration
+	WorkerSilence            time.Duration
+	AcceptancePluginContract int
 	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
 	// the number of times the sessions of one run of a step may end, whenever each ended, before the
 	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the

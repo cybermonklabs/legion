@@ -13,6 +13,7 @@ import {
   type SubscribeResult,
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import {
   createRegistrationState,
   type DialLimit,
@@ -865,6 +866,18 @@ describe("the serial queues", () => {
 });
 
 describe("refreshRegistration", () => {
+  test("includes the launch of a Legion-managed process in its registration", async () => {
+    const restore = captureEnvironment(["LEGION_GENERATION"]);
+    try {
+      process.env["LEGION_GENERATION"] = "37";
+      const { state, registrations } = createHarness();
+      await state.refreshRegistration(registrationFor("ses_a"));
+      expect(registrations[0]?.legionLaunch).toBe(37);
+    } finally {
+      restore();
+    }
+  });
+
   test("carries the client instance id, takes this session's abandoned holds back, and times the registration", async () => {
     const harness = createHarness();
     const { state, control, registrations, handBacks } = harness;

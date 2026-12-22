@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,6 +118,47 @@ func TestBoundPublishDoesNotReachTheRolesReplacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBoundPublishDistinguishesAnOlderEnvoyRegistrationFromAMovedHolder(t *testing.T) {
+	t.Parallel()
+	rig := newRoleClaimRenewalRig(t)
+	const role, holder = "bound-older-envoy", "ses_bound_older_envoy"
+	const instance = "11111111111111111111111111111111"
+	register := func(launch uint64) {
+		t.Helper()
+		body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: holder, SelfSubscribed: true,
+			ClientInstanceID: instance, LegionLaunch: launch,
+			Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "owner"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := httptest.NewRecorder()
+		rig.subscribe.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(body)))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("register the Envoy plugin: %d %s", answer.Code, answer.Body)
+		}
+		if _, err := rig.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{
+			SessionID: holder, MachineID: "test-machine", Role: role, ClientInstanceID: instance,
+		}); err != nil {
+			t.Fatalf("claim the owner role: %v", err)
+		}
+	}
+	register(0)
+	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent",` +
+		`"message":"the owner's acceptance","keep":false,"handoff":false,"expected_holder":"` + holder + `","expected_launch":3}`
+	refused, _ := publishToRole(t, rig.deps, role, body)
+	var failure listenerwire.APIError
+	if err := json.Unmarshal(refused.Body.Bytes(), &failure); err != nil ||
+		refused.Code != http.StatusConflict || failure.Code != "legion_launch_registration_required" {
+		t.Errorf("publish with the old Envoy registration = %d %s, want 409 naming the missing launch capability", refused.Code, refused.Body)
+	}
+	if got := storedForwards(t, rig.deps.client, contracts.LegacyAgentSubject(holder)); got != 0 {
+		t.Fatalf("the older plugin received %d forwards, want none", got)
+	}
+	register(3)
+	frames := startStandIn(t, testnats.URL(t), holder)
+	requireDeliveredTo(t, rig.deps, frames, role, holder, body)
 }
 
 // With the compatibility setting off, a publish that names no source session, to a role no live

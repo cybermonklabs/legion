@@ -103,6 +103,36 @@ func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
 	}
 }
 
+func TestMissingEnvoyLaunchCapabilityReplacesOnlyTheAdmittedRegistrationOnce(t *testing.T) {
+	t.Parallel()
+	h := noticeOwnerHarness(t, noticeTestFloor)
+	run := func(checked NoticeRegistration) {
+		t.Helper()
+		if err := h.m.RefreshNoticeEnvoy(h.ctx, checked, noticeTestFloor, func(context.Context) (bool, error) {
+			return true, nil
+		}); err != nil {
+			t.Fatalf("refresh the Envoy plugin: %v", err)
+		}
+	}
+	original := h.m.View().Claim
+	run(NoticeRegistration{Session: original.Session, Generation: original.Generation + 1})
+	if wake := h.m.View().WakeWaiting; wake != nil {
+		t.Fatalf("the refusal of a different registration queued a wake: %+v", wake)
+	}
+	run(NoticeRegistration{Session: original.Session, Generation: original.Generation})
+	wake := h.wantWaitingWake(WakeLaunch)
+	h.advance(wake.At.Sub(h.clock.Now()))
+	h.wantStarts(h.token, 2)
+	h.reach(StateShimConnected)
+	registerNoticeOwner(h, noticeTestFloor)
+	replacement := h.m.View().Claim
+	run(NoticeRegistration{Session: replacement.Session, Generation: replacement.Generation})
+	if wake := h.m.View().WakeWaiting; wake != nil {
+		t.Fatalf("the replacement still lacking the Envoy capability queued a second restart: %+v", wake)
+	}
+	h.wantStarts(h.token, 2)
+}
+
 func noticeOwnerHarness(t *testing.T, contract int) *harness {
 	t.Helper()
 	h := newBareHarness(t)

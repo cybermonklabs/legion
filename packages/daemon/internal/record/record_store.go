@@ -779,6 +779,7 @@ type Store interface {
 	// another agent's than the step's, the record it writes names no session (workflow's
 	// baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	LockOwnerRegistration(ctx context.Context, tx pgx.Tx, owner claim.Token) (OwnerTold, error)
 	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
 	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):
 	// the route records a submission before it asks GitHub and answers a retry from that row, the

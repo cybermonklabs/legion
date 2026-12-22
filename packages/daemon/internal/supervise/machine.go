@@ -792,6 +792,8 @@ type Claim struct {
 	// recorded (relaunchMarked); that write comes before the runtime starts the process
 	// (commitPluginRelaunch).
 	PluginRelaunchFor int
+	// EnvoyNoticeRelaunched prevents a loop if the configured Envoy plugin still lacks launch binding.
+	EnvoyNoticeRelaunched bool
 	// AgentResumeGeneration is the generation of the launch that had Oh My Pi resume the claim's
 	// session by its id itself (`--resume=<session id>`, runtime.SpawnSpec.ResumeByAgent), and 0
 	// where no such launch is outstanding. start sets it, and only while it is 0, with the launch
@@ -5495,6 +5497,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.EnvoyNoticeRelaunched = l.intent != nil && l.intent.notice != nil && l.intent.notice.envoy != (NoticeRegistration{})
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
 	} else {

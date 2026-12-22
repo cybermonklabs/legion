@@ -993,15 +993,17 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Generation, want.Locator = supervise.StateLaunching, 3, nil
 	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3, MinPluginContract: 351}
+	want.EnvoyNoticeRelaunched = true
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	if got := onlyClaim(t, store); got.Start != want.Start {
-		t.Fatalf("the launching claim reads back the start %+v, want %+v", got.Start, want.Start)
+	if got := onlyClaim(t, store); got.Start != want.Start || !got.EnvoyNoticeRelaunched {
+		t.Fatalf("the launching claim reads back start %+v and Envoy refresh %t, want %+v and a recorded refresh", got.Start, got.EnvoyNoticeRelaunched, want.Start)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.Start = supervise.StartWork{}
+	want.EnvoyNoticeRelaunched = false
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}

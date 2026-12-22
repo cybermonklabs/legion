@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An Envoy client can include its Legion launch generation when it registers.
+  Envoy uses that generation to direct work to the process the daemon admitted.
+time: 2026-12-22T13:05:49Z
+custom:
+    Issue: pr12045

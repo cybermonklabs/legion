@@ -212,6 +212,8 @@ type Registration struct {
 }
 
 var ErrRegistrationChanged = errors.New("the role's admitted registration no longer holds it")
+var ErrEnvoyLaunchNotRegistered = errors.New("the Envoy plugin did not register its Legion launch")
+var ErrRegisteredPublishUnavailable = errors.New("the Envoy listener does not serve registered publishes")
 
 // PublishRegistered uses the same envelope and role transport as Publish. Its route requires
 // the listener to bind its forward rather than letting an older listener ignore the check.
@@ -325,8 +327,17 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	if registration.Session != "" && response.StatusCode == http.StatusConflict {
-		return published{}, fmt.Errorf("%w: %v", ErrRegistrationChanged, refusal)
+	if registration.Session != "" {
+		switch response.StatusCode {
+		case http.StatusNotFound:
+			return published{}, fmt.Errorf("%w: %v", ErrRegisteredPublishUnavailable, refusal)
+		case http.StatusConflict:
+			var failure listenerwire.APIError
+			if !cut && json.Unmarshal(answered, &failure) == nil && failure.Code == listenerwire.CodeLegionLaunchRegistrationRequired {
+				return published{}, fmt.Errorf("%w: %v", ErrEnvoyLaunchNotRegistered, refusal)
+			}
+			return published{}, fmt.Errorf("%w: %v", ErrRegistrationChanged, refusal)
+		}
 	}
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }

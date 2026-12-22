@@ -73,25 +73,45 @@ func (m *Machine) AdmitNotice(ctx context.Context, floor int, stands func(contex
 		return NoticeRegistration{}, false, nil
 	}
 	if !m.claim.NeedsPluginContract(floor) {
-		return NoticeRegistration{Session: m.claim.Session, Generation: m.claim.Generation}, true, nil
+		return m.noticeRegistration(), true, nil
 	}
+	return NoticeRegistration{}, false, m.refreshForNotice(ctx, &noticePluginRefresh{floor: floor, stands: stands})
+}
+
+func (m *Machine) noticeRegistration() NoticeRegistration {
+	return NoticeRegistration{Session: m.claim.Session, Generation: m.claim.Generation}
+}
+
+// RefreshNoticeEnvoy repairs the admitted process only when the listener refused its missing
+// Envoy launch capability. A replacement that still lacks it will not be restarted again.
+func (m *Machine) RefreshNoticeEnvoy(ctx context.Context, checked NoticeRegistration, floor int, stands func(context.Context) (bool, error)) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "RefreshNoticeEnvoy"
+	if m.noticeRegistration() != checked || m.claim.EnvoyNoticeRelaunched {
+		return nil
+	}
+	return m.refreshForNotice(ctx, &noticePluginRefresh{floor: floor, stands: stands, envoy: checked})
+}
+
+func (m *Machine) refreshForNotice(ctx context.Context, notice *noticePluginRefresh) error {
 	if err := m.rereadWait(); err != nil {
-		return NoticeRegistration{}, false, err
+		return err
 	}
 	m.dropEndedPauseHold()
 	if m.wake != nil || !m.canRefreshForNotice() {
-		return NoticeRegistration{}, false, nil
+		return nil
 	}
 	if _, held := m.pauseHolds(); held {
-		return NoticeRegistration{}, false, nil
+		return nil
 	}
-	if stillOwed, err := stands(ctx); err != nil || !stillOwed {
-		return NoticeRegistration{}, false, err
+	if stillOwed, err := notice.stands(ctx); err != nil || !stillOwed {
+		return err
 	}
-	if available, err := m.pluginRefreshAvailable(ctx, floor); err != nil || !available {
-		return NoticeRegistration{}, false, err
+	if available, err := m.pluginRefreshAvailable(ctx, notice.floor); err != nil || !available {
+		return err
 	}
-	return NoticeRegistration{}, false, m.relaunchPlugin(ctx, WakeLaunch, "notice", &noticePluginRefresh{floor: floor, stands: stands})
+	return m.relaunchPlugin(ctx, WakeLaunch, "notice", notice)
 }
 
 func (m *Machine) canRefreshForNotice() bool {
@@ -102,6 +122,7 @@ func (m *Machine) canRefreshForNotice() bool {
 type noticePluginRefresh struct {
 	floor  int
 	stands func(context.Context) (bool, error)
+	envoy  NoticeRegistration
 }
 
 // NeedsPluginContract reports whether this registration cannot take work with the given floor.
@@ -440,8 +461,12 @@ func (m *Machine) pluginRefreshAtWake(ctx context.Context, intent *pluginIntent)
 	var floor int
 	if notice := intent.notice; notice != nil {
 		floor = notice.floor
-		if (!retrying && !m.canRefreshForNotice()) || !m.claim.NeedsPluginContract(floor) {
-			return "supervise: this plugin refresh is dropped: the claim is busy or its plugin already meets the notice's floor", nil
+		needsRefresh := m.claim.NeedsPluginContract(floor)
+		if notice.envoy != (NoticeRegistration{}) {
+			needsRefresh = retrying || m.noticeRegistration() == notice.envoy
+		}
+		if (!retrying && !m.canRefreshForNotice()) || !needsRefresh {
+			return "supervise: this plugin refresh is dropped: the claim is busy or its registration no longer needs a replacement", nil
 		}
 		holds, err := notice.stands(ctx)
 		if err != nil {

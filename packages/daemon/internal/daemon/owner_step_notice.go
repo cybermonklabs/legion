@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -22,6 +23,10 @@ const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptan
 
 // This retry is still owed, but does not order unrelated notices behind work it cannot deliver.
 const ownerStepPluginUnavailable = "owner acceptance plugin unavailable:"
+
+func ownerStepUnavailable(lastError string) bool {
+	return strings.HasPrefix(lastError, ownerStepPluginUnavailable)
+}
 
 // ownerStepRuns says whether the notice's stored run of the current generation remains open
 // and the issue stands unheld. An ended run or a held issue makes the notice stale.
@@ -47,7 +52,7 @@ func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue
 	if !ok {
 		return supervise.NoticeRegistration{}, fmt.Errorf("%w: notice row %d waits for %s to register", errNoticeWaits, row.ID, architect)
 	}
-	floor := api.AcceptancePluginContract()
+	floor := ownerStepPluginFloor(notice)
 	step := *notice.OwnerStep
 	checked, ready, err := machine.AdmitNotice(ctx, floor, func(ctx context.Context) (bool, error) {
 		return r.ownerStepRuns(ctx, issue.Key, issue.Generation, step)
@@ -57,7 +62,7 @@ func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue
 	}
 	var unavailable *supervise.PluginContractUnavailable
 	if errors.As(err, &unavailable) && !unavailable.InstallUnknown {
-		if !strings.HasPrefix(row.LastError, ownerStepPluginUnavailable) {
+		if !ownerStepUnavailable(row.LastError) {
 			r.log.Warn("outbox owner-step waits for an unavailable plugin",
 				"row", row.ID, "issue", row.Issue, "claim", architect, "registered", unavailable.Registered, "required", unavailable.Required)
 		}
@@ -71,28 +76,57 @@ func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue
 	return supervise.NoticeRegistration{}, fmt.Errorf("%w: notice row %d waits for %s on plugin contract %d", errNoticeWaits, row.ID, architect, floor)
 }
 
-// ownerStepTold records on the run step names whom its owner-step reached
-// (record.Store.MarkOwnerStepTold), in a transaction of its own before the row is finished, by the
-// one rule of told (ownerToldMark). A published row is deleted, so this is what the owner's
-// catch-up at a later ready reads to tell the acceptance only to a session that was not given it
-// (workflow's claimReady): between the publish and the row's deletion the row itself is still
-// queued, which that ready reads as the acceptance being told already. A mark that names nobody
-// records nothing. It writes no end of the notice: the row's finish writes that (finishOwnerStep).
-func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.NoticeRegistration, recipient string) error {
-	mark, ok := ownerToldMark(told, recipient)
-	if !ok {
+func ownerStepPluginFloor(notice record.Notice) int {
+	if notice.MinPluginContract > 0 {
+		return notice.MinPluginContract
+	}
+	// An open notice can have been queued before this release started stamping it.
+	return api.AcceptancePluginContract()
+}
+
+// Envoy checks its registration at the forwarding boundary, after Legion checks its own.
+// A receiver that cannot report its launch did not take the notice.
+func (r *outbox) refreshOwnerStepEnvoy(ctx context.Context, row record.OutboxRow, issue record.Issue, architect claim.Token,
+	checked supervise.NoticeRegistration, notice record.Notice, refused error,
+) error {
+	if machine, ok := r.supervisor.Machine(architect); ok {
+		step := *notice.OwnerStep
+		if err := machine.RefreshNoticeEnvoy(ctx, checked, ownerStepPluginFloor(notice), func(ctx context.Context) (bool, error) {
+			return r.ownerStepRuns(ctx, issue.Key, issue.Generation, step)
+		}); err != nil {
+			refused = errors.Join(refused, err)
+		}
+	}
+	return r.waitForOwnerStepEnvoy(row, architect, "no Legion launch registered", refused)
+}
+
+func (r *outbox) waitForOwnerStepEnvoy(row record.OutboxRow, architect claim.Token, cause string, refused error) error {
+	if !ownerStepUnavailable(row.LastError) {
+		r.log.Warn("outbox owner-step waits for unavailable Envoy delivery",
+			"row", row.ID, "issue", row.Issue, "claim", architect, "cause", cause)
+	}
+	return routineWaiting{err: fmt.Errorf("%s %w: %s: %w", ownerStepPluginUnavailable, errNoticeWaits, cause, refused)}
+}
+
+// ownerStepDelivery exists only after the listener stored a forward for the bound registration.
+type ownerStepDelivery struct {
+	owner claim.Token
+	told  record.OwnerTold
+}
+
+func (r *outbox) settleOwnerStep(ctx context.Context, row record.OutboxRow, step record.NoticeStep, delivery ownerStepDelivery) error {
+	if r.failFinish != nil {
+		if err := r.failFinish(row); err != nil {
+			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		}
+	}
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.finishOwnerStep(ctx, tx, row, step, delivery)
+	})
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
 		return nil
 	}
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
-		if err != nil || !ok {
-			return err
-		}
-		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
-	}); err != nil {
-		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
-	}
-	return nil
+	return err
 }
 
 // ownerStepKey is the key an owner-step notice's payload carries its run under
@@ -140,13 +174,28 @@ func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
 // too, through endRefused, so its notice ends beside the delete either way. A copy a receipt_timeout
 // answer queued (reholdNotice) is a row of its own and ends its notice again when it finishes;
 // while it is queued, the periodic pass tells the owner nothing (workflow's owedOwnersStep).
-func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.OutboxRow, step record.NoticeStep) error {
+func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.OutboxRow, step record.NoticeStep, delivery ownerStepDelivery) error {
 	if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 		return err
 	}
 	run, ok, err := r.records.RunOfNotice(ctx, tx, row.Issue, step)
 	if err != nil || !ok {
 		return err
+	}
+	if delivery.owner != "" && run.Mark == record.RunOpen {
+		current, err := r.records.LockOwnerRegistration(ctx, tx, delivery.owner)
+		if err != nil {
+			return err
+		}
+		// If ready saved the next launch first, it could still see this row pending.
+		// Roll back the delete so the replacement can take the same notice. Otherwise,
+		// ready cannot save that launch until the delete and its receipt are visible.
+		if current != delivery.told {
+			return routineWaiting{err: fmt.Errorf("%w: %w", errNoticeWaits, notify.ErrRegistrationChanged)}
+		}
+		if err := r.records.MarkOwnerStepTold(ctx, tx, run.Ref, delivery.told); err != nil {
+			return err
+		}
 	}
 	return r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.now())
 }

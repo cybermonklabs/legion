@@ -58,11 +58,13 @@ func TestPublishRegisteredNeverFallsBackToAnUnboundPublish(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		status     int
+		want       error
 	}{
-		{"older listener", `{"error":"not found"}`, http.StatusNotFound},
-		{"changed registration", `{"error":"holder changed"}`, http.StatusConflict},
-		{"wrong recipient", `{"holder":"ses_other"}`, http.StatusOK},
-		{"admitted recipient", `{"holder":"ses_owner"}`, http.StatusOK},
+		{"older listener", `{"error":"not found"}`, http.StatusNotFound, ErrRegisteredPublishUnavailable},
+		{"changed registration", `{"error":"holder changed"}`, http.StatusConflict, ErrRegistrationChanged},
+		{"missing Envoy launch", `{"code":"legion_launch_registration_required","error":"no Legion launch registered"}`, http.StatusConflict, ErrEnvoyLaunchNotRegistered},
+		{"wrong recipient", `{"holder":"ses_other"}`, http.StatusOK, nil},
+		{"admitted recipient", `{"holder":"ses_owner"}`, http.StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +88,8 @@ func TestPublishRegisteredNeverFallsBackToAnUnboundPublish(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || holder != "" || errors.Is(err, ErrRegistrationChanged) != (tc.status == http.StatusConflict) {
-				t.Fatalf("publish = %q, %v, want a refusal with no accepted recipient", holder, err)
+			if err == nil || holder != "" || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("publish = %q, %v, want a refusal with no accepted recipient and cause %v", holder, err, tc.want)
 			}
 		})
 	}

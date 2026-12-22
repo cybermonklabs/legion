@@ -186,6 +186,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
 			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
 		}
+		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && value.OwnerStep == nil) {
+			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on an owner-step notice")
+		}
 		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
 			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
 		}

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A registered role publish reaches only the session and Legion launch that a daemon admitted.
+  Envoy does not keep the message for another process.
+  Upgrade the listener before deploying a Legion daemon that requires this route.
+time: 2026-12-22T13:05:49Z
+custom:
+    Issue: pr12045

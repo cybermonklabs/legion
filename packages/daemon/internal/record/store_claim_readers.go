@@ -331,6 +331,22 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
+// LockOwnerRegistration fences notice settlement against the claim write that precedes ready.
+func (s *Postgres) LockOwnerRegistration(ctx context.Context, tx pgx.Tx, owner claim.Token) (OwnerTold, error) {
+	var launch int64
+	var mark OwnerTold
+	err := tx.QueryRow(ctx, `select generation, session from claims where token = $1 for no key update`, string(owner)).
+		Scan(&launch, &mark.Session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OwnerTold{}, nil
+	}
+	if err != nil {
+		return OwnerTold{}, fmt.Errorf("lock the registration of %s: %w", owner, err)
+	}
+	mark.Launch = uint64(launch)
+	return mark, nil
+}
+
 // IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
 // the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
 // supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only

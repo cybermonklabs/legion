@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +75,60 @@ func TestAnUnmeetableAcceptanceFloorDoesNotHoldLaterNotices(t *testing.T) {
 	}
 	if got := strings.Count(log.String(), "outbox owner-step waits for an unavailable plugin"); got != 1 {
 		t.Fatalf("logged the unavailable plugin %d times across two attempts, want one:\n%s", got, log.String())
+	}
+}
+
+func TestAnOlderEnvoyRegistrationDoesNotHoldLaterOwnerNotices(t *testing.T) {
+	t.Parallel()
+	checkUnavailableEnvoyDoesNotHoldLaterNotices(t, http.StatusConflict, `{"code":"legion_launch_registration_required","error":"no Legion launch registered"}`,
+		"no Legion launch registered")
+}
+
+func TestAnOlderEnvoyListenerDoesNotHoldLaterOwnerNotices(t *testing.T) {
+	t.Parallel()
+	checkUnavailableEnvoyDoesNotHoldLaterNotices(t, http.StatusNotFound, "404 page not found", "Envoy listener too old")
+}
+
+func checkUnavailableEnvoyDoesNotHoldLaterNotices(t *testing.T, status int, reply, cause string) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: now, started: now})
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf("default", 1, 0), now))
+	other := newNoticeListener()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/messages/publish-registered" {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(reply))
+			return
+		}
+		other.ServeHTTP(w, req)
+	}))
+	defer listener.Close()
+	clock := &heldClock{at: now}
+	out := r.runner(clock, notify.New(listener.URL, ""))
+	log := &syncBuffer{}
+	out.log = slog.New(slog.NewTextHandler(log, nil))
+	if err := out.RunOnce(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.Notice{Kind: "design-approved", Version: 3}, now))
+	clock.advance(time.Minute)
+	if err := out.RunOnce(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	arrived := 0
+	for _, item := range other.acceptedOn(notify.RoleTopicPrefix + string(r.token)) {
+		if item.Message == noticeSummary("design-approved", r.issue.Key) {
+			arrived++
+		}
+	}
+	if queued, _ := r.told(); queued != 1 || arrived != 1 {
+		t.Errorf("the Envoy refusal left %d acceptances queued and allowed %d later design notices, want one of each", queued, arrived)
+	}
+	const warning = "outbox owner-step waits for unavailable Envoy delivery"
+	if got := strings.Count(log.String(), warning); got != 1 || !strings.Contains(log.String(), "claim="+string(r.token)) ||
+		!strings.Contains(log.String(), cause) {
+		t.Fatalf("logged %d missing Envoy capability warnings, want one naming %s:\n%s", got, r.token, log.String())
 	}
 }
 
@@ -470,6 +526,10 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if state == supervise.StateIdle {
+		st := outboxTreeStore(t, base.pool, root.Key)
+		putOwnerClaim(t, st, architect, root.Key, key, state, "", "ses-owner")
+	}
 	if state != "" {
 		if _, _, err := createPinnedForTest(t, sup, base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
 			Generation: 1, State: state, Session: "ses-owner", PluginContract: api.DaemonAPIVersion()}, ""); err != nil {

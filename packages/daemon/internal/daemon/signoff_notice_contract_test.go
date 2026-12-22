@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,12 @@ func TestOwnerStepNoticeWaitsForACompatibleSignOffPlugin(t *testing.T) {
 			if n != 1 {
 				t.Fatalf("%s has %d owner-step outbox rows while its replacement is held, want one", r.key, n)
 			}
+			var minimum *int
+			if err := r.st.Pool().QueryRow(t.Context(), `select (payload->>'minPluginContract')::int
+				from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`, r.key).Scan(&minimum); err != nil ||
+				minimum == nil || *minimum != floor {
+				t.Fatalf("the queued acceptance's plugin floor = %v (%v), want %d", minimum, err, floor)
+			}
 			pendingKey = key
 			release()
 			owner.relaunched()
@@ -163,6 +170,76 @@ func TestOwnerStepNoticeWaitsForACompatibleSignOffPlugin(t *testing.T) {
 		if n, _ := queuedNotice(); n != 0 || len(ownerSteps()) != 1 {
 			t.Fatalf("%s's owner-step notices after delivery: %d queued, %d published; want zero queued and one published", owner.token, n, len(ownerSteps()))
 		}
+	}
+}
+
+func TestOwnerStepReplacesAnOlderEnvoyPluginEvenIfLegionIsCurrent(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := seededOwnerStepsRig(t, proof, dispatch, 1, config.Project{}, newStepRecordsGitHub(t))
+	var legacyLaunch atomic.Uint64
+	var refused atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish-registered" {
+			body, err := io.ReadAll(req.Body)
+			var publish listenerPublish
+			if err != nil || json.Unmarshal(body, &publish) != nil {
+				t.Errorf("read bound publish: %s (%v)", body, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			if launch := legacyLaunch.Load(); launch != 0 && publish.ExpectedLaunch == launch {
+				refused.Add(1)
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"code":"legion_launch_registration_required","error":"the Envoy plugin did not register its Legion launch"}`)
+				return
+			}
+		}
+		proof.notices.ServeHTTP(w, req)
+	}))
+	t.Cleanup(listener.Close)
+	r.cfg.EnvoyURL = listener.URL
+	r.boot()
+	owner := r.workerOfOnContract(r.key, claim.RoleArchitect, api.DaemonAPIVersion())
+	r.notices.holds(string(owner.token), owner.session)
+	original := r.d.claim(owner.token)
+	legacyLaunch.Store(original.Generation)
+	r.givePlan("implementer", "tester", "acceptance:owner")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+	owner.ownTurn()
+	release := r.holdResumes(0)
+	r.runStep("tester", answerPass, phase.Accepting)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "a replacement after Envoy refuses the unregistered launch", func() bool {
+		return len(r.launchesOfRole(claim.RoleArchitect)) > 1
+	})
+	if refused.Load() == 0 {
+		t.Fatal("an Envoy registration with no launch must cause the replacement of the current Legion plugin")
+	}
+	count := func(expected uint64) int {
+		n := 0
+		for _, publish := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(owner.token)) {
+			if publish.Message == noticeSummary(record.OwnerStepNotice, r.key) {
+				if publish.ExpectedLaunch != expected {
+					t.Errorf("acceptance went to launch %d, want the compatible replacement %d", publish.ExpectedLaunch, expected)
+				}
+				n++
+			}
+		}
+		return n
+	}
+	if got := count(original.Generation + 1); got != 0 {
+		t.Fatalf("sent %d acceptances before the replacement registered", got)
+	}
+	release()
+	owner.relaunched()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the compatible replacement to get the acceptance", func() bool {
+		return count(original.Generation+1) == 1
+	})
+	if got := r.launchesOfRole(claim.RoleArchitect); !slices.Equal(got, []string{"Spawn", "Resume"}) {
+		t.Fatalf("launches = %v, want one restart", got)
 	}
 }
 

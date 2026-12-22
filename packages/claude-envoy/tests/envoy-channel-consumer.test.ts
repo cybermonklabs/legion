@@ -13,6 +13,7 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -92,6 +93,26 @@ function listener(answer: (input: SubscribeInput) => SubscribeResult) {
 }
 
 const delivery = (input: SubscribeInput | undefined): DeliveryRequest | undefined => input?.delivery
+
+test("registers the running Legion launch with Envoy", async () => {
+  const restore = captureEnvironment(["LEGION_GENERATION"])
+  try {
+    process.env["LEGION_GENERATION"] = "37"
+    const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+        client,
+      }),
+    )
+    try {
+      expect(registrations[0]?.legionLaunch).toBe(37)
+    } finally {
+      await session.shutdown()
+    }
+  } finally {
+    restore()
+  }
+})
 
 test("a terminal session answers a relay frame received at once and done only once the write into the conversation resolves", async () => {
   const directory = scratchState()
