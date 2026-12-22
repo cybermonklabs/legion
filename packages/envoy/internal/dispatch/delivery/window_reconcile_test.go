@@ -115,6 +115,7 @@ type windowTestGitHub struct {
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
+	base          string // the default branch's head the queue read answers; "base" when empty
 	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
 	stackRefused  bool   // The list refuses its first node's stack fields.
 	directRefused bool   // GitHub refuses every direct read as a whole
@@ -151,6 +152,7 @@ type windowTestGitHub struct {
 	queue          []any  // the merge queue's entries; none when nil
 	directReads    int
 	queueReads     int  // reads of the merge queue
+	listReads      int  // reads of a page of the open pull request list: the full read's
 	queueRefused   bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
@@ -354,8 +356,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
+			base := state.base
+			if base == "" {
+				base = "base"
+			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -374,6 +380,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			state.listReads++
 			if !strings.Contains(body.Query, "stack{") {
 				t.Error("the list does not ask for the pull request's stack")
 			}
