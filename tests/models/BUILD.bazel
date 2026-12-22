@@ -30,6 +30,7 @@ filegroup(
         "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
     ],
     visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
@@ -73,7 +74,7 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Airlock's deep target follows #10718, which owns its BUILD file.
+# Compare the nightly Bazel targets with the manifest's full deep selection.
 # keep
 with_tools_test(
     name = "formal_models_listed_deep",
@@ -84,12 +85,12 @@ with_tools_test(
         "tests/models/matrix-leg.sh",
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
         "fixture",
         "stall-notice-envoy",
         "deep",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    env = {"FORMAL_MODELS_PENDING_DEEP": "airlock"},
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
     tools = [
