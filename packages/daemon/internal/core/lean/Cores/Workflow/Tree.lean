@@ -162,8 +162,10 @@ def childCycleSentences («open» : List OpenChild) : String := Id.run do
 /-- Go's `heldCause`: what the start a wait holds was for: the reason of the notice the move would have told of the step
 it ended (`replaced`: a move back's "moved back to … by the …: …"), as main's engine read it first; else the review that
 moved the task, or else the completion of the step it left. -/
-def heldCause («from» : Phase) (ended : String) (movedBack : Bool) (replaced : String := "") : String :=
+def heldCause («from» : Phase) (ended : String) (movedBack : Bool) (replaced : String := "")
+    (reason : String := "") : String :=
   if replaced != "" then replaced
+  else if «from» == Reviewing && movedBack && reason != "" then "a review asked for changes: " ++ reason
   else if «from» == Reviewing && movedBack then "a review asked for changes"
   else if «from» == Reviewing then "a review approved the head"
   else s!"the {ended} completed {«from»}"
@@ -240,7 +242,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
   let mut st := st
   let step := (stepAt t t.«at»).1
   let «from» := ended.phase
-  let cause := heldCause «from» ended.role movedBack ended.why
+  let cause := heldCause «from» ended.role movedBack ended.why reason
   let mut children : List String := []
   for child in s.openChildren do
     if !children.contains child.key then
