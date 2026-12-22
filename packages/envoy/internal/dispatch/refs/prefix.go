@@ -118,11 +118,13 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // document - is no candidate, left out of the read before the matches are counted
 // (queryArgs.andReads), so a prefix such items alone carry matches nothing and one they share
 // with an item the caller reads names that item, and neither their ids nor their first lines are
-// answered. An item of no project - a direct message, a file of an agent's conversation - is
-// read whatever Projects holds. The zero value sees no project, so a Viewer that sets none reads
-// no item of one, and a read of every project names that explicitly: model.ServerViewer (All),
-// which the index-time resolver reads with (Reader.resolveItem), since it resolves a stored text's
-// short ids for its writer.
+// answered. An ask is held to the rule its read by its whole id holds it to (access.ItemOwnerClause,
+// queryArgs.andItemReads), so an ask on a file of an agent's conversation is a candidate only to a
+// viewer that may read that conversation. Any other item of no project - a direct message, a
+// comment on such a file - is read whatever Projects holds. The zero value sees no project, so a
+// Viewer that sets none reads no item of one, and a read of every project names that explicitly:
+// model.ServerViewer (All), which the index-time resolver reads with (Reader.resolveItem), since it
+// resolves a stored text's short ids for its writer.
 //
 // Documents is whether each candidate names the document its first line resolves against for the
 // reader (Candidate.NamedDocument), read in the statement that reads the candidates. An API route,
@@ -275,9 +277,10 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one viewer's projects leave out (Viewer.Projects, itemProject). Its errors name
-// the table it reads, which kind chooses and does not spell (ResolvePrefix). Where
-// viewer.Documents is set, each row reads its scope for who beside it (ScopeColumn).
+// of them, nor is one viewer's projects leave out: an ask by the rule its read by its whole id
+// holds it to (queryArgs.andItemReads), and a comment by its project. Errors name the table
+// it reads, which kind chooses and does not spell (ResolvePrefix). Where viewer.Documents is set,
+// each row reads its scope for who beside it (ScopeColumn).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
@@ -306,7 +309,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, itemProject)
+	visible := args.andVisible(who, kind, `item.id::text`) + args.andItemReads(viewer.Projects, kind)
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`
 		from `+table+` item
@@ -682,10 +685,40 @@ func (a *queryArgs) andReads(reads model.Viewer, project string) string {
 	if reads.All {
 		return ""
 	}
+	return ` and (coalesce(` + project + `, '') = '' or ` + access.ProjectClause(project, a.readsParam(reads)) + `)`
+}
+
+// andItemReads is ` and ` the predicate that passes a candidate ask or comment, the row item, that
+// reads sees: a comment by its project (andReads, itemProject), and an ask by askSeen, the rule
+// the request's read of the ask by its whole id holds it to (the api package's hidden-target
+// check), so a short id finds no ask its whole id answers as one that does not exist. It is "" for
+// a viewer that reads every row (All, model.ServerViewer's), as andReads is, and binds no argument
+// for it.
+func (a *queryArgs) andItemReads(reads model.Viewer, kind string) string {
+	if kind != "ask" {
+		return a.andReads(reads, itemProject)
+	}
+	if reads.All {
+		return ""
+	}
+	return ` and ` + askSeen(a.readsParam(reads))
+}
+
+// askSeen is whether the viewer bound at viewerParam sees the ask row item, by its issue's or its
+// document's project, or on a file of an agent's conversation, which no project owns, by that
+// conversation's party (access.ItemOwnerClause). For an open viewer of a deployment that holds no
+// private project every arm of the clause passes, as andReads passed such a viewer every ask.
+func askSeen(viewerParam string) string {
+	return access.ItemOwnerClause("item.issue_key", "item.artifact_id", viewerParam)
+}
+
+// readsParam is the placeholder reads is bound at, bound once among the query's arguments
+// (access.VisibilityArgument) the first time a predicate asks for it.
+func (a *queryArgs) readsParam(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and (coalesce(` + project + `, '') = '' or ` + access.ProjectClause(project, a.reads) + `)`
+	return a.reads
 }
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex

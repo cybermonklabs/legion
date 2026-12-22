@@ -12,43 +12,6 @@
  * the list's `freeze` freezes its own.
  */
 
-/** The names of the properties the sidebar draws beside their values (`IssueSidebarGroups.tsx`),
- *  the name of the list of who worked the issue
- *  (`features/issue-page/IssueCollaboratorList.tsx`) and that of Referenced by's control
- *  (`features/issue-page/details-names.ts`), which `PROPERTY_LABELS`
- *  (`features/issue-page/page-structure.ts`) takes in. */
-export const SHARED_PROPERTY_LABELS = Object.freeze({
-  /** The priorities this issue or an issue above it advances, drawn with the control that
-   *  adds and removes the issue's own priorities. */
-  advances: "Advances",
-  assignee: "Assignee",
-  /** The issues this one waits on (`blocked_by`). */
-  blocked_by: "Blocked by",
-  /** The issues that wait on this one: the other direction of `blocked_by`, which Dispatch
-   *  reads as the references of kind `blocked_by` that point at the issue. */
-  blocks: "Blocks",
-  /** Who is working the issue, which is not where its messages go. */
-  claim: "Claimed by",
-  /** Everyone who worked the issue, running or not, which the panel opens on request. */
-  collaborators: "Collaborators",
-  components: "Components",
-  /** The day the issue is due, a day of the calendar (`due_date`), which a row of Details draws
-   *  beside Blocked by (`DueDateControl`). */
-  due_date: "Due date",
-  /** The issue's links out of Dispatch other than a pull request. */
-  external_links: "Links",
-  /** Every document and file of the issue, each opening its own address. */
-  files: "Files and documents",
-  opened_by: "Opened by",
-  parent: "Parent",
-  referenced_by: "Referenced by",
-  repository: "Repository",
-  /** Where a message on this issue goes, said rather than named. */
-  route: "Messages go to",
-  /** The spec's Markdown checklist: how many of its items are checked. */
-  tasks: "Checklist",
-} as const);
-
 /** What the blocked-by editor says of its box once the reader opens it (`BlockedByControl.tsx`),
  *  which `HELP_LINES` (`features/issue-page/page-structure.ts`) takes in. */
 export const SHARED_HELP_LINES = Object.freeze({

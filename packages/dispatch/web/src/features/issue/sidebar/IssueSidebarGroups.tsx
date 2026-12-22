@@ -9,6 +9,7 @@ import {
   useRetryHandOff,
   useSaidFailure,
 } from "../../issue-page/details-error";
+import { PROPERTY_LABELS as SHARED_PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { firstUsableControlIn, firstUsableIn } from "../../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../../issue-page/useIssueHeaderWrites";
 import { focusOnDocument } from "../../shell/roving";
@@ -17,7 +18,6 @@ import { SendStoppedError } from "../../writes/keyed-write";
 import type { DueDateControlFailure } from "../DueDateControl";
 import { ISSUE_SIDEBAR_ATTRIBUTE, sidebarRowSelector } from "../IssueSidebar";
 import type { RepoControlFailure } from "../RepoControl";
-import { SHARED_PROPERTY_LABELS } from "../shared-page-words";
 import { closedStoppedNote, routeFailureNote } from "../stopped-notes";
 import type { SidebarBlockedBy } from "../useIssueBlockedBy";
 import type { IssueDrafts } from "../useIssueDrafts";

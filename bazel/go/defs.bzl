@@ -27,6 +27,10 @@ Each also declares its package's `test_files`, once: every file of the package b
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
 document under testdata or another directory is a fixture and stays).
 
+Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
+sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
+package that gains its first such file gets the test with no edit.
+
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -59,7 +63,8 @@ that tree. The cap is per target, as tools are: a part takes none from its base.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
+loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers, with a
+part of its own for the census tests that stat the module's files, whose data is their paths alone.
 
 A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
 go_tagged_test.
@@ -92,6 +97,7 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -206,8 +212,8 @@ TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, and its aggregates `tree`, `context_tree` and
-    `go_tree`, once."""
+    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
+    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -236,6 +242,8 @@ def all_files():
         )
     if not native.existing_rule("tree"):
         _aggregates()
+    if not native.existing_rule("sleep_rule"):
+        sleep_rule_test()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
@@ -360,15 +368,39 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
-def go_analysis_test(name, tools = [], **kwargs):
+# The paths of the files of the Envoy module, packages/envoy, each the same empty file
+# (bazel/tree_names.bzl): the data of a go_analysis_test's census part.
+_MODULE_NAMES = "//packages/envoy:go_tree_names"
+
+def go_analysis_test(name, tools = [], census = [], **kwargs):
     """The go_test of a package of code-rule analyzers (packages/envoy/internal/lint), the kind
     Gazelle writes there (that directory's `# gazelle:map_kind`), so a new analyzer's test needs no
     hand edit. analysistest loads a test's testdata packages with go list, so a test whose package
     has a testdata directory runs the declared go (the tool go, bazel/tools/defs.bzl); the
-    inventory test of internal/lint itself, which has none, runs no go and declares none."""
+    inventory test of internal/lint itself, which has none, runs no go and declares none.
+
+    census names the tests that stat each file or package directory of the module the analyzer's
+    data names, and read none of them (linttest.RequireFiles, RequirePackages). They run in
+    `<name less _test>_census_test`, a go_test_part (shared) on this test's binary whose data is
+    the module's paths alone (_MODULE_NAMES), and this test skips them and holds no file of the
+    module. So an edit to a file of the module changes the key of neither, and Bazel answers the
+    census part from its cache; a file added, moved or deleted changes the census part's key alone."""
     if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
         tools = tools + ["go"]
-    go_test(name = name, tools = tools, **kwargs)
+    if not census:
+        go_test(name = name, tools = tools, **kwargs)
+        return
+    if "args" in kwargs or "shared_inner" in kwargs:
+        fail("%s: census gives this test its args (-test.skip of the census) and shared_inner, so it takes neither" % name)
+    go_test(name = name, tools = tools, args = ["-test.skip", anchored(census)], shared_inner = True, **kwargs)
+    go_test_part(
+        name = (name[:-len("_test")] if name.endswith("_test") else name) + "_census_test",
+        of = name,
+        args = ["-test.run", anchored(census)],
+        data = [_MODULE_NAMES],
+        deadline = 300,
+        shared = True,
+    )
 
 # A wrapper's run attributes belong to its public test. Keep the user's env on the inner too so
 # a part can inherit it without inheriting the generated tool env of the public test. Visibility
@@ -677,6 +709,19 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
+def shared_deadline_refusal(of, public, deadline):
+    """Why a shared part of the go_test of, whose public test is public (its native.existing_rule),
+    may not run with deadline, the part's own (None where it names none), or "" where it may.
+
+    A shared part is a test run of its own, bounded by a deadline: its own, else of's (deadline_of).
+    So a deadline of 0 is refused, and so is none where of's public test carries none, as a base
+    whose wrapper runs only tools or a check does."""
+    if deadline == 0:
+        return "shared is a test run of its own, which takes a deadline"
+    if deadline == None and deadline_of(public) == None:
+        return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
+    return ""
+
 def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (_public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
@@ -696,8 +741,9 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given = sorted([attr for attr in attrs if attr not in _SHARED_PART_ATTRS])
     if given:
         fail("%s: shared runs %s's binary as built, so it takes no %s: give it a part of its own" % (name, of, ", ".join(given)))
-    if deadline == 0:
-        fail("%s: shared is a test run of its own, which takes a deadline" % name)
+    refusal = shared_deadline_refusal(of, public, deadline)
+    if refusal:
+        fail("%s: %s" % (name, refusal))
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]
     _inherit(attrs, public, build, cacheable)
     for attr in _BUILD_INHERITS:
@@ -856,7 +902,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      tags: tags beside no-sandbox and requires-network (exclusive-if-local, where a unit runs it alone).
       deadline: the hard outer deadline of the vet, in seconds (step_test).
     """
     directory = native.package_name()

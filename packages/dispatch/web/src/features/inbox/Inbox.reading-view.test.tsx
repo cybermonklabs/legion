@@ -46,6 +46,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  mockCommentThreadReads,
   secretRequest,
   selectWords,
 } from "./inbox-fixture";
@@ -541,8 +542,8 @@ function rootComment(id: string, issueKey: string): Comment {
 
 /** Serves three threads, the ones the bar's Dismiss cases list, with every Dismiss write held
  *  until `restore`, so no read the landed press asks for draws the dismissed thread again. Where
- *  `roots` says so, the issue's comments hold each thread's root, so an opened thread draws a
- *  reply box after its card head. Without a root, the card head's More is the last tab stop. */
+ *  `roots` says so, each thread's root read succeeds, so an opened thread draws a reply box
+ *  after its card head. Without a root, the card head's More is the last tab stop. */
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -554,8 +555,10 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
-    roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
+  const getComment = mockCommentThreadReads(
+    roots
+      ? threads.map((thread) => ({ comment: rootComment(thread.thread_id, "CORE-1"), replies: [] }))
+      : []
   );
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
@@ -564,7 +567,7 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
       await act(async () => {
         settle.resolve({ dismissed: 1 });
       });
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -725,6 +728,24 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
       await waitFor(() => expect(bar()).toBeNull());
       await waitFor(() => expect(within(strip()).getByRole("button", { name })).toHaveFocus());
     }
+
+    // The card head owns its own More menu and stays mounted while the two bars swap.
+    const moreName = "More for CORE-2: Which format?";
+    const pane = within(screen.getByTestId("inbox-pane"));
+    const more = pane.getByRole("button", { name: moreName });
+    act(() => more.focus());
+    await user.keyboard("x");
+    await screen.findByText("1 selected");
+    expect(more).toHaveFocus();
+    await user.keyboard("x");
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const moreMenu = pane.getByRole("menu", { name: moreName });
+    expect(within(moreMenu).getByRole("menuitem", { name: "Open page" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(moreMenu).not.toBeVisible();
+    expect(more).toHaveFocus();
 
     const title = within(strip()).getByRole("link", { name: /CORE-2/ });
     act(() => title.focus());
@@ -953,7 +974,7 @@ function serveHeldDismiss() {
     read(page.state === "inbox" ? inbox : [])
   );
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const answer = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
@@ -973,7 +994,7 @@ function serveHeldDismiss() {
         await answer.promise.catch(() => undefined);
       }),
     restore: () => {
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -1960,38 +1981,52 @@ test("a search typed over a row opened below the split width keeps its way back:
   }
 });
 
-test("below the split width Escape on the view head's Snooze goes back to the list, at the row", async () => {
-  const user = userEvent.setup();
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?"),
-    inboxIssue("ask-b", "CORE-2", "Which format?"),
-  ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const { unmount } = renderInbox();
+test.each(["closed", "open"] as const)(
+  "below the split width Escape from the view head's Snooze (picker %s) goes back to the list, at the row",
+  async (picker) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
 
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
-    shortRow("ask-b").focus();
-    await user.keyboard("h");
-    await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      shortRow("ask-b").focus();
+      await user.keyboard("h");
+      const view = await screen.findByTestId("inbox-reading-view");
+      const snooze = await within(view).findByLabelText("Snooze CORE-2: Which format?");
+      expect(snooze).toHaveAttribute("data-inbox-snooze");
+      await waitFor(() => expect(snooze).toHaveFocus());
+      expect(snooze).toHaveAttribute("aria-expanded", "false");
 
-    // The view keeps its head's Snooze in its strip's More: Escape closes that first, then goes
-    // back to the list, at the row.
-    await user.keyboard("{Escape}");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(address()).toBe("/");
-    expect(shortRow("ask-b")).toHaveFocus();
-  } finally {
-    unmount();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+      if (picker === "open") {
+        await user.keyboard("{Enter}");
+        const search = await screen.findByRole("combobox", { name: "Search snooze times" });
+        expect(search).toHaveFocus();
+        await user.keyboard("{Escape}");
+        expect(snooze).toHaveAttribute("aria-expanded", "false");
+        expect(snooze).toHaveFocus();
+        expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+      }
+
+      // Once the standalone picker is closed, Escape goes straight back to the row.
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+      expect(address()).toBe("/");
+      expect(shortRow("ask-b")).toHaveFocus();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 // The server takes the open question away with nothing of the reader's on it: the list comes back
 // at its place and says the row left, and the page moves no focus and scrolls nothing
@@ -2500,7 +2535,7 @@ test("below the split width a reload onto a thread row whose read lands after th
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   // The history a reload keeps: the entry the open pushed over the list's own names the thread.
   const { unmount } = renderInbox([
@@ -2528,7 +2563,7 @@ test("below the split width a reload onto a thread row whose read lands after th
   } finally {
     unmount();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -2840,18 +2875,23 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     expect(moves.focused.slice(from).map((move) => placeOf(move.target))).toEqual([]);
   });
 
-  // The open row is a row: a focus anywhere in the view is a focus in the open row. The reader's
-  // Shift+Tab takes the focus from the scroller to Back on the strip. When the key is read,
-  // the focus is still in the leaving row, so the landing is made in the next row's view.
-  test("the open row is a row: Shift+Tab from the view's scroller to Back in its strip keeps the landing owed, and it is made in the next row's view", async () => {
+  // The open row is a row: focus anywhere in the view is focus in the open row. Shift+Tab
+  // from the scroller enters the strip at its last navigation button and can walk back to
+  // Back without leaving the row, so the landing is still owed when the row goes.
+  test("the open row is a row: Shift+Tab from the view's scroller through its strip keeps the landing owed, and it is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    const back = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
-      name: "Back to the Inbox list",
-    });
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-    await act(afterTask);
-    expect(back).toHaveFocus();
+    const view = within(screen.getByTestId("inbox-reading-view"));
+    for (const stop of [
+      view.getByRole("button", { name: "Next item" }),
+      view.getByRole("button", { name: "Previous item" }),
+      view.getByRole("link", { name: "CORE-1 Core" }),
+      view.getByRole("button", { name: "Back to the Inbox list" }),
+    ]) {
+      await user.keyboard("{Shift>}{Tab}{/Shift}");
+      await act(afterTask);
+      expect(stop).toHaveFocus();
+    }
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -3336,7 +3376,7 @@ function serveOpenedRows(): () => void {
       rows: [replyRow("c1"), plannerAgentRow()],
       total: 2,
     }),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockCommentThreadReads([]),
     // An Agent row's pane reads its session's messages and the live sessions.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

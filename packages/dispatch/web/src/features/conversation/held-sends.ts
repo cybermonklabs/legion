@@ -226,6 +226,9 @@ function refreshAfter(
     // (`readAfterOwnEdit`).
     if (request.edit === undefined) {
       keys.push(comments);
+      if (inInbox && request.replyTo?.parentKind === "comment") {
+        keys.push(["comment", request.replyTo.id]);
+      }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }

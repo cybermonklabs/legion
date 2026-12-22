@@ -18,12 +18,12 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { IssueCollaboratorList } from "../../issue-page/IssueCollaboratorList";
+import { PROPERTY_LABELS as SHARED_PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { useFollowing } from "../../issue-page/slots/following";
 import { buildIssuePath } from "../../refs/page-routes";
 import { AssigneeControl } from "../AssigneeControl";
 import { IssueRouteDetails } from "../IssueHeaderForms";
 import { EmptyValue, SidebarGroup, SidebarRow } from "../IssueSidebar";
-import { SHARED_PROPERTY_LABELS } from "../shared-page-words";
 import type { IssueDrafts } from "../useIssueDrafts";
 
 /** The claim on the issue, as the sidebar acts on it: whether its release is out, and the

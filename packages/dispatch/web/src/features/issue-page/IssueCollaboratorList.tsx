@@ -18,7 +18,6 @@ import {
   SHARED_ANSWER_LINES as ANSWER_LINES,
   SHARED_CONTROL_LABELS as CONTROL_LABELS,
   SHARED_EMPTY_STATE_LINES as EMPTY_STATE_LINES,
-  SHARED_PROPERTY_LABELS as PROPERTY_LABELS,
   SHARED_STATE_LINES as STATE_LINES,
 } from "../issue/shared-page-words";
 import { AgentName } from "../refs/AgentName";
@@ -26,6 +25,7 @@ import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-list-pages";
 import { pageChrome } from "./page-text-marks";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The page's word for each Legion role's list, and for each way a collaborator worked the
  *  issue: every token the contract declares has one. */

@@ -77,10 +77,21 @@ export async function loadedDoneIds(
       return ids;
     }
     const before = await listScrollTop(page);
-    await list.evaluate((box, split) => {
-      if (window.innerWidth >= split) box.scrollTop += box.clientHeight / 2;
-      else window.scrollBy(0, window.innerHeight / 2);
-    }, SPLIT_WIDTH);
+    // Scroll to the last row already read, including rows the virtualizer mounted past the
+    // viewport. This overlaps the window we checked without rereading it every half viewport.
+    await list.evaluate(
+      (box, { lastReadIndex, split }) => {
+        const lastRead = box.querySelector(`[data-inbox-row][aria-posinset="${lastReadIndex}"]`);
+        const rowTop = lastRead?.getBoundingClientRect().top;
+        if (window.innerWidth >= split) {
+          const overlap = rowTop === undefined ? 0 : rowTop - box.getBoundingClientRect().top;
+          box.scrollTop += Math.max(box.clientHeight / 2, overlap);
+        } else {
+          window.scrollBy(0, Math.max(window.innerHeight / 2, rowTop ?? 0));
+        }
+      },
+      { lastReadIndex: sample.at(-1)?.index, split: SPLIT_WIDTH }
+    );
     await frameAndTask(page);
     expect(
       await listScrollTop(page),

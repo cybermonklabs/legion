@@ -26,7 +26,7 @@
     {
       "part": "inbox-row-frame",
       "files": ["components/list/InboxRowFrame.tsx"],
-      "names": ["InboxRowShell", "ShortRowFrame"],
+      "names": ["InboxRowShell", "ShortRowFrame", "compactInboxRowAge"],
       "retiredNames": [],
       "forms": ["one"],
       "signals": []
@@ -53,6 +53,7 @@
       "names": [
         "StatusPill",
         "StatusGlyph",
+        "StatusDot",
         "StatusOutline",
         "StatusSelectPill",
         "StatusDetails",
@@ -70,6 +71,7 @@
       "forms": [
         "pill",
         "glyph",
+        "dot",
         "outline",
         "select-pill",
         "details",
@@ -172,6 +174,7 @@
       "names": [
         "Timestamp",
         "CompactAge",
+        "FixedTimestamp",
         "compactAgeWords",
         "ageWords",
         "relativeTimeLabel",
