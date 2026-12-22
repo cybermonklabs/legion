@@ -185,7 +185,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under five independent source patches. It needs no outside credential or container.",
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under seven independent source patches. It needs no outside credential or container.",
       "jj": false
     },
     {
@@ -459,6 +459,18 @@
       "dispatch_only": true
     },
     {
+      "script": "missed-turn-end.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MISSED_TURN_END_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "first-message-pod-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -467,6 +479,19 @@
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
       "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "issue-create-production-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR",
+      "timeout_minutes": 200,
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and the real secrets broker, cmd/cipherd built here, which lib/kind-broker.sh runs in the cluster behind an https front under a CA openssl makes; it builds Dispatch from this checkout and from the commit before DISPATCH_ISSUE_CREATE_SCOPE, which it fetches from the public repository, and needs no external credential.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -847,7 +872,7 @@
       "evidence_variable": "FIRST_MESSAGE_SCOPE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -871,7 +896,7 @@
       "evidence_variable": "FIRST_MESSAGE_STOPPED_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -895,7 +920,7 @@
       "evidence_variable": "FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -919,7 +944,7 @@
       "evidence_variable": "FIRST_MESSAGE_UNKEPT_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -931,7 +956,7 @@
       "evidence_variable": "FIRST_MESSAGE_FAILED_KEEP_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {

@@ -173,8 +173,8 @@ func killOmpProofChildren() error {
 	return nil
 }
 
+//nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path.
 func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
-	// Not parallel: t.Setenv gives the reentered proof its writer's lock path.
 	lock := ompProofLock
 	if ompProofHome == "" {
 		lock = filepath.Join(t.TempDir(), "writer.lock")
