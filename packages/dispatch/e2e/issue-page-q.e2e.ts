@@ -74,7 +74,7 @@ import {
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 /** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
@@ -963,8 +963,9 @@ test("an address the view draws no row for draws the outline's line for it in th
     await expectIssuePageDrawn(page);
     const thread = seeded.comments.threads[0] ?? "";
     const traffic = watchApiRequests(page);
-    await gotoIssue(page, `${verification}?comment=${thread}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      gotoIssue(page, `${verification}?comment=${thread}`)
+    );
     await expect(
       verificationBody(page).locator(`[data-verification-other][data-node-id="${thread}"]`),
       `a comment of the issue draws no row of its own in the Verification view ${at}`
@@ -1065,9 +1066,12 @@ test("an address the view draws no row for draws the outline's line for it in th
       `a gone comment under Plan ${at}`
     );
     // The plan task the Verification view drew no row for is a step of the Plan view, which keeps
-    // the view and lands on the step once every read has answered, as the page going quiet says.
-    await gotoIssue(page, `${plan}#b-${taskBlock}`);
-    await expectLoadSettled(traffic);
+    // the view and lands on the step once every read has answered, as the page's load being done
+    // says.
+    await expectQueriesSettled(page, traffic, async () => {
+      await gotoIssue(page, `${plan}#b-${taskBlock}`);
+      await expect(planBody(page).locator(`[data-node-row][data-node-id="${task}"]`)).toBeVisible();
+    });
     await expect
       .poll(() => focusedNodeId(page), {
         message: `a plan task under Plan leaves the focus off its step, on the page's body or elsewhere ${at}`,
@@ -1082,9 +1086,8 @@ test("an address the view draws no row for draws the outline's line for it in th
       `a plan task under Plan draws the outline in the view's place ${at}`
     ).toHaveCount(0);
     // The first statement's fragment, then the task's again, each changed alone with no load, and
-    // each read once the page has gone quiet.
-    await gotoIssue(page, `${plan}#b-${statementBlock}`);
-    await expectLoadSettled(traffic);
+    // each read once the page has nothing left to do.
+    await expectQueriesSettled(page, traffic, () => gotoIssue(page, `${plan}#b-${statementBlock}`));
     await expect
       .poll(() => focusedNodeId(page), {
         message: `the first statement's fragment under Plan leaves the focus off its row of the outline ${at}`,
@@ -1094,8 +1097,10 @@ test("an address the view draws no row for draws the outline's line for it in th
       planBody(page),
       `the first statement's fragment under Plan draws the view beside the outline ${at}`
     ).toHaveCount(0);
-    await gotoIssue(page, `${plan}#b-${taskBlock}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, async () => {
+      await gotoIssue(page, `${plan}#b-${taskBlock}`);
+      await expect(planBody(page).locator(`[data-node-row][data-node-id="${task}"]`)).toBeVisible();
+    });
     await expect(
       planBody(page).locator(`[data-node-row][data-node-id="${task}"]`),
       `the task's fragment again under Plan leaves the focus off the view's step for it ${at}`
@@ -1153,7 +1158,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(page, presetPath(issue.key, "decisions"));
     await expect.poll(() => held).toBeGreaterThan(0);
     const foot = decisionsFoot(page);
@@ -1165,8 +1170,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     release.resolve();
-    await expectLoadSettled(traffic);
-    await expect(foot).toBeVisible();
+    await expectNothingLater(page, traffic, () => expect(foot).toBeVisible());
     await expectStillOnBody(page, offsets, before, "the foot's asks read answered");
   } finally {
     await reader.close();
@@ -1205,7 +1209,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(
       page,
       `${presetPath(issue.key, "decisions")}${addressed ? `?ask=${asked.id}` : ""}`
@@ -1236,8 +1240,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     released.resolve();
-    await expect(row).toHaveCount(1);
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, () => expect(row).toHaveCount(1));
     await expectStillOnBody(
       page,
       offsets,
