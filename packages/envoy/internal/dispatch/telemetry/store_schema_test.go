@@ -267,8 +267,9 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
 // project deploys migration, each of which it reads through its public view; the prerequisite
 // edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; and the step and repository CI views, each of which it reads
-// through its public view, and their inputs. events.github_rate's malformed count,
+// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads
+// through its public view, and their inputs; and the review rounds' table and view, the view of
+// which it reads through its public view. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
@@ -276,8 +277,8 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
-	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews)
+	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews)
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, and the visit versions of
@@ -312,6 +313,10 @@ var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "re
 	"repository_ci_queue_removals", "repository_ci_rework", "repository_ci_rework_summary", "repository_ci_runner_minutes",
 	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
 	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
+
+// reviewRoundsViews are the views of the review rounds' migration, 20261222145342_review_rounds;
+// each has a public view, <name>_public, that legion_reader reads.
+var reviewRoundsViews = []string{"review_rounds"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
@@ -375,7 +380,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	made = append(made, repositoryViews...)
 	made = append(made, "ci_job_steps_public")
-	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews) {
+	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews, reviewRoundsViews) {
 		made = append(made, view+"_public")
 	}
 	for _, want := range made {

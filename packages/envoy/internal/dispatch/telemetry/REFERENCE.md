@@ -47,7 +47,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); and the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); and each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
@@ -3090,6 +3090,104 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.project_deploys`. |
 | `event_id` | `UInt64` | As `events.project_deploys`. |
 | `current` | `UInt8` | As `events.project_deploys`. |
+
+## Each issue's review rounds
+
+Migration `20261222145342_review_rounds` makes `events.review_rounds`: each review GitHub took on a pull request Dispatch credits to an issue, in order of submission (INFRA-979 plan row 59).
+
+Its one source is GitHub's `pull_request_review` deliveries on the GitHub lane. They hold every review GitHub took on a repository the App is installed on, whoever posted it: a Legion reviewer, a reviewing session on a dev box or a person. A review GitHub refused is never delivered, so it is no round. The Legion daemon's own record of the reviews it posts (its table `submitted_reviews`) holds only the reviews it posted through `submit_review`, and only from daemon schema 20261217084901 on; a reviewing session's report says what it meant to post, not what GitHub took.
+
+A Legion reviewer's footer, `<!-- legion: {"session": ..., "phase": ..., "head": ..., "entry": ...} -->`, names the session that posted the review; the view reads it from the stored body. The GitHub lane keeps a review's first 49,152 runes (2,048 for a delivery stored before that cap; `body_truncated` says it cut one), so a footer past them is cut off: `footer_state` is then `cut`, from the lane's `legion_footer`, which it computes from the whole body, and `session`, `phase`, `footer_head` and `entry` are empty.
+
+Read it as the timeline's per-issue views are read: name the issues in the query's `WHERE`, by `project` and `issue_key`, and the read joins only those issues' credited pull requests (`events.pull_request_credits`) to their reviews (`events.pull_request_reviews`, by pull request), with `query_plan_join_swap_table = 0`, which the roles `legion_reader` and `legion_dispatch_reader` carry. `legion_dispatch_reader` reads the view and its table; `legion_reader` reads `events.review_rounds_public`.
+
+The migration fills `events.pull_request_reviews` from no row already stored: one-time data work is an agent's task. After Dispatch applies the migration to a store that already holds GitHub's deliveries, an agent runs this once:
+
+```sql
+INSERT INTO events.pull_request_reviews (repository, number, review_id, action, fact_key, received_at, payload)
+SELECT repository, number, toUInt64OrZero(JSONExtractString(payload, 'review_id')) AS review_id, action, fact_key, received_at, payload
+FROM events.github_deliveries
+WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0;
+```
+
+### events.pull_request_reviews
+
+GitHub's review deliveries of each pull request, filled by `events.pull_request_reviews_mv` from each insert into `events.github_deliveries`: each submission and each dismissal of a review, keyed by the pull request, the review and the action, so a copy of a delivery folds into one row once ClickHouse merges. The merge keeps the earliest delivery, whichever was inserted last: the row of the greatest `version`, which is greatest for the earliest `received_at`. Each fact is computed once from the payload, which it does not keep. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `LowCardinality(String)` | The pull request's repository, `owner/name` in lower case. |
+| `number` | `UInt64` | Its number. |
+| `review_id` | `UInt64` | GitHub's id of the review. |
+| `action` | `LowCardinality(String)` | `submitted` or `dismissed`. |
+| `fact_key` | `String` | As `events.github_deliveries`. |
+| `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`: when the listener received it. |
+| `version` | `UInt64` | Falls as `received_at` rises, before 1970 too: the complement of `received_at`'s milliseconds (a signed count) with the sign bit flipped. A merge, which keeps the row of the greatest version, keeps the earliest delivery. |
+| `payload` | `String` | `EPHEMERAL`: the delivery's payload as an insert gives it. |
+| `reviewer` | `String` | The login of the review's author. |
+| `state` | `LowCardinality(String)` | The review's state, in lower case: `approved`, `changes_requested` or `commented` on a submission, `dismissed` on a dismissal. |
+| `commit_id` | `String` | The commit GitHub took the review at. |
+| `head_sha` | `String` | The pull request's head when GitHub delivered it. |
+| `submitted_at` | `Nullable(DateTime64(3, 'UTC'))` | The review's `submitted_at`; NULL where the payload holds none. |
+| `body` | `String` | The review's body, as the GitHub lane keeps it: its first 49,152 runes (2,048 for a delivery stored before that cap). |
+| `body_truncated` | `UInt8` | 1 where the GitHub lane cut the body. |
+| `legion_footer` | `UInt8` | 1 where the whole body held a Legion footer, `<!-- legion:`. |
+| `footer` | `String` | The JSON of the Legion footer the stored body holds; empty where it holds none. |
+| `url` | `String` | The review's page on GitHub. |
+
+### events.review_rounds
+
+Each review GitHub took on a pull request credited to an issue (`events.pull_request_credits`), one row per review: its submitted delivery, each delivery counted once, at its earliest copy. A dismissal whose submission the store does not hold (one submitted before the GitHub lane began) gives no row, and neither does an edit or a comment.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue the pull request is credited to. |
+| `repo` | `String` | The pull request's repository, `owner/name` in lower case. |
+| `number` | `UInt64` | Its number. |
+| `review_id` | `UInt64` | GitHub's id of the review. |
+| `round` | `UInt32` | The review's place among the issue's reviews, from 1, in order of `submitted_at`, then `review_id`. |
+| `reviewer` | `String` | The login of the review's author. |
+| `state` | `String` | Its state when submitted: `approved`, `changes_requested` or `commented`. |
+| `head` | `String` | The commit GitHub took it at. |
+| `pr_head` | `String` | The pull request's head when GitHub delivered it. |
+| `submitted_at` | `DateTime64(3, 'UTC')` | Its `submitted_at`, else when it was delivered. |
+| `dismissed_at` | `Nullable(DateTime64(3, 'UTC'))` | When its dismissal was delivered; NULL where it was not dismissed. |
+| `footer_state` | `String` | `read` where the stored body holds a Legion footer, `cut` where the whole body held one and the lane's cap cut it off, `none` where the body held none. |
+| `session` | `String` | The session the footer names; empty unless `footer_state` is `read`. |
+| `phase` | `String` | The phase the footer names. |
+| `footer_head` | `String` | The head the footer names. |
+| `entry` | `UInt32` | The entry the footer names; 0 where it names none. |
+| `body` | `String` | Its body, as `events.pull_request_reviews` keeps it. |
+| `body_truncated` | `UInt8` | 1 where the GitHub lane cut the body. |
+| `url` | `String` | Its page on GitHub. |
+
+### events.review_rounds_public
+
+`events.review_rounds`' rows of projects marked public, less a review of a repository in `events.private_repositories`, and none at all until Dispatch's first visibility snapshot, whose repositories alone say which are private.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.review_rounds`. |
+| `issue_key` | `String` | As `events.review_rounds`. |
+| `repo` | `String` | As `events.review_rounds`. |
+| `number` | `UInt64` | As `events.review_rounds`. |
+| `review_id` | `UInt64` | As `events.review_rounds`. |
+| `round` | `UInt32` | As `events.review_rounds`. |
+| `reviewer` | `String` | As `events.review_rounds`. |
+| `state` | `String` | As `events.review_rounds`. |
+| `head` | `String` | As `events.review_rounds`. |
+| `pr_head` | `String` | As `events.review_rounds`. |
+| `submitted_at` | `DateTime64(3, 'UTC')` | As `events.review_rounds`. |
+| `dismissed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.review_rounds`. |
+| `footer_state` | `String` | As `events.review_rounds`. |
+| `session` | `String` | As `events.review_rounds`. |
+| `phase` | `String` | As `events.review_rounds`. |
+| `footer_head` | `String` | As `events.review_rounds`. |
+| `entry` | `UInt32` | As `events.review_rounds`. |
+| `body` | `String` | As `events.review_rounds`. |
+| `body_truncated` | `UInt8` | As `events.review_rounds`. |
+| `url` | `String` | As `events.review_rounds`. |
 
 ## Queries
 

@@ -133,10 +133,14 @@ CONTAINER_PARTS = {
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
+        "TestAMergeKeepsTheEarliestDeliveryOfAReview",
         "TestEachVisitNamesItsWorkflowVersion",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
+        "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
+        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTheReviewRoundsOfAnIssue",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_49_test": [
@@ -210,6 +214,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "repository_ci_test.go",
+        "review_rounds_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
