@@ -148,7 +148,7 @@ Nothing calls `stop_task`, finishes the task or replaces its worker, and no prod
 
 The wrapper requires the driver's own PASS line; a skip or an unmatched test name is not a successful proof.
 The evidence records observations, not a production deployment result.
-The read of `packages/daemon/internal/prompts/roles/architect.md` and `roles/planner.md` for a request for a `size`, and production's `/healthz`, are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
+Checking the role prompts for whole-minute sizes and reading production's `/healthz` are outside this driver, as is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
 
 ## External controls
 
@@ -156,7 +156,7 @@ Run each mutation alone in a disposable worktree and keep it out of the delivere
 Build the three Dispatch executables as above, the reader and the writer from the mutated source, and the driver from the mutated source where the mutation is the daemon's.
 Each names the first assertion that must fail.
 There are fourteen: thirteen of `c-size-document` and, last, the one of `c-size-plan`.
-The other control `c-size-document` names, which restores `main`'s two sentences on an estimate at the head of #6231, runs at that pull request's head.
+The prompt control among them reads source at the pre-raise checkout rather than running the driver.
 
 - Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
   The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
@@ -178,7 +178,8 @@ The other control `c-size-document` names, which restores `main`'s two sentences
   The text of the reader's edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
-  This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
+  Use the pre-raise commit `5f78b9230e73f6ed6b69ea8005b5a9de1c1ab252`, where neither prompt asks for this attribute, not a checkout whose prompts require whole-minute sizes.
+  The read, not the driver, must find the request after that mutation: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md``.
 
 - Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go` hold only 1 to `contracts.MinutesAttributeMax`.
   The read of `stored-zero.md`, which version 16 stored with `size="0m"`, must fail, and that of `stored-big.md` after it.
