@@ -775,15 +775,18 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project VLKA: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// The fill's record is set not done before the issues are created: each create's related-item
+	// check reads the record (meaningVectorsFilled), and a done answer, once read, is kept for the
+	// server's life (fillRecordRead.done).
+	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = false`); err != nil {
+		t.Fatal(err)
+	}
 	earlier := createSearchIssue(t, handler, "VLKA", earlierTitle, "")
 	later := createSearchIssue(t, handler, "VLKA", laterTitle, "")
 	processAllPending(t, database, embedder)
 	// earlier's copy is taken out of meaning_vectors, as a vector written before the migration has
-	// none until the fill copies it, and the fill's record is set not done.
+	// none until the fill copies it.
 	if _, err := database.Pool.Exec(ctx, `delete from public.meaning_vectors where kind = 'issue' and id = $1`, earlier); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = false`); err != nil {
 		t.Fatal(err)
 	}
 	var vectors, copies []string
