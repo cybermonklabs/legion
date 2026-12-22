@@ -10,6 +10,14 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # packages/envoy/infra/README.md ("Install") gives the commands that verify each archive first.
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
+#
+# On main it also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the
+# clustered hub is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the
+# nats-server fork's release that the Go modules replace nats-server with. nats_hub_build builds
+# it and its test with Bazel; nats_hub_publish pushes it by digest to ghcr.io/cybermonklabs/legion/ci
+# under the tag nats-hub-sha-<commit> and attests that digest, so a deployment pins the digest and
+# verifies it against this workflow's signing identity. The build is reproducible, so a run whose
+# image inputs did not change pushes the same digest under a new tag.
 on:
   push:
     branches: [main]
@@ -20,7 +28,10 @@ on:
     # from, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
     # tool manifest that names both sources of that CLI's row and the fetch helper the install reads
     # them through, and this workflow. Which of them cut a version, the version step decides from
-    # what the two compile.
+    # what the two compile. The nats-hub image reads bazel/images/nats-hub, MODULE.bazel (its base
+    # image's digest, its server archives' sha256 and the rules that build it), MODULE.bazel.lock,
+    # .bazelversion and the go.mod files its test holds the server to, which packages/envoy/** and
+    # packages/daemon/go.mod cover.
     paths:
       - "packages/envoy/**"
       - "go.work"
@@ -36,6 +47,10 @@ on:
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"
       - ".github/scripts/ci-tools.sh"
+      - "bazel/images/nats-hub/**"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - ".bazelversion"
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
     inputs:
@@ -397,3 +412,110 @@ jobs:
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v$VERSION" "${assets[@]}"
+
+  # Builds the nats-hub image for linux/amd64 and linux/arm64 and runs its test, and hands
+  # nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel and the rules
+  # MODULE.bazel pins, so it holds no write scope and no secret. A dispatch from another branch
+  # builds it and pushes nothing.
+  nats_hub_build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      # The image's server announces the release the Go modules replace nats-server with, and the
+      # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py).
+      - name: Test the image
+        run: bazel test --config=ci //bazel/images/nats-hub:nats_hub_image_test
+      - name: Archive the image index
+        id: archive
+        run: |
+          bazel build --config=ci //bazel/images/nats-hub:index
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //bazel/images/nats-hub:index)"
+          digest=$(jq -r '.manifests[0].digest' "$layout/index.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$layout/index.json names no sha256 digest: $digest"
+            exit 1
+          fi
+          tar -C "$layout" --dereference -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "nats-hub image index: $digest"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nats-hub-oci
+          path: ${{ runner.temp }}/nats-hub.oci.tar
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Pushes nats_hub_build's archive as it is, by tag, to the digest that job recorded, reads the
+  # registry's copy back, and attests that digest. It runs only skopeo, sha256sum and the pinned
+  # actions below, so the scopes it holds never meet the code nats_hub_build runs.
+  nats_hub_publish:
+    needs: [ref, nats_hub_build]
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # packages: write pushes to ghcr.io; id-token and attestations: write are for the image's
+    # provenance attestation (id-token is the Sigstore signing certificate's OIDC token).
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ghcr.io/cybermonklabs/legion/ci
+      TAG: nats-hub-sha-${{ github.sha }}
+      DIGEST: ${{ needs.nats_hub_build.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: nats-hub-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are (--preserve-digests
+      # refuses any change of a manifest); the registry's copy at the tag and at the digest is then
+      # read back and hashed.
+      - name: Push the image index
+        run: |
+          hex=${DIGEST#sha256:}
+          if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::nats_hub_build recorded no sha256 digest: $DIGEST"
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/nats-hub.oci.tar" "docker://$IMAGE:$TAG"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          for ref in "$IMAGE:$TAG" "$IMAGE@$DIGEST"; do
+            skopeo inspect --raw "docker://$ref" > "$RUNNER_TEMP/pushed-manifest.json"
+            pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+            if [ "${pushed%% *}" != "$hex" ]; then
+              echo "::error::the registry holds sha256:${pushed%% *} at $ref, and nats_hub_build built $DIGEST"
+              exit 1
+            fi
+          done
+          echo "pushed $IMAGE:$TAG at $DIGEST"
+      # Build provenance for the pushed index. A deployment verifies it before pinning the digest:
+      # gh attestation verify oci://ghcr.io/cybermonklabs/legion/ci@<digest> --repo cybermonklabs/legion
+      # --signer-workflow cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml --source-ref refs/heads/main
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
