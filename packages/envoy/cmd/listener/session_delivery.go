@@ -2177,6 +2177,9 @@ func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []fil
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
 			continue
 		}
+		if bus.IsTaskSubagentAgentTopic(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
+			continue
+		}
 		if !strings.HasPrefix(topic, bus.NotificationTopicPrefix) {
 			leftOut = append(leftOut, filterLeftOut{topic: topic})
 			continue
