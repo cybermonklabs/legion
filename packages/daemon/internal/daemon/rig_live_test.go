@@ -201,13 +201,16 @@ func (r *rig) cleanupAfterPanes(cleanup func()) {
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
 // its boot (seed) and then boots it (boot). It skips the test, naming the variable and the script
-// that sets it, only where the run gives no Oh My Pi, no pinned listener or no grants: a driver run
-// outside its script, as every live proof of this package skips. Every other input the script
-// always gives fails the test, with the reason, when it cannot be used.
+// outside its script if the run gives no Oh My Pi, grants or required pinned listener.
+// A proof that builds the checkout listener does not need the pinned binary.
+// Every other input the script always gives fails the test when it cannot be used.
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
 	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
+		if name == testenvoy.PinnedListenerEnv && opts.headListener {
+			continue
+		}
 		if os.Getenv(name) == "" {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}

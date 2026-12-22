@@ -46,16 +46,20 @@ Its inputs:
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
 
+- `LIVE_RIG_PREBUILT`, optional: a directory containing `driver` from the checkout and `grants.json` for the pinned grants revision.
+  The entry point does not require `envoy-listener` in this bundle.
+
 A run that names a model key (`LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`) is refused at `prerequisites` with exit 2, since nothing would read it.
 Any argument is refused with exit 2.
-The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
+Without a prebuilt bundle, the run fetches the grants pin from the checkout when available, otherwise from the public repository without credentials.
+It neither fetches nor builds the pinned listener.
 The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s.
 
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host, the tools on PATH, the checkout's `node_modules`, an executable `LEGION_OMP_PATH`, a `nats-server` named or built, and the model the run takes, `standin` for this script |
-| `pinned-listener` | the listener of `testenvoy.PinnedRevision` built as its image builds it, and the grants of `testenvoy.PinnedGrantsRevision` read into `grants.json` |
-| `driver` | a test binary of `TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive` (`internal/daemon/message_refused_live_test.go`, `-tags e2e`); the proof builds and starts the listener from the clean checkout instead of starting the pinned binary |
+| `pinned-grants` | grants rendered at `testenvoy.PinnedGrantsRevision` or read from a prebuilt `grants.json` with that revision; no pinned listener binary |
+| `driver` | a test binary of `TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive` (`internal/daemon/message_refused_live_test.go`, `-tags e2e`); the proof starts a listener built from the checkout only after checking its revision and clean build |
 | `proof` | the six steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it, and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 

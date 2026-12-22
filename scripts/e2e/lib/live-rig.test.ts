@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -140,4 +140,72 @@ live_rig_cleanup`;
       }
     }
   );
+});
+
+hostGate({
+  programs: ["bash", "go", "git", "bun", "awk", "python3", "true"],
+}).test("checkout listener uses the pinned grants without requiring a prebuilt listener", () => {
+  const checkout = scratch();
+  const prebuilt = join(checkout, "prebuilt");
+  const pins = join(checkout, "packages/daemon/internal/testenvoy");
+  const revision = "a".repeat(40);
+  const envoy = join(checkout, "packages/envoy");
+  for (const path of [prebuilt, pins, envoy, join(checkout, "node_modules")])
+    mkdirSync(path, { recursive: true });
+  symlinkSync(join(import.meta.dir, "../.."), join(checkout, "scripts"), "dir");
+  symlinkSync(
+    join(import.meta.dir, "../../../packages/envoy/scripts"),
+    join(envoy, "scripts"),
+    "dir"
+  );
+  writeFileSync(
+    join(pins, "pinned.go"),
+    `\tPinnedRelease = "v1"\n\tPinnedRevision = "${"b".repeat(40)}"\n\tPinnedImage = "envoy"\n\tPinnedGrantsRelease = "v2"\n\tPinnedGrantsRevision = "${revision}"\n`
+  );
+  const grants = join(prebuilt, "grants.json");
+  writeFileSync(grants, JSON.stringify({ revision }));
+  writeFileSync(
+    join(prebuilt, "driver"),
+    `#!/bin/bash
+set -euo pipefail
+[[ ! -v LEGION_E2E_ENVOY_LISTENER ]]
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["revision"] == sys.argv[2]' "$LEGION_E2E_RIG_GRANTS" "${revision}"
+printf '%s\\n' '=== RUN   TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive' '--- PASS: TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive (0s)'
+`
+  );
+  const run = (entry: string, evidence: string) => {
+    const result = Bun.spawnSync(["bash", join(checkout, "scripts/e2e", entry)], {
+      env: {
+        PATH: process.env.PATH ?? "",
+        TMPDIR: checkout,
+        LEGION_TEST_PG_DSN: "postgres://test@127.0.0.1:5433/test?sslmode=disable",
+        LEGION_OMP_PATH: Bun.which("true") ?? "",
+        LEGION_E2E_NATS_BIN: Bun.which("true") ?? "",
+        LEGION_E2E_ENVOY_LISTENER: "/not-a-listener",
+        LIVE_RIG_PREBUILT: prebuilt,
+        LIVE_RIG_SMOKE_EVIDENCE_DIR: join(checkout, evidence),
+        MESSAGE_REFUSED_RIG_EVIDENCE_DIR: join(checkout, evidence),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
+  };
+  const pinned = run("live-rig-smoke.sh", "pinned");
+  expect(pinned).toMatchObject({
+    code: 2,
+    output: expect.stringContaining("holds no envoy-listener"),
+  });
+  const name = "message-refused-rig.sh";
+  const head = run(name, "checkout");
+  expect(head).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("message refused rig e2e: PASS"),
+  });
+  writeFileSync(grants, JSON.stringify({ revision: "c".repeat(40) }));
+  const wrongGrants = run(name, "wrong-grants");
+  expect(wrongGrants).toMatchObject({
+    code: 1,
+    output: expect.stringContaining("prebuilt grants are not the grants of"),
+  });
 });
