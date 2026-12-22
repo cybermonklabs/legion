@@ -144,6 +144,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
     serializer: timeSerializer(pictureSerializer(displaySchema)),
+    serialize: proof.serializeMarkdown,
     draw(tree) {
       try {
         // Built node by node rather than through `Node.fromJSON`, for the reason

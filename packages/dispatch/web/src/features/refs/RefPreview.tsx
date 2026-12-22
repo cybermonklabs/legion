@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
@@ -27,6 +28,7 @@ import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
 import { EditedMark } from "./PostMarks";
 import { type PostDeletion, postDeletion } from "./post-marks";
@@ -441,17 +443,46 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
   )?.data;
-  const excerpt = useMemo(() => {
-    if (specText === undefined || !("markdown" in specText)) return undefined;
-    const markdown = textHead(specText.markdown, SPEC_PREVIEW_CHARS);
-    return {
-      markdown,
-      tree:
-        "markdown_tree" in specText && specText.markdown_tree !== undefined
-          ? treeHead(specText.markdown_tree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES)
-          : undefined,
-    };
-  }, [specText]);
+  const markdown = specText !== undefined && "markdown" in specText ? specText.markdown : undefined;
+  const sourceTree =
+    specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
+  const head = useMemo(
+    () => sourceTree && treeHead(sourceTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES),
+    [sourceTree]
+  );
+  const [drawn, setDrawn] = useState<{
+    answer: typeof specText;
+    markdown: string;
+    tree: DisplayTree;
+  }>();
+  useLayoutEffect(() => {
+    if (markdown === undefined || markdown.trim() === "") return;
+    // With a tree, draw only the clipped tree. With raw text, parse the uncut Markdown first
+    // so a link destination, fence or other construct cannot be broken by a byte cutoff.
+    return renderWithEngine(markdown, head, "space", "text", ({ engine, parsed, pending }) => {
+      if (pending) return;
+      if (engine !== undefined && parsed !== undefined) {
+        const tree =
+          head ?? treeHead(parsed.toJSON() as DisplayTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES);
+        const excerpt = head === undefined ? engine.draw(tree) : parsed;
+        if (excerpt !== undefined) {
+          // Bare references are scanned from the Markdown of the same excerpt that is drawn.
+          setDrawn({ answer: specText, markdown: engine.serialize(excerpt), tree });
+          return;
+        }
+      }
+      const literal = textHead(markdown, SPEC_PREVIEW_CHARS);
+      setDrawn({
+        answer: specText,
+        markdown: literal,
+        tree: {
+          content: [{ content: [{ text: literal, type: "text" }], type: "paragraph" }],
+          type: "doc",
+        },
+      });
+    });
+  }, [head, markdown, specText]);
+  const excerpt = drawn?.answer === specText ? drawn : undefined;
   if (issue === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }

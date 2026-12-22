@@ -286,6 +286,48 @@ test("the issue preview draws and reads references from the excerpt, not the who
   }
 });
 
+test.each([true, false])(
+  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
+  async (stored) => {
+    const markdown =
+      `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
+      `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+      ...issue("CORE-1", "Design decision"),
+      artifacts: [artifact("spec", "spec-md", true)],
+    });
+    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown,
+      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
+      token: "spec-token",
+      unsettled: false,
+      version: 1,
+    });
+    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: "A cited issue",
+    }));
+    const view = render(<Harness />);
+    try {
+      await act(async () => screen.getByRole("link", { name: "first" }).focus());
+      const card = await screen.findByRole("tooltip");
+      await waitFor(() => expect(card.textContent).toContain("brief"));
+      expect(card.textContent).not.toContain("https://example.invalid/");
+      expect(card.textContent).toContain("see");
+      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+      expect(card.textContent).not.toContain("Only outside the excerpt");
+    } finally {
+      view.unmount();
+      readSummary.mockRestore();
+      getText.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
 // The hover asks for its target before the card opens, so a card that opens on a target whose
 // read failed shows the reference's short form rather than asking the same read a second time.
 test("a hover over a target whose read fails asks for it once, not again when its card opens", async () => {
