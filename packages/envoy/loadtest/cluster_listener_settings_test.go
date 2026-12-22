@@ -561,6 +561,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_CONSUMER_NAMES":                  {"", whyRenderedNot + " (consumerNames)"},
 	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade)"},
 	"ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE":   {"", "the listener's other identity at the broker, beside which production renders the account token file; " + whyNoBrokerToken},
+	"CIPHER_POLICY_STALE_RETRY_BUDGET":      {"", "production's listener is rendered with none, and the copy's sets none: it bounds an account session's retries of a grant's request and release after the broker's 503 POLICY_STALE, 5m where unset (internal/cipherclient/policy_retry.go:15-18,45-48, accountsession.go:359-361,406-411), and the listener links that package through natscred but makes no account session"},
 	"ENVOY_OIDC_ISSUER":                     {"http://oidc-issuer.__NAMESPACE__.svc:8080", whyCopyIdentity},
 	"ENVOY_OIDC_AUDIENCE":                   {"envoy-listener-loadtest", whyCopyIdentity},
 	"ENVOY_OIDC_ACCOUNTS":                   {"system:serviceaccount:__NAMESPACE__:default", whyCopyIdentity},

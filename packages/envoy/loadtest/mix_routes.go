@@ -506,4 +506,5 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
 	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
 }

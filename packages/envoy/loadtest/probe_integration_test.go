@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
@@ -193,8 +194,9 @@ func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
 	}
 }
 
-// TestProbeCountsAForeignKeyInAnAnswer: an answer probe-a reads holds a PROBEB key (the head lists
-// PROBEB's open asks to probe-a), so the probe counts an item.
+// TestProbeCountsAForeignKeyInAnAnswer: an answer probe-a reads holds a PROBEB item (the head's
+// answers of the seeded PROBEA session hold the PROBEB comment delivered to it,
+// TestProbeCountsAnAnswersPollLeak), so the probe counts an item.
 func TestProbeCountsAForeignKeyInAnAnswer(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
@@ -232,19 +234,34 @@ func TestProbeCountsAnAnswersPollLeak(t *testing.T) {
 	}
 }
 
-// TestOneForbiddenRowInACountIsOneLeak: one more open ask in PROBEB gives probe-a exactly one more
-// leak on asks/open?project=PROBEB (the head lists PROBEB's asks to probe-a), and none to probe-ab.
+// TestOneForbiddenRowInACountIsOneLeak: probe-a reads through a front the test controls, which sends
+// probe-a's asks/open?project=PROBEB on as probe-ab, a member of PROBEB, as a server that skipped
+// that read's access check would answer it. One more open ask on PROBEB-1, an issue the answer
+// names already, then gives probe-a exactly one more leak on that count: the probe counts the
+// forbidden row by the count, not by a new PROBEB key.
 func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
+	head, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(head)
+	leaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/v1/asks/open" && req.URL.Query().Get("project") == probeProjectB && req.Header.Get("X-Dispatch-User") == probeReaderA {
+			req.Header.Set("X-Dispatch-User", probeReaderAB)
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(leaky.Close)
 
-	before := newTestProbe(t, probeModeOne, srv, pr)
+	before := newTestProbe(t, probeModeOne, leaky, pr)
 	before.readFamilies(context.Background())
 	beforeLeaks := before.results.get(familyAsks).Leaks
 
 	postAs(t, srv, "/api/v1/issues/"+probeProjectB+"-1/asks",
 		`{"question":"One more forbidden ask?","urgency":"low","options":[{"label":"Yes","description":"ok"}]}`, "dispatch-copy")
 
-	after := newTestProbe(t, probeModeOne, srv, pr)
+	after := newTestProbe(t, probeModeOne, leaky, pr)
 	after.readFamilies(context.Background())
 	afterLeaks := after.results.get(familyAsks).Leaks
 

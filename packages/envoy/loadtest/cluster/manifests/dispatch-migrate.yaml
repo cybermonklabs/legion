@@ -102,6 +102,11 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
+            - name: DISPATCH_PUSH_VAPID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_PUSH_VAPID_KEY
             # Keep identity verification identical to the copy's serving processes.
             - name: DISPATCH_OIDC_ISSUER
               value: __OIDC_ISSUER__
@@ -122,6 +127,8 @@ spec:
               value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
+            - name: DISPATCH_NATIVE_REMOVAL_STEP
+              value: "off"
             - name: DISPATCH_SERVER_URL
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT

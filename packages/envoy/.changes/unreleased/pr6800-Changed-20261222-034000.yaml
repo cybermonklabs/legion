@@ -19,6 +19,9 @@ body: |-
   `effects-faults.json`, which the Job's log carries: each lost and doubled write and each missed
   frame, with when its answer or the last frame arrived. Each time line of a route that calls the
   file store says that its time holds the file-store stand-in's answer, and that answer's source.
+  The copy keeps `merge_bot_pull_request_claims` once, scrubbing a claim of a private issue; each
+  run makes its own Web Push key, never production's; and the copy's NATS file store is 225Gi,
+  production's rule for the topology's streams with the webhook intake's.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800

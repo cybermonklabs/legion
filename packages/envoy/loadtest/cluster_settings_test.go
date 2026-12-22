@@ -229,7 +229,7 @@ func copyUpState(image, hex string) string {
       "maintenance_work_mem": "1GB", "max_wal_size": "4GB"}},
   "oidc_key": {"kid": %[4]q, "x": %[4]q, "y": %[4]q},
   "secrets": {"account_token": "header.claims.signature", "pg_password": %[2]q, "dispatch_token": %[2]q, "listener_token": %[2]q,
-    "signing_key": %[2]q, "stub_chat_token": %[2]q, "stub_broker_token": %[2]q, "sign_in_client_secret": %[2]q}}`,
+    "signing_key": %[2]q, "push_vapid_key": %[4]q, "stub_chat_token": %[2]q, "stub_broker_token": %[2]q, "sign_in_client_secret": %[2]q}}`,
 		image, hex, copyTestNamespace, strings.Repeat("k", 43))
 }
 
@@ -580,6 +580,9 @@ var copyProductionSettings = map[string]otherRendered{
 	"DATABASE_URL":         {"the Cloud SQL proxy's address, from production's Secret", infraGCP + "890", "secretKeyRef dispatch-credentials/DATABASE_URL", "the copy's own database, on its Postgres pod (copyConditionalSettings says why not under --database cloudsql)"},
 	"DISPATCH_AGENT_TOKEN": {"a token from production's Secret", infraGCP + "897-899, packages/envoy/infra/gcp/dispatch.go:3102 (sharedAgentToken, which production's stack leaves unset: on)", "secretKeyRef dispatch-credentials/DISPATCH_AGENT_TOKEN", whyRunsOwn},
 	"DISPATCH_SIGNING_KEY": {"a key from production's Secret", infraGCP + "894", "secretKeyRef dispatch-credentials/DISPATCH_SIGNING_KEY", whyRunsOwn},
+	"DISPATCH_PUSH_VAPID_KEY": {"production's Web Push key, 32 random bytes as unpadded base64url, from production's Secret", infraGCP + "518-546,932",
+		"secretKeyRef dispatch-credentials/DISPATCH_PUSH_VAPID_KEY", "the run's own, 32 random bytes as unpadded base64url, which up makes beside the run's other throwaway credentials (cluster.sh up_run): " +
+			"the key signs a Web Push send, so no copy holds production's, and a restored dump's push endpoints are masked (restore.go restoreTableMaskedColumns), so no push of the copy's reaches a browser"},
 	"DISPATCH_SIGNIN_CLIENT_SECRET": {"production's sign-in client secret, from production's Secret", infraGCP + "941 (signInClientSecret)",
 		"secretKeyRef dispatch-credentials/SIGN_IN_CLIENT_SECRET", "the run's throwaway client secret, which loadgen stub-identity checks (cluster_signin_test.go)"},
 	"DISPATCH_SIGNIN_ISSUER": {"https://accounts.google.com", infraGCP + "936", "https://accounts.google.com",
@@ -608,6 +611,8 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_LISTEN_HOST":    {"0.0.0.0", infraGCP + "974", "0.0.0.0", whyProductions},
 	"NATS_URLS":               {"production's hub in the cluster (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:152; " + infraGCP + "975", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
+	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",
+		"off", whyProductions},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
 	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://listener.__NAMESPACE__.svc:9020", "the copy's own listener"},
@@ -701,6 +706,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_DEV_EMBEDDER":                        {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN":                          {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":               {"", whyLocal},
+	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, GET /api/v2/projects/{key}/exclusion-roster refuses every caller before it reads any project (cmd/dispatch/settings_auth.go:56-57, internal/dispatch/api/route_api_v2_projects_{key}_exclusion-roster+get.go:54-60), in production and in the copy alike"},
 	"DISPATCH_FINAL_METRICS_LOG":                   {"1", "the load test's series, which each Dispatch pod writes to its log at shutdown and replay-mix reads into judge-input.json"},
 	"DISPATCH_GITHUB_API_BASE":                     {"http://github-fake.__NAMESPACE__.svc:9022", "the GitHub fake under --github-fake (# @githubfake), in place of GitHub, which the copy may not call; production sets none and calls GitHub's API"},
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},

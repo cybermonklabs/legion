@@ -111,6 +111,7 @@ CHANGED
 CHECK
 CHECKS
 CI
+CIPHER
 CLIENT
 COMMITTED
 CONFIG
@@ -148,6 +149,7 @@ ENDS
 ENVOY
 EVENTS
 EVIDENCE
+EXCLUSION
 Envoy
 FAILED
 FILE
@@ -255,6 +257,7 @@ PERMITTED
 PERSON
 PLAN
 POINTER
+POLICY
 POOL
 PRIVATE
 PROJECT
@@ -277,6 +280,7 @@ QUOTAS
 RANK
 RATE
 READ
+READERS
 REBUILD
 RECORD
 REFUSED
@@ -290,18 +294,23 @@ REQUIRED
 REQUIRES
 RESULTS
 RETENTION
+RETRY
 REUSED
 REVISIONS
 REVOKED
 RISK
 ROLE
+ROSTER
 RUM
 Reads
+Receipt
+Receipts
 Refusal
 Replaced
 Replayed
 Repository
 Retired
+Role
 Run
 SCHEMA
 SEARCH
@@ -321,6 +330,7 @@ SITE
 SKILL
 SOCKS5
 STAGE
+STALE
 START
 STATE
 STATES
@@ -331,6 +341,7 @@ STORE
 STREAM
 SUBJECT
 SUCCESSOR
+Since
 Snippet
 Source
 StartedAt
@@ -538,6 +549,7 @@ blockId
 blocked
 blockedBy
 blockedURL
+blockers
 blocking
 blocks
 bm25
@@ -850,6 +862,7 @@ eid
 elapsed
 elsewhere
 email
+emails
 embed
 embedded
 embedder
@@ -892,6 +905,7 @@ excluded
 executable
 executed
 exists
+exit
 exp
 expect
 expected
@@ -958,6 +972,7 @@ for
 force
 forced
 foreign
+fork
 form
 format
 forms
@@ -1158,6 +1173,7 @@ key
 keys
 keyword
 keywords
+kills
 kind
 kinds
 known
@@ -1369,6 +1385,7 @@ oldest
 omitted
 on
 only
+oom
 op
 open
 openai
@@ -1575,6 +1592,7 @@ reached
 read
 readAt
 reader
+readiness
 reading
 readings
 readonly

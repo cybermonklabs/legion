@@ -3049,12 +3049,13 @@ no_credential_in_args() {
     # A log no call wrote cannot show a credential in a call, so the check would prove nothing.
     [ -s "$log" ] || fail "no call wrote $log, so no_credential_in_args can see no argument in it"
   done
-  # All ten of the copy's secrets, as up made them, each string of each: the Postgres password
+  # All twelve of the copy's secrets, as up made them, each string of each: the Postgres password
   # stands for the URL that holds it, whose rest is no secret, the account token is Dispatch's
-  # identity token that loadgen oidc-mint signed, the stand-ins' tokens are their bearers (one
-  # for each project of stub-legion), the sign-in client's secret is stub-identity's, and the file
-  # store's account stands by the first line of its private key, the rest of that account being
-  # no secret. A state.json without one fails here, so no check below compares against nothing.
+  # identity token and the service token the replay's, both of which loadgen oidc-mint signed, the
+  # stand-ins' tokens are their bearers (one for each project of stub-legion), the sign-in client's
+  # secret is stub-identity's, the Web Push key is Dispatch's own, and the file store's account
+  # stands by the first line of its private key, the rest of that account being no secret. A
+  # state.json without one fails here, so no check below compares against nothing.
   while read -r name value; do
     [ -n "$value" ] || fail "$run_dir/state.json has no $name"
     for log in "$fake/kubectl.log" "$fake/jq-argv.log"; do
@@ -3065,14 +3066,20 @@ no_credential_in_args() {
     | if .key == "file_store_account" then "\(.key).private_key \(.value.private_key | split("\n")[1])"
       elif (.value | type) == "object" then .key as $k | .value | to_entries[] | "\($k).\(.key) \(.value)"
       else "\(.key) \(.value)" end' "$run_dir/state.json")
-  [ "$(jq -c '.secrets | keys' "$run_dir/state.json")" = '["account_token","dispatch_token","file_store_account","listener_token","pg_password","sign_in_client_secret","signing_key","stub_broker_token","stub_chat_token","stub_legion_tokens"]' ] ||
-    fail "$run_dir/state.json does not hold the copy's ten secrets: $(jq -c '.secrets | keys' "$run_dir/state.json")"
+  [ "$(jq -c '.secrets | keys' "$run_dir/state.json")" = '["account_token","dispatch_token","file_store_account","listener_token","pg_password","push_vapid_key","service_token","sign_in_client_secret","signing_key","stub_broker_token","stub_chat_token","stub_legion_tokens"]' ] ||
+    fail "$run_dir/state.json does not hold the copy's twelve secrets: $(jq -c '.secrets | keys' "$run_dir/state.json")"
 }
 
-# up made the copy's ten secrets and wrote them into state.json: no call of up carried one as an
+# up made the copy's twelve secrets and wrote them into state.json: no call of up carried one as an
 # argument (the logs hold only up's calls here, since reset_fake ran before it).
 no_credential_in_args
-pass "up writes the copy's ten secrets into state.json with no kubectl or jq call carrying one, or a string of one, as an argument"
+pass "up writes the copy's twelve secrets into state.json with no kubectl or jq call carrying one, or a string of one, as an argument"
+# The run's Web Push key is its own, in production's form, 32 bytes as unpadded base64url, and the
+# run's Secret holds it for Dispatch and its migrate Job; production's stays production's.
+push_vapid_key=$(jq -r .secrets.push_vapid_key "$run_dir/state.json")
+[[ $push_vapid_key =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "state.json holds no Web Push key of 32 bytes as unpadded base64url"
+grep -qxF "  DISPATCH_PUSH_VAPID_KEY: $push_vapid_key" "$fake/applied.yaml" || fail "the run's Secret does not hold state.json's Web Push key"
+pass "up makes the run's own Web Push key, 32 random bytes as unpadded base64url, and the run's Secret holds it"
 
 # Dispatch's identity at the copy's listener. applied_env NAME: the value of the first env entry
 # NAME up applied; configmap_doc KEY: the oidc-issuer ConfigMap's KEY as up applied it.
@@ -4588,6 +4595,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
   values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+    "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
@@ -4746,8 +4754,13 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     fail "render accepted an App key that is not base64 of 100 characters or more"
   [[ $refusal == *"GITHUB_APP_PEM_B64 value '<redacted>' is not a valid pem_b64"* && $refusal != *'cHJpdmF0ZWtleQ'* ]] ||
     fail "render's refusal of an App key does not name it redacted: $refusal"
+  # The Web Push key is a credential too: one of another shape is refused, named redacted.
+  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${values[@]}" 'PUSH_VAPID_KEY=c2lnbmluZ2tleQ|x') 2>&1) &&
+    fail "render accepted a Web Push key that is not 43 base64url characters"
+  [[ $refusal == *"PUSH_VAPID_KEY value '<redacted>' is not a valid vapid_key"* && $refusal != *'c2lnbmluZ2tleQ'* ]] ||
+    fail "render's refusal of a Web Push key does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token and the keys redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
 
 # ---- (ii) the session label on the copy's pods ------------------------------------------------------
 

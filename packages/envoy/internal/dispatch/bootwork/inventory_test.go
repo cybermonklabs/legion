@@ -251,6 +251,7 @@ var tablesOut = map[string]string{
 	"merge_bot_outcome_claims":       schemaState("pacing claims on external merge-bot outcome reads", "20261207200400_merge_bot_groups.up.sql"),
 	"merge_bot_outcomes":             schemaState("observed outcomes of GitHub merge-bot groups", "20261207200415_merge_bot_outcomes.up.sql"),
 	"merge_bot_person_order_journal": schemaState("the bot's interpretation of recorded human merge-order answers", "20261213191810_merge_bot_person_order_journal.up.sql"),
+	"merge_bot_pull_request_claims":  schemaState("the issue each open pull request's body claims, whose refresh needs GitHub", "20261221220000_merge_bot_pull_request_claims.up.sql"),
 	"merge_bot_queue_reads":          schemaState("snapshots of GitHub's merge queue, not the bot's work queue", "20261207200433_merge_bot_queue_reads.up.sql"),
 	"merge_bot_run_causes":           schemaState("the bot's recorded causes of external workflow runs", "20261208014858_merge_bot_run_causes.up.sql"),
 	"merge_bot_staging_cancels":      schemaState("external workflow cancels tracked by the live merge bot", "20261212234332_merge_bot_staging_cancels.up.sql"),

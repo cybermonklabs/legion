@@ -693,6 +693,19 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
 		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key",
 	},
+	"merge_bot_pull_request_claims": {
+		Table:             copyRuleGlobal,
+		IDCols:            []string{"head_sha"},
+		RepoCols:          []string{"repo"},
+		KeyCols:           []string{"body_issue_key"},
+		PKCols:            []string{"repo", "number"},
+		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.body_issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.body_issue_key and gn.visibility = 'author'))`,
+		Why: "the issue an open pull request body's standalone Dispatch line claims, at the head and event time it was read at (delivery/pull_request_heads.go), keyed by " +
+			"repo and number as the pull_request_heads row it names by foreign key is; a replica holds no pull request of its own, so the copy keeps each row once, naming " +
+			"the clone's issue. body_issue_key is a key the body names, as pull_request_texts' keys are, not the row's owner (IssueKeyCol): its '' is a read that found no " +
+			"line, which as an owner would make the row a public owner of its repository (privateRepositoriesSQL). A claim of a private project's or an author-only issue " +
+			"is a private row, as one whose head is",
+	},
 	"pull_request_closes": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},

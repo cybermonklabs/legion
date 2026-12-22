@@ -816,7 +816,7 @@
 # window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
 # waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
 # sum of claims, since a namespace quota below them (which the runner cannot read) refuses them and
-# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (192Gi, production's rule
+# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (225Gi, production's rule
 # applied to the topology's streams) is above the claim, so a pod's disk can fill before any
 # stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
 # /data in its nats container, a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run
@@ -848,9 +848,10 @@
 # named day, "FROM TO"), sign_in_issuer_ip (the cluster IP of Service
 # stub-identity, which each Dispatch pod resolves accounts.google.com to),
 # secrets.stub_chat_token and secrets.stub_broker_token (the stand-ins' throwaway tokens),
-# secrets.sign_in_client_secret (the sign-in client's throwaway secret) and, once a replay-mix has
-# started the stub embedder, stub_embed and stub_embed_documents (its answer times, likewise) and
-# secrets.stub_embed_key.
+# secrets.sign_in_client_secret (the sign-in client's throwaway secret), secrets.push_vapid_key (the
+# run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
+# replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its answer times,
+# likewise) and secrets.stub_embed_key.
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -1005,8 +1006,9 @@
 #
 # No credential of the copy is an argument of anything, here or in the runner pod, where every
 # argument of every process is readable by every user of the machine (/proc/<pid>/cmdline). up
-# makes them (random_hex, and the token loadgen oidc-mint writes to a file of mode 600) and gives
-# each to the jq that writes state.json as a file it reads (--rawfile), never as a value. The
+# makes them (random_hex, base64 of random bytes for the Web Push key, and the token loadgen
+# oidc-mint writes to a file of mode 600) and gives each to the jq that writes state.json as a
+# file it reads (--rawfile), never as a value. The
 # Dispatch agent token, the listener token and the
 # Postgres URL with its password reach the runner on the standard input of the kubectl exec that
 # starts the loadgen job reading them (runner_start -c, replay_checksum), whose sh writes them
@@ -1518,6 +1520,9 @@ valid() {
     hex) re='^[0-9a-f]{32,128}$' ;;
     issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://oidc-issuer.$NS.svc:8080" ]]; return ;;
     b64url256) re='^[A-Za-z0-9_-]{43}$' ;;
+    # A Web Push key: 32 bytes as unpadded base64url, the form production's Secret holds
+    # (infra/gcp dispatch_kube.go).
+    vapid_key) re='^[A-Za-z0-9_-]{43}$' ;;
     jwt) re='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' ;;
     cpu) re='^[1-9][0-9]?$' ;;
     memory) re='^[1-9][0-9]{0,2}Gi$' ;;
@@ -1819,7 +1824,7 @@ declare -A PLACEHOLDER_KIND=(
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
-  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
+  [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
@@ -1899,7 +1904,7 @@ render_manifest() {
       continue
     fi
     if ! valid "$kind" "$value"; then
-      case $kind in hex | jwt | pem_b64) value='<redacted>' ;; esac
+      case $kind in hex | jwt | pem_b64 | vapid_key) value='<redacted>' ;; esac
       die "render: $key value '$value' is not a valid $kind"
     fi
     [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
@@ -1965,7 +1970,7 @@ manifest_values() {
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
-    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)",
+    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)", "PUSH_VAPID_KEY=\(.secrets.push_vapid_key)",
     "DSN_DBNAME=dispatch", "DATABASE_URL_KEY=DATABASE_URL",
     (if .database == "cloudsql" then
        "DSN_HOST=\(.cloudsql.host)", "DSN_PORT=\(.cloudsql.port)", "DSN_LOGIN_SECRET=\(.cloudsql.login_secret)",
@@ -7146,9 +7151,9 @@ up_run() {
   tier=$(pg_tier "$pg_cpu" "${pg_memory%Gi}")
   tier=$(jq -c --arg v "$pg_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
     '. + {volume: $v, compute_class: (if $c == "" then null else $c end), claim_multiple: (if $m == "" then null else ($m | tonumber) end)}' <<<"$tier")
-  # The seven credentials are files jq reads (--rawfile from a pipe random_hex writes, which ends in
-  # no newline), never arguments: an argument of jq is readable by every user of this pod while it
-  # runs (/proc/<pid>/cmdline).
+  # The eight credentials are files jq reads (--rawfile from a pipe random_hex, or base64 for the
+  # Web Push key, writes, which ends in no newline), never arguments: an argument of jq is readable
+  # by every user of this pod while it runs (/proc/<pid>/cmdline).
   (umask 077 && jq -n --arg ns "$NS" --arg run "$RUN" --arg sc "$sc" --arg commit "$commit" --arg major "$major" \
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
@@ -7164,7 +7169,8 @@ up_run() {
     --argjson chat_answers "$chat_answers" --arg stub_merge_window "$merge_window_answer" --rawfile ct <(random_hex 32) \
     --argjson identity_answer "$identity_answer" --rawfile sic <(random_hex 32) \
     --argjson broker_answer "$broker_answer" --rawfile bt <(random_hex 32) \
-    --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
+    --rawfile sk <(random_hex 32) --rawfile pvk <(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=') \
+    '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: (if $repo == "" then null else $repo end), in_cluster: ($incluster != ""), created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end), database: $database,
       cloudsql: (if $database == "cloudsql" then {host: $csh, port: $csp, instance: $csi, login_secret: $csl,
@@ -7176,7 +7182,7 @@ up_run() {
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
-      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, stub_chat_token: $ct, stub_broker_token: $bt,
+      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
   # shellcheck disable=SC2016 # $c and $d are jq's variables

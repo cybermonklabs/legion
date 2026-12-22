@@ -294,6 +294,10 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into going_requests (author, project, words, ends_at) values ('{"kind":"user","id":"alice"}'::jsonb, 'PRIVDB', $1, now() + interval '1 hour')`, []any{planted}},
 		{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url) values ($3, 42, 'deadbeef', 'feat/' || $2, 'main/' || $2, 'open', $1, $2, 'https://github.com/' || $3 || '/pull/42') on conflict (repo, number) do update set title = excluded.title, head_ref = excluded.head_ref, base_ref = excluded.base_ref, url = excluded.url`, []any{privDBIssue.Key, planted, privateRepo}},
 		{`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages) values ($2, 42, 'deadbeef', 'feat/' || $1, $2, 'main/' || $1, $1, $1, array[$1]) on conflict (repo, number) do update set title = excluded.title, body = excluded.body, commit_messages = excluded.commit_messages, head_ref = excluded.head_ref, base_ref = excluded.base_ref`, []any{planted, privateRepo}},
+		// A body's claim of PRIVDB's issue on a pull request of a public repository and no issue:
+		// the claim alone makes the row PRIVDB's, so the key it names is a private one.
+		{`insert into pull_request_heads (repo, number, head_sha, state) values ('pubowner/pubapp', 43, 'cafebabe', 'open')`, nil},
+		{`insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo) values ('pubowner/pubapp', 43, 'cafebabe', $1, true)`, []any{privDBIssue.Key}},
 		// PRIVDB's repository in the columns that hold one: its project's, its issue's, a pull
 		// request's and the delivery tables' of no project, whose run and job a foreign key that
 		// does not cascade ties by repository.

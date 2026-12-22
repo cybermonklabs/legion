@@ -695,7 +695,7 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		served.Add(1)
 		defer served.Add(-1)
 		if _, _, err := conn.ReadMessage(); err != nil {
