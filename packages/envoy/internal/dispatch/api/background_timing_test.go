@@ -79,7 +79,7 @@ func TestLineCarriersDistinguishesRequestTimingFromDetachedWork(t *testing.T) {
 		carriers.lineWritten.Store(true)
 		carriers.TraceQueryStart(r.Context(), nil, pgx.TraceQueryStartData{SQL: "select carrying_timing"})
 		carriers.TraceQueryStart(accesslog.Detached(r.Context()), nil, pgx.TraceQueryStartData{SQL: "select detached"})
-	}))
+	}), nil)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/control", nil))
 	if got := carriers.carriedStatements(); len(got) != 1 || got[0] != "select carrying_timing" {
 		t.Fatalf("the statements carrying request timing are %q, want only the request-context statement", got)

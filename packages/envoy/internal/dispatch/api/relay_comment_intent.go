@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -352,12 +353,10 @@ func (s *server) recordCommentIntentResolution(
 // by the outbox (renewPendingIntentClaims in internal/dispatch/outbox), which writes the attempt
 // row and then the intent in one statement, has committed before it or waits for tx. Without the
 // lock, a write that waited on the row a renewal held would compare the renewed attempt with the
-// intent's claim as it stood before that renewal, and miss.
+// intent's claim as it stood before that renewal, and miss. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
-	_, err := tx.Exec(ctx, `
-		select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, commentID, target, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
 }
 
 // undoStoppedMentionResolution puts back, on a mention's attempt, what

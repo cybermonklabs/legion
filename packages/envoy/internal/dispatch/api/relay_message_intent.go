@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -381,12 +382,11 @@ func (s *server) renewMessageIntentClaim(
 
 // lockMessageAttemptTx locks the message attempt's row for the rest of tx, as
 // messageRelay.inspectAndClaim's read does, before a write that compares the attempt's claim with
-// the intent's (intentClaimHeldHere): lockCommentAttemptTx says why.
+// the intent's (intentClaimHeldHere): lockCommentAttemptTx says why. The wait lifts the session's
+// default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait).
 func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	_, err := tx.Exec(ctx, `
-		select 1 from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, messageID, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`, messageID, attempt)
 }
 
 // unpinStoppedMessageIntent takes back the session the relay's prepare pinned on a message's

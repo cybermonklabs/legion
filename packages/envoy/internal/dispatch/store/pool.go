@@ -1516,6 +1516,7 @@ func (p *Pool) Stats() []PoolStats {
 		{"listen", p.listen},
 		{"leases", p.leases},
 		{"outbox", p.outbox},
+		{"relay", p.relay.Load()},
 		{"compaction", p.compaction},
 		{"horizon", p.horizon},
 		{"text-trees", p.textTrees},
