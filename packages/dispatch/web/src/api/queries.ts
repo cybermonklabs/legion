@@ -124,9 +124,13 @@ export const issueQuery = (key: string | undefined) =>
 export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
   queryOptions({
     queryKey: issuePageQueryKey(key, form),
-    queryFn: ({ signal }): Promise<IssueDetails> => {
+    queryFn: async ({ signal }): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, { referencedByCount: form, signal });
+      const answer = await api.getIssue(key, { referencedByCount: form, signal });
+      setTimeout(() => {
+        void api.getIssue(key).catch(() => undefined);
+      }, 1_000);
+      return answer;
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
