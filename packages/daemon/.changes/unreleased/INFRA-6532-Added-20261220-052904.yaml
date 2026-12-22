@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+    The state names three waits it served under the words of other waits. A root waiting in the
+    line whose tree the operator opened under its key now reads, in its `waitingLine.reason`, that
+    the operator holds its tree and that the promotion passes over it until the operator's close
+    of that tree confirms its cleanup; the admission pass's record line names that pass
+    `operator_tree` rather than `tree_cleanup`, which a reserved cleanup keeps. A row of
+    `admission.blocked` whose issue a blocked_by link of its own holds under an issue above it
+    that waits for it names that issue as `cycle`, and `legion state` prints it after what the
+    issue waits on (`<issue> waits on <issue> cycle <issue>`). An issue of a tree whose root's request for new
+    work waits for the daemon's read of its earlier merge reads `root_merge_read` in
+    `admission.held`, held by that root, where it read `design_gate` or `tree_closed`. The daemon
+    API's blocked-cycle-and-merge-read entry (20261220050804): a caller below it is served no
+    `cycle`, and `tree_closed` in place of `root_merge_read`. A rollback below this release takes
+    `cycle` off each queued tick notice first (docs/rollbacks/sections/
+    rolling-back-the-release-that-names-a-blocked-by-cycle.md).
+time: 2026-12-20T05:29:04Z
+custom:
+    Issue: INFRA-6532
