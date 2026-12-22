@@ -705,6 +705,45 @@ theorem completionInputs_rej_running {sa sb : State} (h : Rej sa sb)
   · simp [he]
   · rw [hsteps he]
 
+theorem staleListedJoin_rej_running {sa sb : State} (h : Rej sa sb)
+    (hrun : ∀ i, sb.tasks.getD i default ≠ sa.tasks.getD i default →
+      implements (sa.tasks.getD i default) = false ∨ (sa.tasks.getD i default).state = TaskRunning)
+    (t : Task) : staleListedJoin sb t = staleListedJoin sa t := by
+  have hreads (id : String) :
+      ((taskOf sb.tasks id).2 && implements (taskOf sb.tasks id).1 && stepsPassed (taskOf sb.tasks id).1) =
+        ((taskOf sa.tasks id).2 && implements (taskOf sa.tasks id).1 && stepsPassed (taskOf sa.tasks id).1) ∧
+      (taskOf sb.tasks id).1.passedHead = (taskOf sa.tasks id).1.passedHead := by
+    have hrel := (h.tasks.taskOf id).2
+    generalize he : taskIndex sa.tasks id = p at *
+    obtain ⟨j, found⟩ := p
+    have hb := taskIndex_ids h.tasks.ids id
+    rw [he] at hb
+    unfold taskOf at hrel ⊢
+    simp only [hb, he] at hrel ⊢
+    cases found
+    · exact ⟨rfl, rfl⟩
+    · simp only [↓reduceIte] at hrel ⊢
+      rcases hrel with hr | hr | hr
+      · rw [hr]
+        exact ⟨rfl, rfl⟩
+      · by_cases hs : sb.tasks.getD j default = sa.tasks.getD j default
+        · rw [hs]
+          exact ⟨rfl, rfl⟩
+        · rcases hrun j hs with hi | hs'
+          · rw [hr]
+            simp [Rejoined, implements, stepsPassed, hi]
+          · rw [hr]
+            simp [Rejoined, implements, stepsPassed, hs']
+      · rw [hr]
+        exact ⟨rfl, rfl⟩
+  unfold staleListedJoin
+  congr 1
+  apply congrArg ((t.attestationTargets.getD []).any)
+  funext id
+  have assoc (x a b c : Bool) : (x && a && b && c) = (x && (a && b && c)) := by
+    simp only [Bool.and_assoc]
+  rw [assoc (id != t.id), assoc (id != t.id), (hreads id).1, (hreads id).2]
+
 theorem rejoinLe_all2 : ∀ (a b : List Task), RejoinLe a b →
     All2 (fun u v => u = v ∨ u = Rejoined v ∨ u = Waited v) b a
   | [], [], _ => All2.nil
