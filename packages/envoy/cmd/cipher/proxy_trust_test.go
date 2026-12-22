@@ -357,8 +357,9 @@ func TestProxyRootsTrustedReadsTheWgetrcTheCommandHas(t *testing.T) {
 // SYSTEM_WGETRC names when that file is there and the one built in (Debian's /etc/wgetrc)
 // otherwise, and then the user's: the file WGETRC names, or ~/.wgetrc when WGETRC is unset or
 // empty. A later ca_directory wins over an earlier one (measured with wget 1.25.0 and 1.21.4).
+//
+//nolint:paralleltest // swaps systemWgetrcFile
 func TestProxyRootsTrustedReadsWgetsStartupFilesInWgetsOrder(t *testing.T) {
-	// Not parallel: swaps systemWgetrcFile
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -511,8 +512,9 @@ func useSystemTrustFiles(t *testing.T, paths ...string) {
 // variable and WGETRC at it. The store is the first of the system bundles that exists, as git and
 // wget read it: a missing one is passed over, and one that is there but cannot be read is a store
 // that trusts nothing, not a reason to read the next.
+//
+//nolint:paralleltest // swaps systemTrustFiles (useSystemTrustFiles)
 func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *testing.T) {
-	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	newRoot, oldRoot, private := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test old authority"), proxyTestRoot(t, "test private authority")
 	withoutRoot := writeLoginFile(t, "private.pem", private)
 	withRoot := writeLoginFile(t, "private-and-root.pem", private+newRoot)

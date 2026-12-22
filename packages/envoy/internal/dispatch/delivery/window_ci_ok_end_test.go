@@ -63,7 +63,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			pr.Rank = mergewindow.DeliveryRank{Known: true}
 			pr.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: "h1"}}
 			got := mergebot.Ready(pr, mergewindow.Admission{Number: 7, Head: "h1", Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-				snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+				snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 			if got != row.want {
 				t.Fatalf("the merge bot reads #7, whose successful checks at h1 are %v, as %+v; want %+v", pr.SuccessfulChecks, got, row.want)
 			}
