@@ -603,7 +603,7 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
   unfold attestedInputs
-  rw [stepAt_view h, implements_of_view h, lastImplementation_view h, integrationAttestationTargets_view _ h]
+  rw [stepAt_view h, attestationWindow_line h.2.2.1, integrationAttestationTargets_view _ h]
   unfold attestationTargets
   rw [implements_of_view h, h.1, integrationAttestationTargets_view _ h]
 

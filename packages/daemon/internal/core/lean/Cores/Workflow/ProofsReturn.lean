@@ -291,6 +291,16 @@ example :
       (entryRun (putRun entryFrameControl same) "t" 2 "tester").1.entry = 2 := by
   decide +kernel
 
+theorem attestationWindow_line {t u : Task} (h : t.line = u.line) :
+    attestationWindow t = attestationWindow u := by
+  unfold attestationWindow lastImplementation
+  rw [h]
+
+theorem firstAttesting_of_line {t u : Task} (h : t.line = u.line) :
+    firstAttesting t = firstAttesting u := by
+  unfold firstAttesting
+  rw [attestationWindow_line h]
+
 /-- The guard reads the target's id and implementation flag, the evidence, and the entry number at the
 current step. Moving a different task, or writing a non-entry field on a run, is not a new retry. -/
 theorem attestedInputs_same_targets {a b : State} (ha : a.attests = b.attests)
@@ -1057,18 +1067,51 @@ theorem failedFor_ready {st : Stepping} {ti : Nat} (h : failedFor st ti ≠ []) 
   rcases ha : st.s.attests with _ | _ <;> try simp [ha] at hm
   refine ⟨rfl, ?_⟩
   rcases hs : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
+  rcases hw : attestationWindow (st.s.tasks.getD ti default) with ⟨first, last⟩
   cases ok <;> simp_all
+
+theorem attesting_of_input {s : State} {t : Task} {p : Int64} {id : String}
+    (h : id ∈ attestedInputs s t p) : (stepAt t p).1.attests = true := by
+  cases hf : (stepAt t p).1.attests
+  · rcases he : stepAt t p with ⟨step, ok⟩
+    rcases hw : attestationWindow t with ⟨first, last⟩
+    simp only [he] at hf
+    simp [attestedInputs, he, hw, hf] at h
+  · rfl
+
+theorem hasAttester_of_input {s : State} {t : Task} {p : Int64} {id : String}
+    (h : id ∈ attestedInputs s t p) : t.line.any (·.attests) = true := by
+  have ha := attesting_of_input h
+  have hm : (stepAt t p).1 ∈ t.line := by
+    unfold stepAt at ha ⊢
+    split at ha
+    · exact absurd ha (by decide)
+    · rename_i hc
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
+      rw [List.getD_eq_getElem?_getD] at ha ⊢
+      rcases he : t.line[(p - 1).toNatClampNeg]? with _ | step
+      · rw [he] at ha
+        exact absurd ha (by decide)
+      · rw [Option.getD_some]
+        exact List.mem_of_getElem? he
+  exact List.any_eq_true.mpr ⟨_, hm, ha⟩
 
 theorem attestedInputs_target_mem {s : State} {t : Task} {p : Int64} {id : String}
     (h : id ∈ attestedInputs s t p) : id ∈ attestationTargets s.tasks t := by
-  cases ha : s.attests
-  · simp [attestedInputs, ha] at h
+  unfold attestedInputs at h
+  split at h
+  · simp at h
   · rcases hs : stepAt t p with ⟨step, ok⟩
-    by_cases hb : implements t = true ∧ p < lastImplementation t
-    · simp [attestedInputs, ha, hs, hb] at h
-      simpa [attestationTargets, hb.1] using List.mem_cons_of_mem t.id h.2
-    · simp [attestedInputs, ha, hs, hb] at h
-      exact h.2
+    rcases hw : attestationWindow t with ⟨first, last⟩
+    simp only [hs, hw] at h
+    split at h
+    · simp at h
+    · split at h
+      · exact h
+      · unfold attestationTargets
+        split
+        · exact List.mem_cons_of_mem _ h
+        · exact h
 
 theorem failedExternalFor_found {st : Stepping} {ti : Nat} (hf : failedFor st ti ≠ []) :
     ∀ id ∈ failedExternalFor st ti, id ∈ st.s.tasks.map (·.id) := by
@@ -1142,6 +1185,7 @@ theorem failedExternalFor_ne_own (st : Stepping) (ti : Nat) (id : String)
       attestedInputs st.s t t.«at» = t.id :: listed := by
     unfold attestedInputs attestationTargets
     rcases stepAt t t.«at» with ⟨step, ok⟩
+    rcases attestationWindow t with ⟨first, last⟩
     repeat' split
     all_goals first | exact Or.inl rfl | exact Or.inr (Or.inl rfl) | exact Or.inr (Or.inr rfl)
   change id ∈ (if ((failedFor st ti).headD "" == t.id) then (failedFor st ti).drop 1 else failedFor st ti) at hm
@@ -1167,19 +1211,12 @@ theorem ownFailure_false_of_nonimplementing {st : Stepping} {ti : Nat}
     ownFailure st ti = false := by
   obtain ⟨id, ids, he⟩ := List.exists_cons_of_ne_nil h
   have hm : id ∈ failedFor st ti := by rw [he]; simp
-  have hm := failedInputs_mem _ _ _ _ id hm
-  obtain ⟨ha, hok⟩ := failedFor_ready h
-  unfold attestedInputs at hm
-  rcases hs : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
-  simp only [hs] at hok
-  subst ok
-  simp only [ha, hs, hi, Bool.not_true, Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
-    attestationTargets] at hm
-  split at hm
-  · simp at hm
-  · change ((failedFor st ti).headD "" == (st.s.tasks.getD ti default).id) = false
-    rw [he]
-    exact beq_eq_false_iff_ne.mpr (integrationAttestationTargets_selected hm).2.1
+  have htarget := attestedInputs_target_mem (failedInputs_mem _ _ _ _ id hm)
+  have hm' : id ∈ integrationAttestationTargets st.s.tasks (st.s.tasks.getD ti default) := by
+    simpa [attestationTargets, hi] using htarget
+  change ((failedFor st ti).headD "" == (st.s.tasks.getD ti default).id) = false
+  rw [he]
+  exact beq_eq_false_iff_ne.mpr (integrationAttestationTargets_selected hm').2.1
 
 abbrev waitingAfterFailure (st : Stepping) (ti : Nat) : Stepping :=
   if !ownFailure st ti then waitAttestation st ti else st
@@ -1241,7 +1278,15 @@ theorem afterFailureTells_nonimplementing (st : Stepping) (ti : Nat)
 /-- The failed input `id` moved back to its last implementing place. -/
 def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  { clearAttestationReplay input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+
+theorem clearAttestationReplay_id (t : Task) : (clearAttestationReplay t).id = t.id := by
+  unfold clearAttestationReplay
+  split <;> rfl
+
+theorem clearAttestationReplay_line (t : Task) : (clearAttestationReplay t).line = t.line := by
+  unfold clearAttestationReplay
+  split <;> rfl
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,
@@ -1350,7 +1395,7 @@ theorem returnMoved_shape (st : Stepping) {id : String} (why : FailedInput) (hf 
   simp only [hL]
   refine ReturnStep.of_left (ow := ow) (L := L) (m := m) ?_
   exact returnStep_shape (q := { st with s := { st.s with owed := ow, lastEffect := L }, effects := st.effects ++ m })
-    hf (returnedInput st.s id) default why rfl rfl rfl
+    hf (returnedInput st.s id) default why (clearAttestationReplay_id _) rfl (clearAttestationReplay_line _)
 
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
@@ -1516,7 +1561,7 @@ private theorem returnedInput_keeps (s : State) (id : String) :
     (returnedInput s id).id = (s.tasks.getD (taskIndex s.tasks id).1 default).id ∧
       (returnedInput s id).«at» = lastImplementation (s.tasks.getD (taskIndex s.tasks id).1 default) ∧
       (returnedInput s id).line = (s.tasks.getD (taskIndex s.tasks id).1 default).line :=
-  ⟨rfl, rfl, rfl⟩
+  ⟨clearAttestationReplay_id _, rfl, clearAttestationReplay_line _⟩
 
 /-- The return's proofs reason about `returnInputStep`, not `returnAttested`'s unfolded loop body:
 unifying `returnStep_shape` with that body unfolds `oweFailedFrom` and `enter`, about a minute a use. -/

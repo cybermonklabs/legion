@@ -143,7 +143,7 @@ theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImpl
 theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
     {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
   unfold attestedInputs
-  rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu]
+  rw [ha, stepAt_shape htu, attestationWindow_line (shape_eq htu).2.2]
   unfold attestationTargets
   rw [implements_shape htu, (shape_eq htu).1,
     integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).1 (shape_targets htu)

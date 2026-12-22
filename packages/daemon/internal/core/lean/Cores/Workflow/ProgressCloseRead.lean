@@ -412,14 +412,13 @@ def addInputs (l : List String) (init : List String × Bool) : List String × Bo
 /-- One step of `attestedPass`'s loop over the attesters. -/
 def passBody (s : State) (attester : Task) (r : Option (Option (List String × Bool)) × List String × Bool) :
     Id (ForInStep (Option (Option (List String × Bool)) × List String × Bool)) :=
-  if (!attester.line.any fun step => step.attests) = true then
-    pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
-  else if (!(attestationTargets s.tasks attester).any fun id => r.snd.fst.contains id) = true then
+  let inputs := attestedInputs s attester (firstAttesting attester)
+  if (!inputs.any fun id => r.snd.fst.contains id) = true then
     pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
   else if (!attesterCovered s attester) = true then
     pure (ForInStep.done (some none, r.snd.fst, r.snd.snd))
   else
-    let q := addInputs (attestationTargets s.tasks attester) (r.snd.fst, r.snd.snd)
+    let q := addInputs inputs (r.snd.fst, r.snd.snd)
     pure (ForInStep.yield (none, q.fst, q.snd))
 
 theorem attestedPass_eq (s : State) (required : List String) :
@@ -433,13 +432,12 @@ theorem attestedPass_eq (s : State) (required : List String) :
   unfold attestedPass
   simp only [Id.run]
   have hb : (fun attester (__s : Option (Option (List String × Bool)) × List String × Bool) =>
-      if (!attester.line.any fun step => step.attests) = true then
-        (pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd)) : Id _)
-      else if (!(attestationTargets s.tasks attester).any fun id => __s.snd.fst.contains id) = true then
+      let inputs := attestedInputs s attester (firstAttesting attester)
+      if (!inputs.any fun id => __s.snd.fst.contains id) = true then
         pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
       else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
       else do
-        let __s ← forIn (attestationTargets s.tasks attester) (__s.snd.fst, __s.snd.snd) fun id __s =>
+        let __s ← forIn inputs (__s.snd.fst, __s.snd.snd) fun id __s =>
           if (!__s.fst.contains id) = true then pure (ForInStep.yield (__s.fst ++ [id], true))
           else pure (ForInStep.yield (__s.fst, __s.snd))
         pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s := rfl
@@ -484,21 +482,21 @@ theorem attestedPass_reach (s : State) (a : String) (required : List String)
     unfold passBody
     split
     · exact ⟨hst.1, Or.inl rfl⟩
-    · rename_i hatt
-      have hatt' : v.line.any (fun step => step.attests) = true := by simpa using hatt
+    · rename_i hany
+      have hany' : (attestedInputs s v (firstAttesting v)).any (fun id => st.2.1.contains id) = true := by
+        simpa using hany
+      obtain ⟨y, hyi, hyc⟩ := List.any_eq_true.mp hany'
+      have hatt := hasAttester_of_input hyi
+      have hy := hst.1 y (by simpa using hyc)
+      have htarget := attestedInputs_target_mem hyi
       split
-      · exact ⟨hst.1, Or.inl rfl⟩
-      · rename_i hany
-        have hany' : (attestationTargets s.tasks v).any (fun id => st.2.1.contains id) = true := by simpa using hany
-        obtain ⟨y, hyi, hyc⟩ := List.any_eq_true.mp hany'
-        have hy : AttestReach s a y := hst.1 y (by simpa using hyc)
-        split
-        · rename_i hcov
-          have hcov' : attesterCovered s v = false := by simpa using hcov
-          exact ⟨hst.1, Or.inr ⟨rfl, v, hv, hatt', y, hy, hyi, hcov'⟩⟩
-        · rename_i hcov
-          have hcov' : attesterCovered s v = true := by simpa using hcov
-          exact ⟨addInputs_reach s a hv hatt' hcov' hy hyi _ (fun _ h => h) _ hst.1, Or.inl rfl⟩
+      · rename_i hcov
+        have hcov' : attesterCovered s v = false := by simpa using hcov
+        exact ⟨hst.1, Or.inr ⟨rfl, v, hv, hatt, y, hy, htarget, hcov'⟩⟩
+      · rename_i hcov
+        have hcov' : attesterCovered s v = true := by simpa using hcov
+        exact ⟨addInputs_reach s a hv hatt hcov' hy htarget _ (fun _ h => attestedInputs_target_mem h) _ hst.1,
+          Or.inl rfl⟩
   rw [attestedPass_eq]
   generalize Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
     (passBody s)) = st at hI ⊢

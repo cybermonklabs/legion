@@ -44,10 +44,18 @@ tail. -/
 theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+      inputTail (leftFrom st X place) id
+        { clearAttestationReplay X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
         why carried := by
   unfold returnInput inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
+
+example :
+    let t : Task := { (default : Task) with
+      id := "a", joinedInputs := [{ key := attestationReplayKey "a", head := "2" }] }
+    (clearAttestationReplay t).joinedInputs = [] ∧
+      (clearAttestationReplay { t with joinedInputs := [] }).joinedInputs = [] := by
+  decide +kernel
 
 theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : FailedInput) :
     (setAgentWaitFailure st ep why).s.tasks = st.s.tasks ∧ (setAgentWaitFailure st ep why).effects = st.effects := by
