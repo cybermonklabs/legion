@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154,SC2034 # root, work and evidence are the caller's (lib/rig.sh); the arrays are the caller's to read
+# shellcheck shell=bash disable=SC2154,SC2034 # root, work, evidence and bun_bin are the caller's (lib/rig.sh); the arrays are the caller's to read
 # The secrets broker of a proof that runs a Legion daemon on its own Dispatch. A daemon that
 # configures dispatch_url refuses to boot without dispatch_token_broker (bootreads.go,
 # sharedBearerRefusal), so the daemon trades its machine identity at a broker for a token of the
@@ -9,8 +9,9 @@
 #
 # Sourced, never run, after lib/rig.sh (start_process, await_start, report_port). It records the
 # caller's own AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY and AGENT_SECRETS_MACHINE_TOKEN_FILE
-# when it is sourced. dispatch_broker_start needs bun and this checkout's node_modules (bun install),
-# starts the broker as the service dispatch_broker on a port the kernel chose, and sets:
+# when it is sourced. dispatch_broker_start needs $bun_bin, the Bun lib/rig.sh's pinned_bun printed,
+# and this checkout's node_modules (bun install), starts the broker as the service dispatch_broker on
+# a port the kernel chose, and sets:
 #   dispatch_broker_url            the broker's URL
 #   dispatch_broker_dispatch_env   DISPATCH_AGENT_SECRETS_URL and _ACCOUNT_TOKEN_FILE, for Dispatch
 #   dispatch_broker_daemon_env     AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and
@@ -41,7 +42,7 @@ dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
   : >"$log"
   # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
-  FAKE_BROKER_PORT='' start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"

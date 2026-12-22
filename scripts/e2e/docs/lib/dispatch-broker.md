@@ -5,7 +5,7 @@ A daemon that configures `dispatch_url` refuses to boot without `dispatch_token_
 The broker is this checkout's `packages/dispatch/e2e/fake-broker.ts`, which mints the daemon's token (the one project, scope `legion-status`) and answers Dispatch's introspection of it.
 It checks no subject token and no caller, so the identity file the daemon presents is a placeholder.
 
-`dispatch_broker_start` needs `bun` and this checkout's `node_modules`.
+`dispatch_broker_start` needs `$bun_bin`, the Bun that [`lib/rig.sh`](./rig.md)'s `pinned_bun` printed, and this checkout's `node_modules`.
 It starts the broker as the service `dispatch_broker` on a port the kernel chose and sets:
 
 - `dispatch_broker_url`: the broker's URL.

@@ -2639,7 +2639,10 @@ describe("a batch's own Postgres container", () => {
           mode: 0o755,
         }
       );
-      const result = bash(script, [root, dir], { PATH: `${bin}:${callerPath}` });
+      // own_dispatch's seed.ts runs this row's stand-in.
+      const result = bash(`${bunBinLine(path.join(bin, "bun"))}\n${script}`, [root, dir], {
+        PATH: `${bin}:${callerPath}`,
+      });
       const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
       return { result, seen };
     };
