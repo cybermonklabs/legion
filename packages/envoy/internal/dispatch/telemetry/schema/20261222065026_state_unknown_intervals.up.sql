@@ -9,10 +9,13 @@
 -- events.issue_state_spans cuts each span of each issue of the project at each such interval: the
 -- parts outside keep the span's value, and the part inside reads `unknown` (a phase's with no
 -- role, a claim's with its role), so no value runs through an interval as if it had not changed,
--- and a `none` span gives the interval's part as `unknown` too. A slot's part inside is no span:
--- events.stage_visits, which this migration leaves as it is, reads every slot span as a slot held,
--- so a slot span of `unknown` would start or drop a phase's visit outside the interval. A span that
--- meets no interval is the span as before, byte for byte. events.issue_intervals gives each
+-- and a `none` span gives the interval's part as `unknown` too. A slot is the exception, as
+-- events.stage_visits, which this migration leaves as it is, reads every slot span as a slot held:
+-- a held slot's part inside is a span of value `none`, so an issue whose only held slot lies inside
+-- an interval still has a slot span and its phase's parts outside, which meet no held slot, start no
+-- visit (as without the interval); a none slot span gives no part, so an issue that never held a
+-- slot keeps no slot span and its phase's visit starts at its entry. A span that meets no interval
+-- is the span as before, byte for byte. events.issue_intervals gives each
 -- moment of such an interval that no stage visit or open ask covers as kind and segment
 -- `unknown`, detail the cause, ranked where the state lane's first claim ranks (3), and a stage
 -- visit's state there reads `unknown`. events.stage_visits reads the spans as before, so a phase
@@ -55,20 +58,23 @@ CREATE OR REPLACE VIEW events.issue_state_spans
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
-    'Tuple(String, String, String, String, DateTime64(3, \'UTC\'), Nullable(DateTime64(3, \'UTC\')))' AS piece_row
+    'Tuple(String, String, String, String, DateTime64(3, \'UTC\'), Nullable(DateTime64(3, \'UTC\')), UInt8)' AS piece_row
 SELECT project, issue_key, p.1 AS field, p.2 AS role, p.3 AS step, p.4 AS value, p.5 AS started_at, p.6 AS ended_at
 FROM (
     SELECT project, issue_key,
         -- A span's parts around the intervals it meets (over, sorted and disjoint), each with its
-        -- value, and its part inside each of them, `unknown`; a slot's part inside is no span, as
-        -- events.stage_visits reads every slot span, whatever its value, as a slot held.
+        -- value, and its part inside each of them, `unknown`. A held slot's part inside is a span of
+        -- the null slot value, `none`, kept (the last element): events.stage_visits reads every slot
+        -- span, whatever its value, as a slot held, so an issue that held a slot keeps one slot span
+        -- or more and no part inside meets a phase's part outside; a none slot span gives none.
         arrayConcat(
             arrayFilter(x -> ifNull(x.6, no_end) > x.5,
                 arrayMap(k -> CAST((s.1, s.2, s.3, s.4, if(k = 1, s.5, greatest(s.5, over[k - 1].2)),
-                        if(k <= length(over), toNullable(least(ifNull(s.6, no_end), over[k].1)), s.6)), piece_row),
+                        if(k <= length(over), toNullable(least(ifNull(s.6, no_end), over[k].1)), s.6), 0), piece_row),
                     range(1, length(over) + 2))),
-            arrayMap(h -> CAST((s.1, if(s.1 = 'phase', '', s.2), s.3, 'unknown', greatest(s.5, h.1),
-                    if(ifNull(s.6, no_end) <= h.2, s.6, toNullable(h.2))), piece_row), arrayFilter(h -> s.1 != 'slot', over))) AS pieces
+            arrayMap(h -> CAST((s.1, if(s.1 = 'phase', '', s.2), s.3, if(s.1 = 'slot', 'none', 'unknown'), greatest(s.5, h.1),
+                    if(ifNull(s.6, no_end) <= h.2, s.6, toNullable(h.2)), s.1 = 'slot'), piece_row),
+                arrayFilter(h -> s.1 != 'slot' OR s.4 = 'held', over))) AS pieces
     FROM (
         SELECT project, issue_key, s, arrayFilter(h -> h.1 < ifNull(s.6, no_end) AND h.2 > s.5, holes) AS over
         FROM (
@@ -146,7 +152,7 @@ FROM (
     )
 )
 ARRAY JOIN pieces AS p
-WHERE p.4 != 'none' AND (p.6 IS NULL OR p.6 > p.5);
+WHERE (p.4 != 'none' OR p.7 = 1) AND (p.6 IS NULL OR p.6 > p.5);
 
 -- Each issue's open time cut into the segments of its work, as 20261222061856_design_gate_stepless
 -- writes it, with each unknown interval of the issue's project a claim of rank 3, kind and segment

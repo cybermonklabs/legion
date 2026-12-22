@@ -30,7 +30,7 @@ const (
 // TestTheTimelineReadsTheHistoryLoadsUnknownIntervals: an unknown interval the history load writes
 // for TL's daemon (a hole, 10:40 to 11:00, inside TL-2's first implementing phase) cuts each of TL-2's
 // state spans that meets it, the part inside reading `unknown` (the phase's with no role, each
-// claim's with its role, the none spans' too; the slot's part is no span); the live and the stored
+// claim's with its role, the none spans' too; the held slot's part `none`); the live and the stored
 // timeline give the interval as an `unknown` segment, the implementer's visit is two visits around
 // it, and the insert of the row alone makes the stored timeline compute TL-2 again. Controls: the two
 // views as 20261222061856_design_gate_stepless makes them read the hole as the state before it, and
@@ -68,6 +68,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		"phase\timplementer\timplementing\t10:30\t10:40",
 		"phase\timplementer\timplementing\t11:00\t11:30",
 		"slot\t\theld\t09:45\t10:40",
+		"slot\t\tnone\t10:40\t11:00",
 		"slot\t\theld\t11:00\t13:30",
 		"waitingOn\t\tunknown\t10:40\t11:00",
 	}, "\n")
@@ -119,8 +120,8 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 // the next day, 10:40 to 11:00, meets only TL-9's open done span and its none slot span. Each span
 // that meets no interval reads as before the interval's row, byte for byte; the done span is cut
 // around it, with no slot span inside it; TL-9's visit (the implementer 10:00 to 12:00) and its
-// segments read as before. Control: the span cut as aa6c87e5 made it, which gave a none slot span's
-// part inside an interval as a slot span of `unknown`, drops the visit (events.stage_visits reads
+// segments read as before. Control: a cut that gives a none slot span's part inside an interval as
+// a slot span, as aa6c87e5 did (with value `unknown`), drops the visit (events.stage_visits reads
 // every slot span as a slot held), so the implementer's two hours read as a wait.
 func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	store := fixtureStore(t)
@@ -166,12 +167,68 @@ func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 		t.Errorf("events.issue_intervals of TL-9 changed outside the interval:\n got %s\nwant %s", got, beforeSegments)
 	}
 
-	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot', over)", "over")
+	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot' OR s.4 = 'held', over)", "over")
 	if got := timelineRows(t, store, visits); got == beforeVisits || strings.Contains(got, "implementer") {
-		t.Errorf("control: with a slot span of `unknown` inside the interval, events.stage_visits still gives TL-9's visit:\n%s", got)
+		t.Errorf("control: with a slot span inside the interval for TL-9's none slot, events.stage_visits still gives TL-9's visit:\n%s", got)
 	}
 	if got := timelineRows(t, store, segments); got == beforeSegments {
-		t.Errorf("control: with a slot span of `unknown` inside the interval, events.issue_intervals still gives TL-9's segments:\n%s", got)
+		t.Errorf("control: with a slot span inside the interval for TL-9's none slot, events.issue_intervals still gives TL-9's segments:\n%s", got)
+	}
+	restore()
+}
+
+// TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt (Review11943's delta case): TL-10's
+// implementing phase runs 10:00 to 12:00 on 2026-12-15; its slot is null at 10:00, held from 10:40
+// and null again from 11:00, so with no interval its first 40 minutes are a wait for a slot and its
+// visit starts at 10:40. An unknown interval of TL from 10:40 to 11:00 holds the whole held slot: its
+// part inside is a slot span of `none`, so TL-10 still has a slot span and 10:00 to 10:40 is the same
+// wait; 10:40 to 11:00 is `unknown`; and 11:00 to 12:00 is a wait too, as no part of the phase
+// outside the interval meets a held slot (the visit's start, 10:40, is inside it). Control: the cut
+// as 361c1531 made it, with no slot span inside the interval, leaves TL-10 no slot span at all, so
+// its phase's visit starts at its entry and 10:00 to 10:40 reads as the implementer's stage.
+func TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt(t *testing.T) {
+	store := fixtureStore(t)
+	f := newTimelineFixture(t)
+	f.event, f.seq, f.outbox = 91000, 950, 950
+	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
+	f.issue("TL-10", "issue.created", d("10:00"), d("10:00"), "todo", []string{"type:proof"}, []string{}, "")
+	f.state("TL-10", d("10:00"), change("phase", nil, "implementing"), change("slot", nil, nil))
+	f.state("TL-10", d("10:40"), change("slot", nil, 0))
+	f.state("TL-10", d("11:00"), change("slot", 0, nil))
+	f.state("TL-10", d("12:00"), change("phase", "implementing", "done"))
+	f.issue("TL-10", "issue.closed", d("12:00"), d("10:00"), "done", []string{"type:proof"}, []string{}, "")
+	f.send(store)
+
+	segments := "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, detail " +
+		"FROM events.issue_intervals WHERE project = 'TL' AND issue_key = 'TL-10' ORDER BY position"
+	spans := "SELECT field, value, formatDateTime(started_at, '%H:%i'), ifNull(formatDateTime(ended_at, '%H:%i'), '-') " +
+		"FROM events.issue_state_spans WHERE project = 'TL' AND issue_key = 'TL-10' ORDER BY field, started_at"
+	waitBefore := "10:00\t10:40\twait\tslot\timplementer"
+	if got, want := timelineRows(t, store, segments), waitBefore+"\n10:40\t12:00\tstage\timplementer\t1"; got != want {
+		t.Fatalf("events.issue_intervals of TL-10 with no interval:\n got %s\nwant %s", got, want)
+	}
+
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.ReplaceAll(unknownHole, "2026-12-11", "2026-12-15")); err != nil {
+		t.Fatal(err)
+	}
+	wantSpans := strings.Join([]string{
+		"phase\timplementing\t10:00\t10:40",
+		"phase\tunknown\t10:40\t11:00",
+		"phase\timplementing\t11:00\t12:00",
+		"phase\tdone\t12:00\t-",
+		"slot\tnone\t10:40\t11:00",
+	}, "\n")
+	if got := timelineRows(t, store, spans); got != wantSpans {
+		t.Errorf("events.issue_state_spans of TL-10 with the interval:\n got %s\nwant %s", got, wantSpans)
+	}
+	wantSegments := strings.Join([]string{waitBefore, "10:40\t11:00\tunknown\tunknown\thole", "11:00\t12:00\twait\tslot\timplementer"}, "\n")
+	if got := timelineRows(t, store, segments); got != wantSegments {
+		t.Errorf("events.issue_intervals of TL-10 with the interval:\n got %s\nwant %s", got, wantSegments)
+	}
+
+	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot' OR s.4 = 'held', over)", "arrayFilter(h -> s.1 != 'slot', over)")
+	if got := timelineRows(t, store, segments); strings.HasPrefix(got, waitBefore) {
+		t.Errorf("control: with no slot span inside the interval, TL-10's first 40 minutes still read as a wait:\n%s", got)
 	}
 	restore()
 }
