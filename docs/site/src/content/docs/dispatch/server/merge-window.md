@@ -397,6 +397,7 @@ Dispatch compares URLs without case.
 If several issues link it, the first issue key in byte order supplies the rank.
 This lets an issue link a pull request in a second repository without changing attribution's repository rule.
 When a pull request is not queued and has no Dispatch issue, its own check summary line gives the `dispatch issue-update --issue KEY --external-link URL` command.
+On a public repository the line gives it too where the pull request's own issue is of a private project, so that line is the same, byte for byte, as the line of a pull request with no Dispatch issue.
 To link an issue in another repository, put this pull request's URL on that issue as an external link.
 The check omits the advice when it names the pull request only as another pull request's holder.
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
