@@ -447,7 +447,7 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
-	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
+	// waitFor is the wait a test sets in place of testwait.Eventually's (eventually), before the
 	// boot; nil for none.
 	waitFor func(what string, holds func() bool)
 
@@ -867,7 +867,7 @@ func (r *pauseDaemonRig) settled(token claim.Token) {
 	claimSettled(r.t, r.supervisor(), token)
 }
 
-// claimSettled waits, to the test binary's deadline, until token's machine under sup has decided
+// claimSettled waits, under testwait.Receive's bound, until token's machine under sup has decided
 // every event posted to it so far (supervisor.drained) and ended every send and registration
 // event it started (supervise.Machine.Wait).
 func claimSettled(t *testing.T, sup *supervisor, token claim.Token) {
@@ -901,9 +901,9 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 }
 
 // eventually waits until holds reports true, under the rig's own wait where the test set one
-// (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
-// its daemon (boot, awaitState, advanceTicked, awaitWakeTick, awaitLanePass, awaitFullSweep,
-// makeDue, awaitLaunch, and ready through awaitState) wait through it.
+// (waitFor), and otherwise under testwait.Eventually. The rig's waits for its daemon (boot,
+// awaitState, advanceTicked, awaitWakeTick, awaitLanePass, awaitFullSweep, makeDue, awaitLaunch,
+// and ready through awaitState) wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()
 	if r.waitFor != nil {
