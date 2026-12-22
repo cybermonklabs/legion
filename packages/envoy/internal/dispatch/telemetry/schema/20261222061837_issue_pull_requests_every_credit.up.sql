@@ -1,5 +1,5 @@
 -- Every pull request Dispatch credits to an issue is one of the issue's pull requests (INFRA-979
--- R62). events.issue_pull_requests (20261222010854_issue_timeline) joined the credits to GitHub's
+-- R62). events.issue_pull_requests (20261222030000_issue_timeline) joined the credits to GitHub's
 -- deliveries with an INNER JOIN and kept a pull request only where a delivery gave it an event, so
 -- a credited pull request with no delivery in the store (one GitHub sent before the store began
 -- taking deliveries, 2026-12-17 23:41Z) was no row of its issue. The view now keeps every credit,
