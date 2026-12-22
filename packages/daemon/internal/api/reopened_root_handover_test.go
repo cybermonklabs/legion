@@ -21,12 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// heldChildHarness is the daemon's own handler chain (the mirror, the engine, admission) behind
-// the architect's routes, as statusHarness builds it, over the tree this proof needs: the root
-// LEGION-208 stands in retro, its own reviewed head accepted, and its child LEGION-209 is the
-// labelled issue a person moved to todo there, which the daemon records at admitted and holds
-// (record.HeldUnderAccepted).
-func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
+// unstartedChildHarness builds the daemon's handler chain with a root in retro and a child that has
+// not started.
+func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -61,7 +58,7 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 }
 
 func TestAPersonCanReturnAChildToTodoUnderAReopenedRoot(t *testing.T) {
-	h, handlers, statuses := heldChildHarness(t)
+	h, handlers, statuses := unstartedChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()

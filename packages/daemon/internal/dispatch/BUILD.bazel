@@ -50,6 +50,7 @@ go_test(
         "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
+        "status_kept_test.go",
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [

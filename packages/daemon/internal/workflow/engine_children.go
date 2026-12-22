@@ -254,8 +254,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 //
 // Admission reads the dependency mirror and the tree's approval once per project pass,
 // not once per todo event. The child waits in admitted until those conditions and the
-// waiting line give it a slot. An accepted ancestor holds it during retro or merging;
-// the child-status notice explains the hold without undoing the Dispatch todo.
+// waiting line give it a slot.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
@@ -269,14 +268,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if readmitted {
 		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}
-	if err := e.WriteIssue(ctx, tx, child); err != nil {
-		return err
-	}
-	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, root.Tree, child.Key, parentKey)
-	if err != nil || ancestor == "" {
-		return err
-	}
-	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
+	return e.WriteIssue(ctx, tx, child)
 }
 
 // drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)

@@ -1747,14 +1747,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -3583,6 +3586,19 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
+// RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which
+// api's claim retry sends where it read the issue unheld) once the issue is held for its plan's
+// unrecorded needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
+// are the hold's own (record.PlanSinksWords), the words its architect was told and its agents'
+// completions are refused with, which name the version that ends the hold, and then that the call
+// changed nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction).
+// A retry or escalation, the architect's or the operator's `legion claims retry` of an issue it
+// read held (a RetryOrEscalate), is refused with the same words before its handler runs (workflow's
+// sinksHeldCall), and a person's todo on the root keeps the hold too (workflow's releaseHeldRoot).
+func RetryOfPlanSinksHold(code, words string) *Refusal {
+	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
+}
+
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
 // reason the task stores: the reason itself where it names the task already, as an owner's stop
 // does, and otherwise that the task was stopped for it, as a failed step's stop does.
@@ -3928,7 +3944,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the fact lock and before anything the fact reads (kept.go).
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
+		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, unserialized: !serial}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err
@@ -4151,11 +4167,8 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 	stored := storetext.Strings(eventIDs)
 	var ids []string
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, storetext.Text(source), stored)
-		if err != nil {
-			return err
-		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		var err error
+		ids, err = record.NewStore().ProcessedOf(ctx, tx, storetext.Text(source), stored)
 		return err
 	})
 	if err != nil {
@@ -4438,6 +4451,14 @@ const ownWriteSettleWait = time.Second
 // whole heard set reads the records in a transaction of its own and calls JetStream after it, and a
 // recording's own update runs in the commit hook, after the transaction returned its connection and
 // Postgres released this lock (internal/daemon's hearRecorded).
+//
+// A fact under TestHooks.Unserialized also skips the lock in its handlers. Taking it there would
+// put the identity locks before the fact lock, the reverse of a normal fact's order.
+//
+// Every caller outside that fact's transaction still takes the lock.
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
+	if rec, ok := ctx.Value(recordingKey{}).(*recording); ok && rec.unserialized {
+		return nil
+	}
 	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

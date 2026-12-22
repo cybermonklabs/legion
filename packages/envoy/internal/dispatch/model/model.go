@@ -226,6 +226,16 @@ func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
 }
 
+// IsPerson reports whether the credential is the person themselves: it holds the person scope
+// (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
+// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// decision. A browser's cookie, a personal token holding person and a person-scoped broker token
+// are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
+// write is a person's own, rather than one made for them, reads this.
+func (c *Credential) IsPerson() bool {
+	return c.Holds(ScopePerson) && !c.PersonPod
+}
+
 // browserCredential is a person's own cookie: it holds every scope and names no agent that acted
 // for them. Every browser caller shares this one value, on the dashboard's hottest path, so nothing
 // writes it or appends to its Scopes.
@@ -1509,6 +1519,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1518,7 +1529,15 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
+}
+
+// IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
+type IssueBlocker struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
@@ -2313,11 +2332,16 @@ type CheckStateChangedEventPayload struct {
 	// Quiet marks an event that tells a follower of no change it can act on: a state a release
 	// that withheld check.state_changed stored before this process's settler started, unchanged
 	// since, the backlog the first start of a release that appends the event publishes (api's
-	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
-	// that held no state, such as each check of a push's new head, or after a state of no result
-	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
-	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
-	// as every other. Any other change of state never sets it.
+	// checkStatesBacklog); a state of no result before any CI run of its check ended, where the
+	// check held no state at the head, such as each check of a push's new head or a check a version
+	// of the Verification document adds, or after a state of no result there (api's noResultYet);
+	// the yes of a check new at a head that already holds states, as a check a version adds is,
+	// since a check added alone makes no head ready; or the set form of a head whose set lost
+	// checks, unless the loss made the head ready, every state it still holds yes and a check it
+	// lost not yes there (api's readyByRemoval); at a head a removal made ready no event is quiet,
+	// an added check's yes included. events.Quiet reads it, so the event wakes nobody and no
+	// follower of the issue is shown it as a card; the stream, the event log and the Legion daemon
+	// read it as every other. Any other change never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 
@@ -3018,7 +3042,8 @@ type IssueEventPayload struct {
 	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
-	// ClosedByPerson is set only on a close whose writer's credential holds the person scope. A
+	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
+	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
 	// bearer records its actor as a session even when a person writes with it, so the actor's kind
 	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
 	ClosedByPerson bool `json:"closed_by_person,omitempty"`
@@ -3281,6 +3306,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	}
 	*a = AskAnswer(value)
 	return nil
+}
+
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
 }
 
 // OpenAskOwner identifies the issue or standalone project document holding an ask.

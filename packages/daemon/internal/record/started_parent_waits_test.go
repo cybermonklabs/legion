@@ -57,13 +57,13 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 }
 
-// An unrecorded open child holds a started parent. A child held at admitted beneath
-// an accepted ancestor does not: it cannot start before that ancestor closes.
+// A recorded child in the workflow is still open when an ancestor is merging. The started-parent
+// wait counts it and an unrecorded child, but omits a done child and a parent with no open children.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	const (
 		root       = "LEGION-700" // merging: accepted
 		parent     = "LEGION-701" // a member in accepting, its own children open
-		heldChild  = "LEGION-702" // a member at admitted under the accepted root
+		readyChild = "LEGION-702" // admitted and ready to start
 		filed      = "LEGION-703" // filed under the parent, not recorded
 		finished   = "LEGION-704" // done
 		quiet      = "LEGION-710" // a started root whose only child is done
@@ -82,7 +82,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	quietRoot := issueFixture(quiet)
 	quietRoot.Parent = nil
 	issues := []Issue{rootIssue, member(parent, root, phase.Accepting, "needs_review"),
-		member(heldChild, parent, phase.Admitted, "todo"), quietRoot}
+		member(readyChild, parent, phase.Admitted, "todo"), quietRoot}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
@@ -91,7 +91,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		// The root's gate stands open, so the children-first judgement below reads its tree.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, reading := range []DispatchReading{
-			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
+			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: finished, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: quietChild, Project: "LEGION", Seq: 1, Status: Carry("done"), Parent: Carry(quiet), Blockers: Carry[[]string](nil)},
@@ -101,17 +101,20 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 
 		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
 		must(t, err)
-		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{{Key: filed, Status: "backlog"}}}}
+		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{
+			{Key: readyChild, Status: "todo", InWorkflow: true},
+			{Key: filed, Status: "backlog"},
+		}}}
 		if !reflect.DeepEqual(facts.StartedParentWaits, want) {
-			t.Fatalf("the line's facts carry %+v, want %+v: %s is held under the accepted %s and %s is done",
-				facts.StartedParentWaits, want, heldChild, root, finished)
+			t.Fatalf("started parent waits = %+v, want %+v: %s can start while %s merges, and %s is done",
+				facts.StartedParentWaits, want, readyChild, root, finished)
 		}
 		if !facts.Gates[root].Open() {
 			t.Fatalf("the gate of %s reads closed in the line's facts, want it open", root)
 		}
 		if childWaits := ChildWaitsOf(facts); len(childWaits) != 0 {
 			t.Fatalf("the children-first waits under the open gate = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
-				childWaits, parent, heldChild)
+				childWaits, parent, readyChild)
 		}
 	})
 }
@@ -127,11 +130,11 @@ func TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren(t *testing.T)
 	open := map[string]ChildWait{waiting.Key: {Parent: waiting.Key, Open: []OpenChild{
 		{Key: "LEGION-802", Status: "todo"}, {Key: "LEGION-803", Status: "backlog"}}}}
 
-	word, by := HeldReasonOf(waiting, HeldFacts{ByKey: byKey, Chain: byKey, Facts: LineFacts{StartedParentWaits: open}})
+	word, by := HeldReasonOf(waiting, HeldFacts{ByKey: byKey, Facts: LineFacts{StartedParentWaits: open}})
 	if word != HeldAwaitingChildren || !slices.Equal(by, []string{"LEGION-802", "LEGION-803"}) {
 		t.Fatalf("the held word = %s held by %v, want awaiting_children held by both open children", word, by)
 	}
-	word, by = HeldReasonOf(waiting, HeldFacts{ByKey: byKey, Chain: byKey, Facts: LineFacts{ChildWaits: open}})
+	word, by = HeldReasonOf(waiting, HeldFacts{ByKey: byKey, Facts: LineFacts{ChildWaits: open}})
 	if word != HeldAwaitingChildren || len(by) != 0 {
 		t.Fatalf("the held word over the children-first waits alone = %s held by %v, want awaiting_children held by nobody", word, by)
 	}

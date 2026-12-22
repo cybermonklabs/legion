@@ -40,7 +40,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // approveRoute is one entry of the approve list: an /api/v1 route the token may call, and what
@@ -339,7 +338,8 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 
 // askKind reads the kind of the ask id names, and pgx.ErrNoRows where no ask has that id: the kind
 // alone, so a check that needs no more loads neither the ask's answer nor its content. An id that
-// is no uuid names no ask and is not read.
+// is no uuid names no ask and is not read, and an ask its request's caller does not read (hidesID)
+// answers as one no ask has, once the pool a missing ask is read on is ready.
 func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
@@ -347,6 +347,9 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return "", err
+	}
+	if hidesID(ctx, id) {
+		return "", pgx.ErrNoRows
 	}
 	var kind string
 	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
@@ -369,24 +372,12 @@ func approveOnlyRequest(r *http.Request) bool {
 }
 
 // personPodRequest reports whether decideBrokerToken resolved r's caller to a token the secrets
-// broker minted for a person's pod (personPod), read as approveOnlyRequest reads an approve-only
-// one. The person actor a handler acts as (actingPerson) carries no credential, so the routes that
-// make a person's decision read it here.
+// broker minted for a person's pod (model.Credential.PersonPod), read as approveOnlyRequest reads
+// an approve-only one. The person actor a handler acts as (actingPerson) carries no credential, so
+// the routes that make a person's decision read it here.
 func personPodRequest(r *http.Request) bool {
-	return personPod(resolvedCredential(r.Context()))
-}
-
-// personPod reports whether credential is a token the secrets broker minted for a person's pod
-// (model.Credential.PersonPod): it acts for its person and is never the person themselves.
-func personPod(credential *model.Credential) bool {
+	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.PersonPod
-}
-
-// personsOwnWrite reports whether a write under credential is its person's own: the credential
-// holds the person scope and is no person's pod's token (personPod). An issue event records it as
-// by_person.
-func personsOwnWrite(credential *model.Credential) bool {
-	return credential.Holds(model.ScopePerson) && !personPod(credential)
 }
 
 // refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a

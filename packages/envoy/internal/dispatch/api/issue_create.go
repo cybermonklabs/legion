@@ -680,7 +680,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
-	payload.ByPerson = personsOwnWrite(caller.credential)
+	payload.ByPerson = caller.credential.IsPerson()
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.

@@ -25,7 +25,7 @@ const legionLabelRightsText = "Removing the legion label (case-insensitive) need
 	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
 
 func personOrStatusRepair(writer issueWriter) bool {
-	return writer.credential.Holds(model.ScopePerson) || writer.actor == parentStatusRuleActor
+	return writer.credential.IsPerson() || writer.actor == parentStatusRuleActor
 }
 
 func readStatusController(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {

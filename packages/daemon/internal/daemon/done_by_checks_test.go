@@ -394,7 +394,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 		}
 		reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 		tester.endTurn()
-		r.awaitCloseRead(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
+		r.awaitCloseReadApplied(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
 		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's normal descendant close", func() bool {
 			status, err := r.dispatchStatus(key)
@@ -546,7 +546,7 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	}
 	passed := r.reportLook(tester, opened, 2, againID, "pass", nil)
 	tester.endTurn()
-	r.awaitCloseRead(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
+	r.awaitCloseReadApplied(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
@@ -709,7 +709,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	tester.endTurn()
 
 	// Item 6: the issue closes on its checks.
-	r.awaitCloseRead(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.LingerUntil == nil {
 			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
@@ -856,7 +856,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	r.awaitCloseRead(sixth, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
 	r.awaitIssue(sixth, "the second merge", inVerifying)
 	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit)))
-	r.awaitCloseRead(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
+	r.awaitCloseReadApplied(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
 	r.awaitIssue(sixth, "the pass at the second merge", inPhase(phase.Done))
 }
 
@@ -990,7 +990,7 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	t := r.t
 	t.Helper()
 	passed := r.awaitResultFact(r.recordCheck(check, "pass", commit))
-	r.awaitCloseRead(r.key, "the pass of "+check, passed, eachPasses(check))
+	r.awaitCloseReadApplied(r.key, "the pass of "+check, passed, eachPasses(check))
 	r.awaitIssue(r.key, "the read after the pass", inPhase(phase.Done))
 	var status string
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" done", func() bool {
@@ -1010,6 +1010,72 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 		t.Fatalf("%s's edit of %s of the closed %s = %d %s, want 409 ISSUE_CLOSED", c.token, doneByChecksOpenItems, r.key, status, body)
 	}
 	t.Logf("the same edit on the closed %s: %d %s", r.key, status, body)
+}
+
+func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T) {
+	t.Parallel()
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+		{title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead},
+	}})
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	root := r.key
+	file := func(title, parent string, blockers ...string) string {
+		t.Helper()
+		body := map[string]any{"project": r.cfg.Project, "title": title}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		if len(blockers) != 0 {
+			body["blocked_by"] = blockers
+		}
+		var child createdIssue
+		r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &child)
+		return child.Key
+	}
+	todo := func(key string) {
+		t.Helper()
+		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	}
+
+	t.Run("a backlog ancestor still stops work", func(t *testing.T) {
+		parent := file("A parked parent", root)
+		r.person(http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+		child := file("Work under the parked parent", parent)
+		todo(child)
+		state, _ := settled(t, r.d, "report the backlog ancestor of "+child, func(state api.State) bool {
+			return slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
+				return held.Issue == child && held.Reason == record.HeldAncestry
+			})
+		})
+		if got := state.Issues[child]; got.Phase != phase.Admitted || got.Slot != nil {
+			t.Fatalf("%s under the backlog ancestor: %s; want admitted with no slot", child, stateOf(got))
+		}
+	})
+
+	blocker := file("An unfinished prerequisite", "")
+	child := file("Independent work under the signed-off root", root, blocker)
+	todo(child)
+	t.Run("a real dependency still delays the start", func(t *testing.T) {
+		state, _ := settled(t, r.d, "report the prerequisite of "+child, func(state api.State) bool {
+			waitingFor, ok := blockedOn(state, child)
+			return ok && slices.Equal(waitingFor, []string{blocker})
+		})
+		if got := state.Issues[child]; got.Tree != root || got.Phase != phase.Admitted || got.Slot != nil {
+			t.Fatalf("%s waiting on %s: %s in tree %s; want admitted in %s with no slot", child, blocker, stateOf(got), got.Tree, root)
+		}
+	})
+
+	r.person(http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.awaitIssue(child, "its prerequisite closed while its root awaits merge", func(issue api.Issue) error {
+		if issue.Phase != phase.Planning || issue.Tree != root {
+			return fmt.Errorf("%s in %s in tree %s, want planning in %s", child, issue.Phase, issue.Tree, root)
+		}
+		return nil
+	})
+	r.stepOf(child, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
+	if got := r.d.state().Issues[root].Phase; got != phase.Merging {
+		t.Fatalf("%s stands at %s after %s passed planning, want merging", root, got, child)
+	}
 }
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
@@ -1662,7 +1728,7 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
 	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 	tester.endTurn()
-	r.awaitCloseRead(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
+	r.awaitCloseReadApplied(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
 	r.awaitIssue(issue, "the new production check's pass", inPhase(phase.Done))
 	if row := r.issueRow(issue); row.ClosedOnChecksAt == nil {
 		t.Fatalf("%s closed with no closed_on_checks_at", issue)

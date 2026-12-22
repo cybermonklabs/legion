@@ -1193,7 +1193,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 // whose set-back stands for the outbox to settle.
 var (
 	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key")
+	errUnsettled    = errors.New("Dispatch did not settle the write under its key") //nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 )
 
 // keyedSendAttempts bounds how often one request is sent under its key within the act while
@@ -1332,7 +1332,9 @@ func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJud
 	var recorded *record.Issue
 	var refusal *intake.Refusal
 	writes := true
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	// One snapshot for the whole judgement, as the plan route's read (plan.go): the request's
+	// fences, the plan's hold and the act's own refusals read the same record.
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil {
 			return err
@@ -1577,8 +1579,8 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
-	case dispatch.AcceptanceUndoSuperseded(err):
-		s.log.Info("api: acceptance undo wrote nothing: a person later closed an ancestor", "issue", a.issue, "act", a.act)
+	case dispatch.Kept(err):
+		s.log.Info("api: acceptance undo wrote nothing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "issue", a.issue, "act", a.act, "dispatch", back.Status)
 		return ""
 	case errors.Is(err, errStatusMoved):
 		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
@@ -1771,8 +1773,7 @@ func validUUID(value string) bool {
 			}
 			continue
 		}
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-			(character >= 'A' && character <= 'F')) {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", character) {
 			return false
 		}
 	}

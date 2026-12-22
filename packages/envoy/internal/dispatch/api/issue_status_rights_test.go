@@ -369,10 +369,10 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 // person and a broker token scoped to a person, the two bearers of which record their actor as a
 // session. A status move, a parent move and a create record it alike. A credential without that
 // scope records none, and neither does a person's pod's token, which holds it and acts for its
-// person but is never the person (personPodRequest), nor the reopen that Dispatch's parent-status
-// rule writes above a child a person reopens. So a person's todo on a Legion child, which Dispatch
-// authorizes as it authorizes the managing architect's, is told apart from the architect's by this
-// field alone.
+// person but is never the person (model.Credential.IsPerson), nor the reopen that Dispatch's
+// parent-status rule writes above a child a person reopens. So a person's todo on a Legion child,
+// which Dispatch authorizes as it authorizes the managing architect's, is told apart from the
+// architect's by this field alone. A pod's todo on that child is refused, since the pod is no person.
 func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -442,7 +442,6 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 			{rig.provenSession(t, childStatusArchitect), false},
 			{rig.credential(t, legionPersonScopedToken), true},
 			{rig.credential(t, "a personal token holding person"), true},
-			{pod, false},
 		} {
 			child := rig.issue(t, nil, root, "triage")
 			requireTaken(t, writer.as.name+" sets the child todo", writer.as.send(t, http.MethodPatch, "/api/v1/issues/"+child,
@@ -451,6 +450,11 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 				t.Errorf("the todo of %s on %s is %+v; want a session's authorized todo recording by_person %t", writer.as.name, child, got, writer.byPerson)
 			}
 		}
+		child := rig.issue(t, nil, root, "triage")
+		before := childStatusSnapshotOf(t, rig, child)
+		requireChildStatusRefusal(t, pod.send(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}),
+			"STATUS_WRITE_NOT_PERMITTED", "todo")
+		requireChildStatusUnchanged(t, rig, before, child)
 	})
 
 	t.Run("the reopen above a child a person reopens", func(t *testing.T) {
@@ -759,4 +763,29 @@ func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
 		}
 	}
+}
+
+// TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
+// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// the legion label are refused as any agent's are and change nothing; the same person's own token
+// takes the move.
+func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.issue(t, nil, root, "in_progress")
+	caller := newBrokerCaller(t)
+	own := personScopedTokenAnswer(caller.jkt)
+	pod := own
+	pod.PersonPod = true
+	rig.broker.Says("pod-token", pod)
+	rig.broker.Says("person-token", own)
+	before := childStatusSnapshotOf(t, rig, root, child)
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "pod-token",
+		map[string]any{"status": "backlog"})), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+root, "pod-token",
+		map[string]any{"labels": []string{}})), "LEGION_LABEL_NOT_PERMITTED", "legion label")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
+		map[string]any{"status": "backlog"})), http.StatusOK)
 }

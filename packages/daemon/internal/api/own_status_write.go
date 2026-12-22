@@ -30,7 +30,8 @@ func (e *ownWriteUnsettled) Unwrap() error { return e.err }
 
 // The row keeps the first send's key and the sequence that bounds its events, so
 // the consumer can attribute a write even if its reply was lost. Drop the row only
-// when Dispatch's refusal settles the original send, not a later request using its key.
+// when Dispatch settles that the original send never lands: its refusal of that send,
+// not of a later request using its key, or its answer that it kept the issue as it stands.
 func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write record.OwnWriteAsker) (dispatch.Issue, error) {
 	var written dispatch.Issue
 	err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{Asker: write, RetakesSameWrite: true, DropFailed: s.ownWriteDropFailed,
@@ -42,6 +43,8 @@ func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write
 			case err == nil:
 				s.landOwnWrite(ctx, row, written.LastSeq)
 				return false, nil
+			case dispatch.Kept(err):
+				return true, err
 			case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused && (recorded || refusal.Replayed):
 				return true, err
 			}
