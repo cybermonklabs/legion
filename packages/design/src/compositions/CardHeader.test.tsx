@@ -55,3 +55,20 @@ void ({
   // @ts-expect-error actions are typed data
   actions: element,
 } satisfies Pick<CardHeaderProps, CardHeaderPlace>);
+
+void ({
+  level: 1,
+  onPriorityChange: () => {},
+  // @ts-expect-error an inherited source names an issue without accepting arbitrary markup
+  source: element,
+} satisfies NonNullable<CardHeaderProps["urgency"]>);
+void ({
+  level: 1,
+  onPriorityChange: () => {},
+  // @ts-expect-error priority failure carries words and a typed Retry action
+  write: { kind: "failed", detail: "Could not save", retry: element },
+} satisfies NonNullable<CardHeaderProps["urgency"]>);
+void ({
+  // @ts-expect-error rewritten wording requires a pressed state and a toggle callback
+  wording: { kind: "rewritten" },
+} satisfies NonNullable<CardHeaderProps["status"]>);

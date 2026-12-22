@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
-import { Urgency } from "../forms/Priority";
+import { PriorityBars, Urgency } from "../forms/Priority";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type {
@@ -23,8 +23,9 @@ import {
   ComboboxPopup,
   ComboboxTrigger,
 } from "../ui/Combobox";
-import { CONTROL_FACE, CONTROL_ROW } from "../ui/control-size";
+import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import {
   type ActionValue,
@@ -80,26 +81,49 @@ const KIND_GLYPHS = {
 
 export type CardHeaderKind = KindValue & { readonly kind: keyof typeof KIND_GLYPHS };
 
-export type CardHeaderUrgency = PriorityValue & {
+export type CardHeaderPriorityWrite =
+  | { readonly kind: "pending" }
+  | { readonly kind: "failed"; readonly detail: string; readonly retry?: ButtonActionValue };
+
+export type CardHeaderUrgency = Omit<PriorityValue, "inheritedFrom"> & {
   readonly onPriorityChange: (level: PriorityLevel) => void;
-  /** An inherited priority is shown on the face, but the picker selects the issue's own value. */
-  readonly ownLevel?: PriorityLevel;
+  /** The face still shows the effective level; an inherited priority selects Unset. */
+  readonly source?: { readonly issueKey: string; readonly href?: string };
+  readonly write?: CardHeaderPriorityWrite;
   readonly chevron?: boolean;
 };
 
 export type CardHeaderAction =
   | Exclude<ActionValue, ButtonActionValue>
-  | (ButtonActionValue & { readonly compactIcon?: "snooze" | "pin"; readonly pressed?: boolean });
+  | (ButtonActionValue & {
+      readonly compact?: "snooze" | "pin" | "text";
+      readonly pressed?: boolean;
+    });
 
 export type CardHeaderSnooze =
   | { readonly kind: "indefinite" }
   | { readonly kind: "until"; readonly at: TimeValue };
 
+export type CardHeaderWording =
+  | { readonly kind: "rewriting" }
+  | {
+      readonly kind: "rewritten";
+      readonly showingOriginal: boolean;
+      readonly onToggle: () => void;
+    }
+  | { readonly kind: "failed"; readonly detail?: string; readonly onRetry?: () => void };
+
+export type CardHeaderWriteFailure = {
+  readonly kind: "failed";
+  readonly detail: string;
+  readonly action?: ButtonActionValue;
+};
+
 export interface CardHeaderStatus {
   readonly issue?: StatusValue & { readonly domain: "issue" };
   readonly record?: { readonly word: string; readonly version?: number };
-  readonly wording?: StatusMessageValue;
-  readonly write?: StatusMessageValue;
+  readonly wording?: StatusMessageValue | CardHeaderWording;
+  readonly write?: StatusMessageValue | CardHeaderWriteFailure;
 }
 
 export interface CardHeaderProps {
@@ -195,8 +219,18 @@ export function CardHeaderIssueName({
   );
   const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center overflow-hidden rounded-sm text-sm`;
   return issue.href === undefined ? (
-    <span className={face} title={tooltips ? name : undefined}>
-      {words}
+    <span className={face}>
+      <span
+        aria-hidden="true"
+        className="flex w-full min-w-0 items-center"
+        title={tooltips ? name : undefined}
+      >
+        {words}
+      </span>
+      <span className="sr-only">
+        {issue.kind === "item" && issue.itemKind !== undefined ? `${issue.itemKind.word} ` : null}
+        {name}
+      </span>
     </span>
   ) : (
     <Link aria-label={name} className={face} href={issue.href} title={tooltips ? name : undefined}>
@@ -210,15 +244,18 @@ const PRIORITY_LEVEL = { Unset: null, P0: 0, P1: 1, P2: 2, P3: 3 } as const;
 
 function PriorityPlace({
   issueKey,
+  reading,
   value,
 }: {
   readonly issueKey: string | undefined;
+  readonly reading: boolean;
   readonly value: CardHeaderUrgency;
 }) {
-  const { level, inheritedFrom, ownLevel = level, chevron = true, onPriorityChange } = value;
-  const source = useId();
+  const { level, source, write, chevron = true, onPriorityChange } = value;
+  const sourceId = useId();
+  const pending = write?.kind === "pending";
   const word = level === null ? "No priority" : `P${level}`;
-  const selected = ownLevel === null ? "Unset" : (`P${ownLevel}` as const);
+  const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
   return (
     <Combobox<(typeof PRIORITIES)[number]>
       items={PRIORITIES}
@@ -228,44 +265,27 @@ function PriorityPlace({
       value={selected}
     >
       <ComboboxTrigger
-        aria-describedby={inheritedFrom === undefined ? undefined : source}
+        aria-busy={pending || undefined}
+        aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold`}
+        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold ${
+          reading ? "@max-[26rem]/cardhead:max-md:px-0!" : ""
+        } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
       >
-        <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
-          {level === 0 ? (
-            <>
-              <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
-              <path
-                className="stroke-surface"
-                d="M7 4v3.6M7 9.9v.1"
-                strokeLinecap="round"
-                strokeWidth="1.8"
-              />
-            </>
-          ) : (
-            <>
-              <rect
-                className={level === 1 || level === 2 ? "fill-current" : "fill-border-strong"}
-                height="5"
-                rx="1"
-                width="3"
-                x="1"
-                y="8"
-              />
-              <rect
-                className={level === 1 ? "fill-current" : "fill-border-strong"}
-                height="8"
-                rx="1"
-                width="3"
-                x="5.5"
-                y="5"
-              />
-              <rect className="fill-border-strong" height="11" rx="1" width="3" x="10" y="2" />
-            </>
-          )}
-        </svg>
+        {level === 0 ? (
+          <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+            <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
+            <path
+              className="stroke-surface"
+              d="M7 4v3.6M7 9.9v.1"
+              strokeLinecap="round"
+              strokeWidth="1.8"
+            />
+          </svg>
+        ) : (
+          <PriorityBars level={level} />
+        )}
         <span
           className={
             level === null
@@ -281,9 +301,17 @@ function PriorityPlace({
           </span>
         ) : null}
       </ComboboxTrigger>
-      {inheritedFrom === undefined ? null : (
-        <span className="sr-only" id={source}>
-          {word}, from {inheritedFrom}
+      {source === undefined ? null : (
+        <span className="text-sm text-text-muted" id={sourceId}>
+          <span aria-hidden="true"> · </span>
+          {"from "}
+          {source.href === undefined ? (
+            source.issueKey
+          ) : (
+            <Link className="whitespace-nowrap" href={source.href} prose>
+              {source.issueKey}
+            </Link>
+          )}
         </span>
       )}
       <ComboboxPopup align="start" className="w-48" initialFocus>
@@ -334,13 +362,18 @@ function HeaderActions({ actions }: { readonly actions: readonly CardHeaderActio
     const index = occurrences.get(name) ?? 0;
     occurrences.set(name, index + 1);
     const key = `${name}:${index}`;
-    if (action.kind !== "button" || action.compactIcon === undefined)
+    if (action.kind !== "button" || action.compact === undefined)
       return <PlaceActions actions={[action]} key={key} />;
-    const icon = action.compactIcon;
+    const compact = action.compact;
     const refusal = action.refusal ?? (action.disabled ? "This action is unavailable." : undefined);
+    // A text face is already a touch target at 44 px; each neighboring square only needs 4 px.
     return (
       <span
-        className="inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-[26rem]/cardhead:[&>button]:px-1"
+        className={
+          compact === "text"
+            ? "inline-flex [&>button]:max-md:min-w-9 [&>button]:max-md:border-0 [&>button]:max-md:px-0 max-md:any-pointer-coarse:[&>button]:min-w-11 @max-[26rem]/cardhead:max-md:any-pointer-coarse:not-first:-ml-1 @max-[26rem]/cardhead:max-md:any-pointer-coarse:not-last:-mr-1"
+            : "inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-[26rem]/cardhead:[&>button]:px-1"
+        }
         key={key}
       >
         <PressButton
@@ -349,10 +382,12 @@ function HeaderActions({ actions }: { readonly actions: readonly CardHeaderActio
           {...(refusal === undefined ? {} : { refused: refusal })}
           onClick={action.onPress}
           pending={action.pending ?? false}
-          square={icon !== "snooze"}
+          square={compact === "pin"}
           variant={action.variant ?? "ghost"}
         >
-          {icon === "snooze" ? (
+          {compact === "text" ? (
+            action.label
+          ) : compact === "snooze" ? (
             <>
               <span className="hidden max-md:inline-flex @max-[26rem]/cardhead:inline-flex">
                 <Icon name="clock" />
@@ -376,6 +411,87 @@ function HeaderActions({ actions }: { readonly actions: readonly CardHeaderActio
   });
 }
 
+const BADGE_PILL =
+  "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
+const BADGE_PRESS = `${CONTROL_TARGET} justify-center`;
+const BADGE_INSET = "ml-1";
+const FAILED_BADGE = "border-danger/20 bg-danger/10 text-danger";
+
+function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
+  const tooltips = useTooltipsOn();
+  if (value.kind === "rewriting") {
+    return (
+      <span
+        className={`${BADGE_PILL} animate-pulse border-transparent bg-surface-hover text-text-muted`}
+        role="status"
+      >
+        Rewriting…
+      </span>
+    );
+  }
+  if (value.kind === "failed") {
+    const reason = value.detail ?? "Dispatch did not apply the rewrite.";
+    if (value.onRetry === undefined) {
+      return (
+        <span className={`${BADGE_PILL} ${FAILED_BADGE}`} title={tooltips ? reason : undefined}>
+          Rewrite failed<span className="sr-only">: {reason}</span>
+        </span>
+      );
+    }
+    return (
+      <button
+        aria-description={`${reason} Try again.`}
+        className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE} hover:border-danger`}
+        data-design-focus=""
+        onClick={value.onRetry}
+        title={tooltips ? reason : undefined}
+        type="button"
+      >
+        Rewrite failed
+      </button>
+    );
+  }
+  const { showingOriginal } = value;
+  const hint = showingOriginal ? "Show the rewrite" : "Show the original wording";
+  return (
+    <button
+      aria-description={hint}
+      aria-pressed={showingOriginal}
+      className={`${BADGE_PRESS} ${BADGE_PILL} text-primary dark:text-accent ${
+        showingOriginal
+          ? "border-accent bg-surface hover:bg-accent/10"
+          : "border-accent/20 bg-accent/10 hover:border-accent"
+      }`}
+      data-design-focus=""
+      onClick={value.onToggle}
+      title={tooltips ? hint : undefined}
+      type="button"
+    >
+      {showingOriginal ? "Original" : "Rewritten"}
+    </button>
+  );
+}
+
+function WriteFailureBadge({ value }: { readonly value: CardHeaderWriteFailure }) {
+  const tooltips = useTooltipsOn();
+  return (
+    <Popover>
+      <PopoverTrigger
+        aria-description={value.detail}
+        className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE}`}
+        render={<button type="button" />}
+        title={tooltips ? value.detail : undefined}
+      >
+        Write failed
+      </PopoverTrigger>
+      <PopoverPopup align="end" aria-label="Write failed" className="w-64 p-3 text-sm">
+        <p className="whitespace-pre-line">{value.detail}</p>
+        {value.action === undefined ? null : <PlaceActions actions={[value.action]} />}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 function CardByline({
   who,
   time,
@@ -391,8 +507,14 @@ function CardByline({
 }) {
   const author =
     who !== undefined && "author" in who && who.avatar !== false ? who.author : undefined;
-  const badge = status?.write ?? status?.wording;
-  if (who === undefined && time === undefined && badge === undefined && snooze === undefined)
+  const { write, wording } = status ?? {};
+  if (
+    who === undefined &&
+    time === undefined &&
+    write === undefined &&
+    wording === undefined &&
+    snooze === undefined
+  )
     return null;
   const initials = author?.name
     ?.trim()
@@ -400,6 +522,20 @@ function CardByline({
     .map((part) => part[0])
     .join("")
     .toUpperCase();
+  const badge =
+    write !== undefined ? (
+      "kind" in write ? (
+        <WriteFailureBadge value={write} />
+      ) : (
+        <PlaceStatusMessage message={write} />
+      )
+    ) : wording !== undefined ? (
+      "kind" in wording ? (
+        <WordingBadge value={wording} />
+      ) : (
+        <PlaceStatusMessage message={wording} />
+      )
+    ) : null;
   return (
     <div className={`px-3 md:px-4 ${reading ? "pt-2" : "pt-3 any-pointer-coarse:pt-2"}`}>
       <div data-card-body-start="">
@@ -462,10 +598,14 @@ function CardByline({
               data-card-badge-room=""
             >
               <span aria-hidden="true" className="invisible grid" inert>
-                <span className="col-start-1 row-start-1 rounded-full border px-2 py-px font-medium before:content-['Rewrite_failed']" />
+                <span
+                  className={`${BADGE_INSET} ${BADGE_PILL} before:content-['Rewrite_failed']`}
+                />
               </span>
-              <span className="absolute inset-0 flex items-center gap-1 empty:hidden">
-                {badge === undefined ? null : <PlaceStatusMessage message={badge} />}
+              <span
+                className={`${BADGE_INSET} absolute inset-0 flex items-center gap-1 empty:hidden`}
+              >
+                {badge}
               </span>
             </span>
           </span>
@@ -494,7 +634,9 @@ export function CardHeader({
   const controls = useRef<HTMLDivElement>(null);
   const kindLabel = useRef<HTMLDivElement>(null);
   const [compactKind, setCompactKind] = useState(false);
+  const measuresKind = kind?.kind === "approval" || (showIssue && issueKey !== undefined);
   useLayoutEffect(() => {
+    if (!measuresKind) return;
     const line = frame.current;
     const parts = controls.current;
     const label = kindLabel.current;
@@ -535,15 +677,20 @@ export function CardHeader({
       observer?.disconnect();
       document.fonts?.removeEventListener("loadingdone", measure);
     };
-  }, [kind?.word, issueKey, showIssue]);
+  }, [kind?.word, issueKey, showIssue, measuresKind]);
   const record = status?.record;
   const statusGlyph = status?.issue;
   const urgencyWord = urgency?.urgency;
   return (
     <>
+      {/* The card can be narrow even when its viewport uses desktop-sized controls. */}
       <header className="@container/cardhead">
         <div
-          className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 md:min-h-11 md:px-4 md:py-2 ${showIssue ? "grid-cols-[minmax(0,1fr)_minmax(0,max-content)_auto] max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-y-1" : "grid-cols-[minmax(0,1fr)_auto]"}`}
+          className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${
+            showIssue
+              ? "grid-cols-[minmax(0,1fr)_minmax(0,max-content)_auto] @max-[44rem]/cardhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/cardhead:gap-y-1 @max-[44rem]/cardhead:pointer-coarse:pt-1 @max-[44rem]/cardhead:pointer-coarse:pb-0"
+              : "grid-cols-[minmax(0,1fr)_auto]"
+          } ${reading ? "max-md:py-0" : ""}`}
           data-card-head-line=""
           ref={frame}
         >
@@ -554,13 +701,13 @@ export function CardHeader({
           ) : null}
           <div
             className={`flex w-full min-w-0 flex-wrap items-center gap-2 @max-[26rem]/cardhead:gap-x-1 ${
-              showIssue ? "max-md:col-span-2 max-md:row-start-2" : ""
+              showIssue ? "@max-[44rem]/cardhead:col-span-2 @max-[44rem]/cardhead:row-start-2" : ""
             }`}
             ref={controls}
           >
             {urgency === undefined ? null : (
               <div className="flex shrink-0 items-center gap-2 max-md:gap-1" data-place="urgency">
-                <PriorityPlace issueKey={issueKey} value={urgency} />
+                <PriorityPlace issueKey={issueKey} reading={reading} value={urgency} />
                 {urgencyWord === undefined ? null : (
                   <span
                     aria-label={`Urgency: ${urgencyWord[0]?.toUpperCase()}${urgencyWord.slice(1)}`}
@@ -569,6 +716,17 @@ export function CardHeader({
                   >
                     <Urgency dataAttributes={urgency.urgencyDataAttributes} value={urgencyWord} />
                   </span>
+                )}
+              </div>
+            )}
+            {urgency?.write?.kind !== "failed" ? null : (
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm text-danger"
+                role="alert"
+              >
+                <p className="whitespace-pre-line">{urgency.write.detail}</p>
+                {urgency.write.retry === undefined ? null : (
+                  <PlaceActions actions={[urgency.write.retry]} />
                 )}
               </div>
             )}
@@ -587,34 +745,45 @@ export function CardHeader({
               </div>
             )}
             {actions?.length ? (
-              <div className={`${CONTROL_ROW} ml-auto shrink-0`} data-place="actions">
+              <div
+                className={`${CONTROL_ROW} ml-auto shrink-0 ${
+                  reading ? "@max-[26rem]/cardhead:pointer-fine:gap-x-1" : ""
+                }`}
+                data-place="actions"
+              >
                 <HeaderActions actions={actions} />
               </div>
             ) : null}
           </div>
-          <div
-            className={`inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 ${showIssue ? "max-md:col-start-2 max-md:row-start-1" : ""}`}
-            data-place="kind"
-            ref={kindLabel}
-            title={compactKind && tooltips ? kind?.word : undefined}
-          >
-            <span
-              aria-hidden="true"
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
-              data-kind-mark=""
+          {kind === undefined ? null : (
+            <div
+              className={`inline-flex h-7 items-center gap-2 justify-self-end text-sm font-semibold whitespace-nowrap pointer-coarse:h-9 ${showIssue ? "@max-[44rem]/cardhead:col-start-2 @max-[44rem]/cardhead:row-start-1" : ""}`}
+              data-place="kind"
+              ref={kindLabel}
+              title={measuresKind && compactKind && tooltips ? kind.word : undefined}
             >
-              {kind === undefined ? null : KIND_GLYPHS[kind.kind]}
-            </span>
-            {kind === undefined ? null : (
+              <span
+                aria-hidden="true"
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
+                data-kind-mark=""
+              >
+                {KIND_GLYPHS[kind.kind]}
+              </span>
               <span
                 {...kind.dataAttributes}
-                className={compactKind ? "sr-only" : undefined}
+                className={
+                  measuresKind && compactKind
+                    ? "sr-only"
+                    : showIssue
+                      ? undefined
+                      : "@max-[22rem]/cardhead:sr-only"
+                }
                 data-kind-word=""
               >
                 {kind.word}
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </header>
       <CardByline {...{ who, time, status, snooze }} reading={reading} />
