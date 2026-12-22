@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real receiver proof and five independent source controls. Run only on a build runner:
+# Real receiver proof and seven independent source controls. Run only on a build runner:
 #   LEGION_TEST_PG_DSN=... TMPDIR=<private scratch> bash scripts/e2e/issue-create-receiver.sh
 # The loopback PostgreSQL role must create/drop databases; the server needs pgvector.
 # BASE_BIN, DISPATCH_BIN and BROKER_BIN may name already-built binaries. Otherwise BASE_COMMIT
@@ -99,11 +99,11 @@ if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-# Compile the driver once. Controls replace only the real Dispatch binary it boots.
+# Compile the driver once. Controls replace only the real binary their patch mutates.
 go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
-  local label=$1 binary=$2
+  local label=$1 binary=$2 broker=${3:-$broker_bin}
   mkdir -p "$evidence/$label"
   (
     export_databases() {
@@ -112,7 +112,7 @@ run_case() {
       export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
     }
     export_databases
-    export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker_bin"
+    export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
     export ISSUE_CREATE_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
     cd "$root/packages/envoy/cmd/dispatch"
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
@@ -125,36 +125,56 @@ print_log "$evidence/baseline.log"
 [ "$status" -eq 0 ] || fail "real-process baseline exited $status"
 missing=$(go_tests_passed "$evidence/baseline.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
 if [ "$baseline_only" = true ]; then
-  printf 'Baseline only: five mutation controls were not run. This is not the whole approved check.\n'
+  printf 'Baseline only: seven mutation controls were not run. This is not the whole approved check.\n'
   run_end
   exit 0
 fi
 
 # The existing patch convention, on a private source copy. Reverse each patch before the next
-# build; the checkout, producer, broker and compiled driver are never changed by a control.
+# build; the checkout, producer and compiled driver are never changed by a control. A control
+# replaces the one real binary its patch mutates: the broker for pod-name, Dispatch otherwise.
 stage=control-sources
 mkdir "$work/source"
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph -cf - . | tar -x -C "$work/source") || fail 'copy receiver build inputs'
-for control in v1-only owner unknown-off no-person backfill; do
+for control in v1-only owner unknown-off no-person backfill other-project pod-name; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-receiver-$control.patch
   patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'control patch did not apply'
-  binary=$work/bin/dispatch-$control
-  go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+  binary=$dispatch_bin
+  broker=$broker_bin
+  if [ "$control" = pod-name ]; then
+    broker=$work/bin/broker-$control
+    go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'control did not build; no behavioral result'
+  else
+    binary=$work/bin/dispatch-$control
+    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+  fi
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
   status=0
-  run_case "$control" "$binary" || status=$?
+  run_case "$control" "$binary" "$broker" || status=$?
   print_log "$evidence/$control.log"
   [ "$status" -ne 0 ] || fail 'the mutation passed the real-process check'
+  cause=''
   case "$control" in
     v1-only) assertion='ASSERT on-p0-only-v2-root FAIL' ;;
     owner) assertion='ASSERT on-p0-only-v1-root FAIL' ;;
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
+    # Require the controller's create in the other project to have succeeded, not failed otherwise.
+    other-project)
+      assertion='ASSERT on-controller-other-project-v1-root FAIL'
+      cause='ASSERT on-controller-other-project-v1-root ok=false {"status":201'
+      ;;
+    # Require the broker to have granted the issue pod issue-create, besides the failed create.
+    pod-name)
+      assertion='ASSERT on-issue-pod-v1-root FAIL'
+      cause='ASSERT issue-pod-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]'
+      ;;
   esac
   # Read fixed assertions, not an arbitrary nonzero exit, skip, build error or harness failure.
   grep -F -- "$assertion" "$evidence/$control.log" || fail 'mutation missed its intended assertion'
+  [ -z "$cause" ] || grep -F -- "$cause" "$evidence/$control.log" >/dev/null || fail 'mutation failed its assertion for another cause'
   grep -F -- 'ASSERT unrelated-public-project-read ok=true' "$evidence/$control.log" >/dev/null || fail 'unrelated passing assertion is missing'
   grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$evidence/$control.log" >/dev/null || fail 'no actual receiver test failed'
   printf 'ok control-%s: %s\n' "$control" "$assertion"
