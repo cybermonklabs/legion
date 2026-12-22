@@ -43,11 +43,12 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 	// Not parallel: t.Setenv routes the real broker fixture to the test PostgreSQL server.
 	t.Setenv("BROKER_TEST_DATABASE_URL", testdb.ServerDSN(t))
 
-	t.Run("bound_child_waits_for_approval", func(t *testing.T) {
+	t.Run("bound_child_waits_for_its_dependency", func(t *testing.T) {
 		r := newChildStartOnceRig(t)
-		child := r.create(asPerson, "Polish the telescope mirror", map[string]any{"parent": r.parent.Key})
+		child, blocker := r.dependentChild("Polish the telescope mirror", "Pour the pier footing")
 		const generation = 7
 		r.seedBound(child, generation, "Polish the telescope mirror")
+		r.approveRoot()
 		r.refusedStatus(child.Key, "triage", "backlog", "only a person or the project's controller")
 		r.refusedStatusBy(r.unrelated, child.Key, "triage", "todo", "managing architect's proven session")
 		r.noStart(child.Key)
@@ -55,15 +56,12 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		if got := r.d.state().Issues[child.Key]; got.Generation != generation || got.Status != "todo" {
 			t.Fatalf("the architect's todo left bound child %s at generation %d, status %s; want generation %d, todo", child.Key, got.Generation, got.Status, generation)
 		}
-		beforeApproval := func(s api.State) bool {
-			return len(s.Admission.Active) < s.Admission.Cap && slices.ContainsFunc(s.Admission.Held, func(held api.HeldIssue) bool {
-				return held.Issue == child.Key && held.Reason == record.HeldDesignGate && slices.Equal(held.HeldBy, []string{r.parent.Key})
-			})
-		}
-		r.held(child.Key, "approval", beforeApproval)
+		r.dependencyHeld(child.Key, blocker.Key)
+		r.repeatTodo(child.Key)
+		r.dependencyHeld(child.Key, blocker.Key)
 		r.replay(original)
-		r.held(child.Key, "approval", beforeApproval)
-		r.approve(r.parent.PrimaryArtifactID)
+		r.dependencyHeld(child.Key, blocker.Key)
+		r.setStatus(blocker.Key, "done")
 		start := r.checkStartAcrossBoot(child.Key, generation, original)
 
 		r.startedTodo(child.Key, start)
@@ -74,52 +72,22 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		r.refusedStatus(paused.Key, "backlog", "todo", "paused")
 	})
 
-	t.Run("unbound_child_waits_for_capacity_then_dependency", func(t *testing.T) {
+	t.Run("unbound_child_waits_for_its_dependency", func(t *testing.T) {
 		r := newChildStartOnceRig(t)
-		child := r.create(asPerson, "Calibrate the seismometer", map[string]any{"parent": r.parent.Key})
-		blocker := r.create(asPerson, "Survey the foundation", nil)
+		child, blocker := r.dependentChild("Calibrate the seismometer", "Survey the foundation")
 		if status := r.mirrored(child.Key, child.LastSeq); status != "triage" {
 			t.Fatalf("unbound child %s mirrored at %s, want triage", child.Key, status)
 		}
 		if _, found := r.d.state().Issues[child.Key]; found {
 			t.Fatalf("unbound child %s already has a Legion record", child.Key)
 		}
-		r.approve(r.parent.PrimaryArtifactID)
-		settled(t, r.d, "observe the root's approval", func(s api.State) bool {
-			gate := s.Issues[r.parent.Key].DesignGate
-			return gate != nil && gate.ApprovedVersion != nil
-		})
-		var fillers []string
-		for _, title := range []string{"Replace the gearbox", "Measure the radiator"} {
-			state := r.d.state()
-			if len(state.Admission.Active) == state.Admission.Cap {
-				break
-			}
-			filler := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
-			r.admit(filler.Key)
-			fillers = append(fillers, filler.Key)
-		}
-		if len(fillers) == 0 {
-			t.Fatal("the fixture did not admit any independent issue whose slot it can free")
-		}
+		r.approveRoot()
 		original := r.todo(child)
-		atCapacity := func(s api.State) bool {
-			return len(s.Admission.Active) == s.Admission.Cap && slices.Contains(s.Admission.Waiting, child.Key)
-		}
-		r.held(child.Key, "capacity", atCapacity)
+		r.dependencyHeld(child.Key, blocker.Key)
+		r.repeatTodo(child.Key)
+		r.dependencyHeld(child.Key, blocker.Key)
 		r.replay(original)
-		r.held(child.Key, "capacity", atCapacity)
-
-		changed := r.patch(child.Key, asPerson, map[string]any{"blocked_by": []string{blocker.Key}})
-		r.applied(r.newestEvent(child.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == changed.LastSeq }))
-		for _, filler := range fillers {
-			parked := r.setStatus(filler, "backlog")
-			r.applied(r.newestEvent(filler, "issue.updated", func(e scratchEvent) bool { return e.Seq == parked.LastSeq }))
-		}
-		r.held(child.Key, "dependency", func(s api.State) bool {
-			blocked, _ := blockedOn(s, child.Key)
-			return len(s.Admission.Active) < s.Admission.Cap && slices.Equal(blocked, []string{blocker.Key})
-		})
+		r.dependencyHeld(child.Key, blocker.Key)
 		r.setStatus(blocker.Key, "done")
 		r.checkStartAcrossBoot(child.Key, 1, original)
 	})
@@ -276,6 +244,22 @@ func (r *childStartOnceRig) seedBound(child scratchIssue, generation uint64, tit
 	if got := r.d.state().Issues[child.Key]; got.Tree != r.parent.Key || got.Generation != generation || got.Status != "triage" {
 		r.t.Fatalf("bound child before todo = %+v, want triage in %s generation %d", got, r.parent.Key, generation)
 	}
+}
+
+func (r *childStartOnceRig) dependentChild(title, blockerTitle string) (child, blocker scratchIssue) {
+	r.t.Helper()
+	blocker = r.create(asPerson, blockerTitle, nil)
+	child = r.create(asPerson, title, map[string]any{"parent": r.parent.Key, "blocked_by": []string{blocker.Key}})
+	return child, blocker
+}
+
+func (r *childStartOnceRig) approveRoot() {
+	r.t.Helper()
+	r.approve(r.parent.PrimaryArtifactID)
+	settled(r.t, r.d, "observe the root's approval", func(s api.State) bool {
+		gate := s.Issues[r.parent.Key].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil
+	})
 }
 
 func (r *childStartOnceRig) awaitArchitectPublished() {
@@ -460,11 +444,32 @@ func (r *childStartOnceRig) formerOperationsRefused(key string) {
 	}
 }
 
+// repeatTodo writes the managing architect's todo again on key, a todo child. Dispatch keeps the
+// child as it stands; an event the write did commit reaches the daemon before the caller reads the
+// hold again, so the hold the caller reads is the daemon's answer to the repeat either way.
+func (r *childStartOnceRig) repeatTodo(key string) {
+	t := r.t
+	t.Helper()
+	before := r.issue(key)
+	if before.Status != "todo" {
+		t.Fatalf("%s is %s before the architect's repeated todo, want todo", key, before.Status)
+	}
+	status, answer := r.patchStatus(r.architect, key, "todo")
+	var repeated scratchIssue
+	if status != http.StatusOK || json.Unmarshal(answer, &repeated) != nil || repeated.Key != key || repeated.Status != "todo" {
+		t.Fatalf("the architect's repeated todo on %s = HTTP %d %s; want todo", key, status, answer)
+	}
+	if repeated.LastSeq > before.LastSeq {
+		r.applied(r.newestEvent(key, "issue.updated", func(e scratchEvent) bool { return e.Seq == repeated.LastSeq }))
+	}
+	t.Logf("the architect's repeated todo on %s: Dispatch answered seq %d, was %d", key, repeated.LastSeq, before.LastSeq)
+}
+
 // replay publishes the stored envelope of the architect's todo again under a new stream message, as
 // a redelivery: it proves the sequence fence alone. The consumer applies only the event Dispatch
 // stores, read back by the envelope's event id, at the sequence the record has applied, and no todo
 // of the architect's comes at a newer sequence, since Dispatch refuses it on a started child
-// (refusedStatus).
+// (startedTodo).
 func (r *childStartOnceRig) replay(original *jetstream.RawStreamMsg) {
 	r.t.Helper()
 	// Do not reuse the broker's Nats-Msg-Id: JetStream would suppress the publish before the daemon saw it.
@@ -478,16 +483,24 @@ func (r *childStartOnceRig) replay(original *jetstream.RawStreamMsg) {
 	})
 }
 
-func (r *childStartOnceRig) held(key, reason string, want func(api.State) bool) {
+// dependencyHeld waits for key, a todo child at admitted, to stand held on blocker alone: the held
+// list gives it the word of a Dispatch link naming blocker, admission.blocked names blocker, and
+// Dispatch shows the wait as a dependency. A slot stays free and the child stands in no waiting
+// line, so the hold is its dependency's and not capacity's.
+func (r *childStartOnceRig) dependencyHeld(key, blocker string) {
 	r.t.Helper()
-	settled(r.t, r.d, "show the admitted child "+key+" held before its first step", func(s api.State) bool {
+	settled(r.t, r.d, "show the admitted child "+key+" held on its dependency "+blocker+" before its first step", func(s api.State) bool {
 		issue := s.Issues[key]
 		if (issue.Key != "" && issue.Phase != phase.Admitted) || issue.Slot != nil {
-			r.t.Fatalf("%s started before release of %s: phase %s, slot %+v", key, reason, issue.Phase, issue.Slot)
+			r.t.Fatalf("%s started before its dependency %s was done: phase %s, slot %+v", key, blocker, issue.Phase, issue.Slot)
 		}
-		return issue.Phase == phase.Admitted && want(s)
+		blocked, _ := blockedOn(s, key)
+		return issue.Phase == phase.Admitted && len(s.Admission.Active) < s.Admission.Cap && !slices.Contains(s.Admission.Waiting, key) &&
+			slices.Equal(blocked, []string{blocker}) && slices.ContainsFunc(s.Admission.Held, func(held api.HeldIssue) bool {
+			return held.Issue == key && held.Reason == record.HeldDispatchBlocker && slices.Equal(held.HeldBy, []string{blocker})
+		})
 	})
-	r.dispatchWait(key, "todo", phase.Admitted, reason)
+	r.dispatchWait(key, "todo", phase.Admitted, "dependency")
 	r.noStart(key)
 }
 
