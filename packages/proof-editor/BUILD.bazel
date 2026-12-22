@@ -11,6 +11,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
 # leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
 _HARD_BREAK_TESTS = ["tests/hard-break-before-html.test.ts"]
+
 _MARKDOWN_TESTS = [
     "tests/heavy-bodies.test.ts",
     "tests/live-headless-parity.test.ts",

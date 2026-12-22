@@ -218,7 +218,7 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
+	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_agent_unread_fill_batch", "user_agent_unread_guard",
 	"user_agent_unread_messages_owed", "user_agent_unread_messages_truncated", "user_agent_unread_owe",
 	"user_agent_unread_owe_seed", "user_agent_unread_read_owed", "user_agent_unread_refresh",
