@@ -186,14 +186,12 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 
 // A report that finds the claim's process running drops only the relaunch the death it ends
 // raised, which that raise marked on its wake (wake.deathRelaunch, relaunchDeath). A launch raised
-// over the same death for a reason of its own — the stale-plugin refresh lane's relaunch
-// (refreshPlugin) or a stale registration's (staleRegistration), over a death whose own relaunch
-// the lifecycle recheck refused — is kept at its place, and its turn replaces the process onto
-// this daemon's plugin: the report ends the death and nothing of what that launch was raised for,
-// since a stale plugin's process stays stale.
+// over the same death for a reason of its own — the stale-plugin refresh
+// for marked work — is kept at its place. The report ends the death, not the
+// work's requirement for a newer plugin.
 //
 // The negative control is judge's guard without the mark, reading the waiting launch and the
-// charge alone: both rows fail, the claim holding no wake after the report.
+// charge alone: the claim would hold no wake after the report.
 func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *testing.T) {
 	t.Parallel()
 	// overARefusedRelaunch is a ready claim whose process the runtime reported gone: the death is
@@ -240,19 +238,9 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 	}
 	t.Run("the stale-plugin refresh lane's relaunch", func(t *testing.T) {
 		h := overARefusedRelaunch(t)
+		h.queueRefreshWork()
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		kept(t, h, WakePluginRefresh)
-	})
-	t.Run("a stale registration's relaunch", func(t *testing.T) {
-		h := overARefusedRelaunch(t)
-		h.m.deps.PluginRelaunchable = true
-		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-			t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-		}
-		kept(t, h, WakeLaunch)
 	})
 }
 

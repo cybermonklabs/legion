@@ -166,14 +166,14 @@ func repoints(c *letGoCell) {
 	c.h.observe(runtime.StaleAddress)
 }
 
-// relaunchesOntoTheCurrentPlugin is the stale-plugin lane's post over a claim whose process speaks
-// an older contract than the daemon's (refreshPlugin), as
-// TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome drives it: the harness's
-// register() walk records h.deps's contract, so the relaunched process comes up on the contract
-// this daemon now speaks.
+// A refresh replaces only for a task not yet taken. Queue the requirement
+// where the cell holds no delivery; an existing result-to-come is not demand.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
+	if c.h.claim().Pending == nil {
+		c.h.queueRefreshWork()
+	}
 	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
 }
 
@@ -561,10 +561,10 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
-		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
+		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentTask, says: saysNoTurn},
 		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
+		{kind: stalePlugin, state: resultToCome, keeps: StateIdle},
+		{kind: stalePlugin, state: resultToComeQuiet, keeps: StateIdle},
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},
 

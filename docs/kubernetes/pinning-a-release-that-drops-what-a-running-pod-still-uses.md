@@ -107,11 +107,10 @@ An eviction ends every role of the pod, and the roles are checked one after anot
 A role recorded in that pod and checked after the replacement finds no pod of its uid, and reads the eviction from those two annotations instead, as its pod end and in its detail (`withEndedPod`, `internal/runtime/sandbox/observe.go`), so its claim keeps the eviction as the end it died of, as a role whose check read the pod itself does.
 The record is keyed by the pod's uid, so it says nothing of a role recorded in a later pod, and it lives on the Sandbox, so a restarted daemon reads it too; a Sandbox a migrating launch deletes and creates again does not carry it over.
 
-A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number, and since LEGION-164 a new contract number is brought in place at the daemon's first boot on it, with no issue pod replaced and no runbook step:
-the boot pass ([Contract discipline](contract-discipline.md#contract-discipline)) brings every registered claim whose recorded contract differs from the daemon's onto the current plugin, and the relaunched role loads the release's published plugins installed in its pod:
-every such claim is asked nothing and is relaunched through the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and the relaunch keeps an issue pod and its disk.
-A worker loses no turn, because the relaunch of a worker in a turn waits until that turn ends ([Contract discipline](contract-discipline.md#contract-discipline)).
-Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
+A plugin route change adds a contract entry (`CONTRIBUTING.md`) without by itself replacing issue pods.
+The daemon-managed controller relaunches at once. A claim that registered but has not reached ready also relaunches without waiting for a task.
+A worker turn that predates the daemon or carries a confirmed task relaunches at its end. An idle worker moves with its next task.
+See [Contract discipline](contract-discipline.md#contract-discipline).
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image before its idle release, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
 — each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.

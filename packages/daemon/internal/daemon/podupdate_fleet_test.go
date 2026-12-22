@@ -215,7 +215,6 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
 		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
 		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
@@ -247,7 +246,6 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: (&workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}).enqueueOutbox},
 		runtime: rt, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
@@ -345,7 +343,6 @@ func (r *fleetRig) restart() *fleetRig {
 		noPod: maps.Clone(r.noPod), wire: r.wire}
 	next.s = &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
@@ -766,37 +763,27 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 }
 
-// The round serves a worker on the plugin contract it registered with, whatever this daemon's own
-// is: the whole point of the round is that the process pushes its work before it is replaced, and
-// it cannot push without the daemon it already speaks to (api's staleClaim). With no round open
-// the same claim is refused the stale-caller 409 — the negative control — and the round is what
-// turns that refusal into the 200 a completion needs.
+// A pod round still serves an adopted worker that had already registered on an
+// older plugin before boot. Accept its completion through the real HTTP route
+// and advance the issue without replacing its process.
 func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	before := rig.claimOf(fleetIssueB, claim.RolePlanner)
-	m, ok := rig.sup.Machine(before.Token)
-	if !ok {
-		t.Fatalf("%s's planner is not supervised", fleetIssueB)
-	}
 	// The planner's process registered on the contract before this daemon's, which is what a
-	// deployment's own release leaves running until each pod is replaced.
-	if err := m.Handle(rig.ctx, supervise.RequestRegister{
-		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
-		CapabilityHash: []byte("previous-contract"), PluginContract: api.DaemonAPIVersion() - 1,
-	}); err != nil {
-		t.Fatalf("register the planner on the previous contract: %v", err)
+	// deployment's own release leaves running until each pod is replaced, and had not said it is
+	// ready when this daemon started over it.
+	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
+	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
+	if err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
+		t.Fatalf("record the planner registered on the previous contract: %v", err)
 	}
-
-	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned")
-	if status != http.StatusConflict || !strings.Contains(body, "STALE_PLUGIN_CONTRACT") {
-		t.Fatalf("the completion of a claim on the previous contract with no round open = %d %s, want 409 STALE_PLUGIN_CONTRACT", status, body)
-	}
-	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Planning {
-		t.Fatalf("%s moved to %s on a refused completion, want nothing recorded by it", fleetIssueB, got.Phase)
+	rig = rig.restart()
+	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.State != supervise.StateRegistered || c.PluginContract != api.DaemonAPIVersion()-1 {
+		t.Fatalf("the planner is %s at contract %d after the restart, want registered at %d: this case proves nothing",
+			c.State, c.PluginContract, api.DaemonAPIVersion()-1)
 	}
 
 	rig.drifts(fleetIssueB, fleetDrift)
@@ -806,9 +793,13 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		return rig.claimOf(fleetIssueB, claim.RolePlanner).UpdateRound == rig.round(fleetIssueB)
 	})
 
-	status, body = rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
+	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
 	if status != http.StatusOK {
-		t.Fatalf("the same completion while the round is open = %d %s, want 200: the round serves the claim on its previous contract", status, body)
+		t.Fatalf("completion with an older plugin during the round = %d %s, want 200", status, body)
+	}
+	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.Generation != registered.Generation ||
+		c.Locator == nil || registered.Locator == nil || c.Locator.Incarnation != registered.Locator.Incarnation {
+		t.Fatalf("the round replaced the process that completed: before %+v, after %+v", registered, c)
 	}
 	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Implementing {
 		t.Fatalf("%s after the completion the round let through = %s, want its phase moved on to implementing", fleetIssueB, got.Phase)

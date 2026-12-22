@@ -60,7 +60,7 @@ type WaitResponse struct {
 
 func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	var req WaitRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
+	if !s.readBody(w, r, &req, nil) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"wakeAt", req.WakeAt}) {
 		return
 	}
@@ -127,7 +127,7 @@ type WaitNewsResponse struct {
 
 func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	var req WaitNewsRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
+	if !s.readBody(w, r, &req, nil) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"waitId", req.WaitID}) {
 		return
 	}
@@ -159,9 +159,6 @@ func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.T
 	if !ok {
 		s.logWaitRefusal(r, token, claim.InvalidSecret.Status, "", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return supervise.Claim{}, false
-	}
-	if s.refuseIfStaleClaim(w, r, held) {
 		return supervise.Claim{}, false
 	}
 	if !held.HoldsSession(session) {

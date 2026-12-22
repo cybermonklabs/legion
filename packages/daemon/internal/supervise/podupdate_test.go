@@ -927,19 +927,20 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-// A stale plugin is relaunched at once, whatever contract the claim records: the lane asks its
-// worker nothing, so a plugin that holds the ready_for_update op is relaunched exactly as one
-// that does not. No round is opened and no task is sent. The relaunch keeps the pod and the
-// disk, so what it costs is the turn alone.
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+// A ready stale claim's next task relaunches it at once, whatever contract the claim records: the
+// lane asks its worker nothing, so a plugin that holds the ready_for_update op is relaunched
+// exactly as one that does not. No round is opened, and the task is not sent to the stale process:
+// it waits for the process the relaunch starts. The relaunch keeps the pod and the disk.
+func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
 
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", MinPluginContract: PodUpdateContract + 1})
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
@@ -952,10 +953,9 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 	}
 }
 
-// A stale registration keeps today's immediate relaunch whatever the claim's contract: the agent
-// that registered is refused and its process ends on that refusal, so a round there would wait for
-// a signal no running turn could send.
-func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
+// The pod update contract is not a work requirement. A repeated registration
+// opens no round, restarts no process and does not charge a launch.
+func TestPodUpdateLeavesAnAdoptedProcessOnItsRegisteredContract(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -971,15 +971,14 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 		PluginContract: PodUpdateContract,
 	})
 
-	if err == nil {
-		t.Fatal("the stale registration was accepted, want the refusal that names both contracts")
+	if err != nil {
+		t.Fatalf("re-registration without marked work = %v, want acceptance", err)
 	}
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	c := h.wantRound("")
-	if c.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, PodUpdateContract+1)
+	if c := h.wantRound(""); c.PluginRelaunchFor != 0 || c.PluginContract != PodUpdateContract {
+		t.Fatalf("re-registration changed the adopted process's contract or refresh mark: %+v", c)
 	}
 }
 
@@ -1243,11 +1242,8 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-// The project controller's own claim keeps the immediate relaunch whatever contract it records,
-// and it keeps it mid-turn. Every other worker's turn is waited out because what that turn
-// would lose is work it has not pushed; the controller's pod holds no issue workspace, so it
-// has nothing to push and nothing to wait for.
-func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
+// A contract change alone does not take a controller's ready process.
+func TestPodUpdateLeavesTheControllersStaleProcessWithoutWork(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -1263,13 +1259,11 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	got := h.wantRound("")
-	if got.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want the contract the relaunch was made for %d",
-			got.PluginRelaunchFor, PodUpdateContract+1)
+	if got := h.wantRound(""); got.PluginRelaunchFor != 0 {
+		t.Errorf("PluginRelaunchFor = %d, want no replacement marked", got.PluginRelaunchFor)
 	}
 }
 
@@ -1330,11 +1324,10 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 // resumed for. The live claim's task goes at the end itself, the suspended claim's at the resume
 // that brings its process back, which is where every task of a suspended claim goes.
 //
-// The daemon here can relaunch onto no plugin (PluginRelaunchable false, LEGION-164's degraded
-// Kubernetes mode), which is what makes the release readable as a prompt: on a daemon that can,
-// the released task meets the refresh lane's own hold and goes at the ready of the process that
-// lane's relaunch starts instead (sendPending's staleRefusesClaim,
-// TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract).
+// The daemon here can relaunch onto no plugin (PluginRelaunchable false, the degraded Kubernetes
+// mode), which is what makes the release readable as a prompt: on a daemon that can, the released
+// task raises the stale claim's relaunch and goes at the ready of the process that relaunch starts
+// instead (sendPending, StaleTask, TestAStaleClaimInEveryStateAndEvent).
 //
 // The negative control is the end made to pass over a plugin round (`if m.claim.InPluginRound()
 // { return nil }` at the head of endPodUpdate): the round then stands, and with it the hold its

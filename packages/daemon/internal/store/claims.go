@@ -105,7 +105,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record`
+	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -691,12 +691,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		}
 	}
 	startObligation := []byte("{}")
-	if c.Start.Obligation != (supervise.StartObligation{}) {
-		if !c.Start.Obligation.Valid() {
-			return fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
-		}
-		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
-			return fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
+	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
+		return fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+	}
+	if c.Start.MinPluginContract < 0 {
+		return fmt.Errorf("put claim %s: negative start plugin contract floor %d", c.Token, c.Start.MinPluginContract)
+	}
+	if c.Start.Obligation != (supervise.StartObligation{}) || c.Start.MinPluginContract != 0 {
+		if startObligation, err = json.Marshal(storedStartWork{
+			StartObligation: c.Start.Obligation, MinPluginContract: c.Start.MinPluginContract,
+		}); err != nil {
+			return fmt.Errorf("put claim %s: encode its start work: %w", c.Token, err)
 		}
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
@@ -1507,6 +1512,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
+	floor, err := pluginContractFloorColumn(d)
+	if err != nil {
+		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
+	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
 		if err := putBackARetakenConfirmation(ctx, tx, token, d.ID, kept); err != nil {
@@ -1532,10 +1541,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1553,14 +1562,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record`,
+		shim_record = excluded.shim_record, plugin_contract_floor = excluded.plugin_contract_floor`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1798,6 +1807,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startGeneration                                      int64
 		startPlanTask                                        string
 		startObligation                                      []byte
+		pluginContractFloor                                  []byte
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
@@ -1839,7 +1849,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1953,9 +1963,16 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// one empty kind.
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.ActivityBackgroundSince = orZero(backgroundSince)
-	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
-	if err := json.Unmarshal(startObligation, &c.Start.Obligation); err != nil {
-		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
+	var start storedStartWork
+	if err := json.Unmarshal(startObligation, &start); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s start work: %w", token, err)
+	}
+	if start.MinPluginContract < 0 {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: negative start plugin contract floor %d", token, start.MinPluginContract)
+	}
+	c.Start = supervise.StartWork{
+		Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask,
+		Obligation: start.StartObligation, MinPluginContract: start.MinPluginContract,
 	}
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
@@ -1997,6 +2014,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
+		floor, err := pluginContractFloorOf(pluginContractFloor, *deliveryID)
+		if err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
+		}
 		c.Pending = &supervise.Delivery{
 			ID:         *deliveryID,
 			Task:       *task,
@@ -2011,6 +2032,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
 			ShimRecord:              shim,
+			MinPluginContract:       floor,
 			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
 			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
 			QueuedAt:                *queuedAt,
@@ -2167,6 +2189,49 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 		return nil, nil
 	}
 	return []byte(stored.Wait), nil
+}
+
+// storedStartWork extends claims.start_obligation without changing the
+// keys that identify the obligation. An earlier daemon replaces this object
+// when it writes a start, so its replacement has no inherited floor.
+type storedStartWork struct {
+	supervise.StartObligation
+	MinPluginContract int `json:"minPluginContract,omitempty"`
+}
+
+// A pending delivery's floor belongs to that delivery, not its claim. An
+// earlier daemon can replace the row without writing this column.
+type storedPluginContractFloor struct {
+	Delivery string `json:"delivery"`
+	Minimum  int    `json:"minimum"`
+}
+
+func pluginContractFloorColumn(d supervise.Delivery) ([]byte, error) {
+	switch {
+	case d.MinPluginContract == 0:
+		return nil, nil
+	case d.MinPluginContract < 0:
+		return nil, fmt.Errorf("negative plugin contract floor %d", d.MinPluginContract)
+	default:
+		return json.Marshal(storedPluginContractFloor{Delivery: d.ID, Minimum: d.MinPluginContract})
+	}
+}
+
+func pluginContractFloorOf(column []byte, delivery string) (int, error) {
+	if len(column) == 0 {
+		return 0, nil
+	}
+	var stored storedPluginContractFloor
+	if err := json.Unmarshal(column, &stored); err != nil {
+		return 0, fmt.Errorf("decode the delivery's plugin contract floor: %w", err)
+	}
+	if stored.Delivery != delivery {
+		return 0, nil
+	}
+	if stored.Minimum <= 0 {
+		return 0, fmt.Errorf("invalid floor %d for delivery %s", stored.Minimum, delivery)
+	}
+	return stored.Minimum, nil
 }
 
 // storedShimRecord is pending_task_deliveries.shim_record (20261215202014_delivery_shim_record):

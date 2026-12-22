@@ -130,7 +130,7 @@ const projectPaused = "PROJECT_PAUSED"
 // plugin's (AnswerProjectPause).
 func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 	var req ProjectPauseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a pause of the project requires a controller grant"); ok {
@@ -142,7 +142,7 @@ func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 // included. Its answer is a plugin's (AnswerProjectResume).
 func (s *server) projectResume(w http.ResponseWriter, r *http.Request) {
 	var req ProjectResumeRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a resume of the project requires a controller grant"); ok {

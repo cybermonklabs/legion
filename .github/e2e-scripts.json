@@ -1021,6 +1021,10 @@
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
     },
     {
+      "script": "wake-pacing-plugin.sh",
+      "needs": "a clean prior-contract plugin checkout at f7705423a455c87742034d80b5b62f0f02a56b96 (LEGION_E2E_OLD_PLUGIN_ROOT, or RT_SECOND_ROOT), dependencies installed separately in both trees, a private directory of the four projects' settings copies with their SOURCE (LEGION_E2E_WAKE_SETTINGS_DIR, which the full proof and its first-start case read and which never enters the repository), the pinned real Oh My Pi (LEGION_OMP_PATH), loopback test PostgreSQL (LEGION_TEST_PG_DSN), Go, git, jj, jq, Bun, tar, awk, python3 and an existing TMPDIR; its pre-change control overlays the new driver and entry script onto the main commit that the tested head last merged while retaining the same old plugin source and settings copies; it runs real workers on scripted model endpoints without credentials, outside an issue pod"
+    },
+    {
       "script": "check-states.sh",
       "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git, tmux, libpq and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one built into a directory of the run's own. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
     },
@@ -1211,6 +1215,10 @@
     {
       "script": "step-records-read.sh",
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, and the key of one issue a deployed Legion ran to done after the release that records each step; it reads that issue's step records and its project's plans, and starts nothing"
+    },
+    {
+      "script": "v-controller.sh",
+      "needs": "what daemon-go-job.sh needs for the controller lifecycle and registry tests: git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
     {
       "script": "with-managed-settings.sh",

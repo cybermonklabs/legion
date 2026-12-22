@@ -100,8 +100,11 @@ type tasksRig struct {
 	root string
 	// git runs every git command of the pod and of the repository, under an environment of the
 	// test's own (fixturegit.Isolated).
-	git fixturegit.Runner
-	pod *tasksPod
+	git     fixturegit.Runner
+	pod     *tasksPod
+	podPass bool
+	clock   supervise.Clock
+	tune    func(*overrides)
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
@@ -208,6 +211,18 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
+type tasksRigOptions struct {
+	conflicting    bool
+	dispatchEvents bool
+	podPass        bool
+	clock          supervise.Clock
+	tune           func(*overrides)
+	silence        time.Duration
+	roles          []config.Role
+	models         []string
+	logs           *syncBuffer
+}
+
 // newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
 // (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
 // architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
@@ -216,9 +231,22 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	return newTasksRigWith(t, tasksRigOptions{conflicting: conflicting})
+}
+
+func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
+	t.Helper()
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
+	proof.cfg.WorkerSilence = options.silence
+	proof.cfg.Roles, proof.cfg.Models = options.roles, options.models
+	r := newTasksPodRig(t, &proof, options.conflicting)
+	r.podPass, r.clock, r.tune, r.logs = options.podPass, options.clock, options.tune, options.logs
+	dispatch := scratchDispatchOptions{}
+	if options.dispatchEvents {
+		dispatch.natsURL = natsURL
+	}
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -271,24 +299,39 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
+	r.bootFor(r.t)
+}
+
+func (r *tasksRig) bootFor(fail *testing.T) {
+	fail.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs = &syncBuffer{}
+	}
+	if r.readClock == nil {
+		r.readClock = newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
-	o := fakeRuntime(r.pod, r.built)
-	o.clock = nil
+	var rt runtime.Runtime = r.pod
+	if r.podPass {
+		rt = tasksPodPass{r.pod}
+	}
+	o := fakeRuntime(rt, r.built)
+	o.clock = r.clock
 	o.outboxSweep = time.Second
 	o.podLoadSettle = tasksRigLoadSettle
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
+	r.d = startDaemonLoggingFor(r.t, fail, r.cfg, o, logger)
 }
 
 // tasksRigLoadSettle is how long the tasks rig's pod start gate holds an issue's pod after the
@@ -379,6 +422,39 @@ type tasksPod struct {
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
+	refuse         error
+	refuseClaim    claim.Token
+	refusedStarts  []string
+}
+
+type tasksPodPass struct{ *tasksPod }
+
+func (p tasksPodPass) IssueSandbox(issue string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := tasksSandboxName(issue)
+	_, present := p.pods[name]
+	return name, present
+}
+
+func tasksSandboxName(issue string) string { return "sandbox-" + strings.ToLower(issue) }
+
+func (p *tasksPod) refuseNextStart(token claim.Token, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuse, p.refuseClaim = err, token
+}
+
+func (p *tasksPod) refused(method string, spec runtime.SpawnSpec) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refuse == nil || spec.Claim != p.refuseClaim {
+		return nil
+	}
+	err := p.refuse
+	p.refuse = nil
+	p.refusedStarts = append(p.refusedStarts, fmt.Sprintf("%s %s generation %d", spec.Claim, method, spec.Generation))
+	return fmt.Errorf("the pod's launcher refused the start of %s generation %d: %w", spec.Claim, spec.Generation, err)
 }
 
 // tasksPodLaunch is one launch into the tasks rig's pod.
@@ -395,6 +471,9 @@ type podCopy struct {
 
 // Spawn records the launch (the embedded fake) and puts it in its issue's pod (launch).
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Spawn", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -407,6 +486,9 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
 // launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.refused("Resume", spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
@@ -427,7 +509,7 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	name := "sandbox-" + strings.ToLower(spec.Issue)
+	name := tasksSandboxName(spec.Issue)
 	pod, ok := p.pods[name]
 	if !ok {
 		pod = fmt.Sprintf("pod-%d-%s", len(p.pods)+1, strings.ToLower(spec.Issue))
@@ -1520,6 +1602,7 @@ func (r *tasksRig) diagnose() string {
 		r.pod.mu.Lock()
 		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
 			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.refusedResumes, r.pod.creates)
+		fmt.Fprintf(&out, "the starts the pod's launcher refused: %v\n", r.pod.refusedStarts)
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}

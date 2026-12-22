@@ -1532,40 +1532,37 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 }
 
 // The header decides the shape and nothing else: a caller that states a contract other than this
-// daemon's own is answered on a claim route and on a grant-bearing route exactly as it is today,
-// the stale-caller refusal reading the contract the claim's registration recorded rather than the
-// header's number.
-func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+// daemon's own is answered on a claim route and on a grant-bearing route as any caller is, and so
+// is a replacement whose plugin registered below its work's minimum (R43). No line names the
+// header's contract.
+func TestTheHeaderRefusesNoCaller(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	current := h.registered(boot, session)
 	recorded := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, recorded)
+	h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
-	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
-		}, stated),
-		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
-	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, stated); ready.Code != http.StatusNoContent {
+		t.Fatalf("ready with a stated header from a claim recorded at %d = %d, want 204; body %s", recorded, ready.Code, ready.Body)
+	}
+	if grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
-	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	}, stated); grants.Code != http.StatusOK {
+		t.Fatalf("grants with a stated header from a claim recorded at %d = %d, want 200; body %s", recorded, grants.Code, grants.Body)
+	}
 
 	logged := logs.String()
-	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, recorded)) {
-		t.Errorf("logs %s do not name the contract the claim's registration recorded", logged)
-	}
 	if strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, ServingFloor)) {
 		t.Errorf("logs %s name the header's contract, which decides the shape and nothing else", logged)
 	}
 }
 
-// The four exemptions staleClaim carries are the four it carried before a header existed, and a
-// caller that states a contract is exempt by none of them the less: a claim whose launch installs
-// no plugin, a claim whose update round is open, a claim stored working, and every claim of a
-// daemon that can relaunch nothing is served on the contract its registration recorded.
+// A header alone imposes no task requirement. Ordinary registration and calls
+// remain usable before ready, during a turn, and without an installer.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
@@ -1589,6 +1586,20 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 			},
 		},
 		{
+			name:    "a claim stored ready",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateReady })
+			},
+		},
+		{
+			name:    "a claim stored idle",
+			harness: newHarness,
+			seed: func(t *testing.T, h *harness, token claim.Token) {
+				staleWith(t, h, token, func(c *supervise.Claim) { c.State = supervise.StateIdle })
+			},
+		},
+		{
 			name:    "a claim stored working",
 			harness: newHarness,
 			seed: func(t *testing.T, h *harness, token claim.Token) {
@@ -1602,10 +1613,9 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.harness(t)
-			relaunchable := tc.name != "a daemon that can relaunch nothing"
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
-			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
+			current := h.registered(boot, session)
 			h.makeStale(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)
@@ -1629,7 +1639,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 }
 
 // staleWith is the claim as makeStale left it, with one more field of the stale window set on it
-// — the open update round, or the working state a turn leaves — written to the store and the
+// — the open update round, or the ready, idle or working state — written to the store and the
 // machine rebuilt from it, as makeStale writes its own.
 func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise.Claim)) {
 	t.Helper()

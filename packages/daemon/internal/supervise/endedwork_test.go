@@ -114,10 +114,8 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 	}
 }
 
-// The stale-plugin relaunch and the stale registration: both let a process that ran an older
-// plugin go and start it again on the current one, and both record what it ended under that
-// cause. The lane's own pass relaunches an idle claim; the registration path relaunches the
-// process whose registration it refuses.
+// A plugin refresh for marked work records the activity it ends, whether
+// the sweep finds the work or the delivery asks for its replacement.
 func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,15 +123,12 @@ func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 		relaunch func(h *harness)
 	}{
 		{name: "the stale-plugin lane's relaunch", relaunch: func(h *harness) {
+			h.queueRefreshWork()
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		}},
-		{name: "the stale registration", relaunch: func(h *harness) {
+		{name: "a marked delivery's own relaunch", relaunch: func(h *harness) {
 			h.m.deps.PluginRelaunchable = true
-			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-			if err == nil {
-				h.t.Fatal("the stale registration was accepted, want it refused for the relaunch")
-			}
+			h.must(RequestDeliver{Claim: h.token, Task: "work requiring contract 25", MinPluginContract: 25})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -823,7 +818,9 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.reach(StateWorking)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "work requiring contract 24", MinPluginContract: 24})
+	h.must(StreamTurnStart{Claim: h.token})
 	h.reportActivity("subagent")
 	h.observe(runtime.Gone)
 	if !h.claim().EndedWork.Tells() {
@@ -835,6 +832,9 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 	}
 	h.reportActivity("async-job")
 	h.m.deps.PluginContract = 25
+	h.m.deps.PluginRelaunchable = true
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 23})
 	stale, at := h.generation(), h.clock.Now()
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -1217,8 +1217,8 @@ func idleWithItsResultToCome(t *testing.T, kinds ...string) (h *harness, task st
 // A let-go whose own decision takes back the task the claim holds confirmed records that the
 // task's turn was cut off, whatever the claim's state. The claim is idle with its task confirmed,
 // that turn's prompt's result still to come, and its report of that turn names a subagent or says
-// nothing runs (idleWithItsResultToCome). A death, a repoint, a stale-plugin relaunch and a
-// displacement each take that task back (interrupted: died, and replaceNow for the other three),
+// nothing runs (idleWithItsResultToCome). A death, a repoint and a
+// displacement each take that task back (interrupted: died and replaceNow),
 // and each records its own cause, the task's turn and no running turn, with what the report named
 // (EndedWork.TaskTurn without Turn: recordEnd, recordGoneEnd). Where the report says nothing
 // runs, that take-back is the whole of what the record holds, and the record is written all the
@@ -1249,12 +1249,6 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
-			{name: "a stale-plugin relaunch", end: func(h *harness) {
-				// The harness's register() walk records h.deps's contract, so the relaunched
-				// process comes up on the contract this daemon now speaks.
-				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
-				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			}, cause: endStalePlugin},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {

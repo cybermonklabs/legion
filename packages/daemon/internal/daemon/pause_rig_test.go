@@ -20,6 +20,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -151,6 +154,349 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 		}
 	}
 	return of
+}
+
+// A daemon whose legion.yaml names no pacing key paces nothing, and still holds a pause. The rig
+// boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
+// mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
+// a wake line that says it was not paced, waited nothing and names rate 0, and no launch waits for
+// a turn. The pause answers 200 and stops ten idle roles, and a wake of each is held as its start
+// row. The resume answers 200 and releases every row the store read held, and each held start
+// launches its role at once, unpaced, with the clock still at the boot's moment. A pacing of any
+// rate would let out its burst and hold every other launch until the clock moved.
+func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) {
+	t.Parallel()
+	const roles = 10
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte("project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noKey, err := config.LoadForValidation(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("LoadForValidation of a file with no pacing key: %v", err)
+	}
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = noKey.WorkerWakesPerMinute, noKey.WorkerWakeBurst
+		cfg.AdmissionCap = 2*roles + 10
+	})
+	var launching, idle []claim.Token
+	for n := 1; n <= 2*roles; n++ {
+		c := r.unfinished(r.issue(n), claim.RoleImplementer)
+		if n > roles {
+			c = r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle)
+			idle = append(idle, c.Token)
+		} else {
+			launching = append(launching, c.Token)
+		}
+		r.seed(r.root(r.issue(n), phase.Implementing), c)
+	}
+	bootAt := r.clock.Now()
+	r.boot()
+
+	// unpacedLaunch requires token's one launch since launch number since, at the boot's moment,
+	// and its one wake line since mark, which says the pacing held nothing.
+	unpacedLaunch := func(token claim.Token, since, mark int) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("the launch of %s", token), func() bool { return len(r.rt.launchesOf(token)) > since })
+		if launched := r.rt.launchesOf(token)[since:]; len(launched) != 1 || !launched[0].at.Equal(bootAt) {
+			t.Fatalf("%s launched %+v, want once, at the boot's moment %s", token, launched, bootAt)
+		}
+		var lines []map[string]any
+		for _, line := range r.linesAfter(mark, supervise.WakeRanMessage) {
+			if line["claim"] == string(token) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || lines[0]["paced"] != false || lines[0]["waited"] != false || lines[0]["rate"] != float64(0) {
+			t.Fatalf("%s wrote the wake lines %v, want one that says paced false, waited false and rate 0", token, lines)
+		}
+	}
+	for _, token := range launching {
+		unpacedLaunch(token, 0, 0)
+		// The machine has recorded the launch, so the pause below meets a launched claim rather
+		// than a start under way.
+		testwait.Eventually(t, fmt.Sprintf("%s to record its launch", token), func() bool {
+			c := r.claim(token)
+			return c.State == supervise.StateLaunching && c.Locator != nil
+		})
+	}
+	for _, line := range r.lines(supervise.WakeRanMessage) {
+		if line["paced"] != false || line["waited"] != false || line["rate"] != float64(0) {
+			t.Fatalf("a wake line of the boot reads %v, want paced false, waited false and rate 0", line)
+		}
+	}
+
+	r.pauseProject()
+	for _, token := range idle {
+		r.awaitState(token, supervise.StateSuspended, "the pause stops an idle role at once")
+	}
+	for i, token := range idle {
+		r.applyFact("listener", fmt.Sprintf("wake-%d", i), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
+			At: r.clock.Now(), Report: fmt.Sprintf("report-%d", i)})
+	}
+	var held []record.PauseHeldRow
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, err = r.records.PauseHeldRows(ctx, tx, r.cfg.Project, r.clock.Now())
+		return err
+	}); err != nil {
+		t.Fatalf("read the rows the pause holds: %v", err)
+	}
+	for _, token := range idle {
+		if !slices.ContainsFunc(held, func(row record.PauseHeldRow) bool { return row.Claim == token }) {
+			t.Fatalf("the pause holds %+v, want a row of %s's held wake", held, token)
+		}
+	}
+
+	before, mark := len(r.rt.launches()), r.mark()
+	if resumed := r.resumeProject(); resumed.Released != len(held) {
+		t.Fatalf("the resume released %d held rows, want the %d the store read held", resumed.Released, len(held))
+	}
+	for _, token := range idle {
+		unpacedLaunch(token, 0, mark)
+	}
+	if launched := r.rt.launches()[before:]; len(launched) != len(idle) {
+		t.Fatalf("%d launches after the resume (%+v), want one for each of the %d held wakes", len(launched), launched, len(idle))
+	}
+	if strings.Contains(r.logs.String(), `"msg":"supervise: this launch waits for its turn in the wake pacing`) {
+		t.Fatal("a launch waited for its turn in the wake pacing, want none: this daemon paces nothing")
+	}
+}
+
+// A restart writes the line of each held catch-up its boot restores, before the daemon says it
+// started, naming the row, and the catch-up's wake line names the same row once it publishes. The
+// rig boots at its pace of eight a minute, and stops with its architect's catch-up held, as a
+// daemon that stopped with the row waiting its turn leaves it. A daemon with no rate writes no
+// catch-up held, so the row is written while no daemon runs. The restart keeps the rate, or sets
+// none, whose boot makes the row due at once.
+func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rate int
+	}{{"with the rate", 8}, {"with none", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseDaemonRig(t, nil)
+			issue := r.issue(1)
+			architect := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
+			r.seed(r.root(issue, phase.Implementing), architect)
+			r.envoy.hold(architect.Token)
+			r.boot()
+
+			r.d.stop()
+			heldFrom := r.clock.Now().Add(-time.Minute)
+			id := pacedCatchUp(t, r.pool, r.records, issue, 1, heldFrom, record.CatchUpHeldAt)
+			r.cfg.WorkerWakesPerMinute = tc.rate
+			rebindHeldPorts(t, &r.cfg)
+			published, mark := len(r.envoy.publishedTo(architect.Token)), r.mark()
+			r.boot()
+
+			testwait.Eventually(t, "the restarted daemon to say it started", func() bool {
+				return len(r.linesAfter(mark, "legion daemon started")) == 1
+			})
+			restored := r.linesAfter(mark, restoredCatchUpLine)
+			if len(restored) != 1 || restored[0]["row"] != float64(id) || restored[0]["issue"] != issue ||
+				restored[0]["heldFrom"] != heldFrom.UTC().Format(time.RFC3339Nano) {
+				t.Fatalf("the restart's restore lines are %v, want one naming row %d of %s, held from %s", restored, id, issue, heldFrom)
+			}
+			since := r.logs.String()[mark:]
+			if strings.Index(since, `"msg":"`+restoredCatchUpLine+`"`) > strings.Index(since, `"msg":"legion daemon started"`) {
+				t.Fatal("the restore's line comes after `legion daemon started`, want it written by the boot before it")
+			}
+
+			testwait.Eventually(t, "the restored catch-up to publish", func() bool {
+				return len(r.envoy.publishedTo(architect.Token)) > published
+			})
+			var wakes []map[string]any
+			testwait.Eventually(t, "the catch-up's wake line", func() bool {
+				wakes = nil
+				for _, line := range r.linesAfter(mark, supervise.WakeRanMessage) {
+					if line["kind"] == string(supervise.WakeCatchUp) && line["claim"] == string(architect.Token) {
+						wakes = append(wakes, line)
+					}
+				}
+				return len(wakes) > 0
+			})
+			if len(wakes) != 1 || wakes[0]["row"] != float64(id) {
+				t.Fatalf("the catch-up's wake lines are %v, want one naming row %d", wakes, id)
+			}
+		})
+	}
+}
+
+func TestUnmarkedWorkReachesTheOlderAdoptedProcess(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.WorkerWakesPerMinute = 0
+	})
+	issue := r.issue(1)
+	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	old.PluginContract = api.DaemonAPIVersion() - 1
+	r.seed(r.root(issue, phase.Implementing), old)
+	r.boot()
+	assertAdopted := func() {
+		t.Helper()
+		got := r.claim(old.Token)
+		if launched := r.rt.launchesOf(old.Token); len(launched) != 0 || got.Generation != old.Generation ||
+			got.Locator == nil || got.Locator.Incarnation != old.Locator.Incarnation {
+			t.Fatalf("ordinary unmarked work replaced the adopted process: generation %d process %s became generation %d process %+v; launches %+v",
+				old.Generation, old.Locator.Incarnation, got.Generation, got.Locator, launched)
+		}
+	}
+	assertAdopted()
+
+	const task = "review the pull request without a plugin requirement"
+	r.deliver(old.Token, task)
+	r.machine(old.Token).Wait()
+	assertAdopted()
+	sh := r.dialShim(pauseRigBootToken(old.Token))
+	if got := sh.prompt().Message; got != task {
+		t.Fatalf("the adopted process received %q, want its unmarked task %q", got, task)
+	}
+	assertAdopted()
+}
+
+// The marked task replaces the adopted process even with no shim connection.
+// The replacement installs the plugin pair and gets the relaunch record and
+// task in one prompt. An unrelated retry can still register an older plugin.
+func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.WorkerWakeBurst = 3
+	})
+	issue := r.issue(1)
+	idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	idle.PluginContract = 0
+	const secret = "the idle session's secret"
+	held := sha256.Sum256([]byte(secret))
+	idle.CapabilityHash = held[:]
+	r.seed(r.root(issue, phase.Implementing), idle)
+	registering := r.running(r.issue(2), claim.RoleImplementer, supervise.StateIdle)
+	registering.PluginContract = api.DaemonAPIVersion() - 1
+	r.seed(r.root(registering.Issue, phase.Implementing), registering)
+	const relaunched = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+
+	r.boot()
+
+	// The boot's pass has run by the time the daemon serves, and posted the idle sessions nothing.
+	for _, token := range []claim.Token{idle.Token, registering.Token} {
+		if lines := r.linesOf(relaunched, token); len(lines) != 0 {
+			t.Fatalf("the boot relaunched the idle session %s (%v), want it left on its plugin until its next task", token, lines)
+		}
+		if launched := r.rt.launchesOf(token); len(launched) != 0 {
+			t.Fatalf("the boot launched the idle session %s %+v, want nothing", token, launched)
+		}
+	}
+
+	// The idle session's own calls are served before its task.
+	if err := r.d.reportActivity(idle.Token, idle.Session, secret, claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}}); err != nil {
+		t.Fatalf("the idle stale session's activity report: %v", err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{
+		ClaimToken: idle.Token, SessionID: idle.Session, Secret: secret,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the idle stale session's question of what it owes = %d; body %s", status, body)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+		AgentCaller: claim.AgentCaller{ClaimToken: idle.Token, SessionID: idle.Session, Secret: secret},
+		Generation:  idle.Generation, Sequence: 1, Outcome: claim.TurnClean,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the idle stale session's turn outcome = %d; body %s", status, body)
+	}
+
+	// The second idle session's process registers again on its older contract.
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: pauseRigBootToken(registering.Token), SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
+		AgentID: "agent", PluginContract: registering.PluginContract,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("retry of the adopted session's registration = %d; body %s", status, body)
+	}
+	if kept := r.claim(registering.Token); kept.Generation != registering.Generation || kept.Locator == nil ||
+		kept.Locator.Incarnation != registering.Locator.Incarnation || len(r.rt.launchesOf(registering.Token)) != 0 {
+		t.Fatalf("registration retry replaced an adopted process: %+v", kept)
+	}
+
+	route := "/legion/v1/operator/claims/" + string(registering.Token)
+	for _, op := range []string{"stop", "retry"} {
+		if status, body := r.d.request(http.MethodPost, route+"/"+op, nil, true); status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("%s the second session = %d; body %s", op, status, body)
+		}
+		if op == "stop" {
+			testwait.Eventually(t, "the adopted process to stop before the explicit retry", func() bool {
+				return r.claim(registering.Token).Locator == nil
+			})
+		}
+	}
+	testwait.Eventually(t, "the explicit retry's new launch", func() bool {
+		return len(r.rt.launchesOf(registering.Token)) == 1
+	})
+	retry := lastLaunch(t, r.rt.Runtime, registering.Token)
+	r.dialShim(retry.BootToken)
+	r.awaitState(registering.Token, supervise.StateShimConnected, "the explicitly retried process's shim said hello")
+	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: retry.BootToken, SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
+		AgentID: "agent", PluginContract: registering.PluginContract,
+	}, false)
+	if status != http.StatusOK || len(r.rt.launchesOf(registering.Token)) != 1 {
+		t.Fatalf("an unmarked launch's older registration = %d %s, launches %v; want acceptance with no replacement",
+			status, body, r.rt.launchesOf(registering.Token))
+	}
+	if launched := r.rt.launchesOf(idle.Token); len(launched) != 0 {
+		t.Fatalf("the idle session was launched %+v before its task, want nothing", launched)
+	}
+
+	const task = "review the pull request"
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{
+		Op: "start", Tree: issue, Role: idle.Role, Generation: 1, Task: task, MinPluginContract: api.DaemonAPIVersion(),
+	}, time.Now().Add(-time.Minute)))
+
+	testwait.Eventually(t, "the task's relaunch of the idle session", func() bool {
+		return len(r.rt.launchesOf(idle.Token)) == 1
+	})
+	if lines := r.linesOf(relaunched, idle.Token); len(lines) != 1 || lines[0]["trigger"] != "task" {
+		t.Fatalf("the relaunch lines of the session are %v, want the one its task raised", lines)
+	}
+	launch := lastLaunch(t, r.rt.Runtime, idle.Token)
+	if want := (runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}); launch.Plugins == nil || *launch.Plugins != want {
+		t.Fatalf("the relaunch's spawn spec installs %+v, want the daemon's pair %+v", launch.Plugins, want)
+	}
+	sh := r.dialShim(launch.BootToken)
+	r.awaitState(idle.Token, supervise.StateShimConnected, "the relaunched process's shim said hello")
+	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: idle.Session, OmpSessionFile: idle.SessionFile, AgentID: "agent",
+		PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the relaunched process's registration on the daemon's contract = %d; body %s", status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration %s: %v", body, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: idle.Token, SessionID: idle.Session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the relaunched process's ready = %d; body %s", status, body)
+	}
+
+	prompt := sh.prompt()
+	c := r.claim(idle.Token)
+	if c.PluginContract != api.DaemonAPIVersion() {
+		t.Fatalf("the relaunched claim records contract %d, want the daemon's %d", c.PluginContract, api.DaemonAPIVersion())
+	}
+	// The record in front of a task ends with what to do about that task, so it is not the
+	// sentence of the record alone (supervise.RelaunchSentence), which the machine's own table
+	// test compares whole; here the prompt is that record's one paragraph, opening with the same
+	// cause, and the task behind it.
+	front, behind := strings.CutSuffix(prompt.Message, "\n\n"+task)
+	because, _, _ := strings.Cut(supervise.RelaunchSentence(c.EndedWork), ". ")
+	if !behind || strings.Contains(front, "\n\n") || !strings.HasPrefix(front, because) {
+		t.Fatalf("the new process's first prompt is %q, want the relaunch's record, which opens %q, and the task %q together", prompt.Message, because, task)
+	}
 }
 
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.

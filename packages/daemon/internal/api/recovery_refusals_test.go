@@ -248,28 +248,35 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 // launch, and the window it leaves is the one above: a claim stored working with a launch in
 // flight over the process it still records.
 //
-// The claim is seeded stale as the API's own stale-caller fixture seeds one — written at an
-// earlier contract and its machine rebuilt from the store (harness.makeStale) — but with the
-// capability it registered with left as it is, since nothing here calls as the claim. The sweep
-// then finds it, the pacing parks its relaunch over the process it still runs
-// (supervise.refreshPlugin), and the live process takes a turn of its own, which is what leaves
-// the claim stored working under the park (TestATurnTheReplacedProcessConfirmedIsTakenBackAt
-// TheLaunchsTurn in supervise).
+// Rebuild the idle claim from its older registration and its next marked task.
+// The sweep parks its refresh, then an unrelated turn runs on the original
+// process while that wake waits.
 func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	park := pacedUntilParked(h)
-	token := idleOnTheLadder(t, h)
+	token := readyImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start an unrelated turn on %s: %v", token, err)
+	}
+	endTurn(t, h, token)
 
 	park()
-	m, _ := h.supervisor.Machine(token)
 	stale := m.Claim()
 	stale.PluginContract = DaemonAPIVersion() - 1
+	work := supervise.Delivery{
+		ID: "outbox:marked-work", Task: "continue the plan", Generation: stale.Generation,
+		QueuedAt: h.supervisor.deps.Clock.Now(), MinPluginContract: DaemonAPIVersion(),
+	}
 	if err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}
+	if err := h.store.PutDelivery(h.ctx, token, work); err != nil {
+		t.Fatalf("queue marked work for %s: %v", token, err)
+	}
 	m = h.supervisor.restart(t, token)
 	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
-		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
+		t.Fatalf("the StalePlugin post of %s: %v", token, err)
 	}
 	m.Wait()
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {

@@ -272,6 +272,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err != nil {
 		return err
 	}
+	// Restored turns can predate this daemon; turns it starts cannot.
+	plan.started = plan.clock.Now()
 	logLeakCheck(log, cfg.LeakCheck)
 	if cfg.Runtime.Name == "kubernetes" {
 		logPlugins(log, plan.plugins, plan.pluginsSource)
@@ -411,14 +413,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
-	// One limiter and one pacer for the whole daemon, built before either lane that waits in it:
-	// every wake the daemon causes — the role processes supervision launches, the stale-plugin
-	// lane's relaunches among them, and the catch-up the workflow engine writes in place of a
-	// launch — is let out at the same rate, because what the organization's cap counts is the
-	// uncached input of the minute after the wake, whichever lane caused it. The limiter's jitter
-	// is a draw from [0, interval), its own interval: without one, two daemons restarted together
-	// would let their wakes out on the same instants, and the organization they share would see
-	// both bursts in one minute.
+	// Both lanes share one pacer, so the configured rate bounds all wakes the daemon causes.
+	// Jitter keeps daemons restarted together from letting wakes out at the same instants.
 	//
 	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
 	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
@@ -442,12 +438,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
-	// The one gate of the stale-plugin refresh lane, built here because K is that same rate: the
-	// lane may hold one minute of the pacing at a time, and the sweep a minute later admits the
-	// next minute's worth (supervise.NewRefreshGate, which says what a lane without it costs).
-	// It is built at every rate, the pacing off included, where it grants every request: one
-	// gate to hand the machines and the refresh pass, and one place that reads a rate of zero.
-	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	// The Apps' logins and the proof of each App's key wait out GitHub's transient failures within
 	// the start's retry and its rate limit until the time GitHub names, within the start's own bound
 	// (appCallBounds), and the boot budget bounds neither, as it does not bound the plugin gate
@@ -668,7 +658,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
-	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, pauses)
 	if err != nil {
 		listener.Close()
 		workflow.stop()

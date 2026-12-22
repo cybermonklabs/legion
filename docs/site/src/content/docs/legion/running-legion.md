@@ -1415,15 +1415,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
-- **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
-  causes: the role processes it starts, and the tasks and notices it queues to wake a session that
-  already runs. Each wake has its session read its whole context again, which the provider charges
-  as uncached input: a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-  1,327,888. Without the pacing, a restart or a plugin wave puts all of that on one minute, and an
-  Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
-  ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
-  interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts, and the tasks and notices it queues to wake a session that already runs.
+  The pacing is off unless a rate is set.
+  With no key, or a value of 0, every wake leaves when it is due.
+  **`worker_wake_burst`** (1 by default) is how many wakes may leave at once before the rate holds the next one back.
+  A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
+  The rate is a ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  Each paced wake waits in one of two queues.
+  The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1488,18 +1487,9 @@ What each part is for:
   It names `letOutAt` but no `joinedAt`, since its notice records no join.
   The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
-  The arithmetic behind the defaults: 8
-  a minute with a burst of 1 holds any
-  minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
-  organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate: one round opening a minute costs up to
-  about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two
-  organizations. The rate is per daemon, so divide it when your contexts grow, and when two
-  deployments run against one Anthropic organization. A rate of 0 turns the pacing off: nothing is
-  paced then and no bound of this kind holds, which is what the repository's live proofs under
-  `scripts/e2e` set. A rate below 0, a burst below 1 and a value that is not a whole number are
-  each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
-  ([Observe](#observe)).
+  The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes.
+  A rate below 0, a burst below 1 and a value that is not a whole number are each refused by name.
+  What the pacing is holding right now is in the state's `wakesWaiting` ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or a role of `roles`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
@@ -2058,31 +2048,17 @@ Closing the terminal leaves the project without one, and the daemon logs
    another reason replaced it, runs the new image, and each agent comes back on it in its own
    session. A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
-   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, suspend and resume its claim:
+   "Pinning a release that drops what a running pod still uses").
+   A new plugin contract does not restart an adopted agent, including the daemon-managed controller.
+   Ordinary tasks go to the existing session. A task can replace the process only when that task requires a higher plugin contract than the process registered.
+   `legion config check` prints when there is no plugin source for a replacement.
+   To request a replacement yourself, stop and retry the claim. Let the agent push its work before stopping it.
 
    ```sh
-   legion claims list    --config legion.yaml --operator-token-file operator-token
-   legion claims suspend --config legion.yaml --operator-token-file operator-token --claim <token>
-   legion claims resume  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims list  --config legion.yaml --operator-token-file operator-token
+   legion claims stop  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims retry --config legion.yaml --operator-token-file operator-token --claim <token>
    ```
-
-   An operator's suspension of an agent in a turn waits for that turn to land, at most
-   `worker_stop_timeout_seconds`, and the cut-off task is re-sent on the resume. One that reaches
-   a claim whose start is still running stops that start — which is charged nothing — and suspends
-   the claim at once, rather than waiting out a launch that can take minutes. Every `legion
-   claims` subcommand takes a `--wait`, one minute by default, that bounds the whole call: a call
-   that reaches it is refused with a line naming the bound, and the daemon goes on with what it
-   began under its own deadlines. Until the stop lands the hold lives only in the daemon's memory,
-   so before restarting
-   the daemon wait until `legion claims list` shows the claim `suspended`, not merely
-   `suspensionHeld`. The resumed agent continues the same conversation. It comes back in the
-   issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
-   the agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
    role of an open issue live and idle between phases and while the root waits on a person, until
@@ -2438,25 +2414,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say
   `none` ([The project's repositories](#the-projects-repositories)).
 
-  The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and
-  each by claim token with the kind of wake it is — `launch`, a role process about to start;
-  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
-  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
-  writes to an architect that is already running — and the
-  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
-  (`wakes waiting: 2 —
-  legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
-  holds a place and no moment of its own. A change to the queues or to the pace can move that
-  moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
-  its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later. A returned kept place can also move the estimate. A controller's or operator's
-  suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of
-  its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
-  the pacing's estimate of when the last of that wave goes.
+  The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
+  With no rate set, no wake waits in the pacing and the line is absent.
+  The line identifies each claim and its wake: `launch` starts a process; `plugin-refresh` replaces a stale process for work still waiting on it; `catch-up` tells an architect that already runs about new work.
+  A release alone does not restart existing processes. The daemon waits out a running turn and checks the remaining work before replacing a stale process.
+  The controller is exempt from the pacing.
+  The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
+  A waiting wake holds a place and no moment of its own.
+  A change to the queues or to the pace can move that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later.
+  A returned kept place can also move the estimate.
+  A controller's or operator's suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
+  The latest `due` of the paced wakes is the pacing's estimate of when the last wake currently waiting goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
   `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
@@ -2464,14 +2432,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
-  does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
-  The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
-  share of that count the pacing holds now, not a second number beside it: a claim keeps its place
-  in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  `legion state --json | jq .claimsToRefresh` counts ready claims eligible for plugin refresh whose work needs a higher contract than the claim registered.
+  The count can include a claim that has no wake in `wakesWaiting`, for example while its current turn runs.
+  Zero does not mean every session is on the current plugin.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

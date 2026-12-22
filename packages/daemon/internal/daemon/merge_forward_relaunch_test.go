@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -48,9 +49,15 @@ const owedAskHead = "sha-1"
 func newOwedAskRig(t *testing.T) *freshSessionRig {
 	t.Helper()
 	rig := newFreshSessionRig(t)
+	seedOwedAsk(t, rig, rig.machine.Claim().Generation)
+	return rig
+}
+
+func seedOwedAsk(t *testing.T, rig *freshSessionRig, sent uint64) {
+	t.Helper()
 	rig.issue.Phase, rig.issue.Status = phase.Testing, "testing"
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: rig.machine.Claim().Generation}
+		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: sent}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// Name the pull request on the still-open implementation run before testing ends it.
 		// An ended run keeps the pull request it named while it was open.
@@ -64,7 +71,6 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 	}); err != nil {
 		t.Fatalf("move %s into testing with the implementer's ask: %v", rig.issue.Key, err)
 	}
-	return rig
 }
 
 // owedAsk is the implementer's ask of owedAskHead on #86 in testing, as the act queues it.
@@ -791,6 +797,60 @@ func TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch(t *testing.T) {
 	rig.must(supervise.RequestExit{Claim: rig.implementer, Generation: rig.machine.Claim().Generation, Session: oldSession,
 		Reason: "the agent ended its session"})
 	rig.relaunchSendsTheOwedAskOnce("the implementer's exit")
+}
+
+func TestAReleaseDoesNotSendASecondMergeForwardAskOfTheSameHead(t *testing.T) {
+	t.Parallel()
+	r := newFreshSessionRig(t)
+	r.machine.Wait()
+	pending := r.machine.Claim().Pending
+	if pending == nil {
+		t.Fatal("the implementer has no task to finish before the merge-forward ask")
+	}
+	r.must(supervise.StreamTurnStart{Claim: r.implementer})
+	r.must(supervise.StreamTurnEnd{Claim: r.implementer})
+	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true})
+	r.machine.Wait()
+	before := r.machine.Claim()
+	if before.State != supervise.StateIdle || before.Pending != nil || before.Locator == nil ||
+		before.PluginContract == api.DaemonAPIVersion() {
+		t.Fatalf("before the release: claim is %s, pending %+v, process %+v, contract %d; want an idle process on an old contract",
+			before.State, before.Pending, before.Locator, before.PluginContract)
+	}
+
+	seedOwedAsk(t, r, 0)
+	publisher := &holderPublisher{}
+	publisher.holdBy(func() string { return r.machine.Published().Session })
+	r.runner.notices = publisher
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, owedAsk, time.Now().Add(-time.Minute)))
+	drainAt(t, r.runner, 0, "the first ask")
+	askToldOnce(t, r.pool, publisher, owedAsk, before.Generation)
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	release := &supervision{supervisor: r.sup, log: quietLogger(), plan: plan{pluginRelaunchable: true}}
+	release.bootStalePlugins([]supervise.Claim{before}, stalePluginBootBound())
+	fence := make(chan struct{})
+	r.sup.drained(r.implementer, fence)
+	testwait.Receive(t, "the release's boot refresh decision", fence)
+	r.machine.Wait()
+
+	after := r.machine.Claim()
+	if after.Generation > before.Generation {
+		r.register(oldSession, oldSessionFile)
+		drainAt(t, r.runner, 0, "the ask queued by the release's unexpected launch")
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 {
+		t.Fatalf("release sent %d merge-forward asks of %s, want the original only: %+v", len(delivered), owedAskHead, delivered)
+	}
+	if after.Generation != before.Generation || after.Locator == nil ||
+		after.Locator.Incarnation != before.Locator.Incarnation {
+		t.Fatalf("the release replaced the implementer's process: launch %d at %+v became %d at %+v",
+			before.Generation, before.Locator, after.Generation, after.Locator)
+	}
+	askToldOnce(t, r.pool, publisher, owedAsk, before.Generation)
 }
 
 // relaunchSendsTheOwedAskOnce is what follows an end of the implementer's claim, named by ended,

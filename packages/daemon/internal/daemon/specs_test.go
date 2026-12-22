@@ -236,14 +236,9 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 
 // A claim the cheap terms of the stale-plugin rule settle never asks whether its launch installs
 // a plugin, which under Kubernetes can read the plan of the claim's issue from the store
-// (noPluginInstall over roleBackends). A claim on this daemon's contract, one in an update round
-// and one on a daemon that can relaunch onto no plugin are each answered with no read of the plan.
-// The plan is read only where a role of the plan can change the answer: a role worker_backends
-// puts on Claude Code. The prober, which worker_backends puts there and the plan of LEGION-43
-// defines, reads it once on an older contract, under the context of the call that asks, and is
-// refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
-// older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
-func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
+// The lane reads a plan only where the process is below the work's contract
+// and its role can change whether a launch installs the plugin.
+func TestPluginRefreshReadsThePlanOnlyForBelowFloorWork(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
 		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
@@ -264,24 +259,24 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 	}
 	older := api.DaemonAPIVersion() - 1
 	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
-		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
+		return supervise.Claim{Issue: "LEGION-43", Role: role, Session: "a-session", State: supervise.StateIdle,
+			PluginContract: contract, UpdateRound: round,
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "marked work", MinPluginContract: api.DaemonAPIVersion()}}
 	}
 	for _, tc := range []struct {
-		name         string
-		claim        supervise.Claim
-		relaunchable bool
-		refused      bool
-		reads        int
+		name    string
+		claim   supervise.Claim
+		refused bool
+		reads   int
 	}{
-		{"the prober on this daemon's contract", claimOf("prober", api.DaemonAPIVersion(), ""), true, false, 0},
-		{"the prober in an update round", claimOf("prober", older, "round-1"), true, false, 0},
-		{"the prober on a daemon that relaunches onto no plugin", claimOf("prober", older, ""), false, false, 0},
-		{"the prober on an older contract", claimOf("prober", older, ""), true, true, 1},
-		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
+		{"the prober at the floor", claimOf("prober", api.DaemonAPIVersion(), ""), false, 0},
+		{"the prober in a pod update round", claimOf("prober", older, "pod:round-1"), false, 0},
+		{"the prober below the floor", claimOf("prober", older, ""), true, 1},
+		{"the checker below the floor", claimOf("checker", older, ""), true, 0},
 	} {
 		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
-			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
+		if got, err := staleForTheLane(call, tc.claim, noInstall); err != nil || got != tc.refused {
+			t.Errorf("%s: refresh = %t, %v; want %t", tc.name, got, err, tc.refused)
 		}
 		if len(reads) != tc.reads {
 			t.Errorf("%s read the plan %d times, want %d", tc.name, len(reads), tc.reads)

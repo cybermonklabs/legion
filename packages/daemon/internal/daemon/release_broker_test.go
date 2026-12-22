@@ -230,7 +230,6 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		PluginContract: api.DaemonAPIVersion(),
 		Secrets:        enrollsEveryPod{},
 		Registrar:      registrar,
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{

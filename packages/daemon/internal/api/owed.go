@@ -88,7 +88,7 @@ type OwedResponse struct {
 // no phase, and the retro its owner does (owedBy) is a fact of that record.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
 		return
@@ -108,14 +108,11 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	// The claim is read once: the session it is held to, the stale check and the answer all come
-	// from the claim the secret was checked against (authenticated). The claim holds its session as
-	// the store keeps it, so the request's is compared as the store would keep it (HoldsSession).
+	// The claim is read once: the session it is held to and the answer both come from the claim the
+	// secret was checked against (authenticated). The claim holds its session as the store keeps
+	// it, so the request's is compared as the store would keep it (HoldsSession).
 	if c.Session != "" && !c.HoldsSession(req.SessionID) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}
 	// The controller works no phase of its own and does no retro, so it owes no phase's work and

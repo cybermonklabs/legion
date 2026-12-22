@@ -369,6 +369,7 @@ type overrides struct {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
+	started time.Time
 	// identity is the role's App bot identity on an issue, whose plan can define the role, for
 	// the owner whose installation holds the repository it works, from the workflow's token
 	// source (workflowRuntime.identity, which maps the record's repository to the one GitHub

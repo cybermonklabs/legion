@@ -682,7 +682,7 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 // (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
 // (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
 // (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
-// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
+// it through its message's first turn, or until the keep ends if no turn begins (awaitFirstMessageTurn), so
 // while it is queued the claim's launch is that start's, before the role's step, whose start runs
 // behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
 // one whose newest start is a step's, a production check's look or any other start, one whose
@@ -916,7 +916,9 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
+	floor := c.PluginContractFloor()
+	marked := floor > 0 && floor <= api.DaemonAPIVersion() && (c.Session == "" || c.NeedsPluginContract(floor))
+	if !marked && (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins

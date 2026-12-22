@@ -10,11 +10,9 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -74,8 +72,8 @@ func (r *byIDRig) wantNoLoop(failures int) {
 		r.t.Fatalf("the fresh agent's registration on the daemon's contract = %v; want it taken", err)
 	}
 	r.wantState(StateRegistered)
-	if c := r.claim(); c.PluginRelaunchFor != 0 || c.Session != newSession {
-		r.t.Errorf("the claim records session %q and PluginRelaunchFor %d after the current registration; want %s and none", c.Session, c.PluginRelaunchFor, newSession)
+	if c := r.claim(); c.Session != newSession {
+		r.t.Errorf("the claim records session %q; want %s", c.Session, newSession)
 	}
 	if err := r.handle(StalePlugin{Claim: r.token, Trigger: "sweep"}); err != nil {
 		r.t.Fatalf("a stale-plugin pass after the current registration = %v; want nothing decided", err)
@@ -94,14 +92,9 @@ func resumedFile(call fake.Call) bool {
 	return call.Method == "Resume" && call.Spec.ResumeSessionFile == sessionFile && call.Spec.ResumeSession == ""
 }
 
-// The whole route, for a stale-plugin relaunch of a claim on another plugin contract that resumes
-// its recorded file, for a claim that records a session and no file (a resume by the id), and for
-// a new claim's fresh Spawn into an old pod, whose agent registers on the image's older plugin and
-// is relaunched onto the current one: each refused Resume becomes one uncharged Spawn in place of
-// it, which installs the current pair, and once that agent registers on the current contract no
-// Resume, charge or further forget follows. A regression that dropped the pair from that Spawn
-// would register the fresh agent stale, and the stale relaunch's refused Resume would loop, each
-// pass charged, until the claim failed.
+// A marked task can require a stored session to move off its older plugin.
+// If that resume is refused for an unknown directory, one uncharged Spawn
+// installs the current pair. The separate by-ID case is ordinary recovery.
 func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t *testing.T) {
 	t.Parallel()
 	t.Run("a stale-plugin relaunch of a claim that records a file", func(t *testing.T) {
@@ -110,6 +103,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r.m.deps.PluginContract++ // the daemon now speaks a later contract than the claim's plugin
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())
+		r.queueRefreshWork()
 
 		r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
 
@@ -128,22 +122,18 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r.wantNoLoop(seeded)
 	})
 
-	// The fresh agent of a new claim loads the old image's plugin and registers on its older
-	// contract. The registration is recorded, refused, and relaunched at once, uncharged
-	// (staleRegistration), and that relaunch's Resume of the just-registered session is the one
-	// the runtime refuses.
+	// An ordinary fresh spawn can register the old image's plugin. Its later
+	// marked task, not its registration, calls for the Resume that is refused.
 	t.Run("a new claim's fresh Spawn into an old pod", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), keptOldPod)
 		r.launch()
 		r.connect()
-		from := len(r.rt.Calls())
-
-		err := r.registerAs(session, sessionFile, r.olderContract())
-
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
-			t.Fatalf("the registration on the image's older plugin = %v; want the stale-plugin refusal of its relaunch", err)
+		if err := r.registerAs(session, sessionFile, r.olderContract()); err != nil {
+			t.Fatalf("an unmarked registration on the image's older plugin was refused: %v", err)
 		}
+		r.ready()
+		from := len(r.rt.Calls())
+		r.must(RequestDeliver{Claim: r.token, Task: "work requiring the current plugin", MinPluginContract: r.deps.PluginContract})
 		r.wantFreshInPlaceOfResume(from, resumedFile, session, 0)
 		r.wantNoLoop(0)
 	})

@@ -43,6 +43,15 @@ func readyClaimOf(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 // itself, and so its file.
 func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string) {
 	t.Helper()
+	readyClaimOn(t, sup, token, role, session, 0)
+}
+
+// readyClaimOn is readyClaimAs with an agent whose plugin declares contract at its registration:
+// the daemon's own (supervisor.deps.PluginContract) for the plugin a launch installs, which work
+// that needs a numbered contract (supervise.Delivery.MinPluginContract) requires. 0 declares none,
+// as readyClaimAs's agent does.
+func readyClaimOn(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string, contract int) {
+	t.Helper()
 	machine, ok := sup.Machine(token)
 	if !ok {
 		t.Fatalf("no machine for %s", token)
@@ -51,7 +60,7 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 	file := "/tmp/" + strings.TrimPrefix(session, "ses-") + ".jsonl"
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: file},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: file, PluginContract: contract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
 	} {
 		if err := machine.Handle(context.Background(), ev); err != nil {

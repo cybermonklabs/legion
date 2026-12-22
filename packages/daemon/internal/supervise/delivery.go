@@ -147,8 +147,9 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
 // the resume (settle).
 type Delivery struct {
-	ID   string
-	Task string
+	ID                string
+	Task              string
+	MinPluginContract int
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// WaitID identifies the declaration whose time produced this task.
@@ -1004,7 +1005,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, MinPluginContract: request.MinPluginContract,
+		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
@@ -1178,11 +1180,10 @@ func (c Claim) openRoundHoldsTask() bool {
 // all (asksRoot), and a task carrying news of the approved design that no acknowledged prompt
 // carried (unsentNews): no turn of the agent's own is ever taken for either (askFirstNeverTakes).
 //
-// Four states hand the claim nothing and hold the task instead of dropping it: a claim holding a
+// Three states hand the claim nothing and hold the task instead of dropping it: a claim holding a
 // suspension (holdSuspension), a claim that has answered its open update round
-// (answeredOpenRound, opened by openPodUpdate), a claim whose launch waits its turn in the
-// wake pacing over the process this send would reach (launchWaits), and a claim whose plugin is
-// stale enough that this daemon refuses its every `legion` call (staleRefusesClaim). Starting
+// (answeredOpenRound, opened by openPodUpdate), and a claim whose launch waits its turn in the
+// wake pacing over the process this send would reach (launchWaits). Starting
 // the worker of an answered round on a task it is about to lose would waste both the turn and
 // the work, and so would starting the worker of a process the next turn replaces: that launch
 // lets the process go (launchNow), and the task it had just begun would be retired as served at
@@ -1194,17 +1195,6 @@ func (c Claim) openRoundHoldsTask() bool {
 // PodUpdateEnded releases the round's held task once the round is over (endPodUpdate), and the
 // wake's turn is where the launch takes the other back.
 //
-// The fourth is the same waste a wake earlier: a stale claim's relaunch is often not even
-// reserved yet — the refresh gate holds the lane to one minute of the pacing, so a fleet's
-// worth of claims wait sweeps for their credit (dispatch://INFRA-2712 R1, R2) — and through
-// all of it the daemon answers that claim's own routes 409 (internal/api's staleClaim). A task
-// sent there buys a model turn the worker can finish nothing in, and worse, it puts the claim
-// in a turn, which is exactly what postpones the relaunch it is waiting for (refreshPlugin's
-// holdStaleRelaunch). So the task waits, and it goes when the replacement process registers on
-// this daemon's contract and says it is ready, where every task held for a launch goes
-// (finishReady, table.go). Nothing else is needed to release it: the registration records the
-// daemon's own contract, which takes the claim out of the set this hold reads.
-//
 // One task never waits on that third hold: an operator's own, which runs the launch the pacing
 // holds before the row that queues it is reached (runParkedLaunchNow). A person is waiting on
 // that task and the paced turn is tens of minutes away in a wave, so the claim this sees is one
@@ -1215,11 +1205,21 @@ func (c Claim) openRoundHoldsTask() bool {
 // this refusal makes first reaches the hold with the launch still waiting, so the task the claim
 // is holding stays for that turn.
 //
-// It waits on the fourth all the same, and that is the spec as written (dispatch://INFRA-2712
-// P6): a stale claim whose credit the gate has not granted holds no parked launch for that task
-// to run, and the process it would reach refuses the operator's task every `legion` call it
-// could be worked with. So such a task waits for the credit and then for the replacement
-// process's ready, which is the same wait every other task of that claim is already in.
+// A task for a claim whose stale process a relaunch replaces (relaunchReplacesStalePlugin) is not
+// sent to the stale process: it raises the claim's relaunch onto the current plugin
+// (raiseStaleTaskRelaunch, StaleTask), the operator's task included. The task stays pending; the
+// relaunch's launch holds it while it waits (launchWaits), and the new process's ready sends it
+// with the relaunch's record in front, in one prompt (finishReady). This is how an idle stale
+// claim moves to the current plugin when it receives work. The API serves its
+// calls in the meantime. It is asked after every
+// drop and after the reviewer's head, so a task the daemon drops, or one a reviewer's relaunch at
+// its head holds, raises nothing, and after a restarted claim's question of whether its agent is in
+// a turn, so a turn the agent is in is recorded rather than cut. A claim whose process's shim has
+// not said hello raises it as soon as the task is kept, with no question asked
+// (raiseStaleTaskRelaunchUnheard): the relaunch replaces that process. An uncertain reading of
+// such a process asks here too (judge), since it may never say hello or read alive again. The
+// daemon's own delivery of a relaunch's record (relaunchTask) raises nothing and is sent as it
+// stands.
 //
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one
@@ -1292,15 +1292,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
 		return nil
 	}
-	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
-		return nil
-	}
 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
 	// whether the daemon holds its task for its pod (Deps.DeliveryWaits), whether its process
 	// reviews a recorded head (reviewHeadHolds), and whether its phase task adopts the working copy
@@ -1346,6 +1337,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
+		// A task for a claim whose plugin is stale relaunches the claim whether or not its
+		// process's shim has said hello, since the relaunch replaces that process
+		// (raiseStaleTaskRelaunchUnheard). Every other delivery waits for the hello.
+		if raised, err := m.raiseStaleTaskRelaunchUnheard(ctx, *p); err != nil || raised {
+			return err
+		}
 		m.log.Info("supervise: no connection; the delivery waits for the shim's hello", "delivery", p.ID)
 		return nil
 	}
@@ -1361,23 +1358,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// question armed and asks none. Each drop ends with the claim given the delivery of its
 	// record of the last let-go when that record still tells (relaunchAfterDrop).
 	//
-	// Which drop applies, if any, is pendingDrop's. says is whether a task it keeps has anything to
-	// say: a task queued for news of the approved design alone can have nothing left once the record
-	// is read again (currentNews), which is asked only of a task no drop takes, so a task its phase
-	// has left is dropped without a read of its news.
-	drop, err := m.pendingDrop(ctx, *p)
+	// Which drop applies, if any, and whether a task no drop takes has anything to say, is
+	// pendingKept's.
+	drop, says, err := m.pendingKept(ctx, *p)
 	if err != nil {
 		return err
-	}
-	says := true
-	if drop == keepsTask {
-		next, err := m.currentTaskText(ctx)
-		if err != nil {
-			return err
-		}
-		if says, err = m.currentNews(ctx, next); err != nil {
-			return err
-		}
 	}
 	if drop != keepsTask || !says {
 		switch drop {
@@ -1424,16 +1409,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// of a run (asksRoot), whose narrowing (currentRootTask) waits on it too, and every other task, a
 	// task that carries news and a task of news alone among them. The news render above
 	// (currentNews) rewrites the delivery and sends nothing.
-	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
-		var refusal claim.Refusal
-		switch {
-		case !errors.As(err, &refusal):
-			m.log.Warn("supervise: the store did not answer whether this claim holds its session; the task waits", "delivery", p.ID, "error", err)
-		case m.unheldDelivery != p.ID:
-			m.unheldDelivery = p.ID
-			m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
-				"delivery", p.ID, "session", m.claim.Session, "error", err)
-		}
+	if !m.sessionHeld(ctx, *p) {
 		return nil
 	}
 	// A root architect's task of a run (asksRoot) is one of the two deliveries the question a
@@ -1465,6 +1441,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		}
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
+		}
+		if blocked, err := m.gatePluginTask(ctx, *p); blocked {
+			return err
 		}
 		return m.startSend(ctx, conn, commits)
 	}
@@ -1507,6 +1486,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
+			if m.claim.NeedsPluginContract(p.MinPluginContract) {
+				return m.recordAgentTurn(ctx, "the agent is in its own turn; the pending task needs a newer plugin")
+			}
 			// The agent's answer is the daemon's first word of the turn. The turn this claim is
 			// put in is dated and logged before the write that records it (startTurn,
 			// Claim.LastTurnStart), as turnStarted logs its own: a line written after the write
@@ -1517,6 +1499,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			news, _ := m.turnAnswers(ctx)
 			return m.confirmByQuestion(ctx, news)
 		}
+	}
+	// Run the confirmed contract gate before the first side effect of a send.
+	if blocked, err := m.gatePluginTask(ctx, *p); blocked {
+		return err
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an
@@ -1552,6 +1538,47 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		}
 	}
 	return m.startSend(ctx, conn, commits)
+}
+
+// pendingKept is which drop takes the pending task p, if any (pendingDrop), and says whether a
+// task no drop takes has anything to say: a task queued for news of the approved design alone can
+// have nothing left once its news is read again from the record (currentNews), which is asked only
+// of a task no drop takes, so a task its phase has left is dropped without a read of its news. The
+// news read rewrites the delivery and sends nothing. sendPending asks it before a send and before
+// a stale-task relaunch with no connection (raiseStaleTaskRelaunchUnheard), so both decide a task
+// alike.
+func (m *Machine) pendingKept(ctx context.Context, p Delivery) (taskDrop, bool, error) {
+	drop, err := m.pendingDrop(ctx, p)
+	if err != nil || drop != keepsTask {
+		return drop, false, err
+	}
+	next, err := m.currentTaskText(ctx)
+	if err != nil {
+		return drop, false, err
+	}
+	says, err := m.currentNews(ctx, next)
+	return drop, says, err
+}
+
+// sessionHeld answers whether the claim holds the session it records (holdRecorded), so that a
+// task may reach a process under it, or relaunch one there. A refusal is logged once per delivery
+// and a store that does not answer at each ask; either way the task waits, and the next decision
+// asks again.
+func (m *Machine) sessionHeld(ctx context.Context, p Delivery) bool {
+	err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile)
+	if err == nil {
+		return true
+	}
+	var refusal claim.Refusal
+	switch {
+	case !errors.As(err, &refusal):
+		m.log.Warn("supervise: the store did not answer whether this claim holds its session; the task waits", "delivery", p.ID, "error", err)
+	case m.unheldDelivery != p.ID:
+		m.unheldDelivery = p.ID
+		m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
+			"delivery", p.ID, "session", m.claim.Session, "error", err)
+	}
+	return false
 }
 
 // taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
