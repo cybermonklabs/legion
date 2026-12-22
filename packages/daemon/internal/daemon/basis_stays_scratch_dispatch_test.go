@@ -1063,8 +1063,14 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told bool, standing phase.Phase) {
 	t := r.t
 	t.Helper()
+	// A root the workflow core moved into awaiting_children by a fact the daemon did not apply
+	// (finishBasisPlanning) gives its slot back at the daemon's next admission pass, which the
+	// registration's own facts owe; the read waits for that pass before it judges the slot below.
 	state, body := settled(t, r.d, run.root.Key+" to wait on "+ask, func(s api.State) bool {
-		return stepOf(s, run.root.Key).Status == api.GatedStepPendingOnBasis
+		if stepOf(s, run.root.Key).Status != api.GatedStepPendingOnBasis {
+			return false
+		}
+		return standing != phase.AwaitingChildren || s.Issues[run.root.Key].Slot == nil && !slices.Contains(s.Admission.Active, run.root.Key)
 	})
 	step := stepOf(state, run.root.Key)
 	if step.ArtifactID != run.root.PrimaryArtifactID || step.CurrentVersion != run.rootVersion || step.Basis == nil || step.Basis.Issue != run.parent.Key ||
