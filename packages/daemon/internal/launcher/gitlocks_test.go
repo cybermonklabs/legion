@@ -1670,15 +1670,15 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		comm, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
 		state, _, _, listed = statStateParentAndGroup("/proc", pid)
-		exited = !listed || liveTask("/proc", pid, state) == 0
+		exited = listed && liveTask("/proc", pid, state) == 0
 		return exited || (err == nil && strings.TrimSpace(string(comm)) == "git")
 	}) {
 		t.Fatalf("the row's own git reads its comm as %q (%v)", comm, err)
 	}
 	if exited {
 		_ = git.Wait()
-		t.Fatalf("the row's own git exited before the pass (%v): its stat reads state %q (read: %t), its comm %q",
-			git.ProcessState, state, listed, comm)
+		t.Fatalf("the row's own git exited before the pass (%v): its stat reads state %q, its comm %q",
+			git.ProcessState, state, comm)
 	}
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, git.Process.Pid, os.Getpid()))
