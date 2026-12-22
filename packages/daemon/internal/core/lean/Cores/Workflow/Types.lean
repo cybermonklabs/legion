@@ -504,6 +504,8 @@ structure State where
   evidence : List Attestation
   told : List Told
   pullRequest : PullRequest
+  /-- A real review target exists even without this task's own pull request. -/
+  reviewAssigned : Bool := false
   implementer : String
   movedAt : Core.Time
   tasks : List Task

@@ -144,6 +144,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	leancodec.List(w, s.Evidence, PutAttestation)
 	leancodec.List(w, s.Told, PutTold)
 	PutPullRequest(w, s.PullRequest)
+	w.Bool(s.ReviewAssigned)
 	w.String(s.Implementer)
 	w.Int64(int64(s.MovedAt))
 	leancodec.List(w, s.Tasks, PutTask)
@@ -272,7 +273,7 @@ func GetState(r *leancodec.Reader) workflow.State {
 	s := workflow.State{Issue: r.String(), Tree: r.String(), Generation: r.Int64(), Owner: r.String(),
 		Lingers: r.Bool(), Receipts: leancodec.ReadList(r, GetMergerReceipt),
 		Attests: r.Bool(), Evidence: leancodec.ReadList(r, GetAttestation), Told: leancodec.ReadList(r, GetTold),
-		PullRequest: GetPullRequest(r), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
+		PullRequest: GetPullRequest(r), ReviewAssigned: r.Bool(), Implementer: r.String(), MovedAt: core.Time(r.Int64()),
 		Tasks: leancodec.ReadList(r, GetTask), Runs: leancodec.ReadList(r, GetRun),
 		Rows: leancodec.ReadList(r, GetRow), Applied: leancodec.ReadList(r, GetApplied),
 		Owed: leancodec.ReadList(r, GetOwed), LastEffect: core.EffectID(r.Int64()),
@@ -296,9 +297,10 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Receipts: leancodec.MarkList(at+6, s.Receipts, MarkMergerReceipt),
 		Attests:  leancodec.MarkBool(at+7, s.Attests), Evidence: leancodec.MarkList(at+8, s.Evidence, MarkAttestation),
 		Told: leancodec.MarkList(at+9, s.Told, MarkTold), PullRequest: MarkPullRequest(at+10, s.PullRequest),
-		Implementer: leancodec.MarkString(at+11, s.Implementer),
-		MovedAt:     core.Time(leancodec.MarkInt64(at+12, int64(s.MovedAt))),
-		Tasks:       leancodec.MarkList(at+13, s.Tasks, MarkTask), Runs: leancodec.MarkList(at+14, s.Runs, MarkRun),
+		ReviewAssigned: leancodec.MarkBool(at+40, s.ReviewAssigned),
+		Implementer:    leancodec.MarkString(at+11, s.Implementer),
+		MovedAt:        core.Time(leancodec.MarkInt64(at+12, int64(s.MovedAt))),
+		Tasks:          leancodec.MarkList(at+13, s.Tasks, MarkTask), Runs: leancodec.MarkList(at+14, s.Runs, MarkRun),
 		Rows: leancodec.MarkList(at+15, s.Rows, MarkRow), Applied: leancodec.MarkList(at+16, s.Applied, MarkApplied),
 		Owed:          leancodec.MarkList(at+17, s.Owed, MarkOwed),
 		LastEffect:    core.EffectID(leancodec.MarkInt64(at+18, int64(s.LastEffect))),

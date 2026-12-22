@@ -422,12 +422,6 @@ def TypeImplementation : String := "implementation"
 def TypeTesting : String := "testing"
 def TypeReview : String := "review"
 
-/-- Go's failed test/review arm (`workflow/step.go:268–274`): on a workless task
-without an explicit return, the failed report still moves to the next step. -/
-def failedWorklessTestMovesOn (s : State) (t : Task) (stands : Phase) (r : Report) : Bool :=
-  let typ := (stepAt t t.«at»).1.type
-  r.returnTo == 0 && (stands == Testing || typ == TypeTesting || typ == TypeReview) && noWork s.tasks t
-
 /-- Go's `mergedForward`. `review` is whether the reporting step, the step the task stands at, is of the
 type review. -/
 structure MergedForward where
@@ -533,7 +527,7 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
 /-- Go's `reportDecidesReview` (`review.go`): a report decides a review without a pull request
 only when the task has no work or expressly skips merging. -/
 def reportDecidesReview (s : State) (t : Task) : Bool :=
-  s.pullRequest.state == "" && s.pullRequest.head == "" && (t.skipsMerge || noWork s.tasks t)
+  !s.reviewAssigned && s.pullRequest.state == "" && s.pullRequest.head == "" && (t.skipsMerge || noWork s.tasks t)
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, `read` for an
