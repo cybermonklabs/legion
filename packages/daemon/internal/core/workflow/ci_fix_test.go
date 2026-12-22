@@ -121,6 +121,36 @@ func TestCIFixReportRefusesAForwardReturn(t *testing.T) {
 	}
 }
 
+func TestAHeadMoveDoesNotSpendTheCompletion(t *testing.T) {
+	for _, fix := range []bool{false, true} {
+		task := Task{ID: "a", State: TaskRunning, At: 1, BranchHead: "old", BranchHeadKnown: true,
+			Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}}
+		r := Report{Key: "same-completion", Task: task.ID, Role: Implementer, Claim: "impl", Generation: 1,
+			Serving: 1, Commit: "pushed", Verdict: VerdictPass, Body: `{"head":"pushed"}`}
+		code := "HANDOFF_BRANCH_HEAD_CHANGED"
+		if fix {
+			task.State = TaskPassed
+			task.CIFix = &CIFix{Place: 1, Entry: 2, Claim: "impl", Head: "old", Checks: []string{"ci"}}
+			r.Entry = 2
+			code = "HANDOFF_CI_HEAD_CHANGED"
+		}
+		s := State{Issue: "LEG-7", Generation: 1, LeavesCI: true, Attests: true, Tasks: []Task{task}}
+		got, effects := Step(s, NewReport(10, r))
+		if !slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == code }) {
+			t.Fatalf("%s: completion was not refused against the old head: %+v", code, effects)
+		}
+		if len(got.Applied) != 0 {
+			t.Errorf("%s: the stale head spent the completion key %q before its retry", code, r.Key)
+		}
+		got.Tasks[0].BranchHead = r.Commit
+		got, effects = Step(got, NewReport(20, r))
+		if len(got.Applied) != 1 || got.Applied[0].Key != r.Key ||
+			slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse }) {
+			t.Fatalf("%s: the same completion was not taken after the head was observed: %+v", code, effects)
+		}
+	}
+}
+
 func TestPassedSingleStepInputPublishesTheRepairHead(t *testing.T) {
 	input := Task{ID: "a", State: TaskPassed, At: 1, BranchHead: "fixed", PassedHead: "old", JoinedHead: "old",
 		Line:  []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}},

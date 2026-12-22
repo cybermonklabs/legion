@@ -99,11 +99,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
+	var readCompletionHead func(context.Context, record.TaskID, string, string, *record.PullRequest) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
+		readCompletionHead = workflow.recoverCompletionHead
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
@@ -194,6 +196,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
 		HandoffCompleted:     handoffCompleted,
+		ReadCompletionHead:   readCompletionHead,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,

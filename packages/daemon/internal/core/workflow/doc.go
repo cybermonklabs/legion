@@ -235,8 +235,8 @@
 //
 // What the testing decision reads beside these (The testing decision, below):
 //
-//   - LeavesCI: the engine's Config.TestingLeavesCI. The testing decision judges only checks no
-//     CI job runs. The fix and the task's final wait read the CI checks separately.
+//   - LeavesCI: on in the daemon. The testing decision judges only checks that no CI job runs.
+//     The fix and the task's final wait read the CI checks separately.
 //   - Tested, by Task: for each task whose tester's report waits on the check states, the record
 //     at the head that report tested and, with LeavesCI, at the task's current head: the Repo,
 //     spelled as Dispatch keys its states, and Head; FenceReached, the record holds every check.state_changed event of the issue from

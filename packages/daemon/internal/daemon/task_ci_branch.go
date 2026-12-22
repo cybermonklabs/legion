@@ -22,15 +22,39 @@ func (w *workflowRuntime) recoverTaskCIRef(ctx context.Context, recorded issueRe
 		record.LetsImplementationMove(recorded.pullRequest()) {
 		return nil
 	}
+	return w.recoverBranchCIRef(ctx, task.ID, recorded.issue.GitHubRepo, recorded.branch)
+}
+
+// recoverCompletionHead applies the same observations as the regular readers.
+// It does not use the commit claimed by the reporting agent to update either ref.
+func (w *workflowRuntime) recoverCompletionHead(ctx context.Context, task record.TaskID, repo, branch string, pr *record.PullRequest) error {
+	if pr == nil {
+		return w.recoverBranchCIRef(ctx, task, repo, branch)
+	}
+	read, cancel := context.WithTimeout(ctx, issueRead)
+	defer cancel()
+	github, pull, err := w.readPullRequest(read, *pr)
+	if err != nil {
+		return err
+	}
+	if pull.Number != pr.Number || pull.Head.Ref != branch || pull.State != "open" ||
+		!commitid.Valid(pull.Head.SHA) || commitid.Zero(pull.Head.SHA) {
+		return fmt.Errorf("GitHub did not answer an open head for task branch %s on %s#%d", branch, pr.Repo, pr.Number)
+	}
+	_, err = w.followHead(read, github, *pr, pull)
+	return err
+}
+
+func (w *workflowRuntime) recoverBranchCIRef(ctx context.Context, task record.TaskID, repository, branch string) error {
 	var prior record.TaskCIRefVersion
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		prior, err = record.TaskCIRef(ctx, tx, task.ID)
+		prior, err = record.TaskCIRef(ctx, tx, task)
 		return err
 	}); err != nil {
 		return err
 	}
-	repo, err := ghrepo.Parse("the issue's repository", recorded.issue.GitHubRepo)
+	repo, err := ghrepo.Parse("the issue's repository", repository)
 	if err != nil {
 		return err
 	}
@@ -40,7 +64,6 @@ func (w *workflowRuntime) recoverTaskCIRef(ctx context.Context, recorded issueRe
 	if err != nil {
 		return err
 	}
-	branch := recorded.branch
 	head, err := readTaskCIRef(read, github, branch)
 	if err != nil || head == prior.Head {
 		return err
@@ -59,7 +82,7 @@ func (w *workflowRuntime) recoverTaskCIRef(ctx context.Context, recorded issueRe
 	}
 	return serializedTx(ctx, w.pool, "recover task branch CI", func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := w.engine.RecoverTaskCIRef(ctx, tx, task.ID, recorded.issue.GitHubRepo, branch, prior, head, move.Timestamp); err != nil {
+		if err := w.engine.RecoverTaskCIRef(ctx, tx, task, repository, branch, prior, head, move.Timestamp); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

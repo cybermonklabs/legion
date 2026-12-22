@@ -97,6 +97,7 @@ type completionPosition struct {
 	refused         []workflowcore.RefusedStart
 	ciFix           bool
 	taskHead        string
+	taskPull        *record.PullRequest
 }
 
 func (p completionPosition) usesTaskBranchCompletion() bool {
@@ -268,17 +269,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				pos.pullRequest = nil
 			}
 			if pos.ciFix || pos.phase == phase.Implementing && pos.usesTaskBranchCompletion() {
-				var live *record.PullRequest
-				if pos.ciFix {
-					// The run can still name a pull request the task no longer uses.
-					live, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
-					if err != nil {
-						return err
-					}
-				}
-				if live != nil && live.State == record.PullRequestOpen && !record.LeftBehind(issue, live, s.renames.Same) {
-					pos.taskHead = live.HeadSHA
-				} else if pos.taskHead, _, _, err = record.TaskCI(ctx, tx, pos.taskID); err != nil {
+				pos.taskHead, pos.taskPull, err = s.taskCompletionHead(ctx, tx, issue, pos)
+				if err != nil {
 					return err
 				}
 			}
@@ -325,6 +317,21 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		return nil
 	})
 	return position, err
+}
+
+func (s *server) taskCompletionHead(ctx context.Context, tx pgx.Tx, issue *record.Issue, pos completionPosition) (string, *record.PullRequest, error) {
+	if pos.ciFix {
+		// The run can still name a pull request the task no longer uses.
+		live, err := s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
+		if err != nil {
+			return "", nil, err
+		}
+		if live != nil && live.State == record.PullRequestOpen && !record.LeftBehind(issue, live, s.renames.Same) {
+			return live.HeadSHA, live, nil
+		}
+	}
+	head, _, _, err := record.TaskCI(ctx, tx, pos.taskID)
+	return head, nil, err
 }
 
 // selectCompletion supplies the phase a completion is of and the run of any no-phase retro c

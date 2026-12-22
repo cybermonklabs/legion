@@ -517,7 +517,7 @@ func (st *stepping) reportCIFix(ti int, t Task, r Report) bool {
 		return false
 	}
 	if current := CIHead(t); current == "" || r.Commit != current {
-		st.refuseSpent(r, "HANDOFF_CI_HEAD_CHANGED",
+		st.refuse(409, "HANDOFF_CI_HEAD_CHANGED",
 			fmt.Sprintf("Task %s no longer holds repair commit %s. Complete again at its current head.", t.ID, r.Commit))
 		return true
 	}

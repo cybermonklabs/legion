@@ -149,7 +149,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	branchOnly := s.LeavesCI && s.Attests && t.ID != "" && !Merges(t) &&
 		s.PullRequest.State == "" && t.PullState == "" && (t.BranchHeadKnown || t.BranchHead != "")
 	if current && stands == Implementing && branchOnly && (t.BranchHead == "" || t.BranchHead != r.Commit) {
-		return st.refuseSpent(r, "HANDOFF_BRANCH_HEAD_CHANGED",
+		return st.refuse(409, "HANDOFF_BRANCH_HEAD_CHANGED",
 			fmt.Sprintf("Task %s no longer holds completion commit %s. Complete again at its current branch head.", t.ID, r.Commit))
 	}
 	if s.Lingers {

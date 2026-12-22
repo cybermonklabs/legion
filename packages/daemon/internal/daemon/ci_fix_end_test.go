@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -169,6 +170,42 @@ Test A and merge the issue's work.
 	r.assertFixStarts("a", "", 1)
 }
 
+func TestBranchOnlyImplementationCompletesWhenThePushEventWasLost(t *testing.T) {
+	r := newCIFixEndRigWith(t, endCIOnly)
+	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#a steps="implementer" merges="false"}
+Prepare the work of A.
+:::
+
+:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-a" attests="dispatch://%[1]s/artifact/plan-md#b-a"}
+Test A and merge the issue's work.
+:::
+`, r.key), false, "c", "a")
+	r.openGate(phase.Implementing)
+	c, work := r.takeStep("a", phase.Implementing)
+	before := r.inPod(work.dir, "rev-parse", "HEAD")
+	r.inPod(work.dir, "commit", "--quiet", "--allow-empty", "-m", "Prepare the input")
+	r.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
+	head := r.repo.Head(t, work.branch)
+	if head == before || r.openPullOf(work.branch) != 0 {
+		t.Fatalf("the fixture needs a changed branch without a pull request: %s at %s", work.branch, head)
+	}
+	r.mu.Lock()
+	r.branchMoves = append(r.branchMoves, githubrest.Activity{Ref: "refs/heads/" + work.branch, Before: before, After: head,
+		Timestamp: time.Now().UTC().Truncate(time.Second)})
+	r.mu.Unlock()
+
+	r.finishStep(c, "implement", api.HandoffCompleteRequest{Summary: "A is ready.", Commit: head})
+	r.awaitTaskState("a", record.TaskPassed)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch to record the branch-only completion", func() bool {
+		for _, step := range r.readStepHistory() {
+			if step.Task == "a" && step.Step == 1 && step.Result == "passed" && step.EndCommit != nil && *step.EndCommit == head {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func (r *ciFixEndRig) publishTaskBranchPush(step taskStep, before, after string, at time.Time) {
 	r.t.Helper()
 	subject := intake.GitHubRepositoryPrefix(r.issueRepo()) + ".push.branch." + strings.ReplaceAll(step.branch, ".", "_")
@@ -232,14 +269,48 @@ The job also checks the second behavior.
 	t.Fatalf("the completed fix did not keep both %s and %s in one Dispatch step record", endCICheck, second)
 }
 
+func TestCIFixCompletesWhenGitHubHasThePushButLegionMissedIt(t *testing.T) {
+	r := newCIFixEndRig(t)
+	_, _, before, number := r.passTesterWhileCIRuns()
+	r.settleCI(number, before, "failure")
+	fixer, fix := r.takeStep("a", phase.Implementing)
+	r.inPod(fix.dir, "commit", "--quiet", "--allow-empty", "-m", "Repair the failed job")
+	r.inPod(fix.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+fix.branch)
+	head := r.inPod(fix.dir, "rev-parse", "HEAD")
+	if head == before || r.repo.Head(t, fix.branch) != head {
+		t.Fatalf("repair did not push a new head on %s: old %s, pushed %s", fix.branch, before, head)
+	}
+	var recorded string
+	if err := r.st.Pool().QueryRow(t.Context(), `select head_sha from pull_requests
+		where issue = $1 and repo = $2 and number = $3`, r.key, liveRepo, number).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != before {
+		t.Fatalf("the fixture must withhold synchronize: recorded %s, want old head %s", recorded, before)
+	}
+
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "Repaired the job.", Commit: head})
+	r.awaitPullHead(number, head)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch to record the repair at its pushed head", func() bool {
+		for _, step := range r.readStepHistory() {
+			if step.Task == "a" && step.Step == 1 && step.Attempt == 2 && step.Result == "passed" && step.Session == fixer.session &&
+				step.StartCommit != nil && *step.StartCommit == before && step.EndCommit != nil && *step.EndCommit == head {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 type ciFixEndRig struct {
 	*tasksRig
-	ci         jetstream.KeyValue
-	runID      int
-	mu         sync.Mutex
-	runs       map[string]map[string]any
-	mainMerges int
-	requiredCI bool
+	ci          jetstream.KeyValue
+	runID       int
+	mu          sync.Mutex
+	runs        map[string]map[string]any
+	branchMoves []githubrest.Activity
+	mainMerges  int
+	requiredCI  bool
 }
 
 func newCIFixEndRig(t *testing.T) *ciFixEndRig {
@@ -270,6 +341,7 @@ func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRi
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", app.accessToken)
 	mux.HandleFunc("GET /installation/repositories", app.repositories)
 	mux.HandleFunc("GET /repos/"+liveRepo+"/commits/{head}/check-runs", r.checkRuns)
+	mux.HandleFunc("GET /repos/"+liveRepo+"/activity", r.githubBranchMoves)
 	mux.HandleFunc("POST /repos/"+liveRepo+"/merges", r.mergeRequest)
 	mux.HandleFunc("PUT /repos/"+liveRepo+"/pulls/{number}/merge", func(w http.ResponseWriter, req *http.Request) {
 		r.t.Errorf("unexpected direct merge request: %s %s", req.Method, req.URL.Path)
@@ -289,6 +361,20 @@ func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRi
 	architect.turnsAtArrival.Store(true)
 	tasks.keepSessionFile(tasks.key, architect.session)
 	return r
+}
+
+func (r *ciFixEndRig) githubBranchMoves(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	moves := []githubrest.Activity{}
+	for _, move := range r.branchMoves {
+		if move.Ref == req.URL.Query().Get("ref") {
+			moves = append(moves, move)
+		}
+	}
+	if err := json.NewEncoder(w).Encode(moves); err != nil {
+		r.t.Error(err)
+	}
 }
 
 func (r *ciFixEndRig) checkRuns(w http.ResponseWriter, req *http.Request) {

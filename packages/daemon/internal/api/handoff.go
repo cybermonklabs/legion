@@ -50,8 +50,10 @@ import (
 // on. The workflow core's entry rule reads it against the head the record holds. The
 // implementer's completion is held to an open pull request on its branch at its commit, or a
 // merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). An input task that
-// does not merge can instead complete at the exact head of its branch. If the task needs a pull
-// request against a particular base, that base must match (HANDOFF_PULL_REQUEST_BASE).
+// does not merge can instead complete at the exact head of its branch. A CI fix or branch-only
+// implementation report can recover a head directly from GitHub when the record does not yet
+// match. If the task needs a pull request against a particular base, that base must match
+// (HANDOFF_PULL_REQUEST_BASE).
 // A check report carries no commit and no report and a Verdict of pass, pending or fail. The
 // workflow core judges a tester's Verdict, pass or fail, as sent. Where Dispatch's answer to the write
 // of the tester's test record carries a check states serial, the check states decide the testing
@@ -1172,8 +1174,27 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 }
 
+// A whole commit that differs from the held head can still be a valid
+// completion: GitHub may have taken its push before the webhook got here.
 func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string) bool {
-	if commitid.Valid(commit) && !commitid.Zero(commit) && commit == position.taskHead {
+	valid := commitid.Valid(commit) && !commitid.Zero(commit)
+	if valid && commit != position.taskHead && s.readCompletionHead != nil {
+		ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
+		err := s.readCompletionHead(ctx, position.taskID, position.issue.GitHubRepo, position.branch, position.taskPull)
+		if err == nil {
+			err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				head, _, err := s.taskCompletionHead(ctx, tx, position.issue, position)
+				if err == nil {
+					position.taskHead = head
+				}
+				return err
+			})
+		}
+		if err != nil {
+			s.log.Warn("api: could not refresh the completing task's GitHub head", "issue", position.issue.Key, "task", position.task, "error", err)
+		}
+	}
+	if valid && commit == position.taskHead {
 		return true
 	}
 	current := position.taskHead
