@@ -993,7 +993,7 @@ The processes:
   It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
   Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
-  The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
+  Dispatch needs the compression off on every server it runs on, since `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)); the `gcp:Dispatch` component's Cloud SQL instance sets the same flag (`DatabaseFlags` in `packages/envoy/infra/gcp/dispatch_cloud.go`).
   A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
   Other libraries in that list do not cause a refusal.
   If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.

@@ -7,7 +7,8 @@ a pod's projected Kubernetes service-account token, minted for the exchange's ow
 The exchange answers with an opaque Dispatch access token, bound to the key the request's DPoP proof names (`exchangeGrant`, `packages/envoy/internal/cipher/oauth/exchange.go`), or, for a trade that asks for `read` and sends a second proof in the `DPoP-Holder` header, to the key that proof names.
 The token lives `BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
 A token whose trade asked for `read` lives no longer than its subject token, nor than the launcher credential it names.
-An issued token carries these claims and no others:
+The `Claim…` constants in `packages/envoy/internal/cipher/oauth/exchange.go` declare most of the claims an issued token carries and say what each means; among them are the account, credential and hold claims that the list below leaves out.
+An issued token carries these claims, among others:
 
 - `session` — the session the token's writes are recorded as.
 
@@ -190,7 +191,7 @@ Neither a pair nor a handover takes a fixed or reserved name.
 
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).
-The answer carries `active` and, for a live token, those claims but `introspectors`, `exp`, `client_id` and `jkt` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
+The answer is the `Introspection` that `IntrospectAs` returns (`packages/envoy/internal/cipher/oauth/introspect.go`): `active` and, for a live token, the members its declaration in `packages/envoy/internal/cipher/oauthwire/oauthwire.go` lists, each with the case it is set in.
 A token whose entry `BROKER_EXCHANGE_INTROSPECTORS` binds (`<account>=<API account>[,<API account>…]`, each account written as `BROKER_API_ACCOUNTS` writes one) is live to the accounts it names alone: to every other listed caller the answer is `{"active":false}`, as for a token the broker never issued, and the broker logs `broker: introspection answered a token bound to other accounts as not live` at WARN, naming the caller's account, the accounts the token is bound to and its session, never the token.
 So two Dispatches that share one broker each read back their own deployment's tokens alone, which nothing else in a token decides: a token names no Dispatch, and its holder signs the URL its DPoP proof names.
 List each resource server that reads the entry's tokens, since a Dispatch and the Envoy listener its sessions call each introspect them.

@@ -33,7 +33,8 @@ Add no heading, list entry or link to this README; a new server guide adds only 
 
 ## Sections that moved
 
-Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
+Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here.
+A heading with a link points at the section's new home; a heading without one is followed by a line that says where to look instead.
 
 ## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 
@@ -227,7 +228,7 @@ The forward-repair rows also accept image directories through optional `DISPATCH
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
 The source fallback stamps F with this checkout's actual commit and leaves N unstamped, so their `server_processes.commit` values differ even though both run this source.
 R's build is resolved first: with neither `DISPATCH_SERVED_BUILD` nor `DISPATCH_PREVIOUS_BUILD` set, the transition skips before reading Git metadata.
-Each Dispatch input with a `DIGEST` must report its `COMMIT` through `/healthz` once healthy.
+Each Dispatch input directory, with or without a `DIGEST`, must hold a 40-hex `COMMIT`, and its `envoy-dispatch` must report that commit as the `commit` of its `/healthz` once healthy.
 To extract an immutable image without running it, use crane (with jq) or Docker:
 
 ```sh
