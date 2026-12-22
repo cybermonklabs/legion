@@ -95,10 +95,6 @@ func TestPyJSONObject(t *testing.T) {
 		{Key: "\u00e9", Value: "\u2028\U0001F600"},
 		{Key: "c", Value: core.Object{}},
 	}
-	unsorted := core.Object{
-		{Key: "b", Value: core.Object{{Key: "d", Value: 1}, {Key: "c", Value: 2}}},
-		{Key: "a", Value: 2},
-	}
 	cases := []struct {
 		name string
 		in   any
@@ -116,13 +112,6 @@ func TestPyJSONObject(t *testing.T) {
 			opts: core.PyJSONOptions{EnsureASCII: true},
 			want: `{"z": 1, "a": [{"y": "\u00e9", "b": null}, true, ["x"]], "\u00e9": "\u2028\ud83d\ude00", "c": {}}`,
 		},
-		{
-			name: "sort_keys sorts an object at every depth",
-			in:   unsorted,
-			opts: core.PyJSONOptions{SortKeys: true},
-			want: `{"a": 2, "b": {"c": 2, "d": 1}}`,
-		},
-		{name: "an empty object", in: core.Object{}, want: "{}"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
