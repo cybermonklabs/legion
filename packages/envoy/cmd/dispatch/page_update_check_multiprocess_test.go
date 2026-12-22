@@ -446,6 +446,11 @@ func checkOwnApplies(t *testing.T) {
 				requireCheckedPageRefusal(t, sender, edit, checkedPageInvalidClient, row.clock)
 			}
 			s.requireRooms(t, id, before, when)
+			if row.name == "1-list-in-a-requirement" {
+				head := storedHead(t, s.pair, id)
+				s.pair.a.call(t, http.MethodPost, "/api/v1/artifacts/"+id+"/_test/outside-schema", "", http.StatusNoContent)
+				s.pair.waitStoredPast(t, id, head, 10*time.Second, "the planted write of out-of-schema content")
+			}
 			requireCheckedPageRowsUnchanged(t, rows, logCheckedPageRows(t, s.pair.database, id, when))
 			for i, other := range others {
 				requireCheckedPageOpen(t, other, other.login)
