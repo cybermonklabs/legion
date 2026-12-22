@@ -395,14 +395,16 @@ func (r *retroRig) mark(t *testing.T) int64 {
 }
 
 // closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read
-// of its checks, which finds no check and no child and opens the production check, the tester's
-// pass of that check's first look, and the read after the pass, which closes it.
-func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
+// of its checks, which answers checks (none where none is given) and lists no child and opens the
+// production check, the tester's pass of that check's first look, and the read after the pass,
+// which closes it. An issue with an open check row lists that check passing, since a read answers
+// the row only through its check (CL-27).
+func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64, checks ...dispatch.CheckBlock) {
 	t.Helper()
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 	read := func(id string, after time.Duration) {
 		r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(after),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}})
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, Checks: checks}}})
 	}
 	read("read:"+key, time.Second)
 	check := productionCheck(t, r.pool, key)
@@ -1261,7 +1263,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.readChecks("read-the-pass:LEGION-208", "LEGION-208", 2, passing("c-after", "merge-42"))
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
-			r.closeOnChecks(t, "LEGION-208", 2)
+			// The change's reason, c-after's fail, stays an open row until a read lists c-after
+			// passing (CL-27), so the close's reads list it.
+			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
