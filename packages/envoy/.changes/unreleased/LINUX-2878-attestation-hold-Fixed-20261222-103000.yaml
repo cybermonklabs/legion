@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An attestation write (`PUT /api/v2/issues/{key}/attestations/...`) waits for the issue's owner, held
+  shared, before its transaction begins, as a step's and a plan's write do, instead of waiting for it
+  inside the transaction while another writer of the issue holds it.
+time: 2026-12-22T10:30:00Z
+custom:
+    Issue: LINUX-2878

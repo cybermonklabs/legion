@@ -44,6 +44,7 @@ func TestUndrivenOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 		{"project-default-repository", func(t *testing.T) lockedItemWrite { return readyProjectDefaultRepository(t, routeFixture{}) }, store.OwnerHoldStatement},
 		{"plan-and-steps/putIssuePlanFrom", readyHeldPlanRecord, store.OwnerHoldSharedStatement},
 		{"plan-and-steps/writeIssueStep", readyHeldStepRecord, store.OwnerHoldSharedStatement},
+		{"plan-and-steps/putIssueAttestation", readyHeldAttestation, store.OwnerHoldSharedStatement},
 		{"plan-and-steps/recordPlanReview", func(t *testing.T) lockedItemWrite { return readyPlanReview(t, routeFixture{}) }, store.OwnerHoldStatement},
 		{"decision-keep", readyHeldDecisionKeep, store.OwnerHoldStatement},
 		{"premortem-convert", readyHeldPremortemConvert, store.OwnerHoldStatement},
@@ -121,6 +122,25 @@ func readyHeldStepRecord(t *testing.T) lockedItemWrite {
 		}
 		if step := stepOf(t, fixture.handler, fixture.issueKey, id); step.StartedAt == nil || !step.StartedAt.Equal(stepStart) {
 			t.Fatalf("stored step = %+v, want its start", step)
+		}
+	})
+	write.settlesPastTheRun = true
+	return write
+}
+
+func readyHeldAttestation(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Attestation behind an owner", "A spec.\n")
+	step := uuid.NewString()
+	write := fixture.routeWrite(t, "the run's attestation", func(handler http.Handler) *httptest.ResponseRecorder {
+		return putAttestationAt(t, handler, "/api/v2", fixture.issueKey, "1/a/c/1", attestationBody(daemonSessionOf("LOCK"), step, "pass"))
+	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+		if answer.Code != http.StatusOK {
+			t.Fatalf("write attestation after the hold: %d %s", answer.Code, answer.Body.String())
+		}
+		attestations, err := workflowstore.IssueAttestations(context.Background(), fixture.database.Pool, fixture.issueKey)
+		if err != nil || len(attestations) != 1 || attestations[0].Step != step {
+			t.Fatalf("stored attestations = %+v, error %v, want the one of step %s", attestations, err, step)
 		}
 	})
 	write.settlesPastTheRun = true
