@@ -94,9 +94,9 @@ type RoleHoldersPublish struct {
 
 func (RoleHoldersPublish) OutboxKind() OutboxKind { return OutboxKindRoleHoldersPublish }
 
-// StateChange is a state_change row's payload: what one write moved of what Dispatch observes of
-// one issue, one row for each issue the write moved (stateevent.Change, which documents its
-// fields). Its shape and its checks are package stateevent's, which the claim writes of
+// StateChange is a state_change row's payload: one issue's changed fields, including generation
+// observed by Dispatch and designGate, which Dispatch does not observe (stateevent.Change).
+// Its shape and its checks are package stateevent's, which the claim writes of
 // internal/store build too, so every state row has one shape. It is a type of its own over that
 // shape, not an alias, only because an outbox payload carries its kind as a method
 // (OutboxPayload), and a method cannot be declared on another package's type; StateChange(change)
@@ -108,8 +108,8 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them, and the
-// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
+// State field aliases for record writers. The design gate's answer travels on the same lane but
+// is not a Dispatch observation.
 const (
 	StateFieldPhase      = stateevent.FieldPhase
 	StateFieldTree       = stateevent.FieldTree
