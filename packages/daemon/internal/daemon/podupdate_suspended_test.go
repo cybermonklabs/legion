@@ -270,7 +270,7 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 			if len(messages) != 1 {
 				t.Fatalf("the architect was told %d times, want once: %q", len(messages), messages)
 			}
-			for _, want := range []string{"planner (suspended)", "reviewer (suspended)", tc.says} {
+			for _, want := range []string{holdName(t, claim.RolePlanner) + " (suspended)", holdName(t, claim.RoleReviewer) + " (suspended)", tc.says} {
 				if !strings.Contains(messages[0], want) {
 					t.Errorf("the message does not name %q:\n%s", want, messages[0])
 				}
