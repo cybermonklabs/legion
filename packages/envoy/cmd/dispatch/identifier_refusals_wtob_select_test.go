@@ -13,14 +13,14 @@ type identifierSelectActor struct {
 }
 
 // sameSession reports whether a is the session id: model.Actor.SameAs of a and that session
-// (model/model.go:370-378 at da72fb0f), which compares the kind and then the id.
+// (model/model.go:370-378 at 222d669e), which compares the kind and then the id.
 func (a identifierSelectActor) sameSession(id string) bool {
 	return a.Kind == "session" && a.ID == id
 }
 
 // identifierSelectEvent is one event a write's answer names, as B's selection reads it: its type;
 // events.notify; whether it has an owner (an issue, document or project: a write event with none
-// gets no route, outbox/write_recipients.go:50-51,87-90 at da72fb0f) and whether that owner is an
+// gets no route, outbox/write_recipients.go:50-51,87-90 at 222d669e) and whether that owner is an
 // issue; a message.created or message.answered whose payload names a target (targeted); an
 // ask.edited or ask.resolved whose payload is quiet; and a comment event whose payload names an
 // ask_id (on an ask).
@@ -89,10 +89,10 @@ type identifierRecipientSeeds struct {
 }
 
 // identifierSelectRecipients is the items of the write_recipients value B's answer carries for
-// seeds, predicted by B's selection rules as written at da72fb0f, never by B's code. Per event, in
+// seeds, predicted by B's selection rules as written at 222d669e, never by B's code. Per event, in
 // the answer's order (api/write_recipients.go writeRecipients, :234-325): the routed sessions of
-// outbox/publisher.go selectEventDestinations (:1332-1371), a destination once per event
-// (:1180-1189); then subscribed sessions (api/write_recipients.go:267-287); then the recorded
+// outbox/publisher.go selectEventDestinations (:1336-1375), a destination once per event
+// (:1184-1193); then subscribed sessions (api/write_recipients.go:267-287); then the recorded
 // recipients of addRecordedWriteRecipients (:327-427). Across events an item is named once, a
 // second naming merging its attempts (:249-262, mergeWriteRecipientAttempts :666-678). An error
 // names a seed the rules predict nothing for: a role route, a named role or a delivery to a role.
@@ -138,12 +138,12 @@ func identifierSelectRecipients(seeds identifierRecipientSeeds) ([]expectedRecip
 }
 
 // identifierSelectRouted is the sessions selectEventDestinations routes ev to, in its order
-// (outbox/publisher.go:1332-1371): where ev notifies and is not a targeted message, the owner's
-// route (addRoute :1385-1402), the claimant (addClaimantRoute :1427-1432), the primary document
-// authors (addPrimaryDocumentAuthors :1565-1588) and the author routes (addAuthorRoutes
-// :1725-1901); then, whatever Notify says, the ask's followers (addFollowerRoutes :1491-1519), the
-// answer's named sessions (addAnswerParties :1535-1551) and the previous claimant
-// (addPreviousClaimant :1439-1448). An event with no owner, or a withdrawal, has none
+// (outbox/publisher.go:1336-1375): where ev notifies and is not a targeted message, the owner's
+// route (addRoute :1389-1406), the claimant (addClaimantRoute :1431-1436), the primary document
+// authors (addPrimaryDocumentAuthors :1569-1592) and the author routes (addAuthorRoutes
+// :1729-1905); then, whatever Notify says, the ask's followers (addFollowerRoutes :1495-1523), the
+// answer's named sessions (addAnswerParties :1539-1555) and the previous claimant
+// (addPreviousClaimant :1443-1452). An event with no owner, or a withdrawal, has none
 // (outbox/write_recipients.go:87-90).
 func identifierSelectRouted(ev identifierSelectEvent, seeds identifierRecipientSeeds) ([]string, error) {
 	if !ev.Owned || ev.Kind == "message.withdrawn" {
@@ -226,7 +226,7 @@ func identifierTakesClaimantRoute(ev identifierSelectEvent, seeds identifierReci
 }
 
 // identifierTakesAuthorRoute is whether addAuthorRoutes reads an author for ev's kind
-// (outbox/publisher.go:1802-1897): a comment's create, edit or delete not on an ask, a comment's
+// (outbox/publisher.go:1806-1901): a comment's create, edit or delete not on an ask, a comment's
 // resolution or reopening, a message's create, answer, edit or delete, a follower or subscription
 // change, and a person's edit of a document.
 func identifierTakesAuthorRoute(ev identifierSelectEvent) bool {
@@ -243,7 +243,7 @@ func identifierTakesAuthorRoute(ev identifierSelectEvent) bool {
 }
 
 // identifierTakesFollowerRoute is whether addFollowerRoutes reads the ask's followers for ev
-// (outbox/publisher.go:1493-1502): an ask's edit or resolution that is not quiet, its answer or
+// (outbox/publisher.go:1497-1506): an ask's edit or resolution that is not quiet, its answer or
 // hand-back, and a comment event on the ask.
 func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 	switch ev.Kind {
@@ -263,7 +263,7 @@ func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 // person who replied in its thread but the writer, by login (:597-638), and for a session's message
 // in no issue, whichever session writes it, the person whose direct message roots its conversation
 // (wtobRootAuthor: api/write_recipients.go:640-662 and myAgentRootFilter,
-// api/replies_agent.go:118-131, at da72fb0f); then the person an ask is asked of while the Inbox
+// api/replies_agent.go:118-131, at 222d669e); then the person an ask is asked of while the Inbox
 // lists it (api/write_recipients.go:406-426).
 func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierRecipientSeeds) []expectedRecipientItem {
 	var out []expectedRecipientItem

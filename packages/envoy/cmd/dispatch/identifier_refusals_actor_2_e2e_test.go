@@ -544,7 +544,7 @@ func (c *actorRowCase) buildAskStateV2(state string) identifierBuiltRequest {
 		path:    "/api/v2/asks/" + askID + "/state",
 		body:    map[string]any{"state": state, "reason": "Settled.", "actor": c.actorMap()},
 		sources: actorRowAskSources,
-		// Either arm writes ask.resolved (api/ask_transitions.go:469 at da72fb0f).
+		// Either arm writes ask.resolved (api/ask_transitions.go:469 at 222d669e).
 		seeds: c.askSeeds("ask.resolved", c.seedActorID(), false),
 	})
 }
@@ -1100,8 +1100,8 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 // arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect
 // assertions run against B, and each boundary the section names must fail there on its own. The
 // guard-removal mutant this family kills is H without the actor.id lone-CR refusal in
-// bearerSessionActor's unbound branch (server.go:2106, where main only warns), which subscriptionRemover
-// reaches through sessionOrPersonActor (subscribers.go:414, ask_followers.go:180): its fresh H case
+// bearerSessionActor's unbound branch (server.go:2114, where main only warns), which subscriptionRemover
+// reaches through sessionOrPersonActor (subscribers.go:414, ask_followers.go:187): its fresh H case
 // then reads the listener and answers 404.
 
 const (
@@ -1597,9 +1597,9 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	}
 	cold := fmt.Sprintf("subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v pending=%d",
 		sub.status, read.status, listedRaw, listedTrimmed, pending)
-	scope := fmt.Sprintf("this classification covers W 6cece6d2 and B da72fb0f (this stack: %s at %s). %s", stack.Role, stack.Health.Commit, actorOwnSessHDiffCheck)
+	scope := fmt.Sprintf("this classification covers W 6cece6d2 and B 222d669e (this stack: %s at %s). %s", stack.Role, stack.Health.Commit, actorOwnSessHDiffCheck)
 	if stack.Role == actorOwnSessRoleH {
-		scope = fmt.Sprintf("the source classification covers W 6cece6d2 and B da72fb0f; this stack runs H at %s. This record alone does not classify H: its writer and exact-key diff check must be recorded separately. %s", stack.Health.Commit, actorOwnSessHDiffCheck)
+		scope = fmt.Sprintf("the source classification covers W 6cece6d2 and B 222d669e; this stack runs H at %s. This record alone does not classify H: its writer and exact-key diff check must be recorded separately. %s", stack.Health.Commit, actorOwnSessHDiffCheck)
 	}
 	for _, st := range []struct {
 		name    string
@@ -1619,7 +1619,7 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	}
 }
 
-// The source bound on the two unreached own-session states, at B da72fb0f with the matching W
+// The source bound on the two unreached own-session states, at B 222d669e with the matching W
 // 6cece6d2 lines.
 const (
 	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:620-621 at B, :381 at W) " +

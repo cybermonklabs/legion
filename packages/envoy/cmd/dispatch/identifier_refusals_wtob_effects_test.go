@@ -390,7 +390,7 @@ func (d *wtobFxData) value() map[string]any {
 }
 
 // event is the event an outbox envelope carries as its payload text (envelope,
-// outbox/publisher.go:1955-1985 at B), decoded, with the text.
+// outbox/publisher.go:1959-1989 at B), decoded, with the text.
 func (d *wtobFxData) event() (map[string]any, []byte, bool) {
 	text, ok := d.env["payload"].(string)
 	if !ok {
@@ -676,7 +676,7 @@ func wtobFxPairedEvents(w, b *identifierRequestEffectDelta) []r4TableRow {
 
 // wtobFxProjectSubject is the key-only subject and the project-keyed subject B's outbox publishes
 // an issue event on: an event of an issue alone whose project is the row's own or the issue's
-// stored one (selectEventDestinations and OwnerSubjects, outbox/publisher.go:1343-1347,1937-1942
+// stored one (selectEventDestinations and OwnerSubjects, outbox/publisher.go:1347-1351,1941-1946
 // at B, and the batch's coalesce(e.project_key, i.project_key), outbox/batch_read.go:147 at B).
 func wtobFxProjectSubject(after map[string]any, projects map[string]string) (keyOnly, project string, ok bool) {
 	key, kind := wtobFxText(after["issue_key"]), wtobFxText(after["type"])
@@ -992,7 +992,7 @@ func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 const wtobFxStoredEnvelopes = "stored_envelopes"
 
 // wtobFxStoredCopies takes out of B's stored envelopes the project-keyed copy of each event of B's
-// observation whose published_destinations name one (outbox/publisher.go:1343-1347,1937-1942 and
+// observation whose published_destinations name one (outbox/publisher.go:1347-1351,1941-1946 and
 // outbox/batch.go:522,528 at B). There is exactly one envelope of the event on that subject, and
 // it is B's own key-only envelope of the event but for its subject, its topic, which is its own
 // subject, and its Nats-Msg-Id, which names the event on its own subject (bus.ForwardMsgID). The
@@ -1198,7 +1198,7 @@ type wtobFxRefusedWrite struct {
 // carries the transaction id of the write's own transactions, read as the xmin of the owner row its
 // events advanced and of each event row, or of the outbox statement that recorded the publish of
 // one of its events, which is that row's xmin once published (recordBatch,
-// outbox/publisher.go:1035-1091 at B), but for the rows a background worker writes for it, each
+// outbox/publisher.go:1039-1095 at B), but for the rows a background worker writes for it, each
 // bound instead to what the closing snapshot holds of it (bound); every other later writer's row
 // stays a difference. Its NATS copies name its events; its listener calls name its subjects or its
 // removed session; and the listener request count rises by exactly those calls. A deleted row has
@@ -1240,7 +1240,7 @@ func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxUnpredictedWrite is the error of a B 2xx to a write B refuses at da72fb0f: a restore, which
+// wtobFxUnpredictedWrite is the error of a B 2xx to a write B refuses at 222d669e: a restore, which
 // B refuses 409 RESTORE_NOT_AVAILABLE and writes nothing for (restoreArtifact,
 // api/artifact_removal.go:39-66), and the delete of a document by a caller W's scope gate refused,
 // which B's gate refuses alike, both builds declaring the person scope on the route
@@ -1350,7 +1350,7 @@ func (r *wtobFxRefusedWrite) item() error {
 // removing session (subscriptionRemover, api/subscribers.go:403-435 at B); for the other writes
 // correctionActor's, the session the body names, its id as sent: no credential the entry holds for
 // proves a session, so bearerSessionActor trims the id only to refuse one that is empty
-// (api/server.go:2103-2110). A session actor carries the body actor's origin, the credential's
+// (api/server.go:2111-2118). A session actor carries the body actor's origin, the credential's
 // owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1397,7 +1397,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2125-2140 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2133-2148 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -1487,7 +1487,7 @@ func (r *wtobFxRefusedWrite) hasType(kind string) bool {
 
 // gaps answers errWtobGap where one of the write's events has a destination beyond its owner topic
 // and its project subject, the two subjects list v2 permits B's copies of these writes on (C004,
-// C019). The others the outbox selects (selectEventDestinations, outbox/publisher.go:1351-1368 at
+// C019). The others the outbox selects (selectEventDestinations, outbox/publisher.go:1355-1372 at
 // B) are the routes of an event with Notify true, which a person actor's event has, among them the
 // removed session's agent subject of a subscription.removed, and an ask's followers and an
 // answer's parties; list v2 marks each as a gap.
@@ -2071,7 +2071,7 @@ func (r *wtobFxRefusedWrite) primarySearchItem(row r4TableRow, version map[strin
 // issueEmbedding reports whether row is the issue's embedding that an accepted suggestion's new
 // version of its primary document queues again, through embeddings_enqueue_issue_spec and
 // embeddings_enqueue (store/migrations/20261209083726_primary_version_issue_lock_order.up.sql and
-// 20261109120000_embeddings_project_key.up.sql:150-173 at B), changed in the columns list v2 names
+// 20261109120000_embeddings_project_key.up.sql:158-181 at B), changed in the columns list v2 names
 // alone: text_snapshot issue_embedding_text(title, the version's markdown)
 // (store/migrations/0140_issue_embedding_spec.up.sql:30-33), content_hash the hex SHA-256 of it,
 // and pending_since and next_attempt_at the transaction's now(), equal and inside B's window.
@@ -2832,7 +2832,7 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // (subscriptionRemover, api/subscribers.go:403-435 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2693-2697 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2701-2705 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
@@ -2988,7 +2988,7 @@ func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
 }
 
 // wtobWB14cAnswer holds B to the document removal it serves since a1356b078d: no route of B writes
-// an artifact_deletions row (api/artifact_removal.go:576-579 at da72fb0f) and B refuses every
+// an artifact_deletions row (api/artifact_removal.go:576-579 at 222d669e) and B refuses every
 // restore (:39-66), so a change of an artifact_deletions row or an artifact.restored event in B's
 // window is an error on any case. A document delete both builds accept removes the untouched
 // document whole on each (removeArtifact, :157-162), so the entry takes nothing out and the two
@@ -3244,7 +3244,7 @@ type identifierStoredWake struct {
 
 // identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
 // report of a message sent to a session that has no record (wakeKindAgent,
-// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B da72fb0f).
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B 222d669e).
 const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
@@ -4388,7 +4388,7 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 
 // wtobWB20Answer permits B's handoffs.check_states_serial only as the null list v2 permits at this
 // B, on handoffs of every phase but test (D071): list v2 marks a test-phase handoff's serial as a
-// gap, though B da72fb0f stores none on a handoff of any phase (recordHandoff,
+// gap, though B 222d669e stores none on a handoff of any phase (recordHandoff,
 // api/handoffs.go:164-194 at B). It takes out the harness's own process-change row of a stopped B
 // process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and permits
 // B's pull_request_heads columns in the prclose window of

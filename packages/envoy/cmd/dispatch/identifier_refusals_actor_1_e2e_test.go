@@ -692,8 +692,8 @@ func (c *actorRowCase) buildArtifactRename(prefix string) identifierBuiltRequest
 func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	// The removal deletes the document's own search_term_queue row, the one its document_search
-	// insert queued (document_search_term_queue, 20261101182522_search_term_queue_triggers.up.sql:140-158
-	// at B da72fb0f and H), in its own transaction (artifact_removal.go:605 at B and H, :505 at W), so
+	// insert queued (document_search_term_queue, 20261101182522_search_term_queue_triggers.up.sql:144-162
+	// at B 222d669e and H), in its own transaction (artifact_removal.go:605 at B and H, :505 at W), so
 	// that row must stand before the window on every build.
 	c.awaitProjectTermStats()
 	// B and H remove only an untouched document, one made with no content (artifact_removal.go
@@ -726,7 +726,7 @@ func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltReques
 func (c *actorRowCase) buildApprovalRequest(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	// The request opens an ask on the issue's primary document, which an issue owns
-	// (ownerForArtifact, api/owner.go:47-52 at da72fb0f), naming no asked_of.
+	// (ownerForArtifact, api/owner.go:47-52 at 222d669e), naming no asked_of.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + issue.PrimaryArtifactID + "/approval-requests",
 		body:    map[string]any{"summary": "Ready for review", "actor": c.actorMap()},

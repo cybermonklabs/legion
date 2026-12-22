@@ -1364,7 +1364,7 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 
 // famMiscBlockIndexOwedSQL counts what the block-index reconciliation
 // (docs.RunBlockIndexReconciliation) owes on a database, as its tick counts its backlog
-// (docs/block_index.go:455-466 at B da72fb0f): the documents owed a block index
+// (docs/block_index.go:455-466 at B 222d669e): the documents owed a block index
 // (refs.OwedBlockIndexDebts, which binds the marking rule as $1), the rows of block_grammar_owed
 // and of refs_grammar_owed, and the comments, messages and asks whose blocks are owed an index;
 // and the owners owed their windows, each as the window arm lists them: a document marked so that
@@ -1410,7 +1410,7 @@ func (d famMiscBlockIndexDebt) String() string {
 
 // passes is the most passes of the block-index reconciliation that settle d with nothing new
 // owed. Each arm reads one batch a pass: 20 owed documents (blockIndexDocumentBatch,
-// docs/block_index.go:37 at B da72fb0f), 200 owed items, texts and item blocks each
+// docs/block_index.go:37 at B 222d669e), 200 owed items, texts and item blocks each
 // (blockIndexItemBatch, :38), and 200 owners owed their windows across their kinds
 // (blockIndexWindowBatch, :39). The documents and window arms read after keyset cursors the
 // process keeps from pass to pass and start again from the first row once a listing is not full
@@ -1779,7 +1779,7 @@ func famMiscBOnHDatabase(ownObs, sharedObs identifierObservedAnswer, ownReq, sha
 // the {key} slot that follows issues in pattern, where the two differ and each names an issues row
 // of its own side's database, and declares each answer member that holds its side's key as that
 // pair (famMiscBindIssueKeys). A builder that creates its issue on the stack it builds on draws the
-// key from its project's next_number (api/issue_create.go:547-552 at B da72fb0f, :550-555 at H),
+// key from its project's next_number (api/issue_create.go:547-552 at B 222d669e, :550-555 at H),
 // and runEntry builds H's request first on the database B shares with H, so in a project H's
 // builder also writes to, B's key there is the one after B-own's on the copy.
 func famMiscBindPathIssueKeys(t *testing.T, pattern string, own, shared *identifierRoleStack, ownReq identifierBuiltRequest, sharedReq *identifierBuiltRequest, ownAns, sharedAns httpAnswer, binder *identifierIDBinder) {
@@ -1878,7 +1878,7 @@ type famMiscTokenRow struct {
 // serve, and the copy of W's database that B-own migrates, hold one token of each fixture name for
 // each stack that started there, which bindFixtureTokenRows leaves unbound; the token a request
 // presented is the one whose id its act records as token_id (personalTokenActor,
-// api/agent_tokens.go:447 at B da72fb0f and H, the row minted at :149).
+// api/agent_tokens.go:447 at B 222d669e and H, the row minted at :149).
 func famMiscBindPresentedTokens(t *testing.T, own, shared *identifierRoleStack, ownReq, sharedReq identifierBuiltRequest, binder *identifierIDBinder) {
 	t.Helper()
 	rows := func(s *identifierRoleStack) []famMiscTokenRow {
@@ -1946,7 +1946,7 @@ func famMiscPresentedToken(rows []famMiscTokenRow, authorization string) (famMis
 // famMiscFactsProcesses is each process of stacks, the stacks serving one database, with its
 // /healthz commit, the commit the harness built it from and the facts passes its own log records
 // inside win (famMiscFactsPassesIn). Every B and H process runs the consumer, one pass at a time
-// under its lease (legionfacts.Lease, legionfacts/consumer.go:28 at B da72fb0f and H), and a pass
+// under its lease (legionfacts.Lease, legionfacts/consumer.go:28 at B 222d669e and H), and a pass
 // records the build of the process that ran it as issue_facts_computed.computed_build
 // (markComputedWhole, consumer.go:1017, Deps.Build = processBuild(),
 // startup_late_background.go:45), so on a database H serves beside B a row B's request owed can
@@ -1961,7 +1961,7 @@ func famMiscFactsProcesses(win identifierTimeWindow, stacks ...*identifierRoleSt
 
 // famMiscFactsPassesIn counts the passes of the Legion facts consumer that output, a Dispatch
 // process's log, records inside win: duty.Exclusive writes `dispatch duty: leased pass ran` with
-// the pass's lease as each pass ends (duty/exclusive.go:430 at B da72fb0f and H), its time the
+// the pass's lease as each pass ends (duty/exclusive.go:430 at B 222d669e and H), its time the
 // process's clock as the line is written.
 func famMiscFactsPassesIn(output string, win identifierTimeWindow) int {
 	passes := 0
@@ -1975,7 +1975,7 @@ func famMiscFactsPassesIn(output string, win identifierTimeWindow) int {
 
 // famMiscFactsLines is each line of output, a Dispatch process's log, inside win that records a
 // Legion facts pass or the intake's whole read, whose record wakes the consumer: the lease's line
-// as each pass ends (duty/exclusive.go:430 at B da72fb0f and H), the consumer's start and end
+// as each pass ends (duty/exclusive.go:430 at B 222d669e and H), the consumer's start and end
 // lines of each pass, the end line with the events the pass consumed (legionfacts/consumer.go:406
 // and :515), and the whole read's line (legion/whole_read.go:93), logged once its record has
 // announced itself on the state channel the consumer wakes on (legion/store.go:302,
@@ -2062,7 +2062,7 @@ var famMiscPriorSides = [2]string{"B-own", "B-shared"}
 // (famMiscReadCensus): the table, the statement's file:line in B's tree, and its rule. A keyed site
 // (famMiscReadKeyed) names the key columns its constraints bind to parameters or to another table's
 // columns, the Prefix columns it reads by a prefix of a value (an id prefix's range, uuidRange at
-// refs/prefix.go:619), and with Match the constants its constraints set other columns to; a matched
+// refs/prefix.go:667), and with Match the constants its constraints set other columns to; a matched
 // site (famMiscReadMatched) names only such constants; a conflict site (famMiscReadConflict), an
 // INSERT's ON CONFLICT with no target, names the value inserted into each column, which the check
 // meets on every unique index of the table; and any other read is of the whole table: one the
@@ -2261,7 +2261,7 @@ func famMiscPriorTables(snap identifierEffectSnapshot) []string {
 // round holds no new row: the event a holder column holds the id of (famMiscIdentities.holds:
 // source_event and the other famMiscEventIDHolders), and the ask.opened event a held event's
 // payload.opened_event_id names where that is not its own id (api/events.go:85, :657 at B
-// da72fb0f). The named event then pairs, and its id binds, through its own row, compared by value
+// 222d669e). The named event then pairs, and its id binds, through its own row, compared by value
 // like any held row; one that pairs with none is a finding. Each event no other hold holds is held
 // for "named by <table>.<column>".
 func famMiscHoldNamedEvents(sel *famMiscSelection, snap identifierEffectSnapshot, ids famMiscIdentities) {
@@ -2523,7 +2523,7 @@ var famMiscServingProcessTables = map[string]string{
 // and of every row held, to a fixpoint, keyed and matched sites by their constants, a conflict site
 // on every unique index unique names (famMiscConflictPlan). Each round, a value that parses as a
 // uuid joins the values in its canonical spelling too, as B canonicalizes a uuid it reads by
-// (postgresUUID, api/id_prefix.go:186 at B da72fb0f), and a block's address, owner#block, joins them
+// (postgresUUID, api/id_prefix.go:186 at B 222d669e), and a block's address, owner#block, joins them
 // as its owner too, as B reads the document of a node's address by split_part(id, '#', 1)
 // (StaleSQL, refs/reasoning_nodes.go:188).
 func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWindow, writers []famMiscWriterWindow, tokens famMiscTokenUse, delta *identifierRequestEffectDelta, sites []famMiscReadSite, requestValues []string, unique famMiscUniqueSchema) famMiscSelection {
@@ -2655,7 +2655,7 @@ func famMiscKeysHeld(row map[string]string, keys []string, values map[string]boo
 
 // famMiscPrefixHeld reports whether every one of cols, in a row whose scalars are row, starts,
 // lowercased, with a value of lowered, the closure's values lowercased: the rows an id prefix's
-// range reads (uuidRange lowercases its prefix, refs/prefix.go:619-651).
+// range reads (uuidRange lowercases its prefix, refs/prefix.go:667-699).
 func famMiscPrefixHeld(row map[string]string, cols []string, lowered map[string]bool) bool {
 	for _, col := range cols {
 		v, ok := row[col]
@@ -2855,7 +2855,7 @@ type famMiscIdentities struct {
 }
 
 // famMiscEventIDHolders are the columns that hold an events.id with no foreign key saying so, each
-// from its migration (store/migrations at B da72fb0f). A cursor column holding an events.id, such as
+// from its migration (store/migrations at B 222d669e). A cursor column holding an events.id, such as
 // word_records_cursor.event_id, names a position in the events' order and no row, and is none.
 var famMiscEventIDHolders = map[string]string{
 	"answer_agreements.answer_event_id":              "20261206012053_answer_agreements.up.sql:38",
@@ -3631,10 +3631,10 @@ const famMiscOwnEventID = "\x00the event's own id"
 
 // famMiscOpenedEventImage reads an events row's payload.opened_event_id. Where it is the row's own
 // id it is famMiscOwnEventID: B's broker writes an ask.opened event's own id there
-// (jsonb_set(payload, '{opened_event_id}', to_jsonb(id)), events/broker.go:323 at B da72fb0f), and
+// (jsonb_set(payload, '{opened_event_id}', to_jsonb(id)), events/broker.go:323 at B 222d669e), and
 // each database numbers its events, so the event pairs, and its id binds, through its integer
 // identity alone. In any other event it holds the id of the ask's ask.opened event (api/events.go:85,
-// :657 at B da72fb0f), which binds only through that event's own pair (famMiscHoldNamedEvents). An
+// :657 at B 222d669e), which binds only through that event's own pair (famMiscHoldNamedEvents). An
 // ask.opened event whose opened_event_id names another event stays as it is.
 func famMiscOpenedEventImage(table string, value map[string]any) {
 	if table != "events" {
@@ -3653,7 +3653,7 @@ func famMiscOpenedEventImage(table string, value map[string]any) {
 }
 
 // famMiscResolutionAtImage reads the at of an ask's resolution, as a graph_tuples resolution value
-// holds it (ResolutionValue, asks/settle.go:532 at B da72fb0f, the JSON of model.AskResolution,
+// holds it (ResolutionValue, asks/settle.go:532 at B 222d669e, the JSON of model.AskResolution,
 // whose At docs/ask_row.go:153 mints), as a time minted inside its writer's window: where the
 // row's xmin committed in a writer window of its side (writers) and the at lies inside that
 // window's time, the at member's text is replaced by that writer's name and every other byte of
@@ -3724,7 +3724,7 @@ func famMiscSignInImage(table string, value map[string]any, xmin string, writers
 
 // famMiscBindKeptCountStorage binds each side's backlink_counts.storage to the other's, values, by
 // side, the backlink_counts rows held: a stored count's storage is its database's storage identity
-// (keptCountStorage, refs/kept_counts.go:73 at B da72fb0f, which store.StorageIdentity hashes over
+// (keptCountStorage, refs/kept_counts.go:73 at B 222d669e, which store.StorageIdentity hashes over
 // each counted relation's oid and file node), one value of each database, so the two databases'
 // values pair once. A side holding more than one value binds none, and logf names it.
 func famMiscBindKeptCountStorage(values [2][]map[string]any, binder *identifierIDBinder, logf func(string, ...any)) {
@@ -3894,12 +3894,12 @@ func famMiscWithFinding(diffs []famMiscPriorDiff, d famMiscPriorDiff) []famMiscP
 }
 
 // famMiscTokenTables are the tables of personal tokens whose row a request's authentication stamps
-// with its use (personalTokenActor's recordUse, api/agent_tokens.go:437-442 at B da72fb0f).
+// with its use (personalTokenActor's recordUse, api/agent_tokens.go:437-442 at B 222d669e).
 var famMiscTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 
 // famMiscTokenInterval is how much later than a token's last use its next use is stamped:
 // recordUse sets last_used_at = now() only where last_used_at < now() - interval '1 minute'
-// (agentTokenUse, api/agent_tokens.go:45-48 at B da72fb0f).
+// (agentTokenUse, api/agent_tokens.go:45-48 at B 222d669e).
 const famMiscTokenInterval = time.Minute
 
 // famMiscUsedTokenRow is a token row as a read of its table found it: its table, id and token_hash
@@ -4219,7 +4219,7 @@ type famMiscSourceLines struct {
 }
 
 // famMiscCountKind is how the counts fold counts a kind it keeps (countsGroups,
-// embedqueue/counts.go:175-190 at B da72fb0f): the state table whose rows it counts, the rows of
+// embedqueue/counts.go:175-190 at B 222d669e): the state table whose rows it counts, the rows of
 // that table that are the kind's (holds; nil for every row), the class its group's predicate gives
 // such a row (ok false for one the predicate leaves out), why a row's class cannot be read where it
 // cannot (unsure; nil for a kind whose class always can), the columns of the row that predicate
@@ -4235,10 +4235,10 @@ type famMiscCountKind struct {
 	source  []famMiscSourceLines
 }
 
-// famMiscCountKinds is every kind the counts fold keeps, by name, all at B da72fb0f:
+// famMiscCountKinds is every kind the counts fold keeps, by name, all at B 222d669e:
 //   - issue: search_coverage_issues rows with text, by model, matched and dead (issueClasses,
 //     counts.go:160-161, issueKind, coverage.go:41); its columns are has_text, model, matched and
-//     dead beside the key (the table at store/migrations/20261124011834_search_coverage_counts.up.sql:171-179);
+//     dead beside the key (the table at store/migrations/20261124011834_search_coverage_counts.up.sql:173-181);
 //   - the window kinds: each embeddings row of the kind with something to embed, matched where it
 //     holds a vector of its current text and then of its model, by dead too (windowClasses,
 //     counts.go:148-156; windowKindArray, coverage.go:143; windowCoverageKinds, :94; windowItems,
@@ -4648,7 +4648,7 @@ func famMiscBindStateRows(name string, kind famMiscCountKind, prior [2]identifie
 // the harness does not encode fail by name. A held state row H re-classed, or its B-own
 // counterpart, is derived as that. A backlink_counts row of B-shared's is derived where it counts an
 // ask that is a B-shared asks row whose xmin committed in an H window, with count 0 and no keys or
-// deltas: the kept-count worker's row of an ask H wrote (refs/kept_counts.go at B da72fb0f).
+// deltas: the kept-count worker's row of an ask H wrote (refs/kept_counts.go at B 222d669e).
 func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow, identities famMiscIdentities, binder *identifierIDBinder) []famMiscPriorDiff {
 	row := func(side int, table, key string) map[string]json.RawMessage {
 		got, _ := famMiscPriorTable(prior[side], table)
@@ -4742,7 +4742,7 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 }
 
 // famMiscBlockIndexOwners is, by block-index table, the table of the row it indexes and the column
-// that holds that row's id: a document's (refs/blocks.go at B da72fb0f) and a comment's, message's
+// that holds that row's id: a document's (refs/blocks.go at B 222d669e) and a comment's, message's
 // or ask's (refs/item_blocks.go:45-49 at B).
 var famMiscBlockIndexOwners = map[string][2]string{
 	"document_block_versions": {"artifacts", "artifact_id"},
@@ -5192,14 +5192,14 @@ func famMiscSelectionRecord(census string, sites []famMiscReadSite, kept [2]famM
 }
 
 // famMiscResolvePos is access.Resolve's read of access.VisibleProjectsSQL, which every request but
-// a credential-less one makes (access/access.go:552 at B da72fb0f and the head), as the read census
+// a credential-less one makes (access/access.go:552 at B 222d669e and the head), as the read census
 // names it. Its rows are held by no site: the prior-state check compares the viewer B's code
 // computes from it in their place (ruling 834e1d1c). The census must name it (validate), so a moved
 // line fails rather than leaving the read whole.
 const famMiscResolvePos = "internal/dispatch/access/access.go:552"
 
 // famMiscViewerTables are the tables VisibleProjectsSQL reads (access.go:71-100,
-// store/accessrule/access_rule.go:28-41 at B da72fb0f and the head), which each B request's
+// store/accessrule/access_rule.go:28-41 at B 222d669e and the head), which each B request's
 // capture reads so its prior state holds them for famMiscReadViewer.
 var famMiscViewerTables = []string{"projects", "people", "project_access", "access_group_members"}
 
@@ -5223,12 +5223,12 @@ type famMiscViewerParams struct {
 }
 
 // famMiscViewerParamsOf is the famMiscViewerParams of kind, a request's credential, as B resolves
-// its actor (at B da72fb0f): a browser's cookie is its person at a browser, Kind "user" with no act
-// (api/server.go:1867); a personal token acts for its owner as a session with no list
+// its actor (at B 222d669e): a browser's cookie is its person at a browser, Kind "user" with no act
+// (internal/dispatch/api/server.go:1875); a personal token acts for its owner as a session with no list
 // (api/agent_tokens.go:447); a broker token is the session the broker proved for its person, with
 // the projects its answer lists (api/broker_token.go:349), which the rig's stub broker answers with
 // idRefPersonEmail and no project (newIdentifierSharedRig's broker.Says); the shared agent token
-// holds no person (api/server.go:1840-1842); and no credential resolves none.
+// holds no person (api/server.go:1848-1850); and no credential resolves none.
 func famMiscViewerParamsOf(kind identifierCredentialKind) famMiscViewerParams {
 	person := idRefPersonEmail
 	switch kind {
@@ -5328,7 +5328,7 @@ func famMiscReadViewer(ctx context.Context, db famMiscViewerBegin, prior identif
 // famMiscViewerTable is the name a viewer difference takes in a record's rows.
 const famMiscViewerTable = "VisibleProjectsSQL"
 
-// famMiscPersonClausePos is access.PersonClause's statement (access/access.go:206 at B da72fb0f
+// famMiscPersonClausePos is access.PersonClause's statement (access/access.go:206 at B 222d669e
 // and the head), which passes a person, by login, to a viewer, as the read census names it. Its rows
 // are held by no site: the prior-state check compares its answers on each side in their place
 // (famMiscPersonClauseDiffs). The census must name it (validate), so a moved line fails rather
@@ -8612,7 +8612,7 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		asks := func(rows ...famMiscTestRow) identifierEffectSnapshot {
 			return famMiscTestSnapshot(t, map[string]famMiscTestTable{"asks": {pk: []string{"id"}, rows: rows}})
 		}
-		prefixed := famMiscReadSite{Table: "asks", Pos: "prefix.go:288", Rule: famMiscReadKeyed, Prefix: []string{"id"}}
+		prefixed := famMiscReadSite{Table: "asks", Pos: "prefix.go:291", Rule: famMiscReadKeyed, Prefix: []string{"id"}}
 		run := func(path string, own, shared identifierEffectSnapshot, site famMiscReadSite) *identifierMixedBuildRecord {
 			c := famMiscTestCase(own, shared, site)
 			req := identifierBuiltRequest{Method: http.MethodPost, Path: path}
@@ -8624,12 +8624,12 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		shared := asks(ask(uuid(0xb1), "Q", "950"), ask("0195d1a1-3242-7000-8000-0000000000b2", "H's", "900"))
 		const prefix = "/api/v1/asks/0195D1A0-3242/answers"
 		comparable(t, "the asks an id prefix the request writes names, alike, beside another ask the shared database holds", run(prefix, own, shared, prefixed))
-		whole := run(prefix, own, shared, famMiscTestSite("asks", "prefix.go:288"))
-		notComparable(t, "the same read taken whole", whole, row("asks", "id=0195d1a1-3242-7000-8000-0000000000b2", "B-shared", famMiscPriorHWrites, "read prefix.go:288"))
-		unclassified := run(prefix, own, shared, famMiscReadSite{Table: "asks", Pos: "prefix.go:288", Rule: famMiscReadUnclassified})
+		whole := run(prefix, own, shared, famMiscTestSite("asks", "prefix.go:291"))
+		notComparable(t, "the same read taken whole", whole, row("asks", "id=0195d1a1-3242-7000-8000-0000000000b2", "B-shared", famMiscPriorHWrites, "read prefix.go:291"))
+		unclassified := run(prefix, own, shared, famMiscReadSite{Table: "asks", Pos: "prefix.go:291", Rule: famMiscReadUnclassified})
 		changed := asks(ask(uuid(0xb1), "Q, changed", "950"), ask("0195d1a1-3242-7000-8000-0000000000b2", "H's", "900"))
 		keyed := run(prefix, own, changed, prefixed)
-		notComparable(t, "an ask the prefix names, changed on B-shared", keyed, row("asks", "id="+uuid(0xb1), "B-shared", famMiscPriorHWrites, "read prefix.go:288"))
+		notComparable(t, "an ask the prefix names, changed on B-shared", keyed, row("asks", "id="+uuid(0xb1), "B-shared", famMiscPriorHWrites, "read prefix.go:291"))
 		for _, c := range []struct {
 			name string
 			rec  *identifierMixedBuildRecord
@@ -9024,7 +9024,7 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, writers *
 		famMiscBuild{name: "B-own", stack: ownStack, project: baseProject}, seeds
 }
 
-// famMiscOutboxHold is the events outbox's publisher hold (outbox/lease.go:22 at B da72fb0f and
+// famMiscOutboxHold is the events outbox's publisher hold (outbox/lease.go:22 at B 222d669e and
 // H): of the processes serving one database, its holder alone publishes the database's events, to
 // its own NATS.
 const famMiscOutboxHold = "dispatch-outbox"
@@ -9059,7 +9059,7 @@ func famMiscReadOutboxHold(t *testing.T, s *identifierRoleStack) famMiscHoldRow 
 }
 
 // famMiscOutboxHeldBy is nil where output, a Dispatch process's log, records the process's take of
-// famMiscOutboxHold ("dispatch outbox: took the publisher hold", outbox/lease.go:501 at B da72fb0f
+// famMiscOutboxHold ("dispatch outbox: took the publisher hold", outbox/lease.go:501 at B 222d669e
 // and H, naming the instance the take writes as the hold's holder, :402) with no later loss or
 // release of it (:516, :520), and row, the database's hold, is live under that instance; otherwise
 // it names what does not hold.
@@ -9116,7 +9116,7 @@ func famMiscRequireOutboxHold(t *testing.T, label string, s *identifierRoleStack
 
 // famMiscHandOutboxTo leaves base's process holding its database's famMiscOutboxHold where head's
 // process, which started there first, holds it: head's process then stops by its own shutdown,
-// which releases the hold (outbox/lease.go:520 at B da72fb0f and H) and wakes base's standby, and
+// which releases the hold (outbox/lease.go:520 at B 222d669e and H) and wakes base's standby, and
 // head's build starts again on the same database, without the GitHub App as the upgraded stack
 // serves, only once base's process holds it (famMiscAwaitOutboxHold), so head's new process stands
 // by. The stack keeps everything but its process (identifierRoleStack.relaunch).

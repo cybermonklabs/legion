@@ -381,8 +381,8 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		var id string
 		if entry.Method == http.MethodDelete && strings.HasSuffix(pattern, "/artifacts/{id}") {
 			// The removal deletes the document's own search_term_queue row, the one its
-			// document_search insert queued (20261101182522_search_term_queue_triggers.up.sql:140-158 at
-			// B da72fb0f and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
+			// document_search insert queued (20261101182522_search_term_queue_triggers.up.sql:144-162 at
+			// B 222d669e and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
 			// related-terms refresh the issue's related check started for the case's new project drops
 			// every queue row of the project its snapshot sees (searchTermStatsRebuild, related_terms.go
 			// :276-279 at W, B and H), so the document waits until that refresh has committed or
@@ -559,7 +559,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 // actRowRecipientSeeds is what the act-row seeds give B's recipient selection for entry's write
 // (identifierRecipientSeeds) on an item route refusal-build has no class for, and nil on every
 // other route. Each of these handlers resolves a person credential to the person
-// (actingPerson, api/server.go:2626-2667 at da72fb0f; a comment's correction through
+// (actingPerson, api/server.go:2634-2675 at 222d669e; a comment's correction through
 // correctionActor, api/comment_actions.go:80-94), so the actor is the fixture person and each event
 // notifies (events.Broker.Notify, events/broker.go:634-645). The seeds are actRowSeedIssue's issue,
 // created by idRefSharedAgentSess with no route and no claim, whose primary document credits that
@@ -640,7 +640,7 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 
 // actRowRewriteOutcome is the ask_rewrites state a rewrite run ends in on B when the stand-in
 // answers its model call with reply: the run reads the rewritten question from the reply's body
-// (reviewer.Text, reviewer/record.go:39-50 at da72fb0f), and an empty question breaks a question's
+// (reviewer.Text, reviewer/record.go:39-50 at 222d669e), and an empty question breaks a question's
 // bound (validateAskQuestion, api/asks.go:66-70; rewriteTrouble, api/ask_rewrite.go:448), so the
 // run fails (failAskRewrite, :940); a reply with a question is written (:670).
 func actRowRewriteOutcome(reply string) string {
@@ -671,7 +671,7 @@ func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewr
 
 // actRowHoldRewrite holds the stand-in's answer to the rewrite run the case's request starts for
 // ask askID on env's stack until the case has read that request's answer, so the run's end event
-// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at da72fb0f) always comes after the
+// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at 222d669e) always comes after the
 // answer that names its start. The exchange hook it returns runs right after the answer is read,
 // inside the request's window (identifierAfterExchange): it fails the case by name where the run
 // had already ended, which only a stand-in answer given before the request's own makes; then it
@@ -739,7 +739,7 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 // question_message (nil for none), breaks the case's inputs, nil where it holds none. The case's
 // ask is idRefSharedAgentSess's (actRowSeedAsk), and registerListenerSession registers that session
 // with no capabilities, so no build sends it a side question (sideQuestionSession,
-// api/rewrite_define.go:48-58 at da72fb0f, and askRewriteSideQuestion, api/ask_rewrite.go:537-547)
+// api/rewrite_define.go:48-58 at 222d669e, and askRewriteSideQuestion, api/ask_rewrite.go:537-547)
 // and no quiesce waits for a refine. The error names the wait a case whose writer takes btw adds
 // first.
 func actRowRewriteSideQuestion(askID string, question *string) error {
@@ -747,7 +747,7 @@ func actRowRewriteSideQuestion(askID string, question *string) error {
 		return nil
 	}
 	return fmt.Errorf("the rewrite run of ask %s sent the side question %s, which the case's inputs do not make: its writer %s is registered without btw. "+
-		"A case whose writer takes btw first makes the quiesce wait for the refine's own fact, ask_rewrites.refined_at (applyAskRewriteRefine, api/ask_rewrite.go:680-686 at da72fb0f), "+
+		"A case whose writer takes btw first makes the quiesce wait for the refine's own fact, ask_rewrites.refined_at (applyAskRewriteRefine, api/ask_rewrite.go:680-686 at 222d669e), "+
 		"bounded by the question's created_at plus sideQuestionWait (60 s, api/rewrite_define.go:24) plus the refine's model call (reviewer.Model.Timeout, 120 s by default, reviewer/model.go:19-20)",
 		askID, *question, idRefSharedAgentSess)
 }
@@ -755,7 +755,7 @@ func actRowRewriteSideQuestion(askID string, question *string) error {
 // actRowHoldBroadcast holds the listener's send of the copy the case's broadcast, whose body is body,
 // makes on env's stack until the case has read that request's answer
 // (identifierListenerProxy.HoldSends), so the receipt the write's detached delivery appends
-// (api/broadcasts.go:268-269 at da72fb0f) always comes after the answer, which names
+// (api/broadcasts.go:268-269 at 222d669e) always comes after the answer, which names
 // message.created alone. The exchange hook it returns runs right after the answer is read, inside
 // the request's window (identifierAfterExchange): it fails the case by name where the copy's
 // attempt had already left pending, which only a send the hold let through makes; then it releases

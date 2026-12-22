@@ -1110,7 +1110,7 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 // identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
 // until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
 // halves down to once the window's total passes githubResultCap (delivery/windowed.go
-// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B da72fb0f and H): mid = lo +
+// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B 222d669e and H): mid = lo +
 // (hi - lo) / 2 in Go's integer duration arithmetic, the first half [lo, mid] and the second
 // [mid + 1s, hi], and a window under two seconds wide halved no further.
 func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {

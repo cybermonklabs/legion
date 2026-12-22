@@ -764,7 +764,7 @@ func wtobFxTestWB11b(t *testing.T) {
 
 	t.Run("restore", func(t *testing.T) {
 		// B refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing (restoreArtifact,
-		// api/artifact_removal.go:39-66 at da72fb0f).
+		// api/artifact_removal.go:39-66 at 222d669e).
 		restore := func(status int, body string, bTables map[string][]r4TableRow) wtobFxRefused {
 			return wtobFxRefused{
 				method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/restores", path: "/api/v1/artifacts/doc-1/restores", credential: credPersonalPerson,
@@ -896,7 +896,7 @@ func wtobFxTestWB11b(t *testing.T) {
 
 	t.Run("document-delete", func(t *testing.T) {
 		// Both builds declare the person scope on the route and remove only an untouched document,
-		// whole (removeArtifact, api/artifact_removal.go:157-162 at da72fb0f): from each case's
+		// whole (removeArtifact, api/artifact_removal.go:157-162 at 222d669e): from each case's
 		// inputs both builds give one answer and one set of rows, so no entry applies.
 		const path = "/api/v1/artifacts/doc-1"
 		deletion := func(credential identifierCredentialKind, body string, answer identifierObservedAnswer, rows map[string][]r4TableRow) identifierWToBCase {

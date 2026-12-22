@@ -736,7 +736,7 @@ func readIdentifierDocRows(ctx context.Context, pool *pgxpool.Pool) (*identifier
 type identifierCompactionLanding struct{ Table, Line string }
 
 // identifierCompactionLandings is each document compaction that wrote between before and after, by
-// the writes only a compaction makes, the same at W 6cece6d2, B da72fb0f and H: a fold
+// the writes only a compaction makes, the same at W 6cece6d2, B 222d669e and H: a fold
 // (writeCompaction, compaction.go:290-297), which rewrites one row of a document in place, its xmin
 // changed, and deletes every row below it; and doc_compaction_owed letting go of a document one of
 // whose rows stands in both snapshots (writeCompaction at compaction.go:303, the sweep's
@@ -839,7 +839,7 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 
 // identifierProjectPartition is one project's meaning vector partition as a snapshot reads it: the
 // table the project's key names (meaning_vectors_partition_name, migration 20261212052520:29-32 at
-// B da72fb0f and H), whether the catalog holds that table attached to meaning_vectors, and how many
+// B 222d669e and H), whether the catalog holds that table attached to meaning_vectors, and how many
 // rows of the project meaning_vectors_default holds, which the partition step moves into the table
 // it creates (store/meaning_vectors_partitions.go:110-115 at B and H).
 type identifierProjectPartition struct {
@@ -850,7 +850,7 @@ type identifierProjectPartition struct {
 
 // readProjectPartitions reads, by project key, the meaning vector partition of each project of the
 // database at pool, as the index build loop's pass finds the ones it lacks
-// (store/meaning_vectors_partitions.go:25-28 at B da72fb0f and H), and nil for a database with no
+// (store/meaning_vectors_partitions.go:25-28 at B 222d669e and H), and nil for a database with no
 // table meaning_vectors, as W's.
 func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]identifierProjectPartition, error) {
 	var partitioned bool
@@ -890,7 +890,7 @@ func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]
 // The settle runs the partition step itself, but an attach that waits past its 500 ms
 // lock_timeout, behind any statement reading meaning_vectors_default, the table guard's fingerprint
 // among them, leaves its project to the next pass of RunMeaningVectorIndexBuild
-// (store/meaning_vectors_partitions.go:55-60,72,92 at B da72fb0f and H), which every process runs
+// (store/meaning_vectors_partitions.go:55-60,72,92 at B 222d669e and H), which every process runs
 // with no lease and no setting and which sleeps a minute after each pass's index builds
 // (api/meaning_vectors_indexes.go:14-32 and cmd/dispatch/startup_store_loops.go:86 at B and H), so
 // the bound holds two passes and 30 s for their statements.
@@ -976,7 +976,7 @@ func identifierAwaitPartitions(ctx context.Context, read func(context.Context) (
 // vector partition of the one project the window created on its side. The settle before the
 // window leaves no other project without one (identifierAwaitPartitions), but the index build
 // loop's pass creates and attaches that project's in one transaction at whatever moment its minute
-// brings (store/meaning_vectors_partitions.go:65-120 at B da72fb0f and H), the window's own
+// brings (store/meaning_vectors_partitions.go:65-120 at B 222d669e and H), the window's own
 // included. It is "" where either snapshot read no project partitions, the window created no
 // project or more than one, the partition is not attached to meaning_vectors, or the window
 // created any table or partition but that one: each such window's new partitions then fail as every
@@ -1046,7 +1046,7 @@ var identifierOwnRowTables = map[string]bool{"duty_holds": true, "duty_passes": 
 // identifierOwnRequestTables are the tables a request's own credential writes outside any case's
 // compared set, by the credential's own value: the proof a DPoP request spends (dpop_proofs,
 // CheckAndSetDPoPProofUsed, the one writer, in store/dpop_proofs.go at W 6cece6d2 and
-// store/dpopreplay/dpop_proofs.go at B da72fb0f and H), the last use a personal token
+// store/dpopreplay/dpop_proofs.go at B 222d669e and H), the last use a personal token
 // stamps (agent_tokens and agent_read_tokens, api/agent_tokens.go agentTokenUse) and the
 // confirmation a session cookie's sign-in renews once it has lapsed (people,
 // identifierSignInRefreshColumns).
@@ -1054,7 +1054,7 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 
 // identifierSignInRefreshColumns are the columns of people a session cookie's request writes, in
 // order. Its sign-in (identity.CookieIdentity.Login) confirms the person's membership
-// (identity/identity.go:72 at W 6cece6d2, :76 at B da72fb0f and H, Membership.Confirm at
+// (identity/identity.go:72 at W 6cece6d2, :76 at B 222d669e and H, Membership.Confirm at
 // membership.go:70), which returns at :75 while the confirmation is fresh (:137-138: the age the
 // store reads as the database's now() - confirmed_at, store/people.go:184 at W,
 // store/peoplestore/people.go:224 at B and H, under MembershipMaxAge, one hour, membership.go:21).
@@ -1063,8 +1063,8 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 // (store/people.go:206-207 at W, store/peoplestore/people.go:246-247 at B and H; the group rule's,
 // group_rule.go:91 at W, :97 at B and H) and ConfirmSubject (:219-220 at W, :259-260 at B and H;
 // the domain rule's, domain_rule.go:117 at W, :123 at B and H). membership.go's lines are the same
-// at all three. The request's access line then names that person as its user (api/server.go:1657
-// at W, :1864 at B and H; accesslog.KindUser).
+// at all three. The request's access line then names that person as its user (internal/dispatch/api/server.go:1657
+// at W, :1872 at B and H; accesslog.KindUser).
 var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 
 // identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
@@ -1402,7 +1402,7 @@ const (
 // use decides whether it must, may or must not move (identifierTokenUseOwed); where none did, the
 // build never authenticated the token and it must not move. Where the case's compared set holds the
 // token table (caseCompares), only last_used_at is judged here, the one column a token's use writes
-// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B da72fb0f and H): the comparison
+// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B 222d669e and H): the comparison
 // judges every other column and every row the case's request added or deleted. A people row may
 // only take a sign-in refresh (identifierSignInRefreshProblems). Any other insert, delete or column
 // fails.
@@ -1584,7 +1584,7 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 }
 
 // identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
-// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B da72fb0f and H).
+// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B 222d669e and H).
 const identifierTokenUseGap = time.Minute
 
 // identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
@@ -1612,12 +1612,12 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 
 // identifierAccessLine is the caller part of one request's access line (accesslog's "dispatch:
 // request"): the User-Agent it repeats, which ties it to the request that carried it, and whom
-// the build took the sender for. The fields are the same at W 6cece6d2, B da72fb0f and H:
+// the build took the sender for. The fields are the same at W 6cece6d2, B 222d669e and H:
 // caller_kind and caller (internal/dispatch/accesslog/accesslog.go:788-789 at W, :1304-1305 at B,
 // :1313-1314 at H) and credential (:803 at W, :1323 at B, :1332 at H). caller_kind is anonymous
 // where no credential was resolved (KindAnonymous, :78 at W, :107 at B, :109 at H). A personal
-// token, of either table, is noted as caller_kind token with its owner as caller (api/server.go:1646
-// at W, :1853 at B and H); a session it then names takes the caller, and the token stays as
+// token, of either table, is noted as caller_kind token with its owner as caller (internal/dispatch/api/server.go:1646
+// at W, :1861 at B and H); a session it then names takes the caller, and the token stays as
 // credential token:<owner> (accesslog.go Note, :399 at W, :573 at B, :575 at H). A session cookie
 // is noted as user with the person its sign-in names as caller, the person whose people row a
 // sign-in refresh writes (identifierSignInRefreshColumns); the shared agent token as shared-token
@@ -1902,7 +1902,7 @@ func identifierHorizonSafe(image *identifierTableImage) (int64, bool) {
 // identifierEventHorizonViolations is the rule of event_horizon, which holds each side to its own
 // log and never compares the row between sides. Its one writer, persistHorizonSQL
 // (events/horizon.go:193-198), runs after any horizon observation, at most once every
-// horizonPersistEvery, and only raises the value (horizon.go:877-879 and :911-912 at B da72fb0f): a
+// horizonPersistEvery, and only raises the value (horizon.go:877-879 and :911-912 at B 222d669e): a
 // write the interval skipped leaves no mark that one is owed, so no settle can observe the row
 // settled, and one request can leave it moved on one side and unmoved on the other. So each
 // snapshot of a side must hold exactly one row, id 1, whose safe is an id of the side's own events
@@ -2014,7 +2014,7 @@ func identifierEventHorizonRefusalViolations(before, after *identifierTableImage
 // (identifierOwnTimers) inserts, once per timer, so before holds no row of the timer; a row of it
 // that before held makes this insert a second one, and a later pass changes only the timer's own
 // rows (identifierOwnRowChanges). The first pass's statement, recordPass (duty/exclusive.go:176 at
-// W 6cece6d2, :175 at B da72fb0f and H), inserts exactly the pair <name>/<period_ns> (passKey, :186
+// W 6cece6d2, :175 at B 222d669e and H), inserts exactly the pair <name>/<period_ns> (passKey, :186
 // at W, :185 at B and H) and <name>, with one boundary and one period, and nothing else. Its boundary
 // is periodBoundary (:194 at W, :193 at B and H) of the tick's due time: the start of the period the
 // tick was due in, at most one period before that time, which Exclusive reads before the pass runs
@@ -2237,14 +2237,14 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 var identifierCursorTables = map[string]bool{"search_text_versions_fill": true, "issue_facts_cursor": true}
 
 // identifierFactsCursorRows are the rows of issue_facts_cursor by name, cursorRows
-// (legionfacts/consumer.go:129-138 at W 6cece6d2, :131-140 at B da72fb0f and H). Every pass writes
+// (legionfacts/consumer.go:129-138 at W 6cece6d2, :131-140 at B 222d669e and H). Every pass writes
 // all five in one upsert (advanceCursors, legionfacts/feeds.go:948 at W, :982 at B and H), which
 // creates them together on the first pass a database commits, and no statement deletes them.
 var identifierFactsCursorRows = []string{"events", "legion_observations", "legion_observations_ahead", "delivery_changes", "stamped_builds_roll"}
 
 // identifierCursorColumns are the columns each cursor's statements move. The fill's batch writes
 // event_id, event_at, reach, holder, rules and updated_at (advanceCursorQuery,
-// textversions/fill.go:362-366 at W 6cece6d2, :363-367 at B da72fb0f and H) and its re-read rules
+// textversions/fill.go:362-366 at W 6cece6d2, :363-367 at B 222d669e and H) and its re-read rules
 // and updated_at (raiseRulesQuery, :370 at W, :371 at B and H); token takes its default once, as
 // createCursorQuery (:335 at W, :336 at B and H) makes the row, and no statement moves it. The
 // facts' upsert writes position, at and updated_at.
@@ -2255,7 +2255,7 @@ var identifierCursorColumns = map[string][]string{
 
 // identifierFillRulesVersion is the rules version every build writes into the fill's cursor row:
 // textversions.RulesVersion, store.TextVersionsRules (store/text_versions.go:33,
-// textversions/rules.go:34), 2 at W 6cece6d2, B da72fb0f and H. A batch keeps the lower of the
+// textversions/rules.go:34), 2 at W 6cece6d2, B 222d669e and H. A batch keeps the lower of the
 // stored version and its own (advanceCursorQuery) and a re-read raises it to its own
 // (raiseRulesQuery), so a row's rules either stays or becomes this.
 const identifierFillRulesVersion = 2
@@ -2266,7 +2266,7 @@ const identifierFillRulesVersion = 2
 var identifierFactsStampedOnRead = map[string]bool{"legion_observations": true, "delivery_changes": true}
 
 // identifierFillHolder is the holder of the keyword fill's hold (fillHoldName,
-// "search-text-versions-fill", textversions/fill.go:73 at W 6cece6d2, :74 at B da72fb0f and H) that
+// "search-text-versions-fill", textversions/fill.go:73 at W 6cece6d2, :74 at B 222d669e and H) that
 // is live at start, in the first of holds (duty_holds rows by name) that holds it. Each batch writes
 // the cursor row only while that hold is live under its own holder (holdCheckQuery, :339-345 at W,
 // :340-346 at B and H) and records that holder in it (advanceCursorQuery, :362 at W, :363 at B and
@@ -2290,7 +2290,7 @@ func identifierFillHolder(start time.Time, holds ...map[string]map[string]any) s
 // holder of the fill's hold live at start (identifierFillHolder), where one is, and the fill holder
 // each process the stack launched inside the window logged as it took the hold
 // (identifierStackProcess.Holders). Only that process's batches write under its holder
-// (holdCheckQuery, textversions/fill.go:337-345 at W 6cece6d2, :338-346 at B da72fb0f and H), and
+// (holdCheckQuery, textversions/fill.go:337-345 at W 6cece6d2, :338-346 at B 222d669e and H), and
 // it releases its hold as it stops (textversions/run.go:251-253 at W, :262-264 at B and H), so a
 // process stopped inside the window leaves no hold live at the end to name it.
 func identifierFillHolders(start time.Time, launched []identifierStackProcess, holds ...map[string]map[string]any) map[string]bool {
@@ -2469,7 +2469,7 @@ func identifierCursorStamp(old, next map[string]any, had bool, position string, 
 // outcome pass judges it, and identifierSuggestionPassGrace how long past that a pass can still
 // come: the loop runs a pass when the oldest held-back row settles, but never sooner than a
 // minimum gap after its last pass (api/suggestion_outcomes.go suggestionOutcomeSchedule, settle
-// and minGap a minute each at W 6cece6d2, B da72fb0f and H), plus 5 s for the pass itself.
+// and minGap a minute each at W 6cece6d2, B 222d669e and H), plus 5 s for the pass itself.
 const (
 	identifierSuggestionSettle    = time.Minute
 	identifierSuggestionPassGrace = time.Minute + 5*time.Second
@@ -2477,7 +2477,7 @@ const (
 
 // r4LeasedPassesIn counts the passes of the leased loop lease that a process's own log, output,
 // records: duty.Exclusive writes one line naming the lease for each pass that ran and for each pass a
-// shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, :415 and :430 at B da72fb0f and
+// shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, :415 and :430 at B 222d669e and
 // H), and another line for a tick it skipped, which is no pass.
 func r4LeasedPassesIn(output, lease string) int {
 	passes := 0
@@ -2555,7 +2555,7 @@ func identifierRegistrationAgeBucket(age time.Duration) string {
 	return ">=1h"
 }
 
-// identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (da72fb0f) and H takes, by
+// identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (222d669e) and H takes, by
 // name, with the TTL each renewal stamps its expires_at with, now() + TTL on the database's clock
 // (duty/hold.go renewHold). The events outbox's publisher (outbox/lease.go publisherHold,
 // publisherHoldOptions), the keyword fill (textversions/fill.go fillHoldName, run.go holdOptions)
@@ -2713,7 +2713,7 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 			default:
 				// No window.Start: a renewal the window sees committed after the before snapshot, but
 				// its now() is its statement's start, and one goroutine sends a hold's renewals in turn
-				// (duty/hold.go:269-299 at W 6cece6d2, :286-316 at B da72fb0f and H), so a renewal whose
+				// (duty/hold.go:269-299 at W 6cece6d2, :286-316 at B 222d669e and H), so a renewal whose
 				// statement waited, or that its context abandoned and that reached the database later
 				// (:129), stamps an instant before the window. The renewal before it, the before image's
 				// stamp, bounds it from below through the went-backwards check.
@@ -2751,15 +2751,15 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 // identifierStackProcess is one Dispatch process a stack launched, as the process names itself in
 // its own log: the instance of its registry row, when it registered and deregistered it, the
 // holder it took each hold under where its log names one, and each hold it logged taking. The
-// lines are the same at W 6cece6d2, B da72fb0f and H: "registered this server process"
+// lines are the same at W 6cece6d2, B 222d669e and H: "registered this server process"
 // (cmd/dispatch/registry.go:82 at W, :83 at B and H) and "deregistered this server process" (:119
 // at W, :122 at B and H) with the instance; the outbox's publisher hold, taken under the outbox's
 // instance ("took the publisher hold", internal/dispatch/outbox/lease.go:497 at W, :501 at B and
 // H); the keyword fill's, taken under the fill's holder (tookHoldMessage, textversions/run.go:228
 // at W, :239 at B and H); and each delivery intake's, whose line names the hold and not its holder
-// ("took the intake's hold", delivery/held_durable.go:550 at W, :579 at B and H). B and H alone
+// ("took the intake's hold", delivery/held_durable.go:550 at W, :600 at B and H). B and H alone
 // also log the CI record watch's take, which names the hold and not its holder either ("took the
-// CI record watch's hold", delivery/ci_record_marks.go:324 at da72fb0f and H).
+// CI record watch's hold", delivery/ci_record_marks.go:324 at 222d669e and H).
 type identifierStackProcess struct {
 	Instance                 string
 	Registered, Deregistered time.Time
@@ -2879,9 +2879,9 @@ func identifierHoldLogsHolder(name string) bool {
 // identifierIntakeTakeExplained answers why the row of hold name, a delivery intake's or the CI
 // record watch's (old before the window, nil where none was, next after it), is not the take of
 // the process the window launched, nil where it is. An intake takes its hold under a holder of its
-// own (delivery/held_durable.go:305 at W, :324 at B and H) and logs the take without it (:550 at
-// W, :579 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
-// ci_record_marks.go:311 and :324 at da72fb0f and H), and takeHold (duty/hold.go:64 at W, :72 at
+// own (delivery/held_durable.go:305 at W, :345 at B and H) and logs the take without it (:550 at
+// W, :600 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
+// ci_record_marks.go:311 and :324 at 222d669e and H), and takeHold (duty/hold.go:64 at W, :72 at
 // B and H) is the only writer of duty_holds that sets its holder. At B and H a take that compares
 // tokens (HoldOptions.CompareToken) also needs the row's token to be the take's, which decides
 // only whether the take writes the row, not what it writes: so the one taker the stack's
@@ -2911,7 +2911,7 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 
 // identifierProcessRowChange judges a row of server_processes or duty_holds that a process the
 // stack stopped or launched in the window wrote as its shutdown or start writes it, the same at W
-// 6cece6d2, B da72fb0f and H. Its registry row: inserted at its start (processes.go:522 at W, :570
+// 6cece6d2, B 222d669e and H. Its registry row: inserted at its start (processes.go:522 at W, :570
 // at B and H), with started_at and heartbeat_at in the window, and deleted at its shutdown (:755 at
 // W, :808 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64 at W, :72
 // at B and H), which inserts the row or takes over a lapsed one, setting holder, token and
@@ -2920,8 +2920,8 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 // keeps it with expires_at at now(). The outbox ends its hold with
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
 // (textversions/run.go:471 at W, :482 at B and H), an intake with Release or Lapse
-// (delivery/held_durable.go:671 and :734 at W, :701 and :764 at B and H), and the CI record watch
-// of B and H with Release (delivery/ci_record_marks.go:351 at da72fb0f and H). The keyword fill's
+// (delivery/held_durable.go:671 and :734 at W, :731 and :794 at B and H), and the CI record watch
+// of B and H with Release (delivery/ci_record_marks.go:351 at 222d669e and H). The keyword fill's
 // and the outbox's holds move only from the stopped process's logged holder to the launched one's;
 // a delivery intake's and the CI record watch's, whose takes log no holder, only as
 // identifierIntakeTakeExplained allows. ok is false for a row no such process wrote, which the
@@ -3834,7 +3834,7 @@ func TestIdentifierSnapshotKeysLegionReadsByTheirColumns(t *testing.T) {
 // The compaction schedule of Dispatch's documents, by which a settle reads when a document falls
 // due a compaction: compactMinRows (internal/dispatch/docs/compaction_queue.go:22),
 // compactMaxTailAge (:27) and compactTail (compaction.go:23). compaction.go, compaction_queue.go and
-// compaction_sweep.go hold the same code at W 6cece6d2, B da72fb0f and H.
+// compaction_sweep.go hold the same code at W 6cece6d2, B 222d669e and H.
 const (
 	identifierCompactMinRows    = 16
 	identifierCompactMaxTailAge = 15 * time.Minute
@@ -3853,7 +3853,7 @@ const (
 
 // The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
 // sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
-// set as Server.RoomIdleTimeout at :1340-1343 at B da72fb0f and H, :1259-1262 at W 6cece6d2), and
+// set as Server.RoomIdleTimeout at :1340-1343 at B 222d669e and H, :1259-1262 at W 6cece6d2), and
 // sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
 // defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
 // v1.55.1-legion.17, which W builds, and of v1.55.1-legion.26, which B and H build), so a room goes
@@ -3913,7 +3913,7 @@ type identifierCompactionDoc struct {
 }
 
 // identifierNextCompaction is the next compaction the serving process makes of doc, by docs' rules
-// at W 6cece6d2, B da72fb0f and H: how long until it lands at the latest (in), how much sooner it
+// at W 6cece6d2, B 222d669e and H: how long until it lands at the latest (in), how much sooner it
 // may land (early), and ok false where that process makes none, which leaves it to the hourly sweep
 // (compaction_sweep.go:3-6).
 //

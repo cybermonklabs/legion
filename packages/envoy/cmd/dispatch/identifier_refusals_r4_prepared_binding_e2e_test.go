@@ -1191,7 +1191,7 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 			return r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}}
 		}
 		// anchored is the edit's own update of each comment's anchor quote (refreshAnchors,
-		// docs/anchor_refresh.go:248-255 at B da72fb0f and H), in the edit's transaction.
+		// docs/anchor_refresh.go:248-255 at B 222d669e and H), in the edit's transaction.
 		anchored := func(ids []string) []r4TableRow {
 			rows := make([]r4TableRow, 0, len(ids))
 			for _, id := range ids {

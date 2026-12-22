@@ -215,7 +215,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		// path's existing trim makes any other spelling another session, which a credential with
 		// no person scope may not act on. The path's own refusal answers first (row 3).
 		name: "PUT /api/v1/asks/{id}/followers/{session_id} actor.id own-session", entryID: "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
-		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:154", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:161", "bearerSessionActor"),
 		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", ordinaryStatus: http.StatusNoContent,
 		refuses: []string{loneCRFormInterior},
 		compat: map[string]loneCRCompatAnswer{
@@ -410,9 +410,9 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 // The delivery retries run on a server whose listener holds session s1 live.
 var loneCRRow1DeliveryCases = []loneCRFieldCase{
 	loneCRMessageRetryCase(1, "message_delivery.go:51", "r01-post-api-v1-messages-id-deliveries-actor-id"),
-	loneCRMessageRetryCase(2, "v2_threads.go:806", "r01-post-api-v2-messages-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(2, "v2_threads.go:808", "r01-post-api-v2-messages-id-deliveries-actor-id"),
 	loneCRCommentRetryCase(1, "comment_delivery.go:1711", "r01-post-api-v1-comments-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(2, "v2_threads.go:498", "r01-post-api-v2-comments-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(2, "v2_threads.go:500", "r01-post-api-v2-comments-id-deliveries-actor-id"),
 }
 
 func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
@@ -490,7 +490,7 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	},
 	{
 		// A personal token naming the path's own session in its body returns on the same-session
-		// branch (sessionOrPersonActor, ask_followers.go:183, from subscribers.go:414) before
+		// branch (sessionOrPersonActor, ask_followers.go:190, from subscribers.go:414) before
 		// actingPerson reads ?session=, so a lone CR there changes nothing.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
 		base: "SIDEAAA-UNUSED",
@@ -588,7 +588,7 @@ type loneCRActRoute struct {
 	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:931, :982), so the warning build takes any body actor.id there, a broker
+	// (v2_asks.go:934, :985), so the warning build takes any body actor.id there, a broker
 	// token's interior CR and another session's id included.
 	skipsCompare bool
 	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.

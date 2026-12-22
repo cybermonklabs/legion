@@ -16,7 +16,7 @@ import (
 
 // wtobWB51Source is the commit whose send keeps an item for a role no session holds (f1a4fdbcbe,
 // #6218): B publishes it on the role's topic and records the attempt queued (sendResolvedDelivery,
-// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B da72fb0f),
+// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B 222d669e),
 // where W's listener answers 404 no holder and W records the attempt failed with that text
 // (api/envoy_resolve.go:226-237,443-445 at W 6cece6d2).
 const wtobWB51Source = "f1a4fdbcbe (#6218)"
@@ -325,11 +325,11 @@ func wtobWB52Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 }
 
 // wtobWB52Columns are the definitions columns of WB-52's migration, as createDefinition takes them:
-// started at its start, finished after its model calls (api/definitions.go:196,319-325 at B).
+// started at its start, finished after its model calls (api/definitions.go:197,320-326 at B).
 var wtobWB52Columns = []string{"started_at", "finished_at"}
 
 // wtobWB52RewriteColumns are the ask_rewrites columns of WB-52's migration, as a rewrite run writes
-// them: both empty at the run's start (api/ask_rewrite.go:194-199 at B and at da72fb0f),
+// them: both empty at the run's start (api/ask_rewrite.go:194-199 at B 222d669e),
 // first_text_at with finished_at where the run writes its rewrite (:670) and refined_at where it
 // refines it (:684); a failed run writes neither (:940).
 var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at"}

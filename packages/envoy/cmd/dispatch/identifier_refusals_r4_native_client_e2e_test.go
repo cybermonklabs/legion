@@ -679,7 +679,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 // attempt's error; its role windows, d27-rnk-pref's and d27-rnk-bare's, also hold the wait for the
 // attempt to await the role holder and the aged retry's send. A send the stand-in refuses with a
 // failure the product holds retryable (retryableDeliveryFailure,
-// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B da72fb0f, :398 at H) runs the
+// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B 222d669e, :398 at H) runs the
 // product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
 // its first (takeoverRetry.again, :397 at W, :497 at B, :516 at H) and is answered at once: the
 // prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
@@ -1319,7 +1319,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :37 at B da72fb0f and H, set by
+		// boot_config_testing.go:34 at W 6cece6d2, :37 at B 222d669e and H, set by
 		// startup_delivery.go:45-46 at all three into RunJittered, whose ticks run leasedPass,
 		// reconcile.go:166 and :177-178 at W, :168 and :179-180 at B and H), is skipped until the
 		// prclose window gives the lease back for exactly one pass of the product's own loop
