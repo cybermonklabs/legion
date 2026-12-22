@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -124,7 +125,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the start after its held retry", done); err != nil {
 		t.Fatalf("start after its held retry: %v", err)
 	}
 }

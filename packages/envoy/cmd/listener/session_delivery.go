@@ -2166,10 +2166,11 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // the order of topics, then those leaveOutLeakingMerges leaves out, in the order it finds them.
 //
 // A topic of GitHub's lane whose kind token is a wildcard (notifications.github.acme.widgets.>)
-// is followed as the filters of each kind but ci (contracts.GithubTopicWithoutCI), after the rest
-// is decided, so what is left out is named as the row spells it: the CI kind's copies carry each
-// CI delivery's body whole, the busiest subjects of the lane, and a session follows the kind only
-// by naming it (notifications.github.acme.widgets.ci.>).
+// is followed as the filters of each kind but those a session gets only by naming them
+// (contracts.GithubSessionTopics), after the rest is decided, so what is left out is named as the
+// row spells it: the CI kind's copies carry each CI delivery's body whole, the busiest subjects of
+// the lane, and the Event Streams events are ones a session would not read, so a session follows
+// either kind only by naming it (notifications.github.acme.widgets.ci.>, ….stream.>).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
@@ -2178,7 +2179,7 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 			expanded = append(expanded, topic)
 			continue
 		}
-		expanded = append(expanded, contracts.GithubTopicWithoutCI(topic)...)
+		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
 	}
 	return expanded, leftOut
 }
@@ -2191,13 +2192,16 @@ func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 }
 
 // sessionFilterUnexpanded is sessionFilter with its topics of GitHub's lane as the row spells
-// them, before contracts.GithubTopicWithoutCI expands their wildcard kind.
+// them, before contracts.GithubSessionTopics expands their wildcard kind.
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter := make([]string, 0, len(topics)+1)
 	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
+			continue
+		}
+		if bus.IsTaskSubagentAgentTopic(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
 			continue
 		}
 		if !strings.HasPrefix(topic, bus.NotificationTopicPrefix) {
