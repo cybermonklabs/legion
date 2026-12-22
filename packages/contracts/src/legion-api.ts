@@ -1895,16 +1895,21 @@ const legionAgentSecretsLoginView = z.object({
  * (contract 275): `session`, the session its own Dispatch calls run under
  * (`legion-daemon:<PROJECT>`); `transitionLaunches`, the launches since the daemon's boot that
  * carried the transition token of `dispatch_token_transition_file`, and `lastTransitionLaunchAt`,
- * when the latest of them was sent, null before the first; and `liveLaunchesWithDispatchToken`,
- * the live launches whose start carried a Dispatch token, whichever daemon started them. A
- * deployment removes `dispatch_token_transition_file` once the last is 0. Never a token. No plugin
- * code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a value
- * that is present is still held to its type. */
+ * when the latest of them was sent, null before the first; `liveLaunchesWithDispatchToken`,
+ * the live launches whose start carried a Dispatch token, whichever daemon started them; and
+ * `liveLaunchesComplete` (contract entry 20261221143320), whether that count holds the current
+ * generation of every claim, false while a restarted daemon has not yet read each claim it adopted.
+ * It can be true while a process a claim has let go still holds a token (Go
+ * `sandbox.DispatchTokens`, and the operator page on `dispatch_token_broker`). A deployment
+ * removes `dispatch_token_transition_file` once the count is 0 and complete. Never a token. No
+ * plugin code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a
+ * value that is present is still held to its type. */
 const legionDispatchCredentialView = z.object({
   session: nonEmptyString.optional(),
   transitionLaunches: z.number().int().nonnegative().optional(),
   lastTransitionLaunchAt: timestamp.nullable().optional(),
   liveLaunchesWithDispatchToken: z.number().int().nonnegative().optional(),
+  liveLaunchesComplete: z.boolean().optional(),
 });
 
 /** `api.CapabilityState` — one row of the deployment's capability report
@@ -4159,7 +4164,9 @@ export const LegionSignOffRequest = z.strictObject({
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
  * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
  * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
- * the daemon records nothing where that write is refused or not made, with the sign-off's answers
+ * the daemon records nothing where that write is refused or not made. It answers
+ * `409 CLOSE_CHECKS_NOT_PASSING` when Dispatch refuses the close because a check does not pass,
+ * naming the checks and the remedy. Other refusals have the sign-off's answers
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
  * message says. */

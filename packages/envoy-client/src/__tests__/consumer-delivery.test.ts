@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { decode } from "@toon-format/toon";
-import ciFollow from "../../../contracts/fixtures/github-ci-follow.json";
+import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
   type ConsumerDeliveryOptions,
   type ConsumerDeliverySnapshot,
@@ -1460,6 +1460,36 @@ describe("frames already written", () => {
 });
 
 describe("follow filter", () => {
+  test("a repository wildcard does not follow an Event Streams event", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.*.stream.7.>",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.stream.8.merge_conflict",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.stream.7.merge_conflict",
+        reply: "_INBOX.followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 3,
+        subject: "notifications.github.acme.widgets.pr.8",
+        reply: "_INBOX.pull-request",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2, 3]);
+  });
   test("a repository wildcard does not follow an unrelated CI copy", () => {
     const { delivery, handed, replies } = setup();
     delivery.setFollowed([
@@ -1484,11 +1514,12 @@ describe("follow filter", () => {
     expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
     expect(seqs(handed)).toEqual([2]);
   });
-  // The shared CI follow table, which the listener's subject index runs too
-  // (packages/envoy/internal/store/subject_index_test.go): a frame is handed exactly when the
-  // listener's index would hand it, so none is dropped in silence after the listener delivered it.
-  test.each(ciFollow.cases)(
-    "the shared CI follow table: $topic on $subject follows: $follows",
+  // The shared table of the kinds a session follows only by naming them, ci and stream, which the
+  // listener's subject index runs too (packages/envoy/internal/store/subject_index_test.go): a
+  // frame is handed exactly when the listener's index would hand it, so none is dropped in silence
+  // after the listener delivered it.
+  test.each(namedOnlyFollow.cases)(
+    "the shared named-only follow table: $topic on $subject follows: $follows",
     (row) => {
       const { delivery, handed } = setup();
       delivery.setFollowed([row.topic]);
