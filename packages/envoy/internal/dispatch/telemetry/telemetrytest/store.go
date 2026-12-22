@@ -347,7 +347,7 @@ func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, help
 // takeDown does action, a stop or a kill, to the server name.
 func (s *Store) takeDown(t testing.TB, name, action string) {
 	t.Helper()
-	s.server(t, name)
+	s.acted(t, name)
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
@@ -359,7 +359,7 @@ func (s *Store) takeDown(t testing.TB, name, action string) {
 // answers /ping, at the addresses Docker gave it at this start.
 func (s *Store) StartServer(t testing.TB, name string) {
 	t.Helper()
-	s.server(t, name)
+	s.acted(t, name)
 	if !s.down[name] {
 		t.Fatalf("start the store's server %s again: it runs", name)
 	}
@@ -376,20 +376,26 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	delete(s.down, name)
 }
 
-// server is the store's server name, failing t where the store has none of that name or runs on
-// servers it was given, which no action reaches.
+// server is the store's server name, failing t where the store has none of that name.
 func (s *Store) server(t testing.TB, name string) helper.Server {
 	t.Helper()
 	for _, server := range s.servers {
 		if server.Name == name {
-			if s.id == "" {
-				t.Fatalf("the store's server %s is one it was given, which the store neither stops nor starts", name)
-			}
 			return server
 		}
 	}
 	t.Fatalf("the store has no server %s; it has %v", name, s.Servers())
 	return helper.Server{}
+}
+
+// acted fails t where the store runs on servers it was given, which no action of the image
+// helper's reaches, or has no server name.
+func (s *Store) acted(t testing.TB, name string) {
+	t.Helper()
+	s.server(t, name)
+	if s.id == "" {
+		t.Fatalf("the store's server %s is one it was given, which the store neither stops nor starts", name)
+	}
 }
 
 // Migrate applies the store's migrations as the schema login, holding no key (a test that runs one
@@ -456,14 +462,31 @@ var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnat
 // binary's deadline less testwait's margin (testwait.Until).
 func (s *Store) Settle(t testing.TB) {
 	t.Helper()
+	s.settle(t, time.Time{})
+}
+
+// SettleBy is Settle bounded by deadline, a phase's own: it fails t where the reader has not taken
+// and acknowledged every message by then, so a phase that settles keeps to its own time and leaves
+// the phases after it theirs.
+func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
+	t.Helper()
+	s.settle(t, deadline)
+}
+
+// settle is Settle, bounded by deadline where it is not zero.
+func (s *Store) settle(t testing.TB, deadline time.Time) {
+	t.Helper()
 	for stream, name := range s.durables {
-		testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
+		info := testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)
 			if err != nil {
 				t.Fatalf("read durable %s: %v", name, err)
 			}
-			return info, info.NumPending == 0 && info.NumAckPending == 0
+			return info, info.NumPending == 0 && info.NumAckPending == 0 || !deadline.IsZero() && !time.Now().Before(deadline)
 		})
+		if info.NumPending != 0 || info.NumAckPending != 0 {
+			t.Fatalf("the reader did not take and acknowledge every message of %s by %s: %d unread, %d unacknowledged", name, deadline.Format(time.RFC3339), info.NumPending, info.NumAckPending)
+		}
 	}
 }
 

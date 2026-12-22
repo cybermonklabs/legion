@@ -211,30 +211,33 @@ check_fact "a refused command line runs no go test" test ! -e "$WORK/go-args"
 # The two-replica rig's tests as runs of them log: the rig's own, k-no-loss and its controls, and
 # its CI cases.
 rig_passed='=== RUN   TestTwoReplicaRig
-    no_loss_test.go:466: two replicas: one message gives one row on clickhouse-1 within 1.204s: 1 messages in events.bus (1 copies), 1 rows of legion_state_events read with FINAL for 1 events
-    no_loss_test.go:466: two replicas: one message gives one row on clickhouse-2 within 0s: 1 messages in events.bus (1 copies), 1 rows of legion_state_events read with FINAL for 1 events
-    no_loss_test.go:482: two replicas: with clickhouse-1 stopped, clickhouse-2 read the message within 3.112s: 1 messages in events.bus (1 copies), 1 rows of legion_state_events read with FINAL for 1 events
-    no_loss_test.go:485: two replicas: clickhouse-1, started again, held it within 0s: 1 messages in events.bus (1 copies), 1 rows of legion_state_events read with FINAL for 1 events
+    no_loss_test.go:651: two replicas: one message gives one row on clickhouse-1 within 1.204s: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []
+    no_loss_test.go:651: two replicas: one message gives one row on clickhouse-2 within 1.21s: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []
+    no_loss_test.go:671: two replicas: with clickhouse-1 stopped, clickhouse-2 read the message whole 3.112s after its publish: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []
+    no_loss_test.go:674: two replicas: clickhouse-1, started again, held it within 2.5s: events.bus: 1 seqs of 1-1 in 1 copies, lacking []; legion_state_events FINAL: 1 rows, seqs of 1-1 not one row []; seqs outside 1-1 []
 --- PASS: TestTwoReplicaRig (122.40s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	122.500s'
 no_loss_passed='=== RUN   TestNoLoss
-    no_loss_test.go:261: k-no-loss: killed clickhouse-2, which the reader inserted into, after message 250 of 1000
-    no_loss_test.go:290: k-no-loss: after the two kills clickhouse-1 holds 1000 messages in events.bus (1031 copies), 1000 rows of legion_state_events read with FINAL for 1000 events
-    no_loss_test.go:297: control: keyed on nothing, the typed view counts the 31 events whose messages the stream delivered again after a kill as 62 rows, two or more each, which the one-row check fails
-    no_loss_test.go:307: k-no-loss: with clickhouse-1 stopped, clickhouse-2 held each of the 100 messages 2.417s after the first publish: 100 messages in events.bus (100 copies), 100 rows of legion_state_events read with FINAL for 100 events
-    no_loss_test.go:330: k-no-loss: after both servers started again clickhouse-2 holds 50 messages in events.bus (50 copies), 50 rows of legion_state_events read with FINAL for 50 events
+    no_loss_test.go:450: k-no-loss: the server'"'"'s kill: the barrier holds the reader'"'"'s insert 813447dd-15c4-4890-8c4e-bff4c58d5d91 on clickhouse-2, begun at 2026-12-22T01:23:54.457Z, of the 25 messages [226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250]
+    no_loss_test.go:454: k-no-loss: the kill of clickhouse-2 met the insert 813447dd-15c4-4890-8c4e-bff4c58d5d91 held on clickhouse-2: it returned at 2026-12-22T01:23:55.834Z, 38.623s before the insert could leave the barrier
+    no_loss_test.go:497: k-no-loss: after the two kills clickhouse-1 holds events.bus: 1000 seqs of 1-1000 in 1050 copies, lacking []; legion_state_events FINAL: 1000 rows, seqs of 1-1000 not one row []; seqs outside 1-1000 []
+    no_loss_test.go:391: control: the reader'"'"'s kill: on clickhouse-1 the 25 messages of the held insert 65ca6f93-001d-460d-b35d-f244b9dbc351 are 50 copies in events.bus, each message'"'"'s copies of one envelope event_id; keyed on nothing the typed view counts their events as 50 rows, which the one-row check fails, and legion_state_events FINAL as one row each; keyed on the envelope'"'"'s event_id they would be 25 rows, since a delivery again carries its envelope
+    no_loss_test.go:438: control: on clickhouse-1 one owner event published in two envelopes of two event_ids is 2 rows of a replacing table keyed on the envelope'"'"'s event_id and 1 row of legion_state_events FINAL, keyed on the owner'"'"'s event
+    no_loss_test.go:512: k-no-loss: with clickhouse-1 stopped, clickhouse-2 held each of the 100 messages whole 2.417s after the first publish, inside the 1m0s bound: events.bus: 100 seqs of 1-100 in 100 copies, lacking []; legion_state_events FINAL: 100 rows, seqs of 1-100 not one row []; seqs outside 1-100 []
+    no_loss_test.go:542: k-no-loss: after both servers started again clickhouse-2 holds events.bus: 50 seqs of 1-50 in 50 copies, lacking []; legion_state_events FINAL: 50 rows, seqs of 1-50 not one row []; seqs outside 1-50 []
 --- PASS: TestNoLoss (690.10s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	690.200s'
 controls_passed='=== RUN   TestNoLossControls
-    no_loss_test.go:344: control: with clickhouse-2 stopped, the reader at quorum 2 logged TOO_FEW_LIVE_REPLICAS 3 times in 4.01s and clickhouse-1 holds none of the 100 messages
-    no_loss_test.go:372: control: the reader that falls back to drop acknowledged each of the 50 messages (0 unread, 0 unacknowledged) and clickhouse-1 holds 0 messages in events.bus (0 copies), 0 rows of legion_state_events read with FINAL for 0 events; events.bus lacks [1 2 3], so the check of the last batch fails on it
+    no_loss_test.go:612: control: with clickhouse-2 stopped, the reader at quorum 2 logged ClickHouse'"'"'s error 285 (code: 285) 3 times in 4.01s, clickhouse-1'"'"'s system.errors counts it 3 times, 0 before, and clickhouse-1 holds none of the 100 messages
+    no_loss_test.go:752: control: with both servers stopped, the reader that falls back to drop moved the durable'"'"'s acknowledgement floor by exactly the 50 messages published, from 412 to 462, in 50 deliveries
+    no_loss_test.go:762: control: after both servers started again clickhouse-1 holds no row of the 50 messages, raw or typed, so the check of the last batch fails on the reader that falls back to drop
 --- PASS: TestNoLossControls (240.00s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	240.100s'
 ci_passed='=== RUN   TestNoLossCICases
-    no_loss_test.go:517: CI cases on clickhouse-1: a redelivery after the 2m0s duplicate window, a fan-out copy on a second subject and a second App'"'"'s delivery are 4 messages in events.bus and 1 row of events.ci_jobs read with FINAL (keyed on nothing, 4 rows, deliveries a,b)
+    no_loss_test.go:918: CI cases on clickhouse-1: a redelivery after the 2m0s duplicate window, a fan-out copy on a second subject and a second App'"'"'s delivery are exactly the four messages published in events.bus and one row of events.ci_jobs read with FINAL, "acme/no-loss\t9100\t1\t421337\tcompleted\tb" (keyed on nothing, 4 rows)
 --- PASS: TestNoLossCICases (190.00s)
 PASS
 ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	190.100s'
@@ -247,10 +250,10 @@ record TestNoLossCICases "$ci_passed" 0
 run_rig --replicas 2
 check_row "a two-replica run whose four tests passed" 0 "passed=4 failed=0"
 check_row "a two-replica run prints the rig's one row read from each server" 0 "one message gives one row on clickhouse-2"
-check_row "a two-replica run prints the read from the other server with one stopped" 0 "with clickhouse-1 stopped, clickhouse-2 read the message within"
-check_row "a two-replica run prints k-no-loss's counts" 0 "after the two kills clickhouse-1 holds 1000 messages in events.bus"
-check_row "a two-replica run prints the quorum control" 0 "the reader at quorum 2 logged TOO_FEW_LIVE_REPLICAS"
-check_row "a two-replica run prints the CI cases" 0 "1 row of events.ci_jobs read with FINAL"
+check_row "a two-replica run prints the read from the other server with one stopped" 0 "with clickhouse-1 stopped, clickhouse-2 read the message whole"
+check_row "a two-replica run prints k-no-loss's counts" 0 "after the two kills clickhouse-1 holds events.bus: 1000 seqs of 1-1000"
+check_row "a two-replica run prints the quorum control" 0 "the reader at quorum 2 logged ClickHouse's error 285 (code: 285)"
+check_row "a two-replica run prints the CI cases" 0 "one row of events.ci_jobs read with FINAL"
 for run in TestTwoReplicaRig TestNoLoss TestNoLossControls TestNoLossCICases; do
   check_fact "--replicas 2 runs $run of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^$run\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
 done
@@ -260,7 +263,7 @@ check_fact "--replicas 2 hands go test no case" test "$(sort -u "$WORK/go-events
 record
 record TestTwoReplicaRig "$rig_passed" 0
 record TestNoLoss '=== RUN   TestNoLoss
-    no_loss_test.go:170: k-no-loss one replica down: clickhouse-2 did not hold each of the 100 messages and one row of each event within 1m0s: it holds 97 messages in events.bus (97 copies), 97 rows of legion_state_events read with FINAL for 97 events; events.bus lacks [12 40 77]
+    no_loss_test.go:510: k-no-loss: with clickhouse-1 stopped, clickhouse-2 did not hold each of the 100 messages whole within 1m0s of the first publish: read at 2026-12-22T01:40:00.001Z: events.bus: 97 seqs of 1-100 in 97 copies, lacking [12 40 77]; legion_state_events FINAL: 97 rows, seqs of 1-100 not one row [12 40 77]; seqs outside 1-100 []; the last read failed: context deadline exceeded
 --- FAIL: TestNoLoss (400.00s)
 FAIL
 FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	400.100s' 1
@@ -268,7 +271,7 @@ record TestNoLossControls "$controls_passed" 0
 record TestNoLossCICases "$ci_passed" 0
 run_rig --replicas 2
 check_row "a two-replica run whose k-no-loss failed" 1 "passed=3 failed=1"
-check_row "a two-replica run prints k-no-loss's failed check" 1 "did not hold each of the 100 messages and one row of each event within 1m0s"
+check_row "a two-replica run prints k-no-loss's failed check" 1 "did not hold each of the 100 messages whole within 1m0s of the first publish"
 
 record
 record TestTwoReplicaRig "$rig_passed" 0

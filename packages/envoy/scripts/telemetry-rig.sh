@@ -63,20 +63,31 @@
 # as its pod's deletion does, kill it with SIGKILL, and start it again on the disk it had, and
 # KillReader kills the reader's process. The tests:
 #   - TestTwoReplicaRig, the rig's own: one message gives one row read from each server; with one
-#     stopped, or killed, a message is read from the other within 60 seconds, and the stopped one,
-#     started again, holds it;
-#   - TestNoLoss, k-no-loss of INFRA-979's Verification: 1,000 messages while the server the
-#     reader inserts into is killed and started again and the reader's process is killed and
-#     started anew, 100 with that server stopped, read from the other within 60 seconds, and 50
-#     with both stopped for 5 minutes, each message in events.bus and each event one row;
-#   - TestNoLossControls, its controls of the reader: pointed at a stopped replica alone, it stores
-#     nothing within the 60 seconds, so the check of one replica down fails; at quorum 2 with one
-#     replica stopped it is refused with TOO_FEW_LIVE_REPLICAS and stores none; with a fallback to
-#     the drop output and both servers stopped it acknowledges what it never stored, and the check
-#     fails on it;
+#     stopped, or killed, a message is read whole from the other within 60 seconds of its publish,
+#     every read bounded by that deadline, and the stopped one, started again, holds it;
+#   - TestNoLoss, k-no-loss of INFRA-979's Verification: 1,000 messages through two kills, each
+#     while a barrier of the test's own holds the reader's insert of one message on the server
+#     that runs it (telemetrytest.InsertBarrier), logged by its server, query id and messages:
+#     that server is killed and started again, then the reader is killed and started anew, and the
+#     store inserts the held messages again after each; 100 with one server stopped, read from the
+#     other within 60 seconds; and 50 with both stopped for 5 minutes, which the durable holds
+#     unacknowledged. Each server holds exactly each batch's messages in events.bus and each event
+#     as one row. Its controls: each kill's held messages are two copies or more of one envelope,
+#     which a store that dropped the key would count twice, and one owner event republished in a
+#     fresh envelope is two rows keyed on the envelope's event_id and one keyed on the owner's;
+#   - TestNoLossControls, its controls of the reader and of the 60-second check: pointed at a
+#     stopped replica alone, the reader stores nothing within the 60 seconds, so the check of one
+#     replica down fails; at quorum 2 with one replica stopped it is refused with ClickHouse's
+#     error 285, which the reader logs as "code: 285", and stores none; a last message published
+#     after the bound fails the check; with a fallback to the drop output, warmed by an insert
+#     while both servers run, and both servers then stopped, it acknowledges exactly the 50
+#     messages it never stored, and the check fails on it;
 #   - TestNoLossCICases, k-no-loss's CI cases: a GitHub redelivery after the CI stream's duplicate
-#     window, a fan-out copy on a second subject and a second App's delivery of one job are one
-#     row of events.ci_jobs on each server.
+#     window, a fan-out copy on a second subject and a second App's delivery of one job, each
+#     under the Nats-Msg-Id and source_event_id the listener's publisher gives it, are exactly
+#     those four messages in events.bus and one row of events.ci_jobs on each server.
+# Each test's phases have times of their own, so a slow phase fails itself rather than spend the
+# time of the phases after it.
 # It takes no case, since its tests publish their own messages, and it runs its own servers, so it
 # refuses TELEMETRY_CLICKHOUSE_URL, TELEMETRY_NATS_URL and TELEMETRY_READER_BIN.
 #
