@@ -1033,7 +1033,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	predecessor := e.followedChangeMerge(*issue, pr)
+	predecessor := e.IsChangePredecessor(*issue, pr)
 	wasStopped := stoppedChild(*issue)
 	stoppedOwn := false
 	if wasStopped && !predecessor {
@@ -2230,7 +2230,7 @@ func (e *Engine) takeProvedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 	if !record.InWorkflow(s.issue) || pr == nil || pr.State != record.PullRequestMerged {
 		return mergeTakeOutcome{}, nil
 	}
-	if e.followedChangeMerge(s.issue, pr) {
+	if e.IsChangePredecessor(s.issue, pr) {
 		return mergeTakeOutcome{stays: "the pull request is the merge the next change follows"}, nil
 	}
 	if stoppedChild(s.issue) {
@@ -2242,8 +2242,10 @@ func (e *Engine) takeProvedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 	return e.takeMerge(ctx, tx, s, pr, applied)
 }
 
-func (e *Engine) followedChangeMerge(issue record.Issue, pr *record.PullRequest) bool {
-	return record.OnNextChange(issue) && e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows)
+// IsChangePredecessor identifies the historical merge the current next change follows.
+// The row remains in history but is not a pull request of the current work.
+func (e *Engine) IsChangePredecessor(issue record.Issue, pr *record.PullRequest) bool {
+	return pr != nil && record.OnNextChange(issue) && e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows)
 }
 
 // mergeTakeOutcome distinguishes an entry into verifying from an unmet condition or a deferred take.

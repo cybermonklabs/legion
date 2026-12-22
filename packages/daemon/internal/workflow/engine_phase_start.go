@@ -149,7 +149,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 		pr = pull.row
-		if pr != nil && e.followedChangeMerge(issue, pr) {
+		if e.IsChangePredecessor(issue, pr) {
 			// The earlier merge is history, not a pull request the new merger can take.
 			pr, pull = nil, decidedPull(nil)
 		} else if pr == nil {

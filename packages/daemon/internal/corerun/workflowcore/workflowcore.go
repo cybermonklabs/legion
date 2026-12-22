@@ -100,6 +100,8 @@ type Engine interface {
 	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
 	// which no reader of the issue's work takes as the issue's.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
+	// IsChangePredecessor identifies the historical merge the current next change follows.
+	IsChangePredecessor(issue record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.

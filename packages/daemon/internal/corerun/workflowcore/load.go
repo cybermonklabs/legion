@@ -348,7 +348,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	if pr != nil {
+	if pr != nil && !c.flow.IsChangePredecessor(issue, pr) {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
@@ -443,7 +443,7 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if err != nil {
 		return err
 	}
-	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+	if pr != nil && (c.flow.LeftBehind(&issue, pr) || c.flow.IsChangePredecessor(issue, pr)) {
 		pr = nil
 	}
 	if pr != nil {
