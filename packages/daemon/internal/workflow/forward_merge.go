@@ -158,8 +158,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, nil
 	}
 	pr := &prs[at]
-	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Base != row.BaseBranch ||
-		pr.HeadSHA != row.Head || pr.ForwardRead == nil {
+	if pr.State != record.PullRequestOpen || !row.MatchesPullRequest(*pr, issue.Generation) || pr.ForwardRead == nil {
 		return nil, nil
 	}
 	if read := pr.ForwardRead; read.ForwardMergeRead != row || read.Answer != nil {

@@ -220,7 +220,7 @@ type Task struct {
 	Forward Forward
 	// An existing pull request supplies its own PassedHead, not an implementation pass.
 	PullRequestWork bool
-	// ForwardHistory holds earlier decisions for this head and base, by source head.
+	// ForwardHistory holds earlier decisions for this pull request's head, by source head.
 	// Only tasks whose work is an existing pull request use it.
 	ForwardHistory []Forward
 }

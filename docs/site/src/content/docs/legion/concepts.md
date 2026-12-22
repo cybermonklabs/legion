@@ -272,6 +272,7 @@ A later version cannot give a bound pull request to another task.
 Legion refuses a plan that names a pull request in another repository.
 If GitHub cannot supply a head branch in the issue's repository, such as when the branch is in a fork, Legion tells the architect and does not assign the pull request.
 At the merge gate, an update that consists only of merges of main does not require a new test, review or owner acceptance from Legion.
+Changing the base branch without changing the head of the same pull request does not make Legion check those passes again.
 The repository's required checks still apply.
 If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with that reason.
 Legion wakes the named tester or reviewer, or tells the owner if the plan names no such step.

@@ -368,7 +368,7 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 	}
 }
 
-func TestCarryReadsKeepDecidedPairsForTheSameHeadAndBase(t *testing.T) {
+func TestCarryReadsKeepDecidedPairsForTheSameHeadAcrossBaseChange(t *testing.T) {
 	t.Parallel()
 	f := approvedAcceptanceFixture(t)
 	pr := f.pulls["d"]
@@ -417,21 +417,32 @@ func TestCarryReadsKeepDecidedPairsForTheSameHeadAndBase(t *testing.T) {
 		}
 		return stored.History
 	}
+	assertHistory := func(after string) {
+		t.Helper()
+		got := history()
+		if rejected, ok := got["h2"]; len(got) != 2 || !got["h1"] || !ok || rejected {
+			t.Errorf("after %s, stored earlier answers = %v; want h1 accepted and h2 rejected", after, got)
+		}
+	}
 	f.answerForwardRead(queue("h1"), true)
 	f.answerForwardRead(queue("h2"), false)
 	pending := queue("h3")
-	got := history()
-	if rejected, ok := got["h2"]; len(got) != 2 || !got["h1"] || !ok || rejected {
-		t.Errorf("after queuing h3, stored earlier answers = %v; want h1 accepted and h2 rejected", got)
-	}
+	assertHistory("queuing h3")
 
 	setBase("release")
-	if got := history(); len(got) != 0 {
-		t.Errorf("after changing the base, stored earlier answers = %v; want none", got)
+	assertHistory("changing the base")
+	if next := queue("h3"); next != pending {
+		t.Errorf("read after changing the base = %+v; want to keep the pending read %+v", next, pending)
 	}
-	if next := queue("h3"); next.ID == pending.ID || next.BaseBranch != "release" {
-		t.Errorf("read after changing the base = %+v; want a new read on release, not %+v", next, pending)
+	f.answerForwardRead(pending, true)
+	got := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number].ForwardRead
+	if got == nil || got.ID != pending.ID || got.Answer == nil {
+		t.Fatalf("stored read after applying the pre-retarget answer = %+v; want the answered read %s", got, pending.ID)
 	}
+	if carries, decided := got.Answer.Carries(); !decided || !carries {
+		t.Errorf("stored answer = %+v; want the pass carried", got.Answer)
+	}
+	assertHistory("applying the pre-retarget answer")
 }
 
 // approvedAcceptanceFixture is D of TestAPassCarriesAcrossAMergeOfMainToTheMergesGate at its

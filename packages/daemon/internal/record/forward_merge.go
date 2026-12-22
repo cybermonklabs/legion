@@ -14,7 +14,7 @@ type ForwardRead struct {
 	ForwardMergeRead
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
 	Clean  bool                         `json:"clean,omitempty"`
-	// History holds earlier decided answers, by source head, in this read's head and base scope.
+	// History holds earlier decided answers for this pull request's head, by source head.
 	History map[string]bool `json:"history,omitempty"`
 }
 
@@ -22,8 +22,8 @@ type ForwardRead struct {
 // From is the current reviewer row's approved head, never inferred from a push's previous head,
 // or, for a Carry read, the head of a pass of the task. An empty From still queues the
 // observation, which the executor records as not read. ID names this observation even if a later
-// push returns to the same head. The remaining fields fence its generation, task, repository, PR,
-// head and base branch at execution and fact application.
+// push returns to the same head. Generation, task, repository, PR number and head identify the
+// work it applies to. BaseBranch is an input to the query, not part of that identity.
 //
 // Carry marks the read a pass of the task waits for (the workflow core's read_forward): whether
 // only merges of main lead from the head of that pass to the pull request's head. It stands in any
@@ -45,10 +45,10 @@ type ForwardMergeRead struct {
 }
 
 // MatchesPullRequest reports whether the read belongs to this generation, task, and pull request
-// at its current head and base branch.
+// at its current head.
 func (r ForwardMergeRead) MatchesPullRequest(pr PullRequest, generation uint64) bool {
 	return r.Generation == generation && r.Task == pr.Task && strings.EqualFold(r.Repo, pr.Repo) &&
-		r.Number == pr.Number && r.Head == pr.HeadSHA && r.BaseBranch == pr.Base
+		r.Number == pr.Number && r.Head == pr.HeadSHA
 }
 
 func (ForwardMergeRead) OutboxKind() OutboxKind { return OutboxKindForwardMergeRead }

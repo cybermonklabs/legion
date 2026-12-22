@@ -126,6 +126,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a plan that names a pull request in another repository.
   If the read cannot find the pull request's head in the issue's repository, as with a fork, the task stays unbound and Legion tells the architect.
   At the merge gate, a head reached only through merges of main keeps every pass, including the owner's acceptance.
+  Changing the base branch without changing the head of the same pull request keeps its existing forward reads.
   If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with the reason and no step.
   Legion wakes the named attester, or tells the owner if the plan names none, without moving the task out of merging.
   An issue that Dispatch opened for a pull request no issue owned carries that pull request, and with no plan of its owner its default task has it as its work and runs the project's default steps less every implementation step.

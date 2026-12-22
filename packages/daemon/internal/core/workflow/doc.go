@@ -93,8 +93,8 @@
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
 //     Forward says whether only merges of main carry one head of the task's pull request to another.
-//     For existing pull request work, ForwardHistory keeps earlier answers for the current head and
-//     base, so a new read does not replace an answer for another source head.
+//     For existing pull request work, ForwardHistory keeps earlier answers for the current head,
+//     so a new read does not replace an answer for another source head.
 //     PullRequestWork says the task attests that existing pull request. Needs gate the task's start;
 //     they neither supply attestation inputs nor cause a join into its branch.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,

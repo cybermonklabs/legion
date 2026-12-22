@@ -86,7 +86,7 @@ func putPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, insertOnly b
 	}
 	if pr.ForwardRead != nil {
 		read := *pr.ForwardRead
-		if read.Head != pr.HeadSHA || read.BaseBranch != pr.Base {
+		if read.Head != pr.HeadSHA {
 			read.History = nil
 		}
 		if forwardRead, err = json.Marshal(read); err != nil {
