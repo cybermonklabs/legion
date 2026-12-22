@@ -903,14 +903,17 @@ func relatedMeaningRead(
 // (relatedPostsIndexed). Where that form reads search_items and no search items worker runs in the
 // process, as in every server a test builds, it drains search_items_queue first
 // (drainSearchItemsBeforeSearch), so the check reads every write committed before it, as a search
-// of the present does.
+// of the present does. The drain writes search_items in the worker's stead, no part of the
+// request's own work, so its transactions take no step of the request's (store.WithoutBeforeCommit):
+// a keyed check writes nothing and leaves its Idempotency-Key uncommitted
+// (markRequestKeyCommitted).
 func (s *server) relatedStatementsNow(ctx context.Context) (relatedStatements, error) {
 	posts, err := s.relatedPostsIndexed(ctx)
 	if err != nil {
 		return relatedStatements{}, err
 	}
 	if posts {
-		if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+		if err := s.drainSearchItemsBeforeSearch(store.WithoutBeforeCommit(ctx)); err != nil {
 			return relatedStatements{}, err
 		}
 	}
