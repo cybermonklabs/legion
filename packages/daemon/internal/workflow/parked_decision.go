@@ -34,12 +34,6 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 		return err
 	}
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
-	decision.Issue = key
-	if outcome == record.RelaySent {
-		if err := ApplyParkedDecision(ctx, tx, e.store, *root, decision, "", e.cfg.Steps, e.now()); err != nil {
-			return err
-		}
-	}
 	switch outcome {
 	case record.RelaySent:
 		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree goes to the controller", args...)

@@ -348,12 +348,9 @@ func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
 // generation, takes a session's reply live in that generation, and the next boot's catch-up of
 // the second generation applies it under that generation's row. The deploy edge: a store holding
 // the old release's mark alone, the root's cursor past it, reads the envelope back once, changes
-// nothing and records the position. And the race of a person's handover: a labelled root waits at
-// boot while Dispatch shows a person parked it and then approved its spec; the catch-up applies
-// the approval with no `dispatch-<id>` mark, since the live path prepares an approval; the park's
-// envelope and then the approval's come on the bus while the fake holds every status write, the
-// approval takes one read, and once the writes are released one `todo` write for the root reaches
-// the fake.
+// nothing and records the position. When the catch-up applies a person's approval, it marks
+// both ids just as it does for the answer. A separate issue update still reaches the live
+// handlers, and the approval's later delivery is a duplicate with no read or status write.
 //
 // The second generation takes the session's reply only once its promotion has handed it its tree
 // (record.Store.StartHandout, in the transaction that writes the root in_progress): a reply the
@@ -406,7 +403,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.showDraft("spec-"+raced, 1)
 	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{GateVersion: 1, Artifact: "spec-" + raced, Since: record.EventMark{Seq: 6}}, 10,
 		record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced, LatestVersion: 1})
-	r.board.placeParked(raced, "backlog", "spec-"+raced)
+	r.board.place(raced, "backlog", "", true)
 	park := r.issueUpdated(raced, "backlog", 9)
 	approval := r.approval(raced, "spec-"+raced, 1, 10, busPerson)
 	r.store(park)
@@ -489,21 +486,36 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		}
 	})
 
-	t.Run("the race of a person's handover", func(t *testing.T) {
+	t.Run("the catch-up's approval also makes its live delivery a duplicate", func(t *testing.T) {
 		testwait.Eventually(t, "the catch-up's mark of "+raced+"'s approval", func() bool { return r.processedAs("daemon", catchUpMark(raced, 1, 10)) })
-		if id := fmt.Sprintf("dispatch-%d", approval.ID); r.processedAs("dispatch", id) {
-			t.Fatalf("processed_events holds (dispatch, %s), want none: the live path prepares a person's approval, so the catch-up leaves it unmarked", id)
+		approvalID := fmt.Sprintf("dispatch-%d", approval.ID)
+		if !r.processedAs("dispatch", approvalID) {
+			t.Fatalf("processed_events holds no (dispatch, %s), want it beside the catch-up's own mark", approvalID)
 		}
-		release := r.board.holdWrites()
+		if r.processedAs("dispatch", fmt.Sprintf("dispatch-%d", park.ID)) {
+			t.Fatalf("catch-up marked the issue update %d before live delivery", park.ID)
+		}
 		r.applied(park)
-		r.handled(r.publish(approval))
-		if reads := r.board.idReadsOf(approval.ID); len(reads) != 1 {
-			t.Fatalf("the fake's reads of event %d = %v, want one: the approval's live delivery takes its read", approval.ID, reads)
+		if reads := r.board.idReadsOf(park.ID); len(reads) != 1 {
+			t.Fatalf("the fake's reads of the issue update %d = %v, want one on live delivery", park.ID, reads)
 		}
-		release()
-		r.waitDelivered(raced)
-		if got := r.todoWrites(raced); got != 1 {
-			t.Fatalf("todo writes of %s = %d, want one: the person's handover", raced, got)
+		r.handled(r.publish(approval))
+		if reads := r.board.idReadsOf(approval.ID); len(reads) != 0 {
+			t.Fatalf("the fake's reads of the already applied approval %d = %v, want none", approval.ID, reads)
+		}
+		if lines := r.lines("an intake fact was delivered again and dropped as already applied", map[string]any{"event_id": approvalID}); len(lines) != 1 {
+			t.Fatalf("duplicate lines of %s = %v, want one", approvalID, lines)
+		}
+		if shown := r.board.statusOf(raced); shown != "backlog" {
+			t.Fatalf("%s after catch-up and live delivery = %s, want backlog", raced, shown)
+		}
+		var queued int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox
+			where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo'`, raced).Scan(&queued); err != nil {
+			t.Fatalf("read queued todo writes of %s: %v", raced, err)
+		}
+		if wrote := r.todoWrites(raced); queued != 0 || wrote != 0 {
+			t.Fatalf("%s has %d queued and %d delivered todo writes, want zero for both", raced, queued, wrote)
 		}
 	})
 

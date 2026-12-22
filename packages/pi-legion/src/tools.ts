@@ -811,7 +811,7 @@ function escalationDestination(value: unknown, operation: string, issue: string,
   }
   if (parsed.data === "parent" && issue === tree) {
     throw new Error(
-      `${operation}: This root has no parent architect. Use to: person or to: operator.`
+      `${operation}: This root has no parent architect. Use to: person.`
     );
   }
   return parsed.data;
@@ -1097,7 +1097,6 @@ export function createLegionTool(deps: {
         "Give the requested action and evidence in reason. " +
         "For both operations, use to=parent for a remedy the parent issue's architect owns. " +
         "Use to=person for a decision that only a person can make. The daemon opens a Dispatch ask on the issue. " +
-        "Use to=operator for a fault that requires the operator. The daemon records an operator fault. " +
         "A root issue cannot select parent because it has no parent architect in its Legion tree. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +

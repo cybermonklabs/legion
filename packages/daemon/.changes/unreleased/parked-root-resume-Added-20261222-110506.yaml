@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-    The daemon asks in Dispatch whether to resume a parked root. A person's Resume selection returns that root to admission. A controller park also ends when a person's approval opens the exact gate the root waited on. Other daemon asks cannot restart parked work.
-time: 2026-12-22T11:05:06Z
-custom:
-    Issue: INFRA-9487

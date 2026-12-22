@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -124,6 +125,8 @@ type rigOptions struct {
 	shared *rig
 	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
 	listenerBinary string
+	// checkoutListenerGrant lets a mixed-version cutover exercise the checkout listener's grant.
+	checkoutListenerGrant bool
 	// listenerEnv configures the listener process for the proof.
 	listenerEnv []string
 	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
@@ -219,6 +222,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	var grants rigGrants
 	if opts.shared == nil {
 		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		if opts.checkoutListenerGrant {
+			g := natsgrant.ListenerHost(grants.Machine)
+			grants.Listener = natsGrant{
+				Publish:   natsRules{Allow: g.Publish, Deny: g.PublishDeny},
+				Subscribe: natsRules{Allow: g.Subscribe, Deny: g.SubscribeDeny},
+			}
+		}
 		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
 	}
 	listenerBinary, listenerRevision := opts.listenerBinary, ""

@@ -269,7 +269,14 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-// Redelivery cannot send an alert a missing topic has nowhere to receive.
+// A failed run whose alert has no topic to go to (a rebuilt project's daemon started with no
+// alert topic, alertline.ErrNoTopic) is acknowledged at its first delivery: no redelivery reaches a
+// person while the daemon runs with no topic, and a give-up would queue an intake-gave-up notice,
+// which is a wake the controller is told. The route writes the run's alert line and its line at
+// ERROR; no failure is recorded and nothing is given up, though the bound here gives a message up
+// at its second failed delivery and the project's controller is registered, so a nak would show
+// as a give-up notice. The control is TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain, whose
+// refused publish is naked and delivered again.
 func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,9 +307,6 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	}
 	if failures != 0 {
 		t.Fatalf("the run left %d intake failures, want none: an alert with no topic is no failed delivery", failures)
-	}
-	if batches, count := intakeFaultBatches(t, pool); batches != 0 || count != 0 {
-		t.Fatalf("the run opened %d intake fault batches counting %d give-ups; want none", batches, count)
 	}
 	if notices, _ := giveUpNotices(t, pool); notices != 0 {
 		t.Fatalf("the run queued %d intake-gave-up notices, want none: the controller is told no watched run", notices)
@@ -532,7 +536,6 @@ func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {
 		alert, alerts := watchedRunAlert(context.Background(), spec, step.run)
-		alert = spec.watched.folds.fold(step.run, alert, spec.Clock.Now)
 		link := step.link
 		if link == "" {
 			link = runLink(step.run)

@@ -1,9 +1,0 @@
-kind: Added
-body: >-
-  Read faults that need an operator with `legion faults --since 24h`.
-  The daemon keeps the evidence even when no controller is registered.
-  `legion state --json` lists the 100 newest faults.
-  The daemon tries an ordinary retry on an eligible failed root architect claim before it records a fault.
-time: 2026-12-22T08:30:01Z
-custom:
-    Issue: operator-faults

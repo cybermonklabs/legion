@@ -810,9 +810,21 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
+			// A direct frame marked for this role is a role copy too (takenFrame).
+			item := frame.envelope()
+			if cfg.messageWithdrawn(ctx, frame.role, item) {
+				letter, msgID := keptRoleDeadLetter(frame.role, message, item, cfg.now(), keptRoleDrop{reason: deadLetterWithdrawn})
+				if err := cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID); err != nil {
+					if !forwardRefused(err) {
+						return stop(fmt.Errorf("report the withdrawal of role %s's message %s: %w", frame.role, item.EventID, err))
+					}
+					cfg.logger.Error("listener withdrawal report was refused", slog.String("role", frame.role), slog.String("error", err.Error()))
+				}
+				next = message.Sequence + 1
+				continue
+			}
 			// Even an unanswered publish might have stored a copy.
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
-			item := frame.envelope()
 			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time)); err != nil {
 				return stop(err)
 			}

@@ -15,6 +15,8 @@ type Envelope struct {
 	SourceDedupeKey   string            `json:"source_dedupe_key,omitempty"`
 	Topic             string            `json:"topic"`
 	DedupeKey         string            `json:"dedupe_key"`
+	OriginKey         string            `json:"origin_key,omitempty"`
+	OriginSession     string            `json:"origin_session,omitempty"`
 	IssuedAt          int64             `json:"issued_at"`
 	ExpiresAt         *int64            `json:"expires_at,omitempty"`
 	KeptAt            *int64            `json:"kept_at,omitempty"`
@@ -66,6 +68,12 @@ func (e Envelope) Validate() error {
 	}
 	if e.SourceDedupeKey != "" && strings.TrimSpace(e.SourceDedupeKey) == "" {
 		return fmt.Errorf("source_dedupe_key must not be empty")
+	}
+	if e.OriginKey != "" && strings.TrimSpace(e.OriginKey) == "" {
+		return fmt.Errorf("origin_key must not be empty")
+	}
+	if e.OriginSession != "" && strings.TrimSpace(e.OriginSession) == "" {
+		return fmt.Errorf("origin_session must not be empty")
 	}
 	if e.Role != "" && strings.TrimSpace(e.Role) == "" {
 		return fmt.Errorf("role must not be empty")

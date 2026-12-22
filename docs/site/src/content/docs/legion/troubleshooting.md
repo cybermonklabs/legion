@@ -10,26 +10,6 @@ is wrong and, usually, what to do. This page collects the ones an operator or a 
 by where they show up. The commands assume `legion.yaml` and the operator token are in the current
 directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
-## Read operator faults
-
-`legion state --json` lists the latest 100 faults for the project under `operatorFaults`.
-Run `legion faults --since 24h --json` to read every fault that opened in the past 24 hours.
-Without `--since`, the command lists the full history.
-Each fault names the issue, or the project for a project-wide fault, and includes its evidence.
-The daemon keeps these records even if no controller is registered.
-For an issue fault, Dispatch also keeps a message on the issue.
-The daemon does not send the controller copies of these intake, architect, provider or pod faults.
-
-To receive new faults, choose a session with access to the project.
-In that session, use `envoy_role_set` with `{"role":"legion-example-operator"}` for project `EXAMPLE`.
-The daemon sends each fault and its evidence to the live holder of that role.
-When nobody holds it, the daemon keeps pending notices in its database and retries.
-The first upgrade queues notices for faults already recorded.
-
-Run `legion state` to see how many operator notices still wait for Envoy to accept them.
-The same count is `operatorNoticesPending` in `legion state --json`.
-The daemon sends the intake give-up notice after the one-minute count closes.
-
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
@@ -647,7 +627,7 @@ on an approval that Dispatch records as a person's, or on Dispatch's carry of on
 ([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
 person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
 whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
+opens no gate and ends no step's wait on an ancestor's approval. For each
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
 reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
@@ -725,36 +705,20 @@ A confirmed miss closes its give-up record as `no fact`, with `replay` on the wa
 A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
-## A parked tree did not come back after a decision
+## Restart a root in backlog or icebox
 
-A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
-on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
-itself; an approval Dispatch
-carries from an earlier one does not count, and neither does an approval the daemon applies after
-the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
-person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+Set the root to `todo` with its `legion` label still on. A person's answer or approval
+does not move it. The architect's first task names the decisions the daemon kept for it.
+The JSON log names the issue and root on each of these lines, except where noted:
 
 - `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
   tree goes to the controller`: the daemon queued the decision for the controller, which receives
   it once a session holds the controller's claim. A changes request's publish first asks again
   whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
   request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
-- `workflow: a person's approval of a parked root is older than a change of the root's status; the
-  root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
+  approved version, and the controller is not told. If a person sets the root to `todo` before
+  the row runs, clearing the old tree ends the row instead, with `workflow: a queued changes
+  request finished unpublished at its generation's clear: the person's approval followed it`.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
   that version or a later one after the decision, so the controller is not told of a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request
@@ -942,10 +906,10 @@ For a Claude Code claim, a prompt's provider error counts in no run if the daemo
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim goes to the issue's architect.
-A run of a child architect's claim goes to its parent's architect.
-For the root architect's claim, the daemon records an operator fault.
-The count does not hold or stop the claim. A prompt's task is still kept and sent again on the
+A run of a phase worker's claim is told to the architect that owns the issue and to the project's
+controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
+child's own architect's claim to the architect above that child and the controller. Nothing is held
+and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
@@ -982,14 +946,19 @@ A refusal of the controller's own claim is told to nobody. Its log lines are the
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
-The architect uses `escalate` with `to: "operator"`. The reason includes the claim and the notice.
-The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
-The notice tells the operator where to find those lines.
+When reporting the daemon defect, include the claim, its two log lines, SQLSTATE, and the constraint name.
+The notice says where to find the log lines.
 
-**When the memory guard or the kernel ends a process in the controller's pod**, read the project-level `memory-guard-kill` fault.
-The fault names the executable without arguments, its process ID, the pod, the measured memory and the limit.
-Repeated reports of the same kill record one fault.
-Normal supervision recovers the session if the kernel stopped its agent.
+**When the memory guard of the controller's own pod ends one of the controller's programs**, the
+controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
+`tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
+notice names the program by its executable, with none of its arguments, and its pid, the memory
+it held, the pod's reading and the pod's limit. The controller's session and the pod's other
+processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
+sends twice is still one notice. The notice's own reason tells the controller what to do: not to
+run the same program again unchanged, but to bound its output or send heavy work where the
+deployment's instructions say. An `eval` cell of the controller that answered
+`Kernel died during execution; completion is uncertain` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on) the daemon stops relaunching it and holds the issue. The daemon logs JSON
@@ -1451,8 +1420,9 @@ whose `legion` calls this daemon refuses is given its task only once the process
 starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
 whole of the refusal.
 
-The state carries no per-claim record of a refresh that is not finishing.
-An update-round fault refers to a pod replacement, not to a refresh.
+Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
+refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
+a pod update round, never of a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -1566,7 +1536,10 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
+- **`retry`** (a failed architect): the daemon first retries an eligible root claim on its existing session.
+  If it cannot restore the architect, look for `admission: the daemon cannot recover a root architect` in its log.
+  That line includes the claim and launch, the pending task and any recorded failure.
+  To retry manually, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
@@ -2807,8 +2780,9 @@ as handled and moves past it. The daemon writes one error line, `intake: a messa
 with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
 start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
 in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it.
-The `intake-gave-up` operator fault counts the give-ups in one minute and names up to 100 of them.
+discard closes it. While a controller is registered, the daemon also tells it: one
+`intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
+(`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2842,7 +2816,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
-   Use the intake record IDs in the fault to find the full errors.
+   The controller reads the counts in `read_state`'s summary, as
+   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
    `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
    `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
@@ -3155,8 +3130,9 @@ tells nothing: that completion decides the issue.
     settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
     its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
     message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps` and in
-    its minute's `intake-gave-up` fault. A settlement delivered again after it applied writes no line.
+    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
+    controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
+    again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:

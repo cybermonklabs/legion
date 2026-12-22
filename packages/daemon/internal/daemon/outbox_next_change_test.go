@@ -75,11 +75,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 	case record.PersonHandoverStatusRow:
 		payload = record.PersonHandoverStatusWrite("todo", "triage")
 		shown.Status, shown.Labels, shown.HandedOver = "triage", []string{dispatch.LegionLabel}, true
-	case record.ParkedResumeStatusRow:
-		payload = record.ParkedResumeStatusWrite("backlog", shown.LastSeq, "")
-		shown.Status, shown.Labels, shown.HandedOver = "backlog", []string{dispatch.LegionLabel}, true
-		until := time.Now().Add(time.Hour)
-		member.Phase, member.Status, member.LingerUntil = phase.Done, shown.Status, &until
 	case record.ReassertStatusRow:
 		payload = record.ReassertStatusWrite("in_progress", "done", shown.LastSeq)
 		shown.Status = "done"
@@ -102,13 +97,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		member.Phase, member.Generation, member.NextChange, member.Status = phase.Admitted, 2, 2, "todo"
 	}
 	putOutboxIssue(t, pool, records, member)
-	if kind == record.ParkedResumeStatusRow {
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutParkedResume(ctx, tx, member, record.ParkedResume{Seq: shown.LastSeq})
-		}); err != nil {
-			t.Fatalf("keep the earlier park: %v", err)
-		}
-	}
 	if fence != nil {
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			return records.PutHandover(ctx, tx, *fence)

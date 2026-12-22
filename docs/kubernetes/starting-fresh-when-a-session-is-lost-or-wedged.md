@@ -88,8 +88,8 @@ For the step's worker, compaction and fresh session check under the claim's lock
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 The controller's tools do not send `claim` yet: each of the six sends `issue` and `role` alone (`packages/pi-legion/src/tools.ts`), so through them the controller reaches the step's worker and no other claim of the role.
-A phase worker asks its architect. If the remedy needs the operator, the architect uses `escalate` with `to: "operator"`.
-The daemon records an operator fault and also queues an `architect-escalation` notice for the controller.
+A phase worker asks its architect.
+If only a person can authorize a fresh session, the architect uses `escalate` with `to: "person"` and gives the role, issue and evidence.
 The controller's compaction has the operator's effect, codes and answer, and only the authentication and two refusal sentences differ.
 For an agent the operator's own suspension holds, landed or held over it, the controller's sentence names that hold and the operator's `legion claims resume` as what starts the agent, where the operator's names the fresh session or asks again later, since that suspension refuses the controller's fresh session (`refuseNotRunning`, `packages/daemon/internal/api/compact.go`, and `refuseHeldSuspension`, `packages/daemon/internal/api/freshsession.go`).
 The controller's fresh session has the operator's effect and answer, but not every refusal of the operator's: the suspension and the resume it runs are the controller's own, so before it reads anything else of the claim it is refused `409 SUSPENDED_BY_OPERATOR` for an agent the operator's own suspension holds, landed or held for a turn (`claimFreshSession`, `packages/daemon/internal/api/freshsession.go`).

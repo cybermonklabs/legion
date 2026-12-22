@@ -1,7 +1,0 @@
-kind: Added
-body: >-
-  Daemon API entry `20261222083001` adds `operatorFaults` to the full state with the project's 100 newest operator faults and their evidence.
-  The daemon omits the key for older callers.
-time: 2026-12-22T08:30:01Z
-custom:
-    Issue: operator-faults

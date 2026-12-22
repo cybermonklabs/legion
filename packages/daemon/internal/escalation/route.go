@@ -8,7 +8,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -53,8 +52,7 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 
 	at, text := a.evidence(architectIssue)
 	question := ""
-	switch a.To {
-	case intake.EscalationPerson:
+	if a.To == intake.EscalationPerson {
 		question = text + "\n\nWhat should Legion do?"
 		// Dispatch counts an ask's wording in UTF-16 code units, not bytes or Markdown blocks.
 		const askWordingUnits = 32000
@@ -65,11 +63,6 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 				return false, &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_REASON",
 					Message: "reason is too long for a Dispatch ask. Use a shorter reason."}, nil
 			}
-		}
-	case intake.EscalationOperator:
-		if err := dispatchbody.Check(record.LongestPost(text)); err != nil {
-			return false, &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_REASON",
-				Message: fmt.Sprintf("reason cannot be posted on the issue: %s", err)}, nil
 		}
 	}
 	if key == "" {
@@ -92,10 +85,6 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 		return err == nil, nil, err
 	case intake.EscalationPerson:
 		err := record.EnqueuePersonAsk(ctx, records, tx, a.Issue.Key, record.PersonAsk{Question: question, Episode: key}, now)
-		return err == nil, nil, err
-	case intake.EscalationOperator:
-		_, err := records.RecordOperatorFault(ctx, tx, record.OperatorFault{Kind: "escalation", Issue: a.Issue.Key,
-			Dedupe: escalationSource + ":" + key, Evidence: record.ControllerNotice(evidence), OpenedAt: now}, true)
 		return err == nil, nil, err
 	}
 	return false, nil, nil
@@ -130,7 +119,7 @@ func (a Request) parentRefusal(ctx context.Context, tx pgx.Tx, records record.St
 		why = key + " has no recorded parent in its Legion tree"
 	}
 	return &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET",
-		Message: "to cannot be parent: " + why + ". Use person or operator."}, nil
+		Message: "to cannot be parent: " + why + ". Use person."}, nil
 }
 
 // QueueControllerCopy keeps the old payload readable on rollback. Its receipt lets

@@ -25,14 +25,9 @@ questions, approve the spec, and review the pull request. Everything happens in
 ## Hand an issue to Legion
 
 1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
-2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
-   daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
-   its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent or a parent of another project. An approval that Dispatch carries in your
-   name from an earlier one does
-   not queue it. An approval that Legion applies after the issue's status changed again (it reached
-   Legion late, or the operator replayed it) does not queue the issue either: set its status to
-   `todo` instead.
+2. For a new issue in `triage`, the daemon sets it to `todo` when you add the label.
+   To restart a root in `backlog` or `icebox`, set it to **`todo`** yourself.
+   An answer or spec approval leaves its status unchanged.
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
@@ -207,15 +202,9 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
   Taking the label off alone does not stop a tree at work, but a root that waits on a person then
   leaves the workflow (`phase: done`).
-- **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
-  approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
-  Dispatch carries in your name from
-  an earlier one does not queue it. An approval that Legion applies after the issue's status
-  changed again (it reached Legion late, or the operator replayed it) does not queue the issue
-  either: set it to `todo`. Where the issue's record shows no merge, the tree starts over as a new
-  generation, from its architect. Where its work merged, `todo` starts one next change of the issue,
-  and its tree does not run again ([The close](/legion/legion/concepts/#the-close)). A closed issue
+- **To run it again**, set the root back to `todo` with the label on. Its architect reads the
+  decisions Legion kept. If the issue's work merged, `todo` starts one next change of the
+  issue instead ([The close](/legion/legion/concepts/#the-close)). A closed issue
   whose record shows no merge waits while Legion looks for its merge. To run its tree again, set it
   to `backlog`, then `todo`, from the dashboard: that confirms that its work never merged.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;

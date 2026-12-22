@@ -10,7 +10,6 @@ go_library(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
-        "//packages/envoy/dispatchbody",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

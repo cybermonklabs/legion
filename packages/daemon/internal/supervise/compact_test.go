@@ -58,7 +58,6 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
-	firstEpoch := h.claim().ProviderErrorEpoch
 	sent := ladderSends
 
 	if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
@@ -69,8 +68,8 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Fatalf("the run of provider errors is %d after the compaction, want 0", got)
 	}
-	if stored := h.store.load(h.token); stored.ProviderErrorRun != 0 || stored.ProviderErrorEpoch != firstEpoch+1 {
-		t.Fatalf("stored run after compaction: count %d, epoch %d; want zero in a new epoch", stored.ProviderErrorRun, stored.ProviderErrorEpoch)
+	if got := h.store.load(h.token).ProviderErrorRun; got != 0 {
+		t.Fatalf("the stored run of provider errors is %d after the compaction, want 0", got)
 	}
 	if got := h.claim().Session; got != session {
 		t.Fatalf("the compacted claim records session %q, want the session it had, %q", got, session)

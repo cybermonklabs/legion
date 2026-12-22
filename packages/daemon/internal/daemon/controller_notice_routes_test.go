@@ -4,19 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -140,319 +136,6 @@ func TestADeadLetterSettlesOnlyItsExactRetiredControllerNotice(t *testing.T) {
 	}
 }
 
-func TestAPendingFaultNoticeFromAnOlderBuildBecomesOneFault(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	cases := []struct {
-		kind         record.NoticeKind
-		reason, want string
-	}{
-		{record.IntakeGaveUpNotice, "", "intake-gave-up"},
-		{record.MemoryGuardKillNotice, "The pod's kernel stopped one of your processes.", "memory-guard-kill"},
-		{record.ArchitectStalledNotice, "the architect took nothing: the task of phase entry 9 is still queued", "architect-took-nothing"},
-		{record.ArchitectStalledNotice, "the architect's claim cannot be reached: it failed", "architect-unreachable"},
-		{record.ArchitectStalledNotice, "the root is slow before its gate: the phase entry is confirmed", ""},
-		{record.ProviderErrorsNotice, "6 turns in a row ended in provider errors.", "provider-errors"},
-		{record.CoreObligationControllerNotice, "The configured model is unavailable.", "core-obligation-config"},
-		{record.WorkspaceNoReaderNotice, "No path could read the pod's disk.", "workspace-no-reader"},
-		{record.WorkspaceKeptNotice, "The daemon kept the pod and its disk.", "workspace-kept"},
-		{record.WorkspaceTakenNotice, "The pod is gone; the disk is a kept volume.", "workspace-taken"},
-		{record.PodWaitHeldNotice, "Resume or stop that claim. Then the daemon replaces or removes the pod.", "idle-suspension-held"},
-		{record.PodWaitHeldNotice, "The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod.", "idle-release-disabled"},
-		{record.PodWaitHeldNotice, "The last read of its workspace failed. No role runs in the pod, so the daemon keeps the pod and opens no update round for it.", "idle-release-declined"},
-		{record.PodWaitHeldNotice, "The last read of its workspace failed. The daemon keeps the pod and opens no update round of it while that read stands.", "update-workspace-declined"},
-		{record.PodWaitHeldNotice, "Only the update round of the pod ends this wait. The pause of the project ended, but its hold of the pod stands.", ""},
-		{record.PodWaitHeldNotice, "Only the update round of the pod ends this wait. The project's pod_update_limit (1) holds back that round now.", ""},
-		{record.UpdateStalledNotice, "The bound of the update round is past. The daemon does not replace the pod until a resume lifts each of these suspensions.", "update-suspended"},
-		{record.UpdateStalledNotice, "The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it.", ""},
-		{record.UpdateStalledNotice, "The bound of the update round is past. No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through.", "update-no-process"},
-		{record.UpdateStalledNotice, "The bound of the update round is past. The daemon cannot read the pod of the round from the runtime.", "update-pod-unread"},
-		{record.UpdateStalledNotice, "The bound of the update round is past. The pod replacement failed.", "update-replacement-failed"},
-		{record.UpdateStalledNotice, "The bound of the update round is past. The pod replacement waits for a role's machine, which was deciding something.", ""},
-		{record.UpdateStalledNotice, "The bound of the update round is past. No claim of this issue records a process in a pod. The round waits for a resume of one of these agents.", "update-podless-suspended"},
-		{record.UpdateStalledNotice, "A project's pause held pod pod-1 of LEGION-9. The round kept the pod and its disk, and ended.", "update-kept-after-pause"},
-	}
-	for i, tc := range cases {
-		t.Run(fmt.Sprintf("%02d_%s", i, tc.kind), func(t *testing.T) {
-			issue := fmt.Sprintf("LEGION-%d", i+1)
-			notice := record.ControllerNotice{Kind: tc.kind, Reason: tc.reason}
-			switch tc.kind {
-			case record.IntakeGaveUpNotice:
-				issue = "LEGION"
-				notice.Count = 1
-				notice.GiveUps = []record.NoticeGiveUp{{ID: 1, Consumer: "dispatch", Subject: "issue.LEGION-9"}}
-			case record.CoreObligationControllerNotice:
-				notice.Obligation = &record.ObligationRef{Kind: "step", Subject: "LEGION-9/default/2/implementer/1", Episode: 1}
-			case record.MemoryGuardKillNotice:
-				issue = "LEGION"
-				notice.Role = claim.RoleController
-			case record.UpdateStalledNotice:
-				notice.Update = &record.UpdateStalled{Round: "pod:pod-1", Reasons: "image changed", Waiting: []record.UpdateWaiting{
-					{Claim: string(mustClaimToken(t, issue, claim.RoleImplementer)), Role: claim.RoleImplementer, State: "idle"},
-				}}
-			}
-			id := runLegacyFaultNotice(t, runner, issue, notice, now)
-			assertRetiredFault(t, runner, id, tc.want, notice)
-		})
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("legacy rows attempted controller delivery: %v", got)
-	}
-}
-
-func TestALegacyProviderErrorsKeepTheirEvidence(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	root := record.Issue{
-		Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Repo: "acme/widgets",
-		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-	}
-	putOutboxIssue(t, runner.pool, runner.records, root)
-	child := root
-	child.Key, child.Parent, child.Title = "LEGION-2", &root.Key, "Child"
-	putOutboxIssue(t, runner.pool, runner.records, child)
-	for _, tc := range []struct {
-		issue string
-		role  claim.Role
-		want  string
-	}{
-		{root.Key, claim.RoleImplementer, "provider-errors"},
-		{child.Key, claim.RoleArchitect, "provider-errors"},
-		{root.Key, claim.RoleArchitect, "provider-errors"},
-	} {
-		notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: "6 turns ended in the same provider error"}
-		id := runLegacyFaultNotice(t, runner, tc.issue, notice, now)
-		assertRetiredFault(t, runner, id, tc.want, notice)
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("provider notices attempted controller delivery: %v", got)
-	}
-}
-
-func TestAPendingIntakeNoticeBesideItsMinuteFaultsAddsNone(t *testing.T) {
-	t.Parallel()
-	checkLegacyIntakeNotice(t, 2)
-}
-
-func TestALegacyIntakeNoticeWithUncountedFailuresKeepsItsFault(t *testing.T) {
-	t.Parallel()
-	t.Run("no minute faults", func(t *testing.T) { checkLegacyIntakeNotice(t, 0) })
-	t.Run("one minute fault", func(t *testing.T) { checkLegacyIntakeNotice(t, 1) })
-}
-
-func checkLegacyIntakeNotice(t *testing.T, minuteFaults int) {
-	t.Helper()
-	now := time.Now().UTC().Truncate(time.Minute)
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	const issue = "LEGION"
-	first := record.NoticeGiveUp{ID: 1, Consumer: "dispatch", Subject: "issue.LEGION-1"}
-	second := record.NoticeGiveUp{ID: 2, Consumer: "dispatch", Subject: "issue.LEGION-2"}
-	notice := record.ControllerNotice{Kind: record.IntakeGaveUpNotice, Count: 2, GiveUps: []record.NoticeGiveUp{first, second}}
-	row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
-	enqueueOutbox(t, runner.pool, runner.records, row)
-	row.ID = noticeRowID(t, runner.pool)
-	err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for i, giveUp := range notice.GiveUps {
-			at := now.Add(-time.Duration(2-i) * time.Minute).Add(-time.Second)
-			if _, err := tx.Exec(ctx, `insert into intake_failures
-				(id, project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
-				 deliveries, given_up_at, give_up_reason, notice_id)
-				values ($4, $1, $2, $3, $4, $5, ''::bytea, $5, $5, 1, $5, 'undecodable', $6)`,
-				issue, giveUp.Consumer, []byte(giveUp.Subject), giveUp.ID, at, row.ID); err != nil {
-				return err
-			}
-			if i < minuteFaults {
-				// A consumer with a later timestamp can insert the minute fault first.
-				if i == 0 {
-					later := at.Add(time.Millisecond)
-					const otherID = 3
-					if _, err := tx.Exec(ctx, `insert into intake_failures
-						(id, project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
-						 deliveries, given_up_at, give_up_reason)
-						values ($2, $1, 'dispatch', 'issue.LEGION-3'::bytea, $2, $3, ''::bytea, $3, $3, 1, $3, 'undecodable')`,
-						issue, otherID, later); err != nil {
-						return err
-					}
-					other := record.NoticeGiveUp{ID: otherID, Consumer: "dispatch", Subject: "issue.LEGION-3"}
-					if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, other, later); err != nil {
-						return err
-					}
-				}
-				if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, giveUp, at); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.runRow(t.Context(), row); err != nil {
-		t.Fatal(err)
-	}
-	wantKind, wantFaults, wantTotal := "", minuteFaults, minuteFaults
-	if minuteFaults > 0 {
-		wantTotal++ // the independently counted give-up from the first minute
-	}
-	if minuteFaults != 2 {
-		wantKind = "intake-gave-up"
-		wantFaults++
-		wantTotal += notice.Count
-	}
-	assertRetiredFault(t, runner, row.ID, wantKind, notice)
-	var count, named int
-	if err := runner.pool.QueryRow(t.Context(), `select count(*), coalesce(sum((evidence->>'count')::int), 0)
-		from operator_faults where issue = 'LEGION'`).Scan(&count, &named); err != nil || count != wantFaults || named != wantTotal {
-		t.Fatalf("got %d faults counting %d give-ups (%v), want %d faults counting %d", count, named, err, wantFaults, wantTotal)
-	}
-	if got := alertRows(t, runner, row.ID); got != 0 {
-		t.Fatalf("old intake batch still has %d queued rows", got)
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("old intake batch attempted controller delivery: %v", got)
-	}
-}
-
-func TestAPendingFaultNoticeWaitsForACommittedFault(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	const issue = "LEGION-1"
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Reason: "The idle release of this deployment is off (idle_minutes: 0)."}
-	row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
-	enqueueOutbox(t, runner.pool, runner.records, row)
-	row.ID = noticeRowID(t, runner.pool)
-	lift := refusePodWaitHeld(t, runner.pool)
-	if err := runner.runRow(t.Context(), row); err != nil {
-		t.Fatal(err)
-	}
-	assertRetiredFault(t, runner, row.ID, "", notice)
-	if got := alertRows(t, runner, row.ID); got != 1 {
-		t.Fatalf("fault could not commit but legacy row count = %d, want one retry", got)
-	}
-	lift()
-	now = now.Add(time.Hour)
-	if err := runner.runRow(t.Context(), row); err != nil {
-		t.Fatal(err)
-	}
-	assertRetiredFault(t, runner, row.ID, "idle-release-disabled", notice)
-	if got := alertRows(t, runner, row.ID); got != 0 {
-		t.Fatalf("legacy notice still has %d queued rows after the fault committed", got)
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("fault retry attempted controller delivery: %v", got)
-	}
-}
-
-func TestAPendingFaultNoticeBesideItsFaultAddsNone(t *testing.T) {
-	t.Parallel()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-	const issue = "LEGION-1"
-	legacy := record.ControllerNotice{Kind: record.WorkspaceKeptNotice, Reason: "The daemon kept its disk."}
-	row := datedOutboxRow(t, issue, legacy, now.Add(-time.Minute))
-	enqueueOutbox(t, runner.pool, runner.records, row)
-	row.ID = noticeRowID(t, runner.pool)
-	evidence := legacy
-	evidence.Reason += " The architect did not receive the disk notice."
-	err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := runner.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Kind: "workspace-kept", Issue: issue, Dedupe: "made-by-s3", NoticeRow: &row.ID, Evidence: evidence, OpenedAt: now,
-		}, true)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.runRow(t.Context(), row); err != nil {
-		t.Fatal(err)
-	}
-	assertRetiredFault(t, runner, row.ID, "workspace-kept", evidence)
-	if got := matchingFaultIssuePosts(t, runner, issue, evidence.Reason); got != 1 {
-		t.Fatalf("linked fault has %d issue posts, want one", got)
-	}
-	if got := listener.attemptedTopics(); len(got) != 0 {
-		t.Fatalf("linked legacy fault attempted controller delivery: %v", got)
-	}
-}
-
-func TestADeadLetteredFaultNoticeBecomesOneFault(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	var logged bytes.Buffer
-	runner, _ := routedOutbox(t, &logged, func() time.Time { return now })
-	const issue = "LEGION-3"
-	const id int64 = 123
-	key := record.OutboxPublishKey(id, now.Add(-time.Minute))
-	notice := record.ControllerNotice{Kind: record.WorkspaceTakenNotice, Reason: "The pod and its disk are gone."}
-	// The retained publication predates origin, class, and sender markers.
-	raw, err := json.Marshal(struct {
-		record.ControllerNotice
-		Key string `json:"key"`
-	}{notice, key})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RetainControllerNotice(ctx, runner.pool, "LEGION", id, issue, raw, now); err != nil {
-		t.Fatal(err)
-	}
-	handler := controllerNoticeDeadLetters{project: "LEGION", log: runner.log}
-	for _, candidate := range []string{record.OutboxKey(id), record.OutboxPublishKey(id, now)} {
-		if _, err := intake.ApplyFact(ctx, runner.pool, "controller-test", candidate, intake.ControllerNoticeDeadLetter{Key: candidate}, handler); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if warnings := loggedMessages(t, logged.String(), "could not match a controller delivery report"); len(warnings) != 2 {
-		t.Fatalf("unmatched controller reports = %+v, want a diagnostic for each refused key", warnings)
-	}
-	assertRetiredFault(t, runner, id, "", notice)
-	for _, envelopeID := range []string{"first-delivery", "separate-report"} {
-		if _, err := intake.ApplyFact(ctx, runner.pool, "controller-test", envelopeID, intake.ControllerNoticeDeadLetter{Key: key}, handler); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertRetiredFault(t, runner, id, "workspace-taken", notice)
-	if got := matchingFaultIssuePosts(t, runner, issue, notice.Reason); got != 1 {
-		t.Fatalf("the dead-lettered fault has %d issue posts, want one", got)
-	}
-}
-
-func runLegacyFaultNotice(t *testing.T, runner *outbox, issue string, notice record.ControllerNotice, now time.Time) int64 {
-	t.Helper()
-	row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
-	enqueueOutbox(t, runner.pool, runner.records, row)
-	if err := runner.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'controller_notice'`, issue).Scan(&row.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.runRow(t.Context(), row); err != nil {
-		t.Fatal(err)
-	}
-	if got := alertRows(t, runner, row.ID); got != 0 {
-		t.Fatalf("legacy row %d still waits after the executor ran", row.ID)
-	}
-	return row.ID
-}
-
-func assertRetiredFault(t *testing.T, runner *outbox, id int64, kind string, notice record.ControllerNotice) {
-	t.Helper()
-	var gotKind string
-	var evidence record.ControllerNotice
-	var n int
-	err := runner.pool.QueryRow(t.Context(), `select kind, evidence, count(*) over ()
-		from operator_faults where notice_row = $1`, id).Scan(&gotKind, &evidence, &n)
-	if kind == "" && errors.Is(err, pgx.ErrNoRows) {
-		return
-	}
-	if err != nil || n != 1 || gotKind != kind || !reflect.DeepEqual(evidence, notice) {
-		t.Fatalf("faults for legacy row %d: count=%d kind=%q evidence=%+v err=%v; want %q with %+v",
-			id, n, gotKind, evidence, err, kind, notice)
-	}
-}
-
 // alertLines are the alert lines among the JSON log entries of logged.
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
@@ -571,7 +254,9 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			if notice.Role != "" && lines[0]["role"] != string(notice.Role) {
 				t.Errorf("the alert line's role is %v, want %s", lines[0]["role"], notice.Role)
 			}
-			assertAlertRowsSettled(t, runner, id, notice)
+			if rows := outboxRows(t, runner.pool); rows != 0 {
+				t.Fatalf("%d outbox rows once the alert was published, want none", rows)
+			}
 			if failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage); len(failed) != 0 {
 				t.Fatalf("logged %v, want no line that the alert reached no one: the topic took it", failed)
 			}
@@ -625,20 +310,10 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			if len(undelivered) != 1 || undelivered[0]["level"] != "ERROR" || undelivered[0]["kind"] != string(notice.Kind) {
 				t.Fatalf("logged %v, want one line at ERROR that the row finished undelivered, a refused finish and not a delivery", undelivered)
 			}
-			assertAlertRowsSettled(t, runner, id, notice)
+			if rows := outboxRows(t, runner.pool); rows != 0 {
+				t.Fatalf("%d outbox rows after the alert reached no one, want the row ended, not held for a retry no topic answers", rows)
+			}
 		})
-	}
-}
-
-func assertAlertRowsSettled(t *testing.T, runner *outbox, id int64, notice record.ControllerNotice) {
-	t.Helper()
-	want := 1
-	if notice.Kind == "session-store-fault" || notice.Kind == record.CoreObligationAlertNotice {
-		want = 0
-	}
-	if rows := outboxRows(t, runner.pool); rows != want || alertRows(t, runner, id) != 0 ||
-		matchingFaultIssuePosts(t, runner, "LEGION-208", notice.Reason) != want {
-		t.Fatalf("alert %s settled with %d outbox rows, want %d issue posts and no alert row", notice.Kind, rows, want)
 	}
 }
 

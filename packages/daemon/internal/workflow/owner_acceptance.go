@@ -403,7 +403,7 @@ const (
 // session it recorded, or a fresh one where no store holds it any more. The owner is told its
 // acceptance again when it runs again in a session no owner-step of the step's run reached
 // (claimReady's owedOwnersStep and toldThisSession).
-func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, failure *intake.ClaimFailed) (ownerRestart, error) {
+func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
@@ -417,7 +417,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
-	step, ok := ownersAcceptance(s)
+	_, ok := ownersAcceptance(s)
 	if !ok {
 		return ownerElsewhere, nil
 	}
@@ -429,21 +429,6 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	var recovery string
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		latest, found, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
-		if err != nil {
-			return ownerLeft, err
-		}
-		if found && latest.Mark == record.RunOpen && latest.Claim == owner && latest.Ref.Generation() == issue.Generation {
-			recovery = fmt.Sprintf("%s:%d:%s:%s:%d:%d", issue.Key, issue.Generation, step.place.Task, step.place.Kind, step.place.Place, latest.Ref.Starts())
-			if failure != nil && (failure.Claim == "" || failure.Claim == owner) {
-				if err := e.askAfterFailedAcceptanceRestart(ctx, tx, issue, run.Claim, *failure, recovery); err != nil {
-					return ownerLeft, err
-				}
-			}
-		}
-	}
 	if architectStartQueued(run, phase.Accepting) {
 		return ownerStartQueued, nil
 	}
@@ -451,51 +436,11 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	if recovery == "" {
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
-			return ownerLeft, err
-		}
-	} else {
-		// The accepted start can leave the outbox before this claim exhausts its new budget.
-		row, err := queuedRow(ctx, tx, e.store, issue.Key, start, e.now())
-		if err != nil {
-			return ownerLeft, err
-		}
-		id, err := e.store.EnqueueID(ctx, tx, row)
-		if err != nil {
-			return ownerLeft, err
-		}
-		if _, err := e.store.MarkProcessed(ctx, tx, acceptanceRestartSource, fmt.Sprintf("%s:%d", recovery, id)); err != nil {
-			return ownerLeft, err
-		}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return ownerLeft, err
 	}
 	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
 	return ownerRestarted, nil
-}
-
-const acceptanceRestartSource = "root-acceptance-restart"
-
-func (e *Engine) askAfterFailedAcceptanceRestart(ctx context.Context, tx pgx.Tx, root record.Issue, held *record.RoleClaim,
-	fact intake.ClaimFailed, recovery string) error {
-	if held == nil || held.State != supervise.StateFailed || held.SuspendedBy.Holds() || held.Tree != root.Tree ||
-		fact.Launch != held.Launch || fact.StartRow == 0 || fact.StartRow != held.LastStartRow {
-		return nil
-	}
-	restarted, err := e.store.Processed(ctx, tx, acceptanceRestartSource, fmt.Sprintf("%s:%d", recovery, fact.StartRow))
-	if err != nil || !restarted {
-		return err
-	}
-	return EnqueueAcceptanceParkAsk(ctx, e.store, tx, root, e.now())
-}
-
-// EnqueueAcceptanceParkAsk is shared by failure of a relaunched claim and refusal of its restart.
-func EnqueueAcceptanceParkAsk(ctx context.Context, records record.Store, tx pgx.Tx, root record.Issue, now time.Time) error {
-	return record.EnqueuePersonAsk(ctx, records, tx, root.Key, record.PersonAsk{
-		Question: fmt.Sprintf("The architect for %s stopped during acceptance. Legion tried to restart it but could not restore it. "+
-			"Do you want to park this issue? If so, set %s to backlog.", root.Key, root.Key),
-		Urgency: "med",
-		Episode: fmt.Sprintf("acceptance-architect-failed:%s:%d", root.Tree, root.TreeRun()),
-	}, now)
 }
 
 // childRestartReason is the reason of the worker-died that tells the architect above a child of
@@ -606,7 +551,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue, nil); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}

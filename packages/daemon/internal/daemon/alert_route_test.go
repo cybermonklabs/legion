@@ -71,11 +71,6 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 // alertRouteTo is LEGION's alert route publishing to topic's stand-in, logging to logged.
 func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
-	return alertRouteToHandler(t, logged, topic)
-}
-
-func alertRouteToHandler(t *testing.T, logged *bytes.Buffer, topic http.Handler) *alertline.Route {
-	t.Helper()
 	server := httptest.NewServer(topic)
 	t.Cleanup(server.Close)
 	route, err := alertline.NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION",
@@ -110,8 +105,8 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	if attempts, _ := topic.state(); attempts != 1 {
 		t.Fatalf("the topic saw %d publishes, want the one the outbox tried", attempts)
 	}
-	if rows := outboxRows(t, runner.pool); rows != 2 || alertRows(t, runner, id) != 1 {
-		t.Fatalf("%d outbox rows after a refused publish, want the retry and one issue post", rows)
+	if rows := outboxRows(t, runner.pool); rows != 1 {
+		t.Fatalf("%d outbox rows after a refused publish, want the alert's row kept for its retry", rows)
 	}
 
 	topic.mu.Lock()
@@ -137,8 +132,8 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	if !strings.Contains(messages[0]["instructions"], notice.Reason) {
 		t.Errorf("the published alert's instructions are %q, want the reason %q whole", messages[0]["instructions"], notice.Reason)
 	}
-	if rows := outboxRows(t, runner.pool); rows != 1 || alertRows(t, runner, id) != 0 {
-		t.Fatalf("%d outbox rows once the topic took the alert, want only its issue post", rows)
+	if rows := outboxRows(t, runner.pool); rows != 0 {
+		t.Fatalf("%d outbox rows once the topic took the alert, want none", rows)
 	}
 	if got := listener.attemptedTopics(); len(got) != 0 {
 		t.Fatalf("published to %v, want an alert to reach no controller", got)

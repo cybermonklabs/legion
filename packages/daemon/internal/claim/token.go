@@ -86,9 +86,8 @@ func ProjectOfKey(key string) string {
 //
 // It is also the one rule for whether an issue's Dispatch parent is of another project than the
 // issue, which puts the issue at the top of a tree of its own: the walks up a parent chain
-// (internal/daemon's chainOf, internal/api's treeChain) end before such a parent, and a person's
-// handover takes such an issue as it takes a root (internal/intake's
-// DispatchIssue.LabelledTriageRoot and DispatchArtifact.MayQueueHandover).
+// (internal/daemon's chainOf, internal/api's treeChain) end before such a parent, and the
+// triage label handover treats it as a root (internal/intake's DispatchIssue.LabelledTriageRoot).
 // internal/workflow's Engine.ofAnotherProject asks it of a key against the daemon's own project.
 func KeyOfProject(project, key string) bool {
 	return strings.EqualFold(ProjectOfKey(key), project)
@@ -330,9 +329,6 @@ func (t Token) Slot() (Agent, bool) {
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
 // (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
-
-// OperatorToken names an Envoy role, not a daemon claim.
-func OperatorToken(project string) string { return "legion-" + project + "-operator" }
 
 // IsController says whether t is the project controller's token, ControllerToken(p) for a project
 // token p.

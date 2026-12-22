@@ -12,9 +12,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestArchitectStalledNoticesKeepBothRecipientsValid(t *testing.T) {
+// The architect-stalled wake is a controller notice and no architect's. The architect is the
+// role a notice would otherwise go to, and every arm of the wake is a reading that it did not
+// take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
+// validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
+// Notice, which is what that split of the two notice-kind lists means.
+func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
+	}
+	if validNoticeKind(ArchitectStalledNotice) {
+		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	reason := ArchitectTookNothing.Words() + ": the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
@@ -24,9 +32,8 @@ func TestArchitectStalledNoticesKeepBothRecipientsValid(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, at); err == nil {
 		t.Fatalf("a wake carrying no reason is taken, and a controller reading it would learn nothing of which arm raised it")
 	}
-	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect,
-		Reason: "The root has no registered design gate."}, at); err != nil {
-		t.Fatalf("the missing-gate notice to the architect is refused: %v", err)
+	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err == nil {
+		t.Fatalf("the wake is taken as an architect's notice, which is the one reader that cannot act on it")
 	}
 }
 

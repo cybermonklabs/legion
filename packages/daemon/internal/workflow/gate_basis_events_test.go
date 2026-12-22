@@ -713,11 +713,8 @@ func TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep(t *testing.T) {
 	}
 }
 
-// The person's approval of the version a step waits on, of an ancestor that is a labelled root on
-// the backlog, is that person's handover of the ancestor, and its event queues the waiting step's
-// pending-basis seed as well, whose read of that approval opens the step: the ancestor's steps are
-// read apart from the handover's branch.
-func TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog(t *testing.T) {
+// An ancestor's primary approval opens the dependent gate without moving the backlog ancestor.
+func TestAPendingBasisOpensOnAnApprovalThatLeavesItsAncestorInTheBacklog(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -726,7 +723,6 @@ func TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog(t *te
 	seedAncestorOnTheBacklog(t, pool)
 	apply("register-pending", onBasis(pendingBasis(), 6))
 	approved := ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")
-	approved.Issue = &dispatch.Issue{Key: basisAncestor, Status: "backlog", HandedOver: true, PrimaryArtifactID: basisDoc}
 
 	cueThenRead(t, pool, apply, "ancestor-approved", approved, seedRead(latestOf(approved), intake.AncestorRead{Status: "backlog", HandedOver: true}))
 
@@ -737,8 +733,8 @@ func TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog(t *te
 		t.Fatalf("design-approved notices = %#v, want one", got)
 	}
 	var queued int
-	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1`, basisAncestor).Scan(&queued); err != nil || queued != 1 {
-		t.Fatalf("status writes queued for the ancestor = %d, %v; want the person's handover", queued, err)
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1`, basisAncestor).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("status writes queued for the ancestor = %d, %v; want none", queued, err)
 	}
 }
 

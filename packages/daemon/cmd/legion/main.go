@@ -848,9 +848,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range intakeGiveUpLines(state.IntakeGiveUps) {
 		fmt.Fprintln(stdout, line)
 	}
-	if count := state.OperatorNoticesPending; count != nil {
-		fmt.Fprintf(stdout, "operator notices pending: %d\n", *count)
-	}
 	return 0
 }
 

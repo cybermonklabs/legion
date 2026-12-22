@@ -1069,7 +1069,7 @@ What each part is for:
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
   alerts anyway, naming the read it did not make.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
-  it gives the run up, the intake records the give-up and counts it in the minute's operator fault
+  it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
   A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
   The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
@@ -2641,15 +2641,15 @@ log.
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
-`legion config check` does not read it.
-The daemon retries a failed publish after a delay.
-If the intake stops retrying a watched run's message, the give-up remains readable ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, the daemon does not publish the alert.
+`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
+to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
+until the intake gives it up and tells the controller
+([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
 The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
-Watched workflow failures and alerts for a refused claim write, a session store failure or a stopped worker or stall watch remain readable with [`legion faults`](troubleshooting.md#read-operator-faults), even without a topic.
-Set the variable before upgrading if this deployment sends alerts to Pub/Sub.
+Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
 
@@ -2758,8 +2758,8 @@ CI copies.
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and counts it in an
-operator fault. [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
+controller; [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
 says when, how to find the cause, and when to replay and when to discard. From an operator's
 shell, two commands act on those records, as the controller does through its `legion` tool's
 `replay_give_up` and `discard_give_up`:

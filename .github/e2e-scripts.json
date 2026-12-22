@@ -1057,10 +1057,6 @@
       "needs": "a Linux build Job with Go, Bun, PostgreSQL with pgvector on loopback (LEGION_TEST_PG_DSN), network access for toolchain dependencies, and Oh My Pi (LEGION_OMP_PATH)"
     },
     {
-      "script": "operator-faults-rig.sh",
-      "needs": "a Linux build Job with Go, Bun, PostgreSQL with pgvector and pg_textsearch on loopback (LEGION_TEST_PG_DSN), a Pub/Sub emulator on loopback (OPERATOR_FAULTS_PUBSUB_EMULATOR_HOST), network access for toolchain dependencies, and Oh My Pi (LEGION_OMP_PATH); controls build from separate copies of the source"
-    },
-    {
       "script": "controller-sweep-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

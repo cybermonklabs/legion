@@ -57,8 +57,8 @@ func legionTokenProject(token string) string {
 }
 
 // RoleProject is the project a role works for, read from the role's own name: a Legion role,
-// legion-<token>-… (including OperatorRoleToken), works for the project whose key is
-// its token in upper case, and every other role, a lead role among them, for
+// legion-<token>-… (ControllerRoleToken and the daemon's issue role tokens), works for the
+// project whose key is its token in upper case, and every other role, a lead role among them, for
 // none (NoProject).
 func RoleProject(role string) string {
 	rest, found := strings.CutPrefix(role, "legion-")

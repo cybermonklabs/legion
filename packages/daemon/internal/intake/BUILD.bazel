@@ -190,7 +190,6 @@ go_test(
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
-        "watched_operator_fault_test.go",
         "watched_workflows_test.go",
         "withdrawn_decode_test.go",
         "write_id_test.go",

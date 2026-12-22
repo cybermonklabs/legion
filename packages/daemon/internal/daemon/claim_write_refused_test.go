@@ -220,8 +220,8 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 1 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, one alert and one pending issue post",
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
 					delivered, alerts, outboxRows(t, pool), topics)
 			}
 			lines := alertLines(t, &logged)
@@ -230,9 +230,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
 			}
 			reason, _ := lines[0]["text"].(string)
-			if got := matchingFaultIssuePosts(t, runner, tc.issue, reason); got != 1 {
-				t.Fatalf("claim write refusal queued %d matching issue posts, want one", got)
-			}
 			if tc.architect != "" {
 				published := delivered[0]
 				notice, ok := published.payload.(record.Notice)

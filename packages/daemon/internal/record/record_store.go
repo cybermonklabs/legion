@@ -649,8 +649,6 @@ type Store interface {
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
 	// person has since followed with an approval of the same spec is not what the start names.
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
-	PutParkedResume(ctx context.Context, tx pgx.Tx, root Issue, park ParkedResume) error
-	ParkedResume(ctx context.Context, tx pgx.Tx, root Issue) (ParkedResume, error)
 	// ParkedDecisions is every decision owed to tree — every row whose issue stands in tree now,
 	// in any state — newest first, ties by ref. It is what the close of a tree reads: the tree
 	// ends owing each of them (workflow's warnKeptDecisionsOfAClosedTree).
@@ -754,12 +752,23 @@ type Store interface {
 	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
 	// tree of its own.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-	// TellArchitectsStalled marks a root's stall once per arm and tree run.
-	// It returns a result for each input, in order. A repeated mark does not
-	// mask another arm or a stall of a later run.
+	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
+	// for the run its generation names of its tree, and answers, at each index of stalls,
+	// whether this call is the telling of that one: a stall already marked, or one an earlier
+	// index of the same call marked, answers false, so the one row decides who tells. Each arm has
+	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
+	// other. Each arm is told once, because the pass that raises them runs again and again (the
+	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
+	// controller's topic. A re-admission opens a new generation and tells it anew, as
+	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
+	// run within one tree alone. It is one statement however many stalls it marks, and none for no
+	// stall, since every pass of the project calls it
+	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-	// ArchitectStallsUntold is the read-only form used by the entry sweep to
-	// decide whether any unmarked arm needs a pass.
+	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
+	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
+	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's
+	// OwesEntryWork), in one statement, and in none for no stall.
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
 	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
@@ -1529,8 +1538,11 @@ type Store interface {
 	// tellStalledTrees), on every pass (the pass rule on admit's Admission.Apply) and every boot.
 	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
 
-	// PersonHandoverPending reports a status row for a person's handover or a parked resume.
-	// Both return the same issue to admission, so neither should queue behind the other.
+	// PersonHandoverPending says whether outbox still holds a dispatch_status row of issue whose
+	// kind is PersonHandoverStatusRow: a finished row is deleted, so any such row
+	// is one still to run or retrying. Admission queues no second such row and no triage
+	// wake for the issue while one is pending. The issue's other status rows, a hand-over
+	// row among them, are not counted.
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// EnqueueGatedSteps writes the one gated_steps_publish row of publish's Dispatch project, due
 	// at nextAt, with the project key as its issue. The boot publishes its configured list through
@@ -1669,12 +1681,9 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	RecordOperatorFault(ctx context.Context, tx pgx.Tx, fault OperatorFault, post bool) (bool, error)
-	OperatorFaults(ctx context.Context, tx pgx.Tx, project string, limit int) ([]OperatorFault, error)
-	OperatorFaultsSince(ctx context.Context, tx pgx.Tx, project string, since time.Time) ([]OperatorFault, error)
-	PendingOperatorNotices(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
-	// gone, and counts it in the minute's fault (intake_failures.go).
+	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
+	// records wake the controller notice's lane once it commits.
 	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A

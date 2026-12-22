@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchwire",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

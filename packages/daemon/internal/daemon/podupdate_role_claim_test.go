@@ -178,17 +178,26 @@ var declineWriters = []declineWriter{
 	}},
 }
 
-func (r *podUpdateRig) podWaitHeldFaults() []record.ControllerNotice {
+// podWaitHeldNotices is each pod-wait-held notice queued for the controller of the rig's issue.
+func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
 	r.t.Helper()
-	return r.podFaultEvidence(record.PodWaitHeldNotice, "")
+	var held []record.ControllerNotice
+	for _, notice := range r.notices() {
+		if notice.Kind == record.PodWaitHeldNotice {
+			held = append(held, notice)
+		}
+	}
+	return held
 }
 
-// Check one fault rather than inferring a durable write from the wait mark.
+// wantPodWaitToldOnce holds the pod-wait-held notices queued for the controller of the rig's issue
+// to one, whose role is role and which names role, the issue and its pod, and answers what it
+// says.
 func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string {
 	r.t.Helper()
-	notices := r.podWaitHeldFaults()
+	notices := r.podWaitHeldNotices()
 	if len(notices) != 1 {
-		r.t.Fatalf("%s: faults = %+v, want one", what, notices)
+		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
 	if notices[0].Role != role {
 		r.t.Errorf("%s: the notice is of %q, want %q", what, notices[0].Role, role)
@@ -204,8 +213,8 @@ func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string 
 // wantPodWaitToldNothing holds the rig's issue to no pod-wait-held notice queued for its controller.
 func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	r.t.Helper()
-	if faults := r.podWaitHeldFaults(); len(faults) != 0 {
-		r.t.Errorf("%s: faults = %+v, want none", what, faults)
+	if notices := r.podWaitHeldNotices(); len(notices) != 0 {
+		r.t.Errorf("%s: the controller was told %+v, want nothing", what, notices)
 	}
 }
 
@@ -453,7 +462,10 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 			if end != "" {
 				t.Fatalf("after the resume the pod's hold ended as %q, want it standing until the implementer is ready", end)
 			}
-			rig.wantSilentPodWait(checkerRole)
+			told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
+			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, checkerRoleWaits()); told != want {
+				t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
+			}
 		})
 	}
 }
@@ -494,7 +506,16 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.sweepsSettled(2)
-	rig.wantSilentPodWait(checkerRole)
+	told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
+	if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, checkerRoleWaits()); told != want {
+		t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
+	}
+}
+
+// checkerRoleWaits is the one wait of the checker, in its own slot, on the rig's pod, which was
+// built before the deployment defined the checker: what a pod-wait-held notice names of it.
+func checkerRoleWaits() []podWaiter {
+	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 }
 
 // A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
@@ -502,8 +523,11 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 // row a pause held is queued and no pause owes a launch (the store's unusedPausePod). The hold
 // holds nothing (podHolds.held), for the walk and for the start's fence alike, so the walk owns no
 // pod (walkOwnsNoPod): it does not visit the issue and tells nothing, and the fence's own rules
-// record the wait once over two tries and two sweeps. If idle release is disabled or a decline
-// holds the pod, the start records a fault. Otherwise idle release owns the wait.
+// tell the wait, once over two tries and two sweeps. Under no idle release the fence tells that
+// the start waits until an operator acts (podWaitWithNoReleaseWords); with the release on and a
+// decline of the pod standing it tells what the decline found (podWaitDeclinedWords); with the
+// release on and no decline it tells nothing, since the release of a pod no claim holds ends the
+// wait. This rig runs no idle release: the release is the fence's setting at each try
 // (outbox.idleReleases, fenceTry), so each case sets it, and the walk reads none of it. The control
 // is the fence reading every standing hold as held (podlessWaitNotice passing stands to
 // walkOwnsPod, the code before this fix), which tells nobody under no idle release or behind the
@@ -542,26 +566,28 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 					t.Fatalf("the %s try of the checker's start answered %v, want a wait for the pod", attempt, err)
 				}
-				if recorded := strings.HasPrefix(err.Error(), startWaitToldPrefix); recorded == (tc.idleReleases && !tc.declined) {
-					t.Fatalf("the %s try answered %v, marks an operator fault = %t, want %t", attempt, err, recorded, !recorded)
+				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); told == (tc.idleReleases && !tc.declined) {
+					t.Fatalf("the %s try answered %v, a wait whose text marks the controller told = %t, want %t", attempt, err, told, !told)
 				}
 			}
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.sweepsSettled(2)
 
-			faults := rig.podWaitHeldFaults()
 			if tc.idleReleases && !tc.declined {
-				if len(faults) != 0 {
-					t.Fatalf("idle release owns the wait but the fence recorded %+v", faults)
-				}
+				rig.wantPodWaitToldNothing("two tries and two sweeps where the idle release of the pod ends the wait")
 				return
 			}
-			want := "idle_minutes: 0"
+			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
+			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made)
 			if tc.declined {
-				want = "The daemon recorded the decline at"
+				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
+				if err != nil {
+					t.Fatalf("read the decline of the pod: %v", err)
+				}
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined))
 			}
-			if len(faults) != 1 || faults[0].Role != checkerRole || !strings.Contains(faults[0].Reason, want) {
-				t.Errorf("faults after two starts and sweeps = %+v, want one for the checker naming %q", faults, want)
+			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
+				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
 			}
 		})
 	}
@@ -636,7 +662,9 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
-	rig.wantSilentPodWait(checkerRole)
+	if told := rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the notice %q does not name the limit that holds the round back", told)
+	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -660,7 +688,9 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer, checkerRole)
-	rig.wantSilentPodWait(checkerRole)
+	if told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the notice %q does not name the limit that holds the round back", told)
+	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.tick()
 	if opened := rig.awaitRound(claim.RoleImplementer, podUpdateRound); opened.UpdateReasons != checkerRolesDrift {
@@ -714,10 +744,13 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 			rig.sweepsSettled(2)
 			rig.noRoundOver("while the other issue holds the one open round", waiting...)
 			if !tc.checker {
-				rig.wantSilentPodWait()
+				rig.wantPodWaitToldNothing("the sweeps while the limit holds back the round the implementer waits on")
 				return
 			}
-			rig.wantSilentPodWait(checkerRole)
+			told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole)
+			if strings.Contains(told, string(claim.RoleImplementer)) {
+				t.Errorf("the notice %q names the implementer, a role the pod was built with", told)
+			}
 		})
 	}
 }
@@ -738,8 +771,7 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 	row := rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
-	rig.wantSilentPodWait(checkerRole)
-	first := rig.s.podWaitHeldTold[podUpdateIssue].at
+	rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole)
 
 	rig.startTried(row, "Dispatch is down", false)
 	rig.sweepsSettled(1)
@@ -747,9 +779,14 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	rig.startTried(row, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
-	rig.wantSilentPodWait(checkerRole)
-	if later := rig.s.podWaitHeldTold[podUpdateIssue].at; !later.After(first) {
-		t.Fatalf("the later wait retained mark %s, want a mark after %s", later, first)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("the controller was told %d pod-wait-held notices (%+v), want two: one of each wait the limit held back", len(notices), notices)
+	}
+	for i, notice := range notices {
+		if notice.Role != checkerRole || !strings.Contains(notice.Reason, "pod_update_max_open_rounds (1)") {
+			t.Errorf("notice %d is of %q and reads %q, want the checker's, naming the limit that holds the round back", i+1, notice.Role, notice.Reason)
+		}
 	}
 }
 
@@ -773,25 +810,27 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 
 	criticRow := rig.startWaits(criticRole, criticWaits, true)
 	rig.sweepsSettled(2)
-	rig.wantSilentPodWait(criticRole)
-	first := rig.s.podWaitHeldTold[podUpdateIssue].at
+	rig.wantPodWaitToldOnce("two sweeps while only the critic's start waits", criticRole)
 
 	rig.clock.advance(time.Minute)
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
-	rig.wantSilentPodWait(criticRole, checkerRole)
-	second := rig.s.podWaitHeldTold[podUpdateIssue].at
-	if !second.After(first) {
-		t.Fatalf("the checker joined at %s, want a mark after the first at %s", second, first)
+	if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != checkerRole {
+		t.Fatalf("after the checker's claim began waiting the controller was told %+v, want two notices, the second of the checker", notices)
 	}
 
 	rig.startTried(criticRow, "Dispatch is down", false)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer, checkerRole)
-	rig.wantSilentPodWait(criticRole, checkerRole)
-	if later := rig.s.podWaitHeldTold[podUpdateIssue].at; !later.Equal(second) {
-		t.Fatalf("ending the critic's wait moved the checker's mark from %s to %s", second, later)
+	notices := rig.podWaitHeldNotices()
+	if len(notices) != 2 {
+		t.Fatalf("after the critic's wait ended the controller was told %d pod-wait-held notices (%+v), want two: the checker's wait never ended", len(notices), notices)
+	}
+	for i, want := range []claim.Role{criticRole, checkerRole} {
+		if notices[i].Role != want || !strings.Contains(notices[i].Reason, "pod_update_max_open_rounds (1)") {
+			t.Errorf("notice %d is of %q and reads %q, want %q naming the limit that holds the round back", i+1, notices[i].Role, notices[i].Reason, want)
+		}
 	}
 }
 
@@ -806,21 +845,19 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
-	write := rig.s.plan.recordPodFaults
+	enqueue := rig.s.plan.enqueue
 	var refused atomic.Bool
-	rig.s.plan.recordPodFaults = func(ctx context.Context, issue string, faults []podFault) (bool, error) {
-		if !refused.Swap(true) {
+	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
 			return false, nil
 		}
-		return write(ctx, issue, faults)
+		return enqueue(ctx, issue, payloads...)
 	}
 	rig.sweepsSettled(1)
 	rig.wantPodWaitToldNothing("a sweep whose notice the store wrote nothing of")
-	wantNoPodFault(t, rig.pool, podUpdateIssue)
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
-	wantPodFault(t, rig.pool, podUpdateIssue, "update-workspace-declined", record.PodWaitHeldNotice, string(checkerRole))
 }
 
 // A pod-wait-held notice says what the pod was made without of each wait it names (podMadeList),
@@ -859,7 +896,7 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 			want: "was made before the deployment defined checker", refused: "the slot of the claim's agent"},
 		{name: "a slot and a role the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod, checkerRole: podUpdatePod},
 			starts: []func(*podUpdateRig) int64{slotWaits, checkerStartWaits}, role: claim.RoleImplementer,
-			want: slotMade},
+			want: slotMade + ", and before the deployment defined checker"},
 	}
 	holders := []struct {
 		name string
@@ -908,36 +945,12 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 					return rows
 				})
 				rig.sweepsSettled(2)
-				wantKeys := make([]podWaitKey, 0, len(w.lacks))
-				if w.lacks["implementer-2"] != "" {
-					wantKeys = append(wantKeys, podWaitKey{role: claim.RoleImplementer, slot: "implementer-2"})
+				told := rig.wantPodWaitToldOnce("two sweeps while "+holder.name+" holds the round back", w.role)
+				if !strings.Contains(told, w.want) {
+					t.Errorf("the notice %q does not say %q", told, w.want)
 				}
-				if w.lacks[checkerRole] != "" {
-					wantKeys = append(wantKeys, podWaitKey{role: checkerRole, slot: claim.Agent(checkerRole)})
-				}
-				marked := slices.Clone(rig.s.podWaitHeldTold[podUpdateIssue].waits)
-				for i := range marked {
-					marked[i].since = time.Time{}
-				}
-				if !slices.Equal(marked, wantKeys) {
-					t.Fatalf("wait marks = %+v, want %+v", marked, wantKeys)
-				}
-				faults := rig.podWaitHeldFaults()
-				if holder.name != "a standing decline" {
-					if len(faults) != 0 {
-						t.Fatalf("transient waits opened faults: %+v", faults)
-					}
-					return
-				}
-				if len(faults) != len(wantKeys) || faults[0].Role != w.role || !strings.Contains(faults[0].Reason, w.want) {
-					t.Fatalf("faults = %+v, want one per waiting role, first for %s and naming %q", faults, w.role, w.want)
-				}
-				if w.refused != "" && strings.Contains(faults[0].Reason, w.refused) {
-					t.Errorf("fault %q must not say %q", faults[0].Reason, w.refused)
-				}
-				if len(faults) == 2 && (faults[1].Role != checkerRole ||
-					!strings.Contains(faults[1].Reason, "was made before the deployment defined checker")) {
-					t.Errorf("second fault = %+v, want the checker and its missing role", faults[1])
+				if w.refused != "" && strings.Contains(told, w.refused) {
+					t.Errorf("the notice %q says %q", told, w.refused)
 				}
 			})
 		}

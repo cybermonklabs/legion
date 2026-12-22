@@ -67,11 +67,9 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 }
 
 // A person's handover row (record.PersonHandoverStatusRow) answers a person's legion label on a
-// triage root, or a person's approval of a parked labelled root's spec. Its delivery writes todo
-// only while the issue still shows the status the row answered and still carries the label: a
-// person who parked the root since is let stand silently, as any superseded status write is, and
-// one who took the label off withdrew the handover, which is dropped with one log line (R4 of
-// dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
+// triage root. Its delivery writes todo only while the issue is still in triage and carries the
+// label. A later status change supersedes the write; removing the label withdraws the handover
+// and drops the write with one log line. A handover row of the workflow
 // (record.HandOverStatusRow) is not held to the label:
 // TestAHandOverWritesTheStatusAndTheLabelTogether's unlabelled cases PATCH it on.
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
@@ -107,47 +105,6 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 			}
 			if tc.logged == 1 && lines[0]["issue"] != "LEGION-208" {
 				t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
-			}
-		})
-	}
-}
-
-func TestAParkedResumeDoesNotWriteOverALaterParkWithTheSameStatus(t *testing.T) {
-	t.Parallel()
-	for _, moved := range []bool{false, true} {
-		t.Run(fmt.Sprint("reparked=", moved), func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
-			root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Root", Phase: phase.Done,
-				Status: "backlog", HandedOver: true, Generation: 1, LingerUntil: &until, LastDispatchSeq: 4}
-			putOutboxIssue(t, pool, records, root)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutParkedResume(ctx, tx, root, record.ParkedResume{Seq: 4})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			event := json.RawMessage(`{"seq":6,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{}}`)
-			if moved {
-				event = json.RawMessage(`{"seq":6,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"status":"backlog","changed":["status"]}}`)
-			}
-			client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog", LastSeq: 6, HandedOver: true}, events: []json.RawMessage{event}}
-			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, now: time.Now,
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, record.ParkedResumeStatusWrite("backlog", 4, ""), time.Now()))
-			if err := runner.execute(t.Context(), row); err != nil {
-				t.Fatal(err)
-			}
-			var want []string
-			var wantSequences []int64
-			if !moved {
-				want = []string{"todo"}
-				wantSequences = []int64{6}
-			}
-			if !slices.Equal(client.statuses, want) || !slices.Equal(client.statusSeqs, wantSequences) || !slices.Equal(client.afters, []int64{4}) {
-				t.Fatalf("status writes=%v at %v, history reads=%v; want writes %v at %v and one read from the original park",
-					client.statuses, client.statusSeqs, client.afters, want, wantSequences)
 			}
 		})
 	}
@@ -395,13 +352,9 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication, every write
-// of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
-// so a person's approval prepared over it queues nothing, reads each page of an event log as
-// holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
-// every outage write (errNoOutageRoute). Every fake of the client that no test drives through a
-// message's document, close-wait.md, the results read, the children's read, an ask's read, a
-// role-holder publication, a person's handover by approval, a record's commits, the catch-up of
-// check states or an outage write embeds it.
+// of a step record's commits and every attestation and keeps none, reads each page of an event log
+// as holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
+// every outage write (errNoOutageRoute). Fakes embed it for the routes their tests do not exercise.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -456,9 +409,6 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
@@ -1771,9 +1721,13 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
 // names, so a kind added to that list fails this test until somebody gives it a row.
 //
-// A workspace-no-reader refusal writes the architect's outcome in the finish transaction.
-// A re-held copy writes the outcome against the original row. If the store refuses the outcome
-// write, the row stays queued and retries after its lease expires.
+// A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
+// it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
+// store's record of that read, in the finish's own transaction (refusedNoReaderEnd): its
+// recipient's end says the listener refused the message itself, then the refusal, with no moment of
+// delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
+// it was. Where the store refuses that write, the row is kept with no refusal line, and its run
+// after its lease has expired, the store taking the write again, ends it as above.
 //
 // The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
 // row is retried on its backoff, kept with one attempt more, no refusal line is logged and no
@@ -1798,6 +1752,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
+		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
@@ -1936,7 +1891,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
 			if kind.WaitsForRole() != held[kind] {
-				t.Errorf("%s: WaitsForRole() = %t, test has a row: %t; want one row for every kind that ends on a role message refusal", kind, kind.WaitsForRole(), held[kind])
+				t.Errorf("%s: WaitsForRole() = %t, and this test holds a row of it: %t; want a row for every kind that publishes to one role and for no other", kind, kind.WaitsForRole(), held[kind])
 			}
 		}
 	}
@@ -2308,6 +2263,19 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 	return rig.runner, id, architectTopic(t, "LEGION-1")
 }
 
+// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
+// ses_controller and that session the live holder of the controller's role at the listener, as
+// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
+// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
+// the controller's role topic.
+func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	rig := newNoReaderReholdRig(t, false, listener.publisher)
+	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds(legionController, "ses_controller")
+	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
+}
+
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the
 // read of LEGION-1's pod pod-a (newNoReaderReholdRig), as the routes read it.
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -2376,8 +2344,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindIssueRelease:    false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
-		// The durable operator lane keeps a fault even if the listener refuses its message.
-		record.OutboxKindOperatorNotice: false,
 		// Task cleanup closes pull requests or removes a working copy without a role message.
 		record.OutboxKindTaskPullRequestsClose: false,
 		record.OutboxKindTaskCopyRemove:        false,

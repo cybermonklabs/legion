@@ -278,7 +278,7 @@ func listenerUnanswered(err error) bool {
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithBrokerTransport(envoyURL, c.transport)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

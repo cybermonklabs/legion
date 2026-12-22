@@ -45,7 +45,6 @@ go_test(
         "message_envelope_test.go",
         "normalize_pushed_at_test.go",
         "normalize_test.go",
-        "operator_role_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",

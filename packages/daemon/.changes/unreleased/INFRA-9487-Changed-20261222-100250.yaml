@@ -1,6 +1,8 @@
 kind: Changed
 body: |-
-  The `escalate` operation and an escalating `retry_or_escalate` require `to` (entry `20261222100250`, `escalation-to`). Choose `parent` for the parent architect, `person` for a Dispatch ask, or `operator` for an operator fault. Root architects must choose `person` or `operator`. Plain retries still omit `to`.
+  The `escalate` operation and an escalating `retry_or_escalate` require `to` (entry `20261222100250`, `escalation-to`).
+  Choose `parent` for the parent architect or `person` for a Dispatch ask.
+  Root architects use `person`. Plain retries omit `to`.
 time: 2026-12-22T10:02:50Z
 custom:
   Issue: INFRA-9487

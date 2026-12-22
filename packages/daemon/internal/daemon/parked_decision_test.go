@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -99,57 +98,6 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestACarriedApprovalReleasesTheExactControllerPark(t *testing.T) {
-	t.Parallel()
-	const root, source, artifact = "LEGION-1", "LEGION-9", "carried-design"
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: steps,
-		Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "legion", quietLogger())
-	putOutboxIssue(t, pool, records, record.Issue{Key: root, Project: "LEGION", Tree: root, Parent: new(source),
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: root, Rank: "U",
-		Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		HandedOver: true, HandedOverFrom: source, LastDispatchSeq: 2,
-		Awaiting: &record.Awaiting{Artifact: artifact, GateVersion: 2, Since: record.EventMark{Seq: 2}}})
-	putOutboxGate(t, pool, records, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
-		ArtifactID: artifact, LatestVersion: 2, Carried: true})
-	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
-	applyOwnWriteFact(t, pool, "controller-park", intake.OwnStatusWrite(dispatch.Issue{Key: root,
-		Project: "LEGION", Title: root, Rank: "U", Parent: new(source), Status: "backlog", LastSeq: 4,
-		ResolvedRepo: "acme/widgets", HandedOver: true, ParkedAt: parkedAt}, claim.RoleController, ""), engine, admission)
-	applyOwnWriteFact(t, pool, "approve-carried-design", intake.DispatchArtifact{Key: source, ArtifactID: artifact,
-		Kind: intake.DispatchArtifactApproved, Version: 2, Mark: record.EventMark{Seq: 8, At: parkedAt.Add(time.Second)},
-		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}, engine)
-	var encoded []byte
-	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'carried-gate-opened'`, root).Scan(&encoded); err != nil {
-		t.Fatalf("read carried gate opening for the parked root: %v", err)
-	}
-	var notice record.Notice
-	if err := json.Unmarshal(encoded, &notice); err != nil {
-		t.Fatal(err)
-	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, root, supervise.StateSuspended)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
-		supervisor: sup, project: "legion", gatedSteps: steps, now: time.Now, owedDelivered: tellCoreNothing,
-		corePoint: refuseCorePoint, coreNow: time.Now}
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root, notice, time.Now()))
-	if err := runner.notice(t.Context(), row, notice); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := pool.Query(t.Context(), `select payload from outbox where issue = $1 and kind = 'dispatch_status'`, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writes, err := pgx.CollectRows(rows, pgx.RowTo[record.StatusWrite])
-	want := record.ParkedResumeStatusWrite("backlog", 4, artifact)
-	if err != nil || len(writes) != 1 || writes[0] != want {
-		t.Fatalf("writes after carried approval = %+v, %v; want one %+v", writes, err, want)
 	}
 }
 

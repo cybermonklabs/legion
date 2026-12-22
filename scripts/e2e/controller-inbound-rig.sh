@@ -12,14 +12,16 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 control=''
 scenario=keep-person-contact
 usage() {
-  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7 | --control root-death|pause|resume]' >&2
+  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [s7|cutover | --control root-death|pause|resume]' >&2
   exit 2
 }
 case $# in
   0) ;;
   1)
-    [ "$1" = s7 ] || usage
-    scenario=s7
+    case "$1" in
+      s7|cutover) scenario=$1 ;;
+      *) usage ;;
+    esac
     ;;
   2)
     [ "$1" = --control ] || usage
@@ -80,6 +82,19 @@ controller_rig_prebuilt "${LIVE_RIG_PREBUILT:-}" "$root"
 export LEGION_E2E_REPO_ROOT="$root"
 export LIVE_RIG_LISTENER=checkout LIVE_RIG_DISPATCH=checkout
 pattern="^TestControllerInboundLive\$/^$scenario\$"
+if [ "$scenario" = cutover ]; then
+  if [ ! -x "${CONTROLLER_INBOUND_CUTOVER_OLD_LISTENER:-}" ]; then
+    say 'Set CONTROLLER_INBOUND_CUTOVER_OLD_LISTENER to the executable built at 43098de1.' >&2
+    exit 2
+  fi
+  evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-cutover-evidence.XXXXXXXX")}
+  (live_rig_proof 'controller inbound cutover' controller-cutover "$pattern" "$evidence_dir" pass standin)
+  if ! grep -Eq '^[[:space:]]*--- PASS: TestControllerInboundLive/cutover \(' "$evidence_dir/proof.log"; then
+    say "FAIL controller inbound cutover: the cutover subtest did not pass (evidence: $evidence_dir)" >&2
+    exit 1
+  fi
+  exit 0
+fi
 if [ "$scenario" = s7 ]; then
   evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-s7-evidence.XXXXXXXX")}
   (
