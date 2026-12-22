@@ -51,6 +51,7 @@ go_test(
         "composed_points_test.go",
         "composed_project_test.go",
         "composed_result_test.go",
+        "deferred_approval_rerun_test.go",
         "draft_load_test.go",
         "enter_test.go",
         "entries_test.go",
