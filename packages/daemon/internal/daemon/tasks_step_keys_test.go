@@ -804,10 +804,11 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 	var current struct {
 		Plan struct {
 			Tasks []struct {
-				ID      string `json:"id"`
+				ID      string   `json:"id"`
+				Steps   []string `json:"steps"`
 				Running []struct {
-					PlaceRole claim.Role `json:"placeRole"`
-					StepRole  claim.Role `json:"stepRole"`
+					Place int        `json:"place"`
+					Role  claim.Role `json:"role"`
 				} `json:"running"`
 			} `json:"tasks"`
 		} `json:"plan"`
@@ -816,8 +817,13 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks := current.Plan.Tasks
-	if len(tasks) != 1 || tasks[0].ID != run.Task || len(tasks[0].Running) != 1 ||
-		tasks[0].Running[0].PlaceRole != claim.RoleArchitect || tasks[0].Running[0].StepRole != claim.RoleTester {
+	if len(tasks) != 1 || tasks[0].ID != run.Task || len(tasks[0].Running) != 1 {
+		t.Fatalf("register_plan did not report the active run %+v: %s", run, answer)
+	}
+	task := tasks[0]
+	running := task.Running[0]
+	if running.Role != claim.RoleArchitect || running.Place != int(run.Place) ||
+		running.Place < 1 || running.Place > len(task.Steps) || task.Steps[running.Place-1] != "tester:owner" {
 		t.Fatalf("the active run %+v did not distinguish who works it from the work: %s", run, answer)
 	}
 
