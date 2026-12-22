@@ -378,7 +378,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hlt
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
-    putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT])
+    putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT]) (by rw [hT])
       (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hTm)
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)

@@ -17,11 +17,11 @@ set_option linter.unusedSimpArgs false
 
 /-- What `rejectedAttestation` writes: only evidence; nothing where it returns no work; and, where `t`'s own pull
 request has not merged to main (LEGION 2026-12-17 22:52Z: no rejection returns a task whose own pull request merged to
-main), no evidence and a return for a task that implements or a step that attests nothing. -/
+main), no evidence and a return where the step attests nothing or only the task itself. -/
 theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (rejectedAttestation st t row).2 ∧
     ((rejectedAttestation st t row).1 = false → (rejectedAttestation st t row).2 = st) ∧
-    (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+    (onMain t = false → (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) →
       rejectedAttestation st t row = (true, st)) := by
   unfold rejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
@@ -31,17 +31,14 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   split
   · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hi
-  split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
-  rename_i hn
-  have hcontra : ¬ (implements t = true ∨ attestedInputs st.s t t.«at» = []) := by
+  have hcontra : ¬ (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) := by
     rintro (h | h)
-    · exact hi h
-    · exact hn (by simp only [h, List.length_nil, beq_self_eq_true])
+    · exact hi (by simp [h])
+    · exact hi (by simp [h])
   split
   · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+        (onMain t = false → (attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id]) →
           d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
@@ -113,6 +110,23 @@ theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound 
 
 
 /-! ## A return of failed inputs -/
+
+/-- With no failed input (or only the task itself), the caller performs the return and this helper
+does not write. A mixed failure is not a no-write case. -/
+theorem returnAttested_no_external_failure (st : Stepping) (ti : Nat) (c : Handoff) :
+    let T := st.s.tasks.getD ti default
+    let failed := failedInputs st.s T T.«at»
+      (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
+    (failed = [] ∨ failed = [T.id]) → returnAttested st ti c = (false, st) := by
+  dsimp only
+  intro h
+  unfold returnAttested
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · rfl
+  · rcases h with h | h
+    · simp [h]
+    · simp [h, holdInputs, returnInputs]
 
 /--
 What `returnAttested` answers. The three readings `Proofs.lean` needs of its answer: it returns

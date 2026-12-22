@@ -143,8 +143,10 @@ theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImpl
 theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
     {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
   unfold attestedInputs
-  rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
-    integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).2.1 (shape_targets htu)
+  rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu]
+  unfold attestationTargets
+  rw [implements_shape htu, (shape_eq htu).1,
+    integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).1 (shape_targets htu)
       (fun id => implements_shape (taskOf_shape h id).2)]
 
 /-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,

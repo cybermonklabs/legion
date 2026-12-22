@@ -133,10 +133,12 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+def addIntegrationTarget (tasks : List Task) (self : String) (targets : List String) (id : String) : List String :=
+  let input := taskOf tasks id
+  if id != self && !targets.contains id && input.2 && implements input.1 then targets ++ [id] else targets
+
 def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
-  (t.attestationTargets.getD []).foldl (fun targets id =>
-    let (input, known) := taskOf tasks id
-    if id != t.id && !targets.contains id && known && implements input then targets ++ [id] else targets) []
+  (t.attestationTargets.getD []).foldl (addIntegrationTarget tasks t.id) []
 
 def attestationTargets (tasks : List Task) (t : Task) : List String :=
   let listed := integrationAttestationTargets tasks t
