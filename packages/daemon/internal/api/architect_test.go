@@ -502,7 +502,7 @@ func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.A
 	}
 	written := r.write(issue.Key, write.Status)
 	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
-	store(written, nil)
+	_, _ = store(written, nil)
 	if r.lostAnswer != nil {
 		return dispatch.Issue{}, r.lostAnswer
 	}

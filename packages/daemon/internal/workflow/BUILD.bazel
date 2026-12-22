@@ -515,6 +515,7 @@ go_test(
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stall_notice_producer_gap_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",

@@ -339,7 +339,7 @@ An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
+at its handoff in each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
 the last step passing starts the merger and the retro together, and the retro reports a requirement
 it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
@@ -1260,8 +1260,9 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result of each check the look's task names, naming what woke the look (Dispatch keeps the results:
+the pull request's one `Checks:` line names `dispatch results --issue <KEY>`, which shows them, and
+the pull request's full head commit);
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
