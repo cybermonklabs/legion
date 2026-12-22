@@ -621,6 +621,11 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID
 // topic is (contracts.SubjectProject), a wildcard where the project would be naming none.
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
 	switch {
+	case bus.IsTaskSubagentAgentTopic(topic):
+		if ownTaskSubagentTopic(sessionID, projects, topic) {
+			return "", "", ""
+		}
+		return edgeTopicNotInProject, "", ""
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
@@ -812,7 +817,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 // refused registration and a dropped stored topic name.
 func edgeFollowedTopics(projects []string) string {
 	list := strings.Join(projects, ", ")
-	return fmt.Sprintf("a session at the edge follows its own agent subject, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
+	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
 }
 
 // edgeDroppedWarning is the warning a registration's answer names a stored topic by, one the hold
@@ -858,6 +863,15 @@ func ownAgentSubject(sessionID string, projects []string, topic string) bool {
 	}
 	project, target, found := strings.Cut(rest, ".")
 	return found && target == sessionID && (project == "*" || slices.Contains(projects, project))
+}
+
+func ownTaskSubagentTopic(sessionID string, projects []string, topic string) bool {
+	owner, ok := contracts.TaskSubagentTopicOwner(topic)
+	if !ok || owner != sessionID {
+		return false
+	}
+	project, _, concrete := strings.Cut(topic[len(contracts.AgentTopicPrefix):], ".")
+	return !concrete || (project != "*" && slices.Contains(projects, project))
 }
 
 // edgePublishRefusal is the edge's publish rule, or nil: a session at the edge publishes only a
@@ -1098,7 +1112,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
-		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"))
+		removal, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"))
 		if err != nil {
 			cancel()
 			unremoved[item.SessionID] = true
@@ -1112,7 +1126,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 		cancel()
 		d.consumers.refollow(ctx, d, item.SessionID)
 		logger.Info("edge listener removed the interests of a repository that left the session's projects",
-			slog.String("session_id", item.SessionID), slog.Any("topics", removed))
+			slog.String("session_id", item.SessionID), slog.Any("topics", removal.Removed))
 	}
 	for sessionID := range failing {
 		if !listed[sessionID] {

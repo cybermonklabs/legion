@@ -69,7 +69,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("a read naming no name answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	if err := m.RevokeGrant(t.Context(), second, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), second, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	live, err = m.ProxyGrantsOfEnrollment(t.Context(), enr, "", both)
@@ -111,7 +111,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
 	// A pod session's own request is not granted at once - a person approves it - but the grant
 	// is still the pod enrollment's, which names no operator.
-	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
+	podReq, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
 	}
@@ -375,7 +375,7 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 	}
 	named("a live grant's placeholder", held, grantID)
 	named("a placeholder the broker never minted", placeholder.Prefix+"neverMintedByThisBrokerAtAll0000", "")
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	named("an ended grant's placeholder before the sweep", held, grantID)

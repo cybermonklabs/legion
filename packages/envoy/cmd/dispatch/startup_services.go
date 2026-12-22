@@ -2,17 +2,20 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,6 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
+
+func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	return counter
+}
 
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
@@ -54,7 +63,11 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity keeps each sign-in's answer there,
+	// and the API each personal token's, for at most identity.IdentityCacheTTL, and every writer
+	// that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -83,6 +96,7 @@ func (startup *startupState) prepareServices() {
 	startup.signingKey = signingKey
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
@@ -92,7 +106,7 @@ func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
-	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
@@ -150,7 +164,7 @@ func (startup *startupState) configureRuntime() {
 	// calls to an installation, since its /user read spends the person's own limit and its token
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
-	gitHubCalls := githubrate.NewCounter()
+	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
@@ -170,6 +184,7 @@ func (startup *startupState) configureRuntime() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,
@@ -217,6 +232,7 @@ func (startup *startupState) configureRuntime() {
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -226,6 +242,10 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	// The broker-token verifier's two gauges (ciphertoken.RegisterGauges), on a Dispatch that takes
+	// broker tokens: the most distinct tokens whose broker answers were live at once, and the
+	// answers the verifier retains at most. A Dispatch with no broker writes no sample of either.
+	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 	built.Metrics = met
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
@@ -392,6 +412,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
 	built.GoingFrozenSearch = boot.GoingFrozenSearch

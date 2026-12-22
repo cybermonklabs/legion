@@ -303,6 +303,20 @@
 // Both document counters start at zero when the process starts. A scrape window that includes a
 // restart therefore counts each process's first replacement and first repair.
 //
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /metrics,
+// /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+//
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
@@ -322,6 +336,13 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,

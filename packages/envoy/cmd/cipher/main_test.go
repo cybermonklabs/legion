@@ -538,8 +538,8 @@ func newProofKey(t *testing.T) *proofKey {
 // from BROKER_PUBLIC_URL. A client that signed anything else is refused.
 func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	verifier := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return k.thumbprint, id == testEnrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: k.thumbprint}, id == testEnrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	_, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), r.Method, publicURL+r.URL.Path, time.Now())
@@ -573,13 +573,14 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 }
 
 // hostIsolation overrides the parent environment for child commands before a test's extraEnv.
-// It gives each child its own home, config, state and runtime directories and clears the
-// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
-// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
+// It gives each child its own home, config, state and runtime directories, and clears the
+// session IDs, sign-in store, machine identity, helper socket and HTTP/HTTPS proxies.
+// A test that needs one sets it in extraEnv. The parent test process keeps its proxy so go build can download
 // modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
 	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=",
 		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))

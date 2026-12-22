@@ -232,6 +232,7 @@ const refreshDeleteByTheRule = `delete from oauth_refresh_tokens t where signatu
 func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	credential := newCredential(t, pool)
 	var reused []string
 	s.Reused = func(_ context.Context, _ pgx.Tx, id string) error {

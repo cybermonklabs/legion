@@ -53,12 +53,14 @@ func internalUnder(importPath, dir string) bool {
 
 // cipherContracts are the broker's pure contract packages that natscred links through its Cipher
 // client (internal/cipherclient), not the receiver's own packages: the wire contract of the
-// broker's OAuth endpoints (oauthwire), the proof a client signs (proof), the credential-request
-// record and its signature (record) and the shapes of GitHub's names that record checks
-// (githubname). None holds a secret, a store or a server.
+// broker's OAuth endpoints (oauthwire), the proof a client signs (proof), the compact JWS reader
+// that proof, record and the client share (jws), the credential-request record and its signature
+// (record) and the shapes of GitHub's names that record checks (githubname). None holds a secret,
+// a store or a server.
 var cipherContracts = []string{
 	envoyModule + "/internal/cipher/oauthwire",
 	envoyModule + "/internal/cipher/proof",
+	envoyModule + "/internal/cipher/jws",
 	envoyModule + "/internal/cipher/record",
 	envoyModule + "/internal/cipher/githubname",
 }

@@ -57,8 +57,8 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	if err := json.Unmarshal(frame.data(t), &item); err != nil || item.EventID != stored.EventID {
 		t.Fatalf("the frame carries %q (%v), want the stored event %s", frame.data(t), err, stored.EventID)
 	}
-	if got := frame.Headers[relayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
-		t.Fatalf("the frame's %s header is %q, want the stored subject", relayHeaderSubject, got)
+	if got := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
+		t.Fatalf("the frame's %s header is %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
 
 	client.pub(frame.Reply, relayReplyReceived)
@@ -138,7 +138,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	client.pub(frame.Reply, "refused:busy")
 	client.pub(frame.Reply, relayReplyNak)
 	again := client.next(30 * time.Second)
-	if again.Op != "msg" || !slices.Equal(again.Headers[relayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
+	if again.Op != "msg" || !slices.Equal(again.Headers[bus.RelayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
 		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
 	}
 	const summary = "refusal:taken:1234:0:1:busy"
@@ -196,7 +196,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	// The frame names an event of the token's project, which the edge's rule passes to this
 	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
 	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
+		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame for %s: %v", other, err)
 	}
@@ -266,11 +266,14 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 
 // Rows 4, 5, 7, 8, 9 and 10, in one process, each on its own socket: the broker's answer for the
 // socket's token changes, and the socket closes with the code the wire gives that case within a
-// second of the first check that reads it (the rig's verifier clock moved past the five seconds a
-// live answer is reused for, so the next check asks the broker). The last two cases are the
-// negative controls of all of them: an answer that has not changed, and one whose not-held
-// deadline is still ahead, keep the socket open. Each row's own control is the check of its case
-// removed, and the socket stays open.
+// second of the first check that reads it (the rig's verifier clock moved past the eight seconds a
+// live answer is kept for at most, so the next check asks the broker). A passed not-held deadline
+// is an answer that holds for no time, as the broker writes it; so is a token within the broker's
+// margin of its expiry, which closes as the expiry does; and an answer that names no validity
+// closes as a broker that could not be asked. The last two cases are the negative controls of all
+// of them: an answer that has not changed, and one whose not-held deadline is still ahead, keep
+// the socket open. Each row's own control is the check of its case removed, and the socket stays
+// open.
 //
 //nolint:paralleltest // it requires each socket to close within 1 s (closeCode(time.Second)) of the broker's changed answer, and to stay open through quiet windows of 500 ms and 1 s.
 func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
@@ -318,7 +321,19 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 		{name: "its not-held answer's deadline passed", life: time.Hour, want: &outcome{websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed},
 			later: func(rig *relaySocketRig, session, token string) {
 				answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
-				answer.NotHeldUntil = oauthwire.NotHeldUntilPassed
+				answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+				rig.broker.Says(token, answer)
+			}},
+		{name: "its answer holds for no time within its token's last seconds", life: time.Hour, want: &expired,
+			later: func(rig *relaySocketRig, session, token string) {
+				answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
+				answer.ValidFor = new(int64(0))
+				rig.broker.Says(token, answer)
+			}},
+		{name: "its answer names no validity", life: time.Hour, want: &outcome{websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable},
+			later: func(rig *relaySocketRig, session, token string) {
+				answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
+				answer.ValidFor = nil
 				rig.broker.Says(token, answer)
 			}},
 		{name: "the broker cannot be asked", life: time.Hour, want: &outcome{websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable},
@@ -343,7 +358,7 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 			client.stillOpen(5*relaySocketTestCheck, "before the answer changed")
 
 			row.later(rig, session, token)
-			rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+			rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 			if row.want == nil {
 				client.stillOpen(10*relaySocketTestCheck, "an answer that stands")
 				return
@@ -1276,8 +1291,8 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 
 	bare := publishRelayFrame(t, rig.owner.url, session, nil)
 	frame = client.next(5 * time.Second)
-	if subjects := frame.Headers[relayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(relayHeaderSubject)) {
-		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, relayHeaderSubject, bare.Header.Values(relayHeaderSubject))
+	if subjects := frame.Headers[bus.RelayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(bus.RelayHeaderSubject)) {
+		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, bus.RelayHeaderSubject, bare.Header.Values(bus.RelayHeaderSubject))
 	}
 }
 

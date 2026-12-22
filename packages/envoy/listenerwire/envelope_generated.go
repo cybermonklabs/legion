@@ -12,29 +12,33 @@ import (
 )
 
 type Envelope struct {
-	IgnoredFormat     ignoredEnvelopeFormat `json:"FORMAT,omitzero"`
-	Format            EnvelopeFormat        `json:"format,omitempty"`
-	EventID           string                `json:"event_id"`
-	Source            string                `json:"source"`
-	SourceEventID     string                `json:"source_event_id"`
-	SourceSession     string                `json:"source_session,omitempty"`
-	SourceDedupeKey   string                `json:"source_dedupe_key,omitempty"`
-	Topic             string                `json:"topic"`
-	DedupeKey         string                `json:"dedupe_key"`
-	IssuedAt          int64                 `json:"issued_at"`
-	ExpiresAt         *int64                `json:"expires_at,omitempty"`
-	KeptAt            *int64                `json:"kept_at,omitempty"`
-	MentionDedupeKeys map[string]string     `json:"mention_dedupe_keys,omitempty"`
-	Role              string                `json:"role,omitempty"`
-	PayloadSummary    string                `json:"payload_summary"`
-	PayloadRef        string                `json:"payload_ref,omitempty"`
-	Payload           string                `json:"payload,omitempty"`
-	TraceID           string                `json:"trace_id"`
-	Sender            *EnvelopeSender       `json:"sender,omitempty"`
-	InReplyTo         string                `json:"in_reply_to,omitempty"`
-	Supersedes        string                `json:"supersedes,omitempty"`
-	Urgency           string                `json:"urgency,omitempty"`
-	ExpectsReply      ExpectsReply          `json:"expects_reply,omitempty"`
+	IgnoredFormat     ignoredEnvelopeFormat      `json:"FORMAT,omitzero"`
+	Format            EnvelopeFormat             `json:"format,omitempty"`
+	EventID           string                     `json:"event_id"`
+	Source            string                     `json:"source"`
+	SourceEventID     string                     `json:"source_event_id"`
+	SourceSession     string                     `json:"source_session,omitempty"`
+	SourceDedupeKey   string                     `json:"source_dedupe_key,omitempty"`
+	Topic             string                     `json:"topic"`
+	DedupeKey         string                     `json:"dedupe_key"`
+	IssuedAt          int64                      `json:"issued_at"`
+	ExpiresAt         *int64                     `json:"expires_at,omitempty"`
+	KeptAt            *int64                     `json:"kept_at,omitempty"`
+	HolderEpoch       *int64                     `json:"holder_epoch,omitempty"`
+	MentionDedupeKeys map[string]string          `json:"mention_dedupe_keys,omitempty"`
+	Role              string                     `json:"role,omitempty"`
+	PayloadSummary    string                     `json:"payload_summary"`
+	PayloadRef        string                     `json:"payload_ref,omitempty"`
+	Payload           string                     `json:"payload,omitempty"`
+	TraceID           string                     `json:"trace_id"`
+	Sender            *EnvelopeSender            `json:"sender,omitempty"`
+	InReplyTo         string                     `json:"in_reply_to,omitempty"`
+	Supersedes        string                     `json:"supersedes,omitempty"`
+	Urgency           string                     `json:"urgency,omitempty"`
+	ExpectsReply      ExpectsReply               `json:"expects_reply,omitempty"`
+	GithubEvent       string                     `json:"github_event,omitempty"`
+	GithubBody        string                     `json:"github_body,omitempty"`
+	GithubBodyOmitted *EnvelopeGithubBodyOmitted `json:"github_body_omitted,omitempty"`
 }
 
 type EnvelopeSender struct {
@@ -43,6 +47,23 @@ type EnvelopeSender struct {
 	Cwd       string   `json:"cwd,omitempty"`
 	Title     string   `json:"title,omitempty"`
 	Roles     []string `json:"roles,omitempty"`
+}
+
+type EnvelopeGithubBodyOmitted struct {
+	BodyOmitted string `json:"body_omitted"`
+	BodyBytes   int64  `json:"body_bytes"`
+	Event       string `json:"event"`
+	Action      string `json:"action,omitempty"`
+	Delivery    string `json:"delivery"`
+	Repository  string `json:"repository"`
+	ObjectID    string `json:"object_id,omitempty"`
+	ObjectName  string `json:"object_name,omitempty"`
+	Number      string `json:"number,omitempty"`
+	HeadSha     string `json:"head_sha,omitempty"`
+	Before      string `json:"before,omitempty"`
+	Pusher      string `json:"pusher,omitempty"`
+	Sender      string `json:"sender,omitempty"`
+	HeadSubject string `json:"head_subject,omitempty"`
 }
 
 func (e Envelope) Validate() error {
@@ -82,6 +103,12 @@ func (e Envelope) Validate() error {
 	if e.Supersedes != "" && strings.TrimSpace(e.Supersedes) == "" {
 		return fmt.Errorf("supersedes must not be empty")
 	}
+	if e.GithubEvent != "" && strings.TrimSpace(e.GithubEvent) == "" {
+		return fmt.Errorf("github_event must not be empty")
+	}
+	if e.GithubBody != "" && strings.TrimSpace(e.GithubBody) == "" {
+		return fmt.Errorf("github_body must not be empty")
+	}
 	if err := e.Format.Validate(); err != nil {
 		return err
 	}
@@ -103,6 +130,23 @@ func (e Envelope) Validate() error {
 	if e.Sender != nil {
 		if strings.TrimSpace(e.Sender.SessionID) == "" {
 			return fmt.Errorf("sender.session_id is required")
+		}
+	}
+	if e.GithubBodyOmitted != nil {
+		if strings.TrimSpace(e.GithubBodyOmitted.BodyOmitted) == "" {
+			return fmt.Errorf("github_body_omitted.body_omitted is required")
+		}
+		if e.GithubBodyOmitted.BodyBytes == 0 {
+			return fmt.Errorf("github_body_omitted.body_bytes must be set")
+		}
+		if strings.TrimSpace(e.GithubBodyOmitted.Event) == "" {
+			return fmt.Errorf("github_body_omitted.event is required")
+		}
+		if strings.TrimSpace(e.GithubBodyOmitted.Delivery) == "" {
+			return fmt.Errorf("github_body_omitted.delivery is required")
+		}
+		if strings.TrimSpace(e.GithubBodyOmitted.Repository) == "" {
+			return fmt.Errorf("github_body_omitted.repository is required")
 		}
 	}
 	return nil
@@ -203,6 +247,8 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"issued_at":  {kind: "integer"},
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
+		"holder_epoch": {kind: "integer",
+			minimum: 1},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -229,7 +275,32 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"urgency": {kind: "string",
 			values: []string{"low", "med", "high", "blocking"}},
 		"expects_reply": {kind: "enum",
-			values: []string{"false", "\"optional\"", "\"required\""}}}}
+			values: []string{"false", "\"optional\"", "\"required\""}},
+		"github_event": {kind: "string",
+			minLength: 1},
+		"github_body": {kind: "string",
+			minLength: 2},
+		"github_body_omitted": {kind: "object",
+			required: []string{"body_omitted", "body_bytes", "event", "delivery", "repository"},
+			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
+				minLength: 1},
+				"body_bytes": {kind: "integer",
+					minimum: 0},
+				"event": {kind: "string",
+					minLength: 1},
+				"action": {kind: "string"},
+				"delivery": {kind: "string",
+					minLength: 1},
+				"repository": {kind: "string",
+					minLength: 1},
+				"object_id":    {kind: "string"},
+				"object_name":  {kind: "string"},
+				"number":       {kind: "string"},
+				"head_sha":     {kind: "string"},
+				"before":       {kind: "string"},
+				"pusher":       {kind: "string"},
+				"sender":       {kind: "string"},
+				"head_subject": {kind: "string"}}}}}
 
 func (s envelopeShape) holds(raw json.RawMessage) bool {
 	raw = bytes.TrimSpace(raw)

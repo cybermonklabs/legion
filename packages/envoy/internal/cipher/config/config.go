@@ -349,6 +349,15 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "1s") the
+	// clock an introspection answer's valid_for is counted on (oauth.Config.IntrospectionNow) adds
+	// to the system's clock, read again at every reading of that clock as
+	// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's is, so a local check runs a broker whose clock is ahead
+	// of its holders' by writing the file. The OAuth library's own token-expiry checks keep the
+	// system's clock. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	IntrospectionTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -1133,13 +1142,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
+	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after its
+	// decision began and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
@@ -1733,15 +1744,13 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 }
 
 // parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
-// entries, the deployment's binding of each google-service-account agent secret to the one Google
-// service account the broker may mint a token for it, and answers them keyed by secret name:
-// policy.Configuration.ServiceAccounts, which the minters (secrets.GoogleServiceAccount.Accounts,
-// secrets.AnthropicFederation.Accounts) and the policy loader all read. Its grammar is its own
-// and not parseServiceAccounts' <service>=<ServiceAccount subject>: the name is an agent secret's,
-// held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in LoadPolicyInputs, and the
-// value is a Google account address, held to secrets.ValidServiceAccountEmail, the rule the minter
-// itself applies, so a binding can never name an address the minter would refuse and so turn every
-// mint of that secret into ErrMintNotBound at release time, where only the deployment could fix it.
+// entries, the deployment's binding of each google-service-account, anthropic-federation and
+// userdata secret to the one Google service account the broker may mint for it, keyed by secret
+// name. The policy loader and those minters read the same policy.Configuration.ServiceAccounts.
+// Its grammar is its own and not parseServiceAccounts' <service>=<ServiceAccount subject>: the
+// name is an agent secret's, held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in
+// LoadPolicyInputs, and the value is a Google account address held to secrets.ValidServiceAccountEmail,
+// so a binding cannot name an address the minter would refuse with ErrMintNotBound at release.
 //
 // It refuses, naming setting and the whole entry text as the other parsers' refusals do: an
 // entry not of that form; a name that is no agent-secret name, quoting policy.NameToSlug's own
@@ -2218,15 +2227,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 // are BROKER_SERVICE_LOGINS, BROKER_SERVICES, BROKER_VM_SERVICES, BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_POD_REGISTRARS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
 // BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_SESSION_ACCOUNT_PAIRS and
-// BROKER_SESSION_HANDOVERS, in the order it checks them. A setting that Load reads through
-// getenv on the two configurations of TestEveryBrokerSettingLoadReadsIsMarked (the person
-// sign-in on and off, each with every condition
-// in front of a read set) fails that test until its author marks it, as giving a Kubernetes
-// account a role, beside its refusal here and its row in
-// TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, or as giving none. A setting read
-// under a condition those configurations do not set, or read other than through getenv, is outside
-// the test: the PG* variables pgconn.ParseConfig reads in databaseIAM are the one today. For such a
-// setting the class is a convention rather than a rule. personPodAccountRefusal keeps the account
+// BROKER_SESSION_HANDOVERS, in the order it checks them. personPodAccountRefusal keeps the account
 // every person's pod of a role namespace runs as out of the same class, but for the settings that
 // make an account their own.
 //
@@ -2671,9 +2672,10 @@ func (c Config) TimeUnit() time.Duration {
 // the stand-in's URL to an absolute http or https URL, and the renewal margin (margin, which it
 // parses into cfg) to a duration of 0 or more. The stand-in and the margin need the pool, since
 // without one nothing asks a stand-in or renews. A broker in a cluster refuses each of the
-// local stack's three settings: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in
-// one (requireClusterRanges reads it the same way), and a cluster's broker that dialled a
-// stand-in, moved its own clock or kept an intermediate to its end would be a deployment no
+// local stack's four test settings, the proxy chain's three and the introspection clock's offset
+// file: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in one
+// (requireClusterRanges reads it the same way), and a cluster's broker that dialled a stand-in,
+// moved one of its own clocks or kept an intermediate to its end would be a deployment no
 // operator configured.
 func loadProxyChain(cfg *Config, margin string) error {
 	margin = strings.TrimSpace(margin)
@@ -2686,6 +2688,7 @@ func loadProxyChain(cfg *Config, margin string) error {
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", margin},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile},
 	} {
 		if setting.value != "" && cfg.kubernetesServiceHost != "" {
 			return fmt.Errorf("%s is for the broker's local stack alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out", setting.name)
@@ -3307,44 +3310,45 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg := Config{
-		PolicyConfiguration:       inputs,
-		Secrets:                   storeConfig,
-		ServicesByAccount:         policyInputs.ServicesByAccount,
-		ServiceEnrollers:          policyInputs.ServiceEnrollers,
-		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
-		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
-		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
-		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
-		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
-		DispatchSignIn:            dispatchSignIn,
-		EdgeListenAddr:            strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
-		EdgeURL:                   strings.TrimSpace(getenv("BROKER_EDGE_URL")),
-		EdgeMachineLoginURL:       strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
-		ProfilesFile:              getenv("BROKER_PROFILES_FILE"),
-		AirlockListenAddr:         orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
-		AirlockProxyURL:           strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
-		AirlockCACertFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
-		AirlockCAKeyFile:          strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
-		ProxyCAPool:               strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
-		ProxyReleaseRootsFile:     strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
-		ProxyTestCAURL:            strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
-		ProxyTestClockOffsetFile:  strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
-		AirlockTestGitHubAPIBase:  strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
-		AirlockTestGoogleTokenURL: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
-		AirlockTestUpstreamCAFile: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
-		JudgeModelURL:             strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
-		JudgeModel:                strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
-		JudgeModelProtocol:        orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
-		JudgeModelAudience:        strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
-		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
-		JudgeDispatchURL:          strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
-		JudgeDispatchTokenFile:    strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
-		ProjectAccessURL:          policyInputs.ProjectAccessURL,
-		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
-		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
-		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
-		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
-		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
+		PolicyConfiguration:              inputs,
+		Secrets:                          storeConfig,
+		ServicesByAccount:                policyInputs.ServicesByAccount,
+		ServiceEnrollers:                 policyInputs.ServiceEnrollers,
+		ListenAddr:                       orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
+		MetricsListenAddr:                orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
+		DatabaseURL:                      getenv("BROKER_DATABASE_URL"),
+		PublicURL:                        getenv("BROKER_PUBLIC_URL"),
+		MachineLoginURL:                  strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
+		DispatchSignIn:                   dispatchSignIn,
+		EdgeListenAddr:                   strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
+		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
+		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
+		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
+		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
+		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
+		ProxyCAPool:                      strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
+		ProxyReleaseRootsFile:            strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
+		ProxyTestCAURL:                   strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
+		ProxyTestClockOffsetFile:         strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
+		IntrospectionTestClockOffsetFile: strings.TrimSpace(getenv("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE")),
+		AirlockTestGitHubAPIBase:         strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
+		AirlockTestGoogleTokenURL:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
+		AirlockTestUpstreamCAFile:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
+		JudgeModelURL:                    strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
+		JudgeModel:                       strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
+		JudgeModelProtocol:               orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
+		JudgeModelAudience:               strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
+		JudgeModelAccount:                strings.TrimSpace(getenv(judgeModelAccountSetting)),
+		JudgeDispatchURL:                 strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
+		JudgeDispatchTokenFile:           strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
+		ProjectAccessURL:                 policyInputs.ProjectAccessURL,
+		ProjectAccessTokenFile:           strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
+		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
+		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
+		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.
@@ -3458,8 +3462,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// does not read: RequireAirlock is that check, which the boot makes once it has read the file.
 	// The address that says whether the broker runs in a cluster is read here with the rest.
 	cfg.kubernetesServiceHost = getenv("KUBERNETES_SERVICE_HOST")
-	// The proxy chain's settings, held to their forms and the local stack's three refused in a
-	// cluster (loadProxyChain), once the address that says whether this is one has been read.
+	// The local stack's test settings of the proxy chain and the introspection clock, held to
+	// their forms and refused in a cluster (loadProxyChain), once the address that says whether
+	// this is one has been read.
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {
 		return Config{}, err
 	}

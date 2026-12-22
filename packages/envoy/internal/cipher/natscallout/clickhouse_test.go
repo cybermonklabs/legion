@@ -73,9 +73,10 @@ func clickHouseJWT(t *testing.T, issuer nkeys.KeyPair, issued, expires time.Time
 
 // ClickHouse's reader presents the CONNECT user clickhouse and its user JWT as the password, and the
 // hub admits it in the account every other client sits in, $G, with exactly natsgrant.ClickHouse
-// until the JWT's expiry: the answer's user claims hold the grant's lists and no deny, and on the hub
-// the connection may ask for its durable's info, which its grant holds, and is refused a stream's
-// info, which it does not.
+// until the JWT's expiry or userLife after the decision, whichever comes first, so a JWT that lives
+// a day admits a user that lives userLife: the answer's user claims hold the grant's lists and no
+// deny, and on the hub the connection may ask for its durable's info, which its grant holds, and is
+// refused a stream's info, which it does not.
 func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 	t.Parallel()
 	issuer, issuerPublic := newIssuer(t)
@@ -91,14 +92,14 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, req, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, req, now, decision, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))
 		require.ElementsMatch(t, natsgrant.ClickHouse().Subscribe, []string(user.Sub.Allow))
 		require.Empty(t, user.Pub.Deny)
 		require.Empty(t, user.Sub.Deny)
-		require.Equal(t, expires.Unix(), user.Expires)
+		require.Equal(t, now.Add(userLife).Unix(), user.Expires)
 	})
 
 	t.Run("the hub", func(t *testing.T) {

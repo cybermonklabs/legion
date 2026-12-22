@@ -188,25 +188,18 @@ It skips a deployment when fetching fails or origin's `main` bookmark is missing
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
-to read `latest`'s digest and revision with `imagetools inspect`. The tests need the same daemon and an
-anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
-2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
-of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
-from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from
-`packages/envoy`, with `bash -c 'gs=$(bash deploy/scripts/autodeploy_test.sh --groups) || exit 1; for g in $gs; do bash deploy/scripts/autodeploy_test.sh "$g" || exit 1; done'`,
-which runs the loop under bash whatever shell reads it, and exits 1 at the first group that fails
-or when `--groups` fails.
-`autodeploy_test.sh` runs its Compose reads on the Compose plugin straight, with `DOCKER_HOST` on a
-socket nothing listens on, while the scripts themselves call `docker compose`. It takes the first
-`docker-compose` in the docker CLI's default plugin directories (its config directory's
-`cli-plugins`, then the four system directories), which must answer the version `docker compose`
-answers, or the fixture fails by name. Both scripts read `compose/.env` only through
-Compose's own resolution, and only through `docker compose config --format json`, so a setting
-counts as Compose gives it to the container, quotes, `${...}` and an `export` prefix included; they
-run on Compose 2.12.2, the oldest release their tests run (`autodeploy_test.sh` and
-`up-dispatch_test.sh` take that release's binary by digest out of this repository's copy of the
-`docker:20.10.20-cli` image, a row of `.github/ci-images.yaml`), and later ones, where
-`config --environment`, which they do not use, needs 2.28. A configuration Compose refuses is
+to read `latest`'s digest and revision with `imagetools inspect`.
+
+The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.40.3. Both
+resolve the real Compose file; the harnesses record rather than execute container operations.
+
+```sh
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test
+```
+
+Both scripts read `compose/.env` through `docker compose config --format json`. Compose resolves
+quotes, `${...}` and an `export` prefix before either script reads a value. The scripts do not
+use `config --environment`, which is unavailable in Compose 2.12.2. A configuration Compose refuses is
 refused with no text of Compose's, which can quote a setting's value: the log names a required
 variable missing a value, or else gives Compose's exit status and the `docker compose config`
 command that shows its message. A failed read of the deployed tag is refused by name, never taken
@@ -458,6 +451,30 @@ Ordinary tokens may still omit `source_session` and use their existing role oper
 Read-only and results tokens remain refused by the listener's verifier.
 An older verifying listener refuses the delegated token rather than treating it as ordinary, and the new verifier refuses delegated introspection that omits its subject or acting daemon.
 
+## Broker-token validity
+
+Deploy the broker's `valid_for` producer before strict Dispatch and listener readers.
+For each introspection flight, a reader uses one deadline: its own monotonic send time plus
+`valid_for`, at most eight seconds. The opener, every waiter and every cached use share it.
+Proof validation and replay-storage waits consume that duration too.
+An answer exhausted during proof work admits nobody: the reader asks the broker once more and
+decides the request on that answer, held to its own deadline and to the key the proof verified
+against, without checking the proof again. A token revoked meanwhile is refused.
+A missing or invalid duration, or an answer exhausted in flight, the one asked for again included,
+admits nobody.
+The listener answers it `503` whose JSON body names no code and the error `the secrets broker cannot be reached; try again in a minute`, with `Retry-After` the wait the broker's own `503` named, rounded up to whole seconds, or `1` where it named none.
+Zero is expired, without a one-request grace.
+A passed not-held deadline produces `503 BROKER_UNAVAILABLE` with `Retry-After: 60`.
+A live held token still produces `401 MEMBERSHIP_HELD`.
+Wire `exp` and `not_held_until` remain descriptive fields, not the listener's local admission clocks.
+This does not change the relay socket's separate recheck interval.
+
+The answer cache retains 44,000 answers. The listener's `/metrics` exports
+`envoy_listener_broker_token_live_peak` and `envoy_listener_broker_token_cache_capacity`.
+The peak counts distinct live-token digests even when the cache has no room for their answers.
+Neither gauge has a sample before the spent-proof bucket opens.
+Keep capacity at least twice the measured peak. Neither gauge exposes token labels.
+
 ## Capturing the absence census
 
 Before enabling the setting, make and record the census's fit read in production, and verify that both listener Deployments run a token-writing build.
@@ -566,6 +583,24 @@ The listener's next start applies the rest of its consumer policy to the recreat
 filter subjects, ack wait, max ack pending, max deliver and inactive threshold) and binds it. It
 keeps the durable's start. The durable then delivers again each message past the ack floor that
 the old durable had acknowledged out of order.
+
+## Raising the role claims' holder epochs after a restore
+
+Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
+restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+listeners have already answered. After such a restore, and before any listener starts on the
+restored store, raise every standing claim with the listener's image and its own NATS settings
+(`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an
+edge). It opens `envoy_roles` alone and creates no bucket or stream:
+
+```bash
+envoy-listener raise-holder-epochs
+```
+
+It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
+<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+a restore of the role bucket runs it, after the restore and before any listener starts on the
+restored store. A second run raises every claim again, which is safe.
 
 ## Dispatch configuration
 

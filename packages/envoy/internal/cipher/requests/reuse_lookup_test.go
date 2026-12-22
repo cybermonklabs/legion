@@ -83,7 +83,7 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 	defer traced.Close()
 
 	probe := &Machine{Store: &store.Store{Pool: traced}}
-	_, ok, _, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
+	_, ok, _, err := probe.reuseLiveGrant(ctx, SessionPrincipal{Enrollment: emptyEnrollmentID}, enrollmentRow{ID: emptyEnrollmentID}, requestScope{enrollmentID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
 	if err != nil {
 		t.Fatalf("probe reuseLiveGrant: %v", err)
 	}
@@ -140,9 +140,9 @@ func (a askedLifetime) String() string {
 // runReuseLookup answers query's rows for one ask: each row's request, grant and sorted names. A
 // column past those three, reuseLookupQuery's names' target and GitHub-field columns, which
 // mainReuseLookupQuery does not read, is scanned and not compared.
-func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime) []reuseCandidateRow {
+func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime, sessionArgs ...any) []reuseCandidateRow {
 	t.Helper()
-	rows, err := pool.Query(ctx, query, enrollmentID, ask.seconds, ask.named)
+	rows, err := pool.Query(ctx, query, append([]any{enrollmentID, ask.seconds, ask.named}, sessionArgs...)...)
 	if err != nil {
 		t.Fatalf("run reuse lookup (enrollment=%s, lifetime=%s): %v\nquery:\n%s", enrollmentID, ask, err, query)
 	}
@@ -187,7 +187,7 @@ func reuseLookupDifferences(
 	for _, enr := range enrollments {
 		for _, ask := range asks {
 			want := runReuseLookup(t, ctx, pool, oracle, enr.id, ask)
-			got := runReuseLookup(t, ctx, pool, candidate, enr.id, ask)
+			got := runReuseLookup(t, ctx, pool, candidate, enr.id, ask, "", "")
 			oracleRows += len(want)
 			if len(want) != len(got) {
 				diffs = append(diffs, fmt.Sprintf("%s lifetime=%s: got %d rows, want %d (first got=%v, first want=%v)",
@@ -381,10 +381,10 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			t.Fatalf("reuseLiveGrant lookup disagrees with main's statement:\n  %s", strings.Join(diffs, "\n  "))
 		}
 		// Spot-check that the moved session carries its live grants onto movedTo and leaves none on movedFrom.
-		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, namedAsk(900)); len(got) != 0 {
+		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedFrom, namedAsk(900), "", ""); len(got) != 0 {
 			t.Fatalf("movedFrom still answers %d rows after moveSession, want 0", len(got))
 		}
-		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedTo, namedAsk(900)); len(got) == 0 {
+		if got := runReuseLookup(t, ctx, m.Store.Pool, statement, movedTo, namedAsk(900), "", ""); len(got) == 0 {
 			t.Fatalf("movedTo answers 0 rows after moveSession, want its moved live grants")
 		}
 	})
@@ -404,7 +404,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 		}
 
 		mainForReq := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, reqEnr, namedAsk(900))
-		newForReq := runReuseLookup(t, ctx, m.Store.Pool, statement, reqEnr, namedAsk(900))
+		newForReq := runReuseLookup(t, ctx, m.Store.Pool, statement, reqEnr, namedAsk(900), "", "")
 		if len(mainForReq) != 1 {
 			t.Fatalf("main lookup for request enrollment = %d rows, want 1", len(mainForReq))
 		}
@@ -413,7 +413,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 		}
 
 		mainForGrant := runReuseLookup(t, ctx, m.Store.Pool, mainReuseLookupQuery, grantEnr, namedAsk(900))
-		newForGrant := runReuseLookup(t, ctx, m.Store.Pool, statement, grantEnr, namedAsk(900))
+		newForGrant := runReuseLookup(t, ctx, m.Store.Pool, statement, grantEnr, namedAsk(900), "", "")
 		if len(mainForGrant) != 0 || len(newForGrant) != 0 {
 			t.Fatalf("grant enrollment answers: main=%d, new=%d; want 0 for both", len(mainForGrant), len(newForGrant))
 		}
@@ -422,7 +422,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
 		// An automatic grant also has the read-time reserve filter. Give the expiry control
 		// an approved grant so removing just the indexed expiry predicate can expose it.
-		pending, err := m.Create(ctx, holder, signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
+		pending, err := m.Create(ctx, fixturePrincipal(t, m, holder), signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
 		if err != nil {
 			t.Fatalf("create the request for the expired approval control: %v", err)
 		}
@@ -584,7 +584,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		t.Fatalf("analyze grants, requests, request_secrets: %v", err)
 	}
 
-	if got := runReuseLookup(t, ctx, st.Pool, statement, caller, defaultAsk(900)); len(got) != liveTotal {
+	if got := runReuseLookup(t, ctx, st.Pool, statement, caller, defaultAsk(900), "", ""); len(got) != liveTotal {
 		t.Fatalf("caller lookup returned %d live grants, want %d", len(got), liveTotal)
 	}
 
@@ -596,8 +596,8 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 
 	// The ask names no lifetime, so its plan reads the grants that cover 900 seconds as well as
 	// those that equal it: the wider of the two lookups.
-	params := []string{"uuid", "int", "boolean"}
-	literals := []string{"'" + caller + "'", "900", "false"}
+	params := []string{"uuid", "int", "boolean", "text", "text"}
+	literals := []string{"'" + caller + "'", "900", "false", "''", "''"}
 
 	genericPlan := explaintest.GenericPlan(t, ctx, conn, "reuse_lookup_generic", statement, params, literals, seqScanOff)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, genericPlan); len(unkeyed) > 0 {
@@ -612,7 +612,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 		"requests":        liveTotal,
 		"request_secrets": liveSecretNames,
 	}
-	args := []any{caller, 900, false}
+	args := []any{caller, 900, false, "", ""}
 	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "new statement", "reuse_lookup_analyzed_generic", statement, params, literals, args) {
 		reads := explaintest.ScanReads(t, p.plan)
 		t.Logf("%s reads: %v", p.name, reads)
@@ -620,7 +620,7 @@ func TestReuseLiveGrantLookupReadsOnlyLiveGrantsThroughItsIndex(t *testing.T) {
 	}
 
 	// Control: main's frozen statement over the same fixture must fail the row bound on every plan.
-	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "main control", "reuse_lookup_main_generic", mainReuseLookupQuery, params, literals, args) {
+	for _, p := range analyzedPlans(t, ctx, st.Pool, conn, "main control", "reuse_lookup_main_generic", mainReuseLookupQuery, params[:3], literals[:3], args[:3]) {
 		reads := explaintest.ScanReads(t, p.plan)
 		t.Logf("%s reads: %v", p.name, reads)
 		explaintest.RequireControlFails(

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -191,6 +192,9 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	// logger is where the verifier logs (ciphertoken.Options.Logger): main sets the listener's
+	// own; nil, as newBrokerTokens leaves it, is slog.Default().
+	logger *slog.Logger
 }
 
 // newBrokerTokens is the credential config names, or nil when it names none.
@@ -306,6 +310,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// bounds nothing. Everywhere else the connection is what is left, which is right for a
 		// listener reached directly.
 		Address: listenerSourceAddress,
+		Logger:  b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -340,12 +345,16 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-// lapsed reports whether caller, one verify answered, is a not-held answer whose deadline has
-// passed by the verifier's own clock (ciphertoken.Verifier.Lapsed), which apiAuth refuses as
-// unavailable.
-func (b *brokerTokens) lapsed(caller ciphertoken.Caller) bool {
-	verifier := b.verifier.Load()
-	return verifier != nil && verifier.Lapsed(caller)
+// registerGauges registers the broker-token verifier's two gauges on met
+// (ciphertoken.RegisterGauges): envoy_listener_broker_token_live_peak and
+// envoy_listener_broker_token_cache_capacity. Each writes no sample before the spent-proof bucket
+// opens and the verifier is built (open), and a listener that takes no broker token (b nil)
+// registers neither.
+func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+	if b == nil {
+		return
+	}
+	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
 // retryAfter is the wait a rate-limited caller is given, in seconds.
@@ -537,14 +546,16 @@ func (s *proofSpend) release(ctx context.Context) error {
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request admitted on a broker token is served
-// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
-// writes, when that status is 503, releases the request's proof (proofSpend.release) before the
-// status is written, so the load balancer in front of the listener cannot send its retry before
-// the record is gone. Every other status keeps the proof spent: the request was served, or
-// refused, and a proof reused after that is a replay. A peer that reaches the listener directly
-// has no such balancer in front of it, so its proof is not released: there a release would gain
-// nothing and would leave the proof good for one more request.
+// proofReleasingWriter is the writer a body-less request that presents a broker token is answered
+// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES, from its broker-token
+// check on: the check's refusals and, once admitted, its route. The first status it writes, when
+// that status is 503, releases the request's proof (proofSpend.release) before the status is
+// written, so the load balancer in front of the listener cannot send its retry before the record
+// is gone; a proof not yet spent has no record, and its release is no call. Every other status
+// keeps the proof spent: the request was served, or refused, and a proof reused after that is a
+// replay. A peer that reaches the listener directly has no such balancer in front of it, so its
+// proof is not released: there a release would gain nothing and would leave the proof good for
+// one more request.
 //
 // A 503 says the listener cannot tell whether it acted, and a client may ask again: a route
 // answers it for a fault it met before it served the request (a list copy refilling, a bus that
