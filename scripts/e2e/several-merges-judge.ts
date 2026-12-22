@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { nextPage } from "./daemon-writes";
+import { ghPage, readPages } from "./daemon-writes";
 
 export type Step = {
   task: string;
@@ -80,14 +80,28 @@ export function judge(e: Evidence): string[] {
   // GitHub closes a pull request as merged when another merge brings its merge commit onto the
   // default branch: the daemon joins right's head into combine's branch, so combine's merge carries
   // that join, and right's pull request reads as merged at that time. GitHub's record of the merges
-  // onto the default branch names only the merges made there, so a pull request whose merge commit
-  // it does not name is carried by another merge, whatever their times.
-  const carried = onDefault.filter((m) => !recorded.has(m.mergeCommit));
-  const carrier = (m: Merge) =>
+  // onto the default branch names only the merges made there. A pull request whose merge commit it
+  // does not name, and which a merge it names holds in its head, is carried by that merge when it
+  // reads as merged at or after it, and is a merge of its own, landed earlier by a queue or a push,
+  // when it reads as merged before. One that no recorded merge holds is UNKNOWN.
+  const merged = onDefault.filter((m) => recorded.has(m.mergeCommit));
+  const holder = (m: Merge) =>
     onDefault.find(
-      (n) => n.number !== m.number && e.ancestry[`${m.mergeCommit}..${n.head}`] === true
+      (n) =>
+        n.number !== m.number &&
+        recorded.has(n.mergeCommit) &&
+        e.ancestry[`${m.mergeCommit}..${n.head}`] === true
     );
-  const merged = onDefault.filter((m) => !carried.includes(m));
+  const carried: Merge[] = [];
+  for (const m of onDefault.filter((pull) => !recorded.has(pull.mergeCommit))) {
+    const n = holder(m);
+    if (n === undefined)
+      throw new Unknown(
+        `#${m.number} of ${m.task} reads as merged into ${e.defaultBranch}, but GitHub's record of the merges there does not name its merge commit and no recorded merge's head holds it`
+      );
+    if (Date.parse(m.mergedAt) >= Date.parse(n.mergedAt)) carried.push(m);
+    else merged.push(m);
+  }
   check(
     merged.length === 2,
     `expected two merges into ${e.defaultBranch}, one by left and one by combine; observed ${merged.length}`
@@ -150,7 +164,7 @@ export function judge(e: Evidence): string[] {
     `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work, on a head that holds left's merge`,
     ...carried.map(
       (m) =>
-        `#${m.number} of ${m.task} reads as merged at ${m.mergedAt} because #${carrier(m)?.number}'s merge carried its merge commit, and counts as no merge of its own`
+        `#${m.number} of ${m.task} reads as merged at ${m.mergedAt} because #${holder(m)?.number}'s merge carried its merge commit, and counts as no merge of its own`
     ),
     `the issue closed at ${e.doneAt}, after both merges, every step and the standing pass of ${e.checks.length} check(s)`,
   ];
@@ -267,10 +281,10 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
 
 type Activity = { after: string; timestamp: string };
 
-// mergesOnto is the merge commits GitHub's activity of branch records as merges made there
-// (activity_type pr_merge), read newest first, page by page through each page's Link cursor, until
-// a page ends a minute before the earliest of MERGES, or undefined where a page cannot be read or
-// the record runs past 100 pages.
+// mergesOnto is the merge commits GitHub's activity of branch records as merges made there, a pull
+// request's merge (pr_merge) or a merge queue's (merge_queue_merge), each read newest first through
+// the counter's pager (daemon-writes.ts readPages, ghPage) until a page ends a minute before the
+// earliest of MERGES, or undefined where a page cannot be read or a record runs past 100 pages.
 async function mergesOnto(
   repo: string,
   branch: string,
@@ -279,23 +293,19 @@ async function mergesOnto(
   if (!merges.length) return [];
   const from = Math.min(...merges.map((m) => Date.parse(m.mergedAt))) - 60_000;
   const after: string[] = [];
-  let path = `repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&activity_type=pr_merge&direction=desc&per_page=100`;
-  for (let pages = 0; pages < 100; pages++) {
-    const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 60_000,
-    });
-    const [status, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    if (status !== 0) return undefined;
-    const split = out.search(/\r?\n\r?\n/);
-    const rows = JSON.parse(out.slice(split).trim()) as Activity[];
-    after.push(...rows.map((row) => row.after));
-    const next = nextPage(path, /^link:\s*(.*)$/im.exec(out.slice(0, split))?.[1] ?? "");
-    if (!next || rows.some((row) => Date.parse(row.timestamp) < from)) return after;
-    path = next;
+  try {
+    for (const kind of ["pr_merge", "merge_queue_merge"]) {
+      const rows = await readPages<Activity>(
+        ghPage,
+        `repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&activity_type=${kind}&direction=desc&per_page=100`,
+        (page) => page.some((row) => Date.parse(row.timestamp) < from)
+      );
+      after.push(...rows.map((row) => row.after));
+    }
+    return after;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 if (import.meta.main) {

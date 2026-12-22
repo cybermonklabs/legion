@@ -124,6 +124,36 @@ describe("judge", () => {
     expect(() => judge(e)).toThrow(Unknown);
   });
 
+  test("a third merge the record does not name and no counted merge's head holds is UNKNOWN, not carried", () => {
+    const e = run();
+    e.merges.push({
+      number: 12,
+      task: "right",
+      mergedAt: "2026-12-22T06:52:00Z",
+      base: "main",
+      paths: [`runs/${issue}/right.txt`],
+      mergeCommit: "5".repeat(40),
+      head: "8".repeat(40),
+    });
+    e.ancestry = { ...e.ancestry, [`${"5".repeat(40)}..${combineHead}`]: false };
+    expect(() => judge(e)).toThrow(Unknown);
+  });
+
+  test("right landed before combine's merge by a queue or a push, unrecorded and held by combine's head, is a third merge", () => {
+    const e = run();
+    e.merges.push({
+      number: 12,
+      task: "right",
+      mergedAt: "2026-12-22T06:45:00Z",
+      base: "main",
+      paths: [`runs/${issue}/right.txt`],
+      mergeCommit: "4".repeat(40),
+      head: "8".repeat(40),
+    });
+    e.ancestry = { ...e.ancestry, [`${"4".repeat(40)}..${combineHead}`]: true };
+    expect(() => judge(e)).toThrow("expected two merges");
+  });
+
   test("the one-merge control: a run with left's merge alone removed fails", () => {
     const e = run();
     e.merges = e.merges.filter((m) => m.task !== "left");

@@ -159,13 +159,18 @@ stop_agents() {
     sleep 0.5
   done
   for pane in "${panes[@]}"; do kill -KILL -- "-$pane" 2>/dev/null || true; done
-  for pane in "${panes[@]}"; do
-    if kill -0 -- "-$pane" 2>/dev/null; then
-      printf "pane process group %s survived KILL\n" "$pane" >&2
-      survived=1
-    fi
-  done
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  # A group still exiting, or a member not yet reaped (a zombie), is no survivor: each group is
+  # given five seconds to hold no member that is not a zombie.
+  for _ in $(seq 10); do
+    survived=''
+    for pane in "${panes[@]}"; do
+      ps -o stat= -g "$pane" 2>/dev/null | awk '$1 !~ /^Z/ { alive = 1 } END { exit !alive }' && survived+=" $pane"
+    done
+    [ -n "$survived" ] || break
+    sleep 0.5
+  done
+  [ -z "$survived" ] || printf 'pane process group(s)%s survived KILL\n' "$survived" >&2
   [ -z "$survived" ]
 }
 

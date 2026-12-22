@@ -517,7 +517,7 @@ export function nextPage(path: string, link: string): string {
 
 // ghPage answers PATH's body and, from the Link header gh's --include prints, the path of the next
 // page, or "" on the last.
-async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
+export async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
   const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
     stdout: "pipe",
     stderr: "pipe",
@@ -537,7 +537,7 @@ async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
 // readPages reads PATH and each next page its Link header names, until the last page or until
 // stop says a page reaches past what the caller needs, and throws past 100 pages: a read cut
 // short throws, so it never reads as the whole.
-async function readPages<T>(
+export async function readPages<T>(
   page: Pager,
   path: string,
   stop: (rows: T[]) => boolean = () => false
