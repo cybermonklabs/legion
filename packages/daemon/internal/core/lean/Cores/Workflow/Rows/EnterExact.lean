@@ -2438,7 +2438,8 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
     (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
     let out := returnInput st id place why carried
     let X := st.s.tasks.getD k default
-    let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+    let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1,
+                             endedUnmerged := false }
     let step := (stepAt X place).1
     out.s.tasks.length = st.s.tasks.length ∧
     (∀ j, j ≠ k → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
@@ -2446,7 +2447,8 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
     ∃ M, LeftAs st X place M ∧
     (Busy st.s R →
       out.s.tasks.getD k default =
-        { X with «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1 } ∧
+        { X with «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1,
+                 endedUnmerged := false } ∧
       ∃ ms aa op, out.effects = st.effects ++ M ++ ms ++ [aa, op] ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
@@ -2469,7 +2471,8 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         out.s.agentWaiters.countP (·.task == id) = 1 ∧
         (∀ T, T ≠ id → out.s.agentWaiters.countP (·.task == T) = st.s.agentWaiters.countP (·.task == T))) ∧
     (¬ Busy st.s R →
-      out.s.tasks.getD k default = { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } ∧
+      out.s.tasks.getD k default =
+        { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, endedUnmerged := false } ∧
       ∃ ms ot op, out.effects = st.effects ++ M ++ ms ++ [ot, op] ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
@@ -2573,7 +2576,8 @@ theorem returnInput_counts (st : Stepping) (id : String) (place : Int64) (why : 
       out.s.owed.length ≤ st.s.owed.length + 1 ∧ out.s.agentWaiters.length ≤ st.s.agentWaiters.length + 1 := by
   intro out
   let X := st.s.tasks.getD k default
-  let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1,
+                           endedUnmerged := false }
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
   obtain ⟨ow, M, hL, -, hlenL, -⟩ := leftFrom_shape st X place
@@ -2657,11 +2661,13 @@ theorem takeWhile_all {p : String → Bool} : ∀ {l : List String} (r : List St
 
 /-- The input `X` a return sends back from its place: `R` of `returnInput_exact`. -/
 def liftR (X : Task) : Task :=
-  { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+           endedUnmerged := false }
 
 /-- The returned input `X`, waiting for `w`. -/
 def liftTask (X : Task) (w : String) : Task :=
-  { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
+  { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1,
+           endedUnmerged := false }
 
 /-- What the returns of the inputs `done` leave of the task at index `j` of `st`. -/
 def Lifted (st : Stepping) (base : FailedInput) (carried : Handoff) (done : List String) (x : Stepping) (j : Nat) :
@@ -3071,15 +3077,18 @@ theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInp
     ∀ j < st.s.tasks.length,
       let X := st.s.tasks.getD j default
       let b := returnInputs st (ids.takeWhile (· != X.id)) base carried
-      let R : Task := { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }
+      let R : Task := { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                               endedUnmerged := false }
       let stp := (stepAt X (lastImplementation X)).1
       (¬ Goes ids X → out.s.tasks.getD j default = X ∧ starts X.id out = starts X.id st) ∧
       (Goes ids X →
         starts X.id out = starts X.id st + 1 ∧
         (Busy b.s R → out.s.tasks.getD j default =
-          { X with «at» := lastImplementation X, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1 }) ∧
+          { X with «at» := lastImplementation X, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1,
+                   endedUnmerged := false }) ∧
         (¬ Busy b.s R → out.s.tasks.getD j default =
-          { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }) ∧
+          { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                   endedUnmerged := false }) ∧
         (∃ e ∈ out.effects, (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = X.id ∧
           goodStart (specOf b.s R carried "") e = true ∧
           e.owe.failed = { base with input := X.id, head := X.passedHead }) ∧

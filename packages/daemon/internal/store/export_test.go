@@ -5,9 +5,8 @@ package store
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect (coreAgentWaitVersion), the block IDs (AttestationBlockIdentityVersion)
-// and plan_tasks.start_fresh (startFreshVersion). State tests belong to store_test because
-// projection imports api, which imports this package.
+// and the additive migrations present when a fixture seeds rows through the current store.
+// State tests belong to store_test because projection imports api, which imports store.
 var (
 	EmptyStore     = emptyStore
 	MigrateThrough = migrateThrough
@@ -15,11 +14,16 @@ var (
 )
 
 const (
-	SavedStartPullVersion = savedStartPullVersion
-	CoreAgentWaitVersion  = coreAgentWaitVersion
-	StartFreshVersion     = startFreshVersion
+	SavedStartPullVersion          = savedStartPullVersion
+	CoreAgentWaitVersion           = coreAgentWaitVersion
+	EndedUnmergedVersion           = endedUnmergedVersion
+	VerifyingOverVersion           = verifyingOverVersion
+	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
+	StartFreshVersion              = startFreshVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
 
 const AttestationBlockIdentityVersion = 20261221211005
+const SubWorkflowsVersion = 20261222034520
+const SubOwnerTasksVersion = 20261222052603

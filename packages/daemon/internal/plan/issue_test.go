@@ -27,7 +27,7 @@ func TestQualifiedWorkflowBindingsUseTheChildsArchitectByDefault(t *testing.T) {
 	if got := StepsOf(child, DefaultSteps()); len(got) != 0 {
 		t.Errorf("StepsOf the bound workflow = %+v, want no local steps", got)
 	}
-	if got := Merging(read.Tasks); !slices.Equal(got, []string{"child"}) {
+	if got := Merging(read.Tasks, func(t Task) bool { return taskImplements(t, builtin.Roles) }); !slices.Equal(got, []string{"child"}) {
 		t.Errorf("Merging = %q, want [child]", got)
 	}
 	if got := Refusals(read, builtin); len(got) != 0 {

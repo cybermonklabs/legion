@@ -17,18 +17,22 @@ import (
 )
 
 // putAcceptanceFirstPlan writes version 1 of the plan of the issue's generation 7: the one task
-// default, waiting at no act, whose one step is the owner's acceptance (the role acceptance under
-// the key owner, as plan.Supported takes it), with no attestation. The loader ends the line of the
-// task that merges with the retro and the merge (linesOf), so the task's first step is the owner's
-// acceptance and its last place is the merge.
+// default, waiting at no act, whose first step is the owner's acceptance (the role acceptance under
+// the key owner, as plan.Supported takes it) and whose second is the implementer's, with no
+// attestation. The task implements, so its work merges, and the loader ends its line with the retro
+// and the merge (linesOf): its first step is the owner's acceptance and its last place is the
+// merge. A task whose one step is the owner's acceptance has no work and no merge
+// (record.StoredPlan.NoWork).
 func putAcceptanceFirstPlan(ctx context.Context, tx pgx.Tx) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
 	task := record.PlanTask{Issue: issueKey, Generation: 7, Task: plan.DefaultTask, PlanVersion: 1, BlockText: "Accept the work.",
 		State: record.TaskWaiting}
-	step := record.PlanStep{Issue: issueKey, Generation: 7, Task: plan.DefaultTask, Position: 1, Role: "acceptance",
-		Type: roles["acceptance"].Type, AgentKey: "owner"}
-	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, []record.PlanStep{step}))
+	steps := []record.PlanStep{
+		{Issue: issueKey, Generation: 7, Task: plan.DefaultTask, Position: 1, Role: "acceptance", Type: roles["acceptance"].Type, AgentKey: "owner"},
+		{Issue: issueKey, Generation: 7, Task: plan.DefaultTask, Position: 2, Role: "implementer", Type: roles["implementer"].Type},
+	}
+	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 }
 
 // seedAcceptanceFirst is a rig whose issue holds putAcceptanceFirstPlan's plan, seeded at at
@@ -112,16 +116,17 @@ const decidedForm = noRowNoPhase
 
 // The owner's sign-off of a task whose first step is the owner's acceptance accepts no step's
 // report, so the core's sign-off pass moves the task on with an empty report (core/workflow's
-// acceptedReport) and owes the start of its next place, the retro, with that report and no reason.
+// acceptedReport) and owes the start of its next place, the implementer's, with that report and no reason.
 // The core's retry of that same place where no run of it was entered owes its start with an empty
 // report too, and the retry's reason. The carrier tells both starts no row and no phase, a start no
 // step reported (carry.go's reportOf reads unreported before it reads any report), which is what
 // the engine told this start before the core took the sign-off.
 //
-// Both sides run on the same plan, whose one task has the owner's acceptance as its one step, the
-// line the loader gives it ending with the retro and the merge (putAcceptanceFirstPlan), each
-// through the real runner and store. The sign-off's side: the issue seeded at accepting, the task
-// running there, signed off (workflow.NewSignOff). The retry's side: the issue seeded at the retro,
+// Both sides run on the same plan, whose one task has the owner's acceptance as its first step and
+// the implementer's as its second, the line the loader gives it ending with the retro and the merge
+// (putAcceptanceFirstPlan), each through the real runner and store. The sign-off's side: the issue
+// seeded at accepting, the task running there, signed off (workflow.NewSignOff). The retry's side:
+// the issue seeded at implementing,
 // the task running there on a run the seed opened with no entry, retried by its worker with the
 // engine's reason (workflow.NewRetry, operatorRetryReason). Each start's report is read through the
 // store as the carrier composes it (StartReportOf). On the sign-off, each form is a named case:
@@ -159,7 +164,7 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 			after.At, after.State)
 	}
 
-	retrier := seedAcceptanceFirst(t, phase.Retro)
+	retrier := seedAcceptanceFirst(t, phase.Implementing)
 	stood := retrier.load(workflow.Event{})
 	if len(stood.Tasks) != 1 || !reflect.DeepEqual(stood.Tasks[0].Line, task.Line) {
 		t.Fatalf("the retry's issue loads the tasks %+v, want the one task on the sign-off's line %+v: this case proves nothing", stood.Tasks, task.Line)

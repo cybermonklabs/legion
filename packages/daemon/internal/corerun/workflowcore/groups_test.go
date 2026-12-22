@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -191,7 +190,7 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
 		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
 			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
-				State: record.PullRequestOpen}, true, true, r.clock.Now())
+				State: record.PullRequestOpen}, true, r.clock.Now())
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +206,35 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	}
 	if missing != 1 {
 		t.Errorf("pull-request-missing notices = %d, want the held completion's one", missing)
+	}
+}
+
+// The pull request event carries the row the record holds, not the handler's own record: where the
+// two disagree (a handler's write onto a merged row writes nothing, record.PutPullRequest), the core
+// judges the stored row. The record holds the pull request at h-old while the handler's record says
+// it moved to the held completion's commit c2, so the event moves nothing and starts no tester. The
+// event built from the handler's record would move the task on.
+func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing, nil)
+	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
+	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
+	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
+		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
+		Version: 1, Session: "ses-implementer", GitHubUnread: true}
+	r.apply(report.Key, workflow.NewReport(0, report))
+	core := r.adapter()
+	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
+			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
+				State: record.PullRequestOpen}, true, r.clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if starts := r.starts(); len(starts) != 0 {
+		t.Fatalf("the outbox holds the starts %+v, want none: the record holds the pull request at h-old, not at the completion's commit", starts)
 	}
 }
 
@@ -236,10 +264,8 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	}
 }
 
-// What the step reads of the plan is the record's: the roles it defines, each task's needs and
-// join, the owner's retro, and the state and head of each task's own pull request and whether it
-// merged into another issue's branch; and an issue whose status is out of the workflow reads as out
-// of it.
+// The core reads each task's needs, join, owner's retro and pull request from the record.
+// An issue with a status outside the workflow is marked out of the workflow.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -252,8 +278,7 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set status = 'backlog' where key = $1`, issueKey); err != nil {
 			return err
 		}
-		return record.NewStore().PutPlanRoles(ctx, tx, issueKey, 7, 0, []record.PlanRole{{Issue: issueKey, Generation: 7, Role: "prober",
-			PlanVersion: 0, Type: plan.TypeTesting, Model: "m", Prompt: "probe it"}})
+		return nil
 	})
 	s := r.load(workflow.NewReport(0, workflow.Report{Key: "read", Role: "reviewer", Task: "default"}))
 	task := s.Tasks[0]
@@ -263,8 +288,8 @@ func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 		t.Errorf("the task reads %+v, want need b, its join blocked, no owner's retro and its own pull request open at h4 asking b2 merged forward, "+
 			"merged into another issue's base", task)
 	}
-	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow || !reflect.DeepEqual(s.PlanRoles, []string{"prober"}) {
-		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v and the plan's roles %v; want both and [prober]",
-			s.PullRequest.MergedIntoIssueBase, s.OutOfWorkflow, s.PlanRoles)
+	if !s.PullRequest.MergedIntoIssueBase || !s.OutOfWorkflow {
+		t.Errorf("the state reads the pull request merged into another issue's base %v, out of the workflow %v; want both",
+			s.PullRequest.MergedIntoIssueBase, s.OutOfWorkflow)
 	}
 }

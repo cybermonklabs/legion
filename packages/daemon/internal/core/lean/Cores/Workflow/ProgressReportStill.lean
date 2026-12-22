@@ -109,8 +109,6 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -134,8 +132,6 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   obtain ⟨m1, m2, m3, m4, m5, m6⟩ := standing_still hJ.1.1.2.2.2 hM
   have fc : Case.current s r = true := hC
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp only [m2, Bool.not_false, Bool.true_and] at l8
   have l8' : (r.rating != 0) = false := l8

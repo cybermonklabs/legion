@@ -7,7 +7,7 @@ import (
 )
 
 // planOf is the plan FromBlocks reads from blocks, which the test fails on when it cannot.
-func planOf(t *testing.T, version int, blocks ...Block) Plan {
+func planOf(t testing.TB, version int, blocks ...Block) Plan {
 	t.Helper()
 	p, err := FromBlocks("plan-md", planDocument, version, blocks)
 	if err != nil {

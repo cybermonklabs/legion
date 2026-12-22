@@ -452,15 +452,18 @@ def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
   else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
+Pass raised, and that place entered moved back, its owed start carrying `why`. The return is the task's own work again,
+so it no longer stands as an ended change left it: its carried mark ends (`endedUnmerged`), and a join or an attester
+reads its next pass. An input that leaves its place for it leaves no start owed there: each is mooted, no longer wanted
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
+                        endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -641,7 +644,8 @@ def releasedTask (t : Task) : Task :=
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
-attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
+attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, its carried
+mark ends (`endedUnmerged`: the rejoin is the task's own work again), and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -664,7 +668,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
     return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1,
+                endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
@@ -858,18 +863,17 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
+  -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
+  -- `record.PhaseAt`, and never raised the event for it).
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
-  -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
@@ -878,12 +882,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
-  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
-  -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
-  -- its settled pull request changes nothing more: ending its hold would owe its step's start again and leave
-  -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
+  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
@@ -986,7 +987,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -1036,10 +1037,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
+    let words := returnRefusal s.issue t place reported r.returnTo
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
@@ -1063,7 +1061,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -1115,7 +1113,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

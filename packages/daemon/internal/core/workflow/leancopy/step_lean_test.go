@@ -586,15 +586,19 @@ func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
 // generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
 // while the record held no pull request, so the task stands held at its implementing step; the tree
 // lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
-// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner.
+// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner;
+// and now and then another pull request (another number), which changes nothing. The state holds the
+// task's own pull request, as the loader reads it at the event: the row its handler wrote. The core
+// derives from it whether an event's pull request is the task's own (State.OwnsPullRequest).
 func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6538))
 	s := caseAt(2, false)
 	s.Lingers = r.IntN(2) == 0
 	s.Implementer = genClaim(workflow.Implementer)
-	// The completion stands in the record, which held no pull request when it was taken.
+	// The completion stands in the record, which held no pull request at its commit when it was taken.
 	s.Rows = append(slices.Clone(s.Rows), caseImplemented())
-	s.PullRequest = workflow.PullRequest{}
+	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: genRepo, Number: 42,
+		Branch: "legion/LEG-7"}
 	heads := []string{"h2", "h2", "h9"}
 	at := core.Time(200)
 	var events []workflow.Event
@@ -604,8 +608,11 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 		if r.IntN(4) == 0 {
 			pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, r.IntN(3) == 0
 		}
+		if r.IntN(5) == 0 {
+			pr.Number = 43
+		}
 		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr,
-			Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0}))
+			Tells: r.IntN(3) != 0}))
 		at += core.Time(1 + r.IntN(50))
 	}
 	return s, events
@@ -1060,11 +1067,6 @@ func (g *stepGen) start() workflow.State {
 	if r.IntN(10) == 0 {
 		g.s.Issue = "legion"
 	}
-	for _, role := range []string{genAuditor, genCritic} {
-		if r.IntN(2) == 0 {
-			g.s.PlanRoles = append(g.s.PlanRoles, role)
-		}
-	}
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1421,10 +1423,6 @@ func (g *stepGen) reviewDecisions() {
 // reviewStepLine is an implementation, then a step of the plan's type review, then a check.
 func (g *stepGen) reviewStepLine() []workflow.LineStep {
 	role := g.pick(genAuditor, genCritic)
-	if !slices.Contains(g.s.PlanRoles, role) && g.r.IntN(2) == 0 {
-		g.s.PlanRoles = append(g.s.PlanRoles, role)
-		slices.Sort(g.s.PlanRoles)
-	}
 	if g.r.IntN(2) == 0 {
 		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
 		if g.s.PullRequest.MergeForward.Head != "" {
@@ -2049,7 +2047,9 @@ func (g *stepGen) workPoint() workflow.Event {
 }
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
-// whose implementer completed and is held at implementing, at the commit that completion reported.
+// whose implementer completed and is held at implementing, at the commit that completion reported;
+// now and then of another pull request (another number). Whether it is the task's own is the core's
+// judgement (State.OwnsPullRequest).
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
@@ -2075,7 +2075,10 @@ func (g *stepGen) pullRequestEvent() workflow.Event {
 	pr.State = g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged,
 		workflow.PullRequestClosed)
 	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
-	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Own: r.IntN(5) != 0, Tells: r.IntN(3) != 0})
+	if r.IntN(5) == 0 {
+		pr.Number++
+	}
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: t.ID, PullRequest: pr, Tells: r.IntN(3) != 0})
 }
 
 // noRun is a report from a claim that serves no run: mostly the merger's completion sent again at a
@@ -2897,7 +2900,7 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 		case workflow.EventPullRequest:
 			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
 			// the held completion's commit that would let the implementation move moves nothing.
-			if p, pr := e.PullRequest, e.PullRequest.PullRequest; p.Own && before.Lingers && (pr.State == workflow.PullRequestOpen ||
+			if p, pr := e.PullRequest, e.PullRequest.PullRequest; before.OwnsPullRequest(pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
 				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
 				t, ok := genTask(before.Tasks, p.Task)
 				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
@@ -2910,7 +2913,7 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				}
 			}
 			switch {
-			case !e.PullRequest.Own:
+			case !before.OwnsPullRequest(e.PullRequest.PullRequest):
 				seen["pull request event of another pull request"] = true
 			case slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectEndStep }):
 				seen["pull request event moves a held completion on"] = true
@@ -3098,11 +3101,48 @@ func recordFailure(path string, seed uint64) error {
 
 // stepCase is a named sequence the comparison runs beside the seeds, with the Go answer that makes it
 // the case it names.
+// between, where not nil, changes the state Go reaches after the first event, as the loader reads
+// the next event's state (the copy's atPullRequest: the webhook's handler wrote the pull request,
+// and the loader reads it into State.PullRequest, so the core derives that it is the task's own,
+// INFRA-6532 S1). The comparisons then run the first event from start and the rest from that state
+// (runs).
 type stepCase struct {
-	name   string
-	start  workflow.State
-	events []workflow.Event
-	check  func(t *testing.T, states []workflow.State, effects [][]workflow.Effect)
+	name    string
+	start   workflow.State
+	events  []workflow.Event
+	between func(*workflow.State)
+	check   func(t *testing.T, states []workflow.State, effects [][]workflow.Effect)
+}
+
+// runs is c as the comparisons run it: its events from its start, or, where between changes the
+// state after the first event, the first event from start and the rest from the state Go reached,
+// as between changes it.
+func (c stepCase) runs() []stepCase {
+	if c.between == nil {
+		return []stepCase{c}
+	}
+	states, _ := goAnswers(c.start, c.events[:1])
+	next := states[0]
+	c.between(&next)
+	return []stepCase{{name: c.name, start: c.start, events: c.events[:1]},
+		{name: c.name + " (as the loader reads it)", start: next, events: c.events[1:]}}
+}
+
+// answers is Go's states and effects for c's runs, one run after the other.
+func (c stepCase) answers() ([]workflow.State, [][]workflow.Effect) {
+	var states []workflow.State
+	var effects [][]workflow.Effect
+	for _, r := range c.runs() {
+		s, e := goAnswers(r.start, r.events)
+		states, effects = append(states, s...), append(effects, e...)
+	}
+	return states, effects
+}
+
+// loadedAt is the between of a case whose second event is a webhook of pr: the state the loader
+// reads holds pr, which the webhook's handler wrote.
+func loadedAt(pr workflow.PullRequest) func(*workflow.State) {
+	return func(s *workflow.State) { s.PullRequest = pr }
 }
 
 const (
@@ -3524,7 +3564,7 @@ func stepCases() []stepCase {
 	unread := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 	unread.GitHubUnread = true
 	pullAt := func(at core.Time, head string) workflow.Event {
-		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Own: true, Tells: true})
+		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Tells: true})
 	}
 	// heldOnMain is held with its passed head h0 on main outside its own pull request (PassedHeadOnMain).
 	heldOnMain := caseAt(2, false)
@@ -3533,13 +3573,18 @@ func stepCases() []stepCase {
 	settledAt := func(at core.Time, state string) workflow.Event {
 		pr := heldPull("h7")
 		pr.State = state
-		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true, Tells: true})
+		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Tells: true})
 	}
 
 	noPull := caseAt(2, false)
 	noPull.PullRequest = workflow.PullRequest{}
 	closedPull := caseAt(2, false)
 	closedPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: genRepo, Number: 42}
+	// The pull request #42 of the held-completion webhooks at h7: merged into another issue's branch, merged to main,
+	// and closed without merging.
+	mergedOtherH7 := workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42, MergedIntoIssueBase: true}
+	mergedMainH7 := workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
+	closedH7 := workflow.PullRequest{State: workflow.PullRequestClosed, Head: "h7", Repo: genRepo, Number: 42}
 	implemented := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 	mergedOther := caseAt(2, false)
 	mergedOther.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42,
@@ -3804,10 +3849,11 @@ func stepCases() []stepCase {
 		{
 			// LEGION 2026-12-18 09:36Z, the copy's HeldCompletion.Cases.held_then_applied: the implementer's
 			// completion with no pull request known yet is held, not refused, and the pull request's webhook at
-			// its commit moves it on.
-			name:   "held_completion_no_pull_request",
-			start:  noPull,
-			events: []workflow.Event{workflow.NewReport(200, implemented), pullAt(300, "h2")},
+			// its commit, which the loader reads as task a's (atPullRequest), moves it on.
+			name:    "held_completion_no_pull_request",
+			start:   noPull,
+			events:  []workflow.Event{workflow.NewReport(200, implemented), pullAt(300, "h2")},
+			between: loadedAt(heldPull("h2")),
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the completion with no pull request known yet", effects[0])
 				wantKinds(t, "the pull request at the completion's commit", effects[1], workflow.EffectOweTask, workflow.EffectOpen,
@@ -3839,13 +3885,14 @@ func stepCases() []stepCase {
 		},
 		{
 			// LEGION 2026-12-18 16:29Z, the copy's HeldCompletion.Cases.merged_other_head_ends_hold: the completion held
-			// at h2 ends when the pull request merges into another issue's branch at h7: the implementer is owed again
-			// at place 2 with the words naming h7 and no report, and the held run ends failed, returned to place 2.
+			// at h2 ends when the pull request, which the loader reads as task a's, merges into another issue's branch at
+			// h7: the implementer is owed again at place 2 with the words naming h7 and no report, and the held run ends
+			// failed, returned to place 2.
 			name:  "held_completion_merged_other_head",
 			start: noPull,
 			events: []workflow.Event{workflow.NewReport(200, implemented),
-				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
-					State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42, MergedIntoIssueBase: true}})},
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: mergedOtherH7})},
+			between: loadedAt(mergedOtherH7),
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merge at another head", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
 				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
@@ -3860,13 +3907,13 @@ func stepCases() []stepCase {
 		},
 		{
 			// LEGION 2026-12-18 20:12Z, the copy's HeldCompletion.Cases.merged_to_main_applies: the completion held at h2
-			// ends when the pull request merges to main at h7 by applying the task's step as work on main: a moves on to
-			// place 3, its passed head h7, and the implementer's row keeps h2.
+			// ends when the pull request, which the loader reads as task a's, merges to main at h7 by applying the task's
+			// step as work on main: a moves on to place 3, its passed head h7, and the implementer's row keeps h2.
 			name:  "held_completion_merged_to_main",
 			start: noPull,
 			events: []workflow.Event{workflow.NewReport(200, implemented),
-				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
-					State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}})},
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: mergedMainH7})},
+			between: loadedAt(mergedMainH7),
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				for _, f := range effects[1] {
 					if f.Kind == workflow.EffectRefuse || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Implementer {
@@ -3911,13 +3958,14 @@ func stepCases() []stepCase {
 		},
 		{
 			// LEGION 2026-12-18 17:48Z, the copy's HeldCompletion.Cases.closed_after_hold_ends_hold: the completion held
-			// at h2 ends when the pull request closes without merging: the implementer is owed again at place 2 with the
-			// closed-without-merging words and no report, and the held run ends failed, returned to place 2.
+			// at h2 ends when the pull request, which the loader reads as task a's, closes without merging: the
+			// implementer is owed again at place 2 with the closed-without-merging words and no report, and the held run
+			// ends failed, returned to place 2.
 			name:  "held_completion_closed",
 			start: noPull,
 			events: []workflow.Event{workflow.NewReport(200, implemented),
-				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: workflow.PullRequest{
-					State: workflow.PullRequestClosed, Head: "h7", Repo: genRepo, Number: 42}})},
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: closedH7})},
+			between: loadedAt(closedH7),
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the close", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
 				words := "pull request " + genRepo + "#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
@@ -5385,7 +5433,7 @@ func settleFixpointRead(t workflow.Task) workflow.Task {
 
 // settleFixpointPasses is the issue's own pull request's event at hw, for w.
 func settleFixpointPasses() workflow.Event {
-	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w", Own: true,
+	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w",
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"}})
 }
 
@@ -5585,7 +5633,7 @@ func pullRequestOwnRowCases() []stepCase {
 			Rows:     rows}
 	}
 	event := func(pr workflow.PullRequest) workflow.Event {
-		return workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "z", Own: true, PullRequest: pr})
+		return workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "z", PullRequest: pr})
 	}
 	pr := func(state, head string) workflow.PullRequest {
 		return workflow.PullRequest{State: state, Head: head, Task: "z"}
@@ -6422,14 +6470,16 @@ func TestStepAgreesWithLean(t *testing.T) {
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			states, effects := goAnswers(c.start, c.events)
+			states, effects := c.answers()
 			c.check(t, states, effects)
-			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if d != nil {
-				t.Fatalf("%s: %v", c.name, d)
+			for _, r := range c.runs() {
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, r.start, r.events, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d != nil {
+					t.Fatalf("%s: %v", r.name, d)
+				}
 			}
 		})
 	}
@@ -6508,7 +6558,7 @@ func TestS4SeedsAgreeWithLean(t *testing.T) {
 // fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
 // first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
 // shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
+var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)
@@ -6531,6 +6581,164 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestStepAgreesWithLean_StepOrder(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const coder, auditor = "coder", "auditor"
+	ordered := func(at int64) workflow.State {
+		s := caseAt(1, true)
+		s.Tasks[0].At = at
+		s.Tasks[0].Line = []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true},
+			{Phase: workflow.StepPhase, Role: coder, Claim: genClaim(coder), Type: workflow.TypeImplementation, Implements: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true},
+			{Phase: workflow.StepPhase, Role: auditor, Claim: genClaim(auditor)},
+			{Phase: workflow.Retro, Role: coder, Claim: genClaim(coder)},
+		}
+		s.Runs = nil
+		for p := int64(1); p <= at; p++ {
+			entry := int64(1)
+			if p == 4 || p == 6 {
+				entry = 2
+			}
+			s.Runs = append(s.Runs, caseRun("a", p, s.Tasks[0].Line[p-1].Role, entry))
+		}
+		return s
+	}
+	tester := caseReport("step-order-test", workflow.Tester, 2, workflow.VerdictFail, "tests fail", caseFailBody)
+	ordinary := caseReport("step-order-audit", auditor, 1, workflow.VerdictFail, "audit fails", "")
+	explicit := tester
+	explicit.ReturnTo = 4
+	valid := tester
+	valid.ReturnTo = 3
+	custom := caseReport("step-order-code", coder, 1, workflow.VerdictPass, "implemented", "")
+	builtIn := caseReport("step-order-built-in", workflow.Implementer, 1, "", "implemented", caseImplBody)
+	builtIn.GitHubUnread = true
+	retro := caseReport("step-order-retro", coder, 2, "", "retro complete", "")
+	retro.Rating = 4
+
+	noCustomPull := ordered(3)
+	noCustomPull.PullRequest = workflow.PullRequest{}
+	stale := ordered(1)
+	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
+	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
+	useDefault := func(target int64) goCore {
+		return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			e.Report.ReturnTo = target
+			return workflow.Step(s, e)
+		}
+	}
+	placeZero := ordered(2)
+	placeZero.Tasks[0].At, placeZero.Runs[1].Phase = 0, workflow.Admitted
+	zeroReport := caseReport("zero-return", workflow.Tester, 1, workflow.VerdictFail, "test failed", "")
+	zeroReport.ReturnTo = 1
+	zeroSelf := zeroReport
+	zeroSelf.ReturnTo = 2
+	heldPass := ordinary
+	heldPass.Key, heldPass.Verdict = "retro-held", workflow.VerdictPass
+	hold := func(explicitRole string, withoutImpl bool) workflow.State {
+		s := ordered(5)
+		if explicitRole != "" {
+			s.Tasks[0].Line[5].Role = explicitRole
+		} else {
+			s.Tasks[0].Line[5] = workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger}
+		}
+		if withoutImpl {
+			s.Tasks[0].Line[0].Implements, s.Tasks[0].Line[2].Implements = false, false
+		}
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		return s
+	}
+	heldAsImplementer := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		next, effects := workflow.Step(s, e)
+		for i := range effects {
+			if effects[i].Kind == workflow.EffectNotice && effects[i].Notice.Kind == workflow.NoticeRetroHeld {
+				effects[i].Notice.Role = workflow.Implementer
+			}
+		}
+		return next, effects
+	}
+	for _, tc := range []struct {
+		name    string
+		start   workflow.State
+		report  workflow.Report
+		at      int64
+		refusal string
+		role    string
+		plant   goCore
+	}{
+		{"attesting defaults to last", ordered(4), tester, 3, "", "", useDefault(1)},
+		{"ordinary defaults to first", ordered(5), ordinary, 1, "", "", useDefault(3)},
+		{"explicit target before the recorded place", ordered(5), valid, 5, "", "", nil},
+		{"explicit target equal to the recorded place", ordered(5), explicit, 5, "RETURN_REFUSED", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			// A late report that passes rule 13 does not use the target again.
+			if 0 < e.Report.ReturnTo && e.Report.ReturnTo < s.Tasks[0].At {
+				e.Report.ReturnTo = 0
+			}
+			return workflow.Step(s, e)
+		}},
+		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
+		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
+		{"pre-fix custom implementation passes without an own pull request", noCustomPull, custom, 4, "", "", nil},
+		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
+		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			own := s.PullRequest
+			s.PullRequest = s.Linked[0]
+			next, effects := workflow.Step(s, e)
+			next.PullRequest = own
+			return next, effects
+		}},
+		{"retro uses the loaded implementation role", ordered(6), retro, 6, "", coder, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			next, effects := workflow.Step(s, e)
+			for i := range effects {
+				if effects[i].Kind == workflow.EffectRateRetro {
+					effects[i].Step.Role = workflow.Implementer
+				}
+			}
+			return next, effects
+		}},
+		{"held retro uses the explicit role", hold("finisher", false), heldPass, 6, "", "finisher", heldAsImplementer},
+		{"held retro beside merge uses the last implementation role", hold("", false), heldPass, 6, "", coder, heldAsImplementer},
+		{"held retro without an implementation uses the built-in role", hold("", true), heldPass, 6, "", workflow.Implementer, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []workflow.Event{workflow.NewReport(200, tc.report)}
+			if tc.plant != nil {
+				d, err := compareWithLean(leancopy.Copy, tc.plant, tc.start, events, nil)
+				if err != nil || d == nil || d.event != 0 {
+					t.Fatalf("comparison must catch the plant on its first event: %v, %v", d, err)
+				}
+				t.Logf("comparison caught the plant: %v", d)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, tc.start, events,
+				func(_ workflow.State, _ workflow.Event, after workflow.State, effects []workflow.Effect) {
+					var refusal, retroRole string
+					for _, f := range effects {
+						if f.Kind == workflow.EffectRefuse {
+							refusal = f.Refuse.Code
+						}
+						if f.Kind == workflow.EffectRateRetro {
+							retroRole = f.Step.Role
+						}
+						if f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRetroHeld {
+							retroRole = f.Notice.Role
+						}
+					}
+					if retroRole != tc.role {
+						t.Fatalf("retro role %q; want %q", retroRole, tc.role)
+					}
+					if after.Tasks[0].At != tc.at || refusal != tc.refusal {
+						t.Fatalf("task at %d with refusal %q; want %d with %q", after.Tasks[0].At, refusal, tc.at, tc.refusal)
+					}
+				})
+			if err != nil || d != nil {
+				t.Fatalf("Go and Lean differ: %v, %v", d, err)
+			}
+		})
+	}
 }
 
 // faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that
@@ -6847,8 +7055,7 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next, effects := workflow.Step(s, e)
 	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
-	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
-		nonNil(next.Resting)
+	next.OpenChildren, next.Beneath, next.Resting = nonNil(next.OpenChildren), nonNil(next.Beneath), nonNil(next.Resting)
 	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
@@ -6940,12 +7147,14 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			runs = append(runs, stepCase{name: fmt.Sprintf("seed %d", stepSeedBase+i), start: s, events: evs})
 		}
 		for _, c := range runs {
-			d, err := compareWithLean(leancopy.Copy, emptyForNil, c.start, c.events, nil)
-			if err != nil {
-				t.Fatalf("%s: %v", c.name, err)
-			}
-			if d != nil {
-				t.Errorf("%s: an empty list for nil failed the comparison: %v", c.name, d)
+			for _, r := range c.runs() {
+				d, err := compareWithLean(leancopy.Copy, emptyForNil, r.start, r.events, nil)
+				if err != nil {
+					t.Fatalf("%s: %v", r.name, err)
+				}
+				if d != nil {
+					t.Errorf("%s: an empty list for nil failed the comparison: %v", r.name, d)
+				}
 			}
 		}
 	})

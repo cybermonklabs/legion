@@ -1,0 +1,22 @@
+-- 20261221181800_carried_task_attestations.up.sql — the attestation rules a carried plan brings.
+--
+-- issue_plans.carried_task_attestations holds, for a generation whose plan a next change carried
+-- with its run state (workflow's carryVersion, record's CarryRunRules), the completion rules of the
+-- run the plan came from (run_retros.task_attestations of that generation, false where it has no
+-- row), until the change's own run starts. A plan reads its run's rules from that run's row and,
+-- where the run has no row yet, from this column (record's planTaskAttestations), so a task the
+-- change carried waiting on a need that passed counts that need as done at the change's gate, as
+-- the run it came from did (workflow's needsDone). The run's row, written at its start
+-- (MarkRunStarted), takes these rules, so the row and the plan agree. The column is nullable with no
+-- default: every row before this migration reads null, and so does every row a daemon of the
+-- release before writes after it, which names its columns of issue_plans in each read and write.
+-- Null reads as no carried rules, which is how every plan read before this migration.
+--
+-- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
+-- migration's version row. The release before reads a run with no row as one that does not attest,
+-- so a task a next change carried waiting on a need that passed and is not done stays waiting at
+-- the change's gate.
+--
+-- alter table if exists issue_plans drop column if exists carried_task_attestations;
+-- delete from schema_version where version = 20261221181800;
+alter table issue_plans add column carried_task_attestations boolean;

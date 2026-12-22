@@ -243,18 +243,22 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //   - A task at no act (admitted) of a root that waits on a person before its first step stands in
 //     awaiting_person, and one of an issue parked at done (OwnState done) stands in done.
 //   - A done task whose line holds the merge stands in verifying, with no hold, while its issue's
-//     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
-//     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
-//     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (the workflow core's
-//     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
-//     merge (workflow's pullRequestOpened).
+//     close waits (OwnState verifying), and so does the done task the record names as the one that
+//     verifying stands over (PlanTask.VerifyingOver), once a version gave the plan another task
+//     that merges. Line adds the retro and the merge only to the line of the task that merges
+//     (plan.Line), so this case reads that task alone. Verifying is the wait of that task's merge
+//     for its close (workflow's enterVerifying and derivedStanding). Its readers read that task's
+//     standing: the merger's completion owed in verifying (the workflow core's leftItsPhase, api's
+//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
+//     pullRequestOpened). An issue whose work ended with no merge (the workflow core's
+//     verifyUnmerged) has no such task: each of its done tasks stands in verifying while its close
+//     waits.
 //
 // A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
-// task stands in done too, except the done task whose line holds the merge while its issue's close
-// waits. It is the one rule of where a task stands: the workflow's scope of one task
-// (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
-// position of the completing task (api's handoffPosition) each read it.
+// task stands in done too, except a done task of an issue in verifying above. It is the one rule
+// of where a task stands: the workflow's scope of one task (workflow's TaskScope.standing), the
+// held tasks of a plan (HeldTasks) and the completion route's position of the completing task
+// (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason, task.HoldOriginUnknown)
 	switch {
@@ -264,7 +268,8 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.AwaitingPerson, nil
 	case at == phase.Admitted && issue.OwnState == IssueDone:
 		return phase.Done, nil
-	case task.State == TaskDone && issue.OwnState == IssueVerifying && slices.Contains(line, phase.Merging):
+	case task.State == TaskDone && issue.OwnState == IssueVerifying &&
+		(task.VerifyingOver || slices.Contains(line, phase.Merging) || !issue.Merge.Merged()):
 		return phase.Verifying, nil
 	}
 	return at, hold
@@ -502,7 +507,7 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 // R12), as the first step of the issue's walk after the implementer's rather than as itself: a
 // held testing, reviewing or accepting does, since each round of them before the wait ran on a base
 // without the children's merges, and a held planning or implementing comes back as that phase. A
-// held step, the step of a role the deployment defines, does too where its place stands after the
+// held step, the step of a role the issue's plan defines, does too where its place stands after the
 // implementer's: several steps can run as step, so the workflow reads that by the place the task
 // stood at through the wait (workflow's Walk.returnPlace), and a step before the implementer's
 // comes back as itself.

@@ -6,30 +6,19 @@ import (
 	"strings"
 )
 
-type waitKind uint8
-
-const (
-	waitGroup waitKind = iota // an internal vertex that shares a set of waits
-	waitStart
-	waitReport
-	waitPass
-	waitFinish
-	waitMerge
-)
-
-type waitEvent struct {
+type partWaitEvent struct {
 	kind        waitKind
 	task, place int
 }
 
-func (e waitEvent) words(tasks []Task) string {
+func (e partWaitEvent) words(tasks []Task, lines [][]WaitStep) string {
 	task := tasks[e.task]
 	switch e.kind {
 	case waitStart:
 		return "task " + task.ID + " start"
 	case waitReport:
-		return fmt.Sprintf("task %s step %d (%s) report", task.ID, e.place+1, quoted(task.Steps[e.place].String()))
-	case waitPass:
+		return fmt.Sprintf("task %s step %d (%s) report", task.ID, e.place+1, quoted(lines[e.task][e.place].String()))
+	case waitLast:
 		return "task " + task.ID + " last-step pass"
 	case waitFinish:
 		return "task " + task.ID + " finish"
@@ -40,34 +29,36 @@ func (e waitEvent) words(tasks []Task) string {
 	}
 }
 
-type waitGraph struct {
-	events []waitEvent
+type partWaitGraph struct {
+	events []partWaitEvent
 	edges  [][]int
+	lines  [][]WaitStep
 }
 
-func (g *waitGraph) vertex(kind waitKind, task, place int) int {
+func (g *partWaitGraph) vertex(kind waitKind, task, place int) int {
 	at := len(g.events)
-	g.events = append(g.events, waitEvent{kind: kind, task: task, place: place})
+	g.events = append(g.events, partWaitEvent{kind: kind, task: task, place: place})
 	g.edges = append(g.edges, nil)
 	return at
 }
 
-func (g *waitGraph) waits(event, on int) {
+func (g *partWaitGraph) waits(event, on int) {
 	g.edges[event] = append(g.edges[event], on)
 }
 
-type taskWaits struct {
+type partTaskWaits struct {
 	start, pass, finish, done int
 	attestingReports          []int
 	reportsTo, targetsDone    int
 	workReports, buildReports int
 }
 
-func newWaitGraph(tasks []Task, roles map[string]RoleDef, partsOnly bool) (waitGraph, map[string]int, []taskWaits) {
-	var g waitGraph
+func newPartWaitGraph(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly bool) partWaitGraph {
+	g := partWaitGraph{lines: make([][]WaitStep, len(tasks))}
 	at := make(map[string]int, len(tasks))
-	line := make([]taskWaits, len(tasks))
+	line := make([]partTaskWaits, len(tasks))
 	implements := make([]bool, len(tasks))
+	parents := parentsWithParts(tasks)
 	var needed map[string]bool
 	if !partsOnly {
 		needed = neededIDs(tasks)
@@ -76,18 +67,25 @@ func newWaitGraph(tasks []Task, roles map[string]RoleDef, partsOnly bool) (waitG
 		at[task.ID] = i
 		w := &line[i]
 		w.start = g.vertex(waitStart, i, 0)
-		w.pass = g.vertex(waitPass, i, 0)
+		w.pass = g.vertex(waitLast, i, 0)
 		w.finish = g.vertex(waitFinish, i, 0)
 		w.done = w.finish
-		if mergesByItself(task, needed, partsOnly) {
+		steps := stepsOf(task)
+		g.lines[i] = steps
+		last := len(steps) - 1
+		for last >= 0 && steps[last].Type != TypeImplementation {
+			last--
+		}
+		implements[i] = last >= 0 || len(steps) == 0 && implementsWithDefaults(task, last)
+		hasWork := implements[i] || len(task.Needs) != 0 || task.IssueRef != "" ||
+			parents[task.ID] && task.SubOwnerRole() != ""
+		if hasWork && mergesByItself(task, needed, partsOnly) {
 			w.done = g.vertex(waitMerge, i, 0)
 			g.waits(w.done, w.finish)
 		}
 		g.waits(w.finish, w.pass)
 
-		last := lastDeclaredImplementation(task, roles)
-		implements[i] = implementsWithDefaults(task, last)
-		g.stepWaits(task, i, w, roles, last)
+		g.stepWaits(steps, i, w, last)
 
 		// Work includes this task's needs and parts. A part inherits what its parent
 		// builds on, not the parent's work or the work of its siblings.
@@ -110,16 +108,14 @@ func newWaitGraph(tasks []Task, roles map[string]RoleDef, partsOnly bool) (waitG
 		}
 	}
 	g.needAndAttestationWaits(tasks, at, line, implements)
-	return g, at, line
+	return g
 }
 
-func (g *waitGraph) stepWaits(task Task, i int, w *taskWaits, roles map[string]RoleDef, last int) {
-	// The project's default steps attest only their own work, so their pass can wait on
-	// their start directly without hiding any wait on another task.
+func (g *partWaitGraph) stepWaits(steps []WaitStep, i int, w *partTaskWaits, last int) {
 	before := w.start
-	for first := 0; first < len(task.Steps); {
+	for first := 0; first < len(steps); {
 		end := first + 1
-		for end < len(task.Steps) && task.Steps[end].Together {
+		for end < len(steps) && steps[end].Together {
 			end++
 		}
 		// One join vertex represents all reports of a group to the group that waits for it.
@@ -135,8 +131,7 @@ func (g *waitGraph) stepWaits(task Task, i int, w *taskWaits, roles map[string]R
 			} else {
 				g.waits(group, report)
 			}
-			step := task.Steps[place]
-			if place > last && StepAttests(step, roles[step.Role].Type) {
+			if place > last && steps[place].Attests() {
 				w.attestingReports = append(w.attestingReports, report)
 			}
 		}
@@ -145,7 +140,7 @@ func (g *waitGraph) stepWaits(task Task, i int, w *taskWaits, roles map[string]R
 	g.waits(w.pass, before)
 }
 
-func (g *waitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, line []taskWaits, implements []bool) {
+func (g *partWaitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, line []partTaskWaits, implements []bool) {
 	for i, w := range line {
 		for _, report := range w.attestingReports {
 			g.waits(w.reportsTo, report)
@@ -184,26 +179,14 @@ func (g *waitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, lin
 	}
 }
 
-func waitCycleReasons(tasks []Task, roles map[string]RoleDef, partsOnly bool, found *reasons) {
-	g, at, line := newWaitGraph(tasks, roles, partsOnly)
+func partWaitReasons(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly bool, found *reasons) {
+	g := newPartWaitGraph(tasks, stepsOf, partsOnly)
 	component, count := components(g.edges)
 	members := make([]int, count)
 	for _, c := range component {
 		members[c]++
 	}
 	named := make([]bool, count)
-	// A need cycle always connects its start events. Prefer the existing task-only witness
-	// in that component, so authors see the same words for a cycle they could already give.
-	for _, cycle := range cycles(tasks) {
-		first := cycle[0]
-		c := component[line[at[first]].start]
-		if !named[c] {
-			named[c] = true
-			found.add(needsItself, first, func() string {
-				return fmt.Sprintf("task %s needs itself: %s.", first, chainOf(cycle))
-			})
-		}
-	}
 	var parent []int
 	// Vertex and edge insertion order comes from the plan's slices, not map iteration,
 	// so the same plan gets the same witness when a component has several cycles.
@@ -226,10 +209,10 @@ func waitCycleReasons(tasks []Task, roles map[string]RoleDef, partsOnly bool, fo
 	}
 }
 
-func (g waitGraph) cycleReason(tasks []Task, path []int) string {
+func (g partWaitGraph) cycleReason(tasks []Task, path []int) string {
 	path = slices.DeleteFunc(path, func(node int) bool { return g.events[node].kind == waitGroup })
 	link := func(i int) string {
-		return g.events[path[i]].words(tasks) + " waits for " + g.events[path[(i+1)%len(path)]].words(tasks)
+		return g.events[path[i]].words(tasks, g.lines) + " waits for " + g.events[path[(i+1)%len(path)]].words(tasks, g.lines)
 	}
 	links := make([]string, 0, min(len(path), MostReasons+1))
 	for i := range min(len(path), MostReasons) - 1 {

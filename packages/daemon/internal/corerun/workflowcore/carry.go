@@ -89,6 +89,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
+	workflow.EffectVerifyUnmerged: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterVerifyingUnmerged(ctx, tx, issue)
+	}},
 	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
 		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
 		return nil
@@ -376,9 +383,9 @@ type start struct {
 // the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
-// the check that the run it opened holds the entry owed (raised), unless the engine refused the
-// start of a step whose role or model the deployment no longer defines, which opens no run and
-// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
+// the check that the run it opened holds the entry owed (raised), unless the engine refused a
+// start because the step's model is not listed. It opens no run and leaves the obligation open.
+// An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
 // (KeepWaitedStart), opening no run.
@@ -769,7 +776,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 
 // Refused says whether the start of task's step at place of issue is one the engine refused and
 // the core still owes (refusedStarts): no release started it, and the boot hands it back
-// (HandBack) where the deployment defines its role or model again.
+// (HandBack) where the deployment lists the model again.
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
 	if !claim.IsIssueKey(issue) {
 		return false, nil
@@ -783,6 +790,97 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 		return false, err
 	}
 	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
+}
+
+// TaskVerifies says whether a task of issue verifies (workflow.ATaskVerifies) over its tasks as the
+// loader reads them (loadedTasks), the read Load makes of them. An issue the record does not hold,
+// and a record key that is no issue key, holds no task.
+func (e Events) TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	_, _, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return workflow.ATaskVerifies(tasks), nil
+}
+
+// NameVerifyingTask names, where issue's own state is verifying and the record names no task of its
+// generation as the one its verifying stands over (record.PlanTask.VerifyingOver), that task
+// (record.Store.MarkVerifyingOver). Rows a release before the name wrote, and rows an older daemon
+// writes after its migration, name none; the loader then reads the verifying over the task done at
+// its merge place, the task whose own pull request merged as the issue's work, or the plan's sink,
+// and a version's write can move the sink. So the engine names the task before it writes a version
+// (planGiven). The task is the one the loader reads as verifying (line.verifiesOver); where it reads
+// none, as where the sink already moved off the done tasks, the one done task that no other done
+// task needs, which every entry into verifying leaves: the merge's task at its merge, and the
+// change's merging task where a next change ended with its tasks done where they stood. It writes
+// nothing where a task is named, outside verifying, for an issue with no plan rows or none the
+// record holds, and where more than one task fits (a plan of several sinks, which plan.Supported
+// refuses).
+func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error {
+	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
+	if err != nil || stood == nil || stood.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned ||
+		lines[0].overNamed {
+		return err
+	}
+	var over []string
+	for i, task := range tasks {
+		if task.State == workflow.TaskVerifying {
+			over = append(over, lines[i].task.Task)
+		}
+	}
+	if len(over) == 0 {
+		over = doneSinks(lines)
+	}
+	if len(over) != 1 {
+		return nil
+	}
+	return e.core.store.MarkVerifyingOver(ctx, tx, issue, stood.Generation, over[0])
+}
+
+// doneSinks is each task of lines that is done (record.TaskDone) and that no other done task needs.
+func doneSinks(lines []line) []string {
+	needed := map[string]bool{}
+	for _, l := range lines {
+		if l.task.State == record.TaskDone {
+			for _, need := range l.task.Needs {
+				needed[need] = true
+			}
+		}
+	}
+	var sinks []string
+	for _, l := range lines {
+		if l.task.State == record.TaskDone && !needed[l.task.Task] {
+			sinks = append(sinks, l.task.Task)
+		}
+	}
+	return sinks
+}
+
+// loadedTasks is issue as the record holds it, the lines of the plan of its generation (linesOf),
+// and the task of each line as the loader reads it (Core.task). An issue the record does not hold,
+// and a record key that is no issue key, has none.
+func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, []line, []workflow.Task, error) {
+	if !claim.IsIssueKey(issue) {
+		return nil, nil, nil, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return nil, nil, nil, err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lines := linesOf(stored)
+	tasks := make([]workflow.Task, 0, len(lines))
+	for _, l := range lines {
+		task, err := e.core.task(ctx, tx, *stood, l)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return stood, lines, tasks, nil
 }
 
 // oweEntry sends the claim of the run o names the task of that run's entry, as the engine sends a
@@ -986,8 +1084,8 @@ type starts struct {
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
-	accepted        map[string]record.PhaseRow
 	phaseRows       []record.PhaseRow
+	accepted        map[string]record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }

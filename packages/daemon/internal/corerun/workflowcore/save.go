@@ -97,6 +97,12 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if completed {
 		issue.MergerCompletionOwed = false
 	}
+	// The core's move of the issue into verifying where its work ended with no merge (its
+	// verifyUnmerged) is written before the standing, which reads it (derivedStanding).
+	moved := next.OwnState != was.OwnState
+	if moved {
+		issue.OwnState = record.IssueState(next.OwnState)
+	}
 	if next.MovedAt > was.MovedAt {
 		if err := c.store.MarkIssueMoved(ctx, tx, issue.Key, clockOf(next.MovedAt)); err != nil {
 			return err
@@ -105,7 +111,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if standing != "" {
 		return c.flow.PutTaskStanding(ctx, tx, *issue, standing)
 	}
-	if !completed {
+	if !completed && !moved {
 		return nil
 	}
 	return c.flow.WriteIssue(ctx, tx, *issue)

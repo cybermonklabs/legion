@@ -12,26 +12,34 @@ import (
 )
 
 // The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
-// the plan's count of tasks, and none where no task, or more than one, is such a task. A task is
-// read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there answers
-// with no task.
+// the plan's count of tasks, and none where no task, or more than one, is such a task, or where
+// that task has no work (StoredPlan.NoWork: it implements nothing and needs no task). A plan read
+// without its steps holds no steps of the task, which reads as work. A task is read by its id
+// through one lookup (StoredPlan.TaskOf), which a plan that is not there answers with no task.
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
+	accept := []PlanStep{{Position: 1, Role: "acceptance", AgentKey: "owner", Type: "review"}}
+	implement := []PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, accept[0]}
 	for _, tc := range []struct {
 		name  string
 		tasks []PlanTask
+		steps map[string][]PlanStep
 		want  string
 		ok    bool
 	}{
-		{"a plan of one task", []PlanTask{task("a")}, "a", true},
-		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, "a", true},
-		{"b needs a", []PlanTask{task("a"), task("b", "a")}, "b", true},
-		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, "c", true},
-		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, "", false},
-		{"no task", nil, "", false},
+		{"a plan of one task", []PlanTask{task("a")}, nil, "a", true},
+		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, nil, "a", true},
+		{"b needs a", []PlanTask{task("a"), task("b", "a")}, nil, "b", true},
+		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, nil, "c", true},
+		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, nil, "", false},
+		{"no task", nil, nil, "", false},
+		{"one task, the owner's acceptance alone", []PlanTask{task("a")}, map[string][]PlanStep{"a": accept}, "", false},
+		{"one task that implements", []PlanTask{task("a")}, map[string][]PlanStep{"a": implement}, "a", true},
+		{"the owner's acceptance alone, needing a task that implements", []PlanTask{task("a"), task("b", "a")},
+			map[string][]PlanStep{"a": implement, "b": accept}, "b", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := (&StoredPlan{Tasks: tc.tasks}).MergingTask()
+			got, ok := (&StoredPlan{Tasks: tc.tasks, Steps: tc.steps}).MergingTask()
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("MergingTask = %q, %v, want %q, %v", got, ok, tc.want, tc.ok)
 			}

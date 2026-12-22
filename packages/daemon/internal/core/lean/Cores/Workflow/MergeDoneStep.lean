@@ -341,8 +341,6 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -368,8 +366,6 @@ theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -486,12 +482,13 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} {b : Bool} (h : ¬(!b || standing T != Implementing) = true) :
+/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
+first guard, which also holds every passed task). -/
+theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
   have e : standing T = Implementing := by
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-    exact h.2
+    exact h.1.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide

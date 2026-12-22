@@ -4,19 +4,23 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// completionRetroPhaseRun records the retro phase work a retained-turn fixture says it worked.
-// The task identity is read from the stored plan and StartRun supplies the run reference.
-func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
+// completionRetroPhaseRun records the retro phase work a retained-turn fixture says it worked,
+// under role, the role a retro's start records (record.PlaceRole at the retro). The task identity
+// is read from the stored plan and StartRun supplies the run reference.
+func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim, role claim.Role) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -35,7 +39,7 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, worker.issue, issue.Generation, task),
 			record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{Claim: worker.token, StartedAt: retroStepStartedAt,
 				Entry: record.RunEntry{Entry: 1}, Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: task, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer),
+					return record.StepRecord{Task: task, Kind: record.PlaceRetro, Role: string(role),
 						Agent: string(worker.token), Generation: issue.Generation, StartedAt: &retroStepStartedAt}
 				}})
 		return err
@@ -107,8 +111,8 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if stored.ServingRetroRun != supervise.RetroRun(run) {
-		t.Fatalf("stored retro marker = %d, want %d after the report and turn end", stored.ServingRetroRun, run)
+	if stored.ServingRetroRef() != (supervise.RetroRef{Run: supervise.RetroRun(run), Task: plan.DefaultTask}) {
+		t.Fatalf("stored retro marker = %+v, want run %d and the default task after the report and turn end", stored.ServingRetroRef(), run)
 	}
 	handler := completionMetadataHandler(h, worker.issue)
 	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
@@ -270,14 +274,14 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	unrated := retroReportBy(worker.grant(t))
 	unrated.PlanRating, unrated.PlanReason = nil, nil
 	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
-	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
+	if retro := taskRetroRow(t, h, worker.issue, run, "a"); !retro.Open() {
 		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
 		t.Fatalf("rated step records after the refusal = %d, want none", got)
 	}
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
-	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
+	if retro := taskRetroRow(t, h, worker.issue, run, "a"); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro = %+v, want its report recorded without a selected phase", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 1 {
@@ -317,7 +321,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			unrated := retroReportBy(worker.grant(t))
 			unrated.PlanRating, unrated.PlanReason = nil, nil
 			refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
-			if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
+			if retro := taskRetroRow(t, h, worker.issue, run, "a"); !retro.Open() {
 				t.Fatalf("retro before the rated report = %+v, want it still open", retro)
 			}
 			if got := ratedStepRecords(t, h, worker.issue); got != 0 {
@@ -330,7 +334,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 
 			assertReported := func() {
 				t.Helper()
-				if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
+				if retro := taskRetroRow(t, h, worker.issue, run, "a"); retro.EndedAt == nil ||
 					retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 					t.Fatalf("retro = %+v, want its first report recorded", retro)
 				}
@@ -364,8 +368,8 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			if err != nil || !found {
 				t.Fatalf("read the retro's stored claim: found %t, error %v", found, err)
 			}
-			if stored.ServingRetroRun != supervise.RetroRun(run) || stored.Pending != nil {
-				t.Fatalf("stored retro run = %d, pending = %+v, want retained run %d and no pending delivery", stored.ServingRetroRun, stored.Pending, run)
+			if stored.ServingRetroRun != supervise.RetroRun(run) || stored.ServingRetroTask != "a" || stored.Pending != nil {
+				t.Fatalf("stored retro = %+v, pending = %+v, want retained run %d task a and no pending delivery", stored.ServingRetroRef(), stored.Pending, run)
 			}
 			body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 			wantCompletionPhase(t, body, completionPhase)
@@ -388,20 +392,18 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	// Unlike a newly opened no-phase retro, this retained phase worked a task before the close.
-	seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a"})
-	worker, run := newRetroAfterCloseClaim(t, h)
-	completionRetroPhaseRun(t, h, worker)
+	const key = "LEGION-208"
+	seedTaskPlan(t, h, key, taskStanding{task: "a"})
+	seedIssueAt(t, h, key, phase.Done)
+	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+	run := seedTaskRetro(t, h, key, "a", worker.token, 1)
+	completionRetroPhaseRun(t, h, worker, claim.RoleImplementer)
 	machine := worker.worksTask(t, supervise.RequestDeliver{
 		ID: "outbox:retained-retro-entry", Task: "the retro's phase task retained at the close",
 		Generation: run, Entry: 1, Phase: phase.Retro,
 	})
 	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
 		t.Fatalf("retire the retained phase delivery: %v", err)
-	}
-	// This is a retro phase already running at the close, rather than a task carrying RetroRun.
-	if _, err := h.store.Pool().Exec(context.Background(),
-		"update run_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {
-		t.Fatalf("record the retro's retained phase entry: %v", err)
 	}
 	stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
 	if err != nil || !found {
@@ -411,7 +413,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 		stored.ServingRun() != run || stored.ServingEntry(claim.RoleImplementer) != 1 {
 		t.Fatalf("retained claim = %+v, want only run %d and phase entry 1, with no retro marker", stored, run)
 	}
-	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() || retro.Entry != 1 || retro.Agent != worker.token {
+	if retro := taskRetroRow(t, h, worker.issue, run, "a"); !retro.Open() || retro.Entry != 1 || retro.Agent != worker.token {
 		t.Fatalf("retro = %+v, want the open retro of the claim's retained entry", retro)
 	}
 	handler := completionMetadataHandler(h, worker.issue)
@@ -421,7 +423,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	unrated := retroReportBy(worker.grant(t))
 	unrated.PlanRating, unrated.PlanReason = nil, nil
 	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
-	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
+	if retro := taskRetroRow(t, h, worker.issue, run, "a"); !retro.Open() {
 		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
 	}
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
@@ -432,7 +434,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	wantCompletionPhase(t, body, "retro")
 	wantCompletionRetroReport(t, body, "false")
 	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
+	if retro := taskRetroRow(t, h, worker.issue, run, "a"); retro.EndedAt == nil ||
 		retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro after the replay = %+v, want its first report unchanged", retro)
 	}
@@ -443,6 +445,59 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
 		t.Fatalf("phase-completion keys after the replay = %q, want none", keys)
 	}
+}
+
+// A retro kept past a close is served under the role its run records. Task a's last
+// implementation step is the custom role coder, so its retro runs as coder, and the coder's turn
+// that was running at the close reports the retro the close kept: the claim's own served entry is
+// read for its run's role (completionPosition.retroRole). Read under the implementer's role, the
+// coder's claim serves no entry of the retro, and the report finds no retro to end.
+func TestARetroKeptPastACloseIsServedUnderItsRecordedRole(t *testing.T) {
+	h, _, facts := newEntryHarness(t)
+	const key = "LEGION-208"
+	const coder = claim.Role("coder")
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: retroStepStartedAt.Add(-48 * time.Hour)}
+	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(coder), Type: "implementation"}})
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	seedIssueAt(t, h, key, phase.Done)
+	worker := newLiveClaim(t, h, key, coder)
+	run := seedTaskRetro(t, h, key, "a", worker.token, 1)
+	completionRetroPhaseRun(t, h, worker, coder)
+	machine := worker.worksTask(t, supervise.RequestDeliver{
+		ID: "outbox:retained-coder-retro-entry", Task: "the coder's retro phase task retained at the close",
+		Generation: run, Entry: 1, Phase: phase.Retro,
+	})
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
+		t.Fatalf("retire the retained phase delivery: %v", err)
+	}
+	stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
+	if err != nil || !found {
+		t.Fatalf("read the retained claim: found %t, error %v", found, err)
+	}
+	if stored.ServingRetro() != 0 || stored.Pending != nil || stored.ServingRun() != run ||
+		stored.ServingEntry(coder) != 1 || stored.ServingEntry(claim.RoleImplementer) != 0 {
+		t.Fatalf("retained claim = %+v, want run %d and the coder's phase entry 1, no implementer's entry and no retro marker", stored, run)
+	}
+
+	completion(t, h.complete(retroReportBy(worker.grant(t))))
+	want := intake.RetroReport{Issue: key, Claim: worker.token, Generation: run, Task: "a",
+		PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
+	if got := facts.recorded(); len(got) != 1 || got[0] != want {
+		t.Fatalf("facts = %#v, want the coder's one report %#v", got, want)
+	}
+	if retro := taskRetroRow(t, h, key, run, "a"); retro.EndedAt == nil ||
+		retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
+		t.Fatalf("retro after the coder's report = %+v, want it ended passed by that report", retro)
+	}
+	assertIssuePhase(t, h, phase.Done)
 }
 
 func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
@@ -465,7 +520,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			t.Fatal("the open retro has no bound")
 		}
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, worker.issue, run, *retro.BoundAt,
+			_, _, err := record.NewStore().EndTaskRetro(ctx, tx, retro.Key(), *retro.BoundAt,
 				record.RetroOutcomeStopped, record.RetroEndBound)
 			return err
 		}); err != nil {
@@ -539,7 +594,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 	t.Run("a retro task is served after a false descriptor was read", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		worker, run := newRetroBesideMergeClaim(t, h)
-		completionRetroPhaseRun(t, h, worker)
+		completionRetroPhaseRun(t, h, worker, claim.RoleImplementer)
 		machine := worker.worksTask(t, supervise.RequestDeliver{
 			ID: "outbox:phase-before-record-read", Task: "the preceding phase task",
 			Generation: run, Entry: 1, Phase: phase.Retro,
@@ -560,7 +615,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		wantCompletionRetroReport(t, body, "false")
 		worker.worksTask(t, supervise.RequestDeliver{
 			ID: "outbox:retro-after-record-read", Task: retroTaskOf(worker.issue),
-			Generation: run, RetroRun: supervise.RetroRun(run),
+			Generation: run, RetroRun: supervise.RetroRun(run), PlanTask: "a",
 		})
 		rated := retroReportBy(worker.grant(t))
 		rated.Commit = headSHA
@@ -570,7 +625,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "retro")
 		wantCompletionRetroReport(t, body, "true")
-		if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
+		if retro := taskRetroRow(t, h, worker.issue, run, "a"); retro.EndedAt == nil ||
 			retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 			t.Fatalf("retro served after the GET = %+v, want its report recorded", retro)
 		}

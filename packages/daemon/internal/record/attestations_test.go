@@ -317,7 +317,7 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 			t.Fatal("a missing run row enabled attestation")
 		}
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, false))
-		must(t, records.MarkRetroStarted(ctx, tx, planIssue, 1, planGivenAt))
+		must(t, records.MarkTaskRetroStarted(ctx, tx, TaskRetroKey{Issue: planIssue, Generation: 1, Task: plan.DefaultTask}, planGivenAt))
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt.Add(-time.Hour), true))
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("marking an old run started changed its mode")

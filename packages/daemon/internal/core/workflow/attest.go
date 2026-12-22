@@ -200,6 +200,13 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
+// ATaskVerifies is aTaskVerifies for the engine, over the tasks the loader reads of an issue: while
+// it holds, a version of the issue's plan starts nothing (the engine's afterVersion, through
+// CoreEvents.TaskVerifies).
+func ATaskVerifies(tasks []Task) bool {
+	return aTaskVerifies(tasks)
+}
+
 // onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
 // to main, whoever merged it: merged (PullState), and not into another issue's branch
 // (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
@@ -275,18 +282,11 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 	return onMain(t) && returnsTask(t, row, r)
 }
 
-// implementsOnSettledPullRequest says whether the current report r is the completion of t's
-// implementation while t's own pull request, as the state holds it, can change no more and does not
-// hold r's commit: it is closed without merging (PullRequestClosed), or merged, into any branch, at
-// another head than r.Commit. Such a completion is refused, with its reason, and the issue stays in
-// implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of
-// 2026-12-17 23:07Z, INFRA-3570). A completion is held only while its pull request can still change:
-// with no pull request known yet, the implementer's row records it, t stays in implementing, and the
-// pull request event that brings a pull request to the commit it reports moves t on (report,
-// pullRequestEvent). A completion at a merged pull request's head applies (appliesImplementation).
+// A closed pull request cannot reach the completion's commit. A merged one applies
+// only at its final head, since it cannot change head again.
 func implementsOnSettledPullRequest(s State, t Task, r Report) bool {
 	pr := s.PullRequest
-	return standing(t) == Implementing &&
+	return implementationCompletion(t, standing(t), r.Verdict) &&
 		(pr.State == PullRequestClosed || pr.State == PullRequestMerged && pr.Head != r.Commit)
 }
 
@@ -325,7 +325,9 @@ func implementationInputs(tasks []Task, t Task) []string {
 
 // attestedInputs is the work the step at place of t attests: t's own where t implements and its
 // last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads.
+// the task yet; else the implementation inputs t reads, but a task carried from an ended change
+// whose work did not merge (Task.EndedUnmerged): t attests what it joined, and its join reads no
+// such task once its steps passed (joinIds).
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -339,7 +341,13 @@ func attestedInputs(s State, t Task, place int64) []string {
 		}
 		return []string{t.ID}
 	}
-	return implementationInputs(s.Tasks, t)
+	var inputs []string
+	for _, id := range implementationInputs(s.Tasks, t) {
+		if input, _ := taskOf(s.Tasks, id); !input.EndedUnmerged {
+			inputs = append(inputs, id)
+		}
+	}
+	return inputs
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed
@@ -353,12 +361,51 @@ func lastImplementation(t Task) int64 {
 	return 0
 }
 
+// carriedUnmerged says whether u, a need, was carried from an ended change whose work did not merge
+// (Task.EndedUnmerged) and stands as that change left it, its steps passed: it joins as nothing, so
+// a task that needs it joins only what merged, the base where nothing did. A carried need the
+// running change sends back to work loses the mark with that return (returnInput, rejoinAttester),
+// so a join waits for it to pass as for any need and reads what it passes.
+func carriedUnmerged(u Task) bool {
+	return u.EndedUnmerged && stepsPassed(u)
+}
+
+// noWork says whether t implements nothing, needs no task and has no pull request, as an
+// `acceptance:owner` alone does (record.StoredPlan.NoWork): its line holds no merge, it is done at
+// its last step (doneState), and a join of a task that needs it reads none of it (joinsAsNothing).
+// A line with a review step reads a pull request, which registration refuses for such a task
+// (plan's reviewNoPullRequest), so a task whose line reviews is never one with no work.
+func noWork(t Task) bool {
+	return len(t.Needs) == 0 && len(t.Line) > 0 && !implements(t) && t.PullState == "" && t.PullHead == "" &&
+		!slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Reviewing })
+}
+
+// joinsAsNothing says whether u, a need, passed its steps with nothing for a join to read
+// (record.StoredPlan.JoinsAsNothing): carried from an ended change whose work did not merge
+// (carriedUnmerged), or with no work at all (noWork) and no head its pass named. Until it passes,
+// a join waits for it as for any need.
+func joinsAsNothing(u Task) bool {
+	return carriedUnmerged(u) || noWork(u) && stepsPassed(u) && u.PassedHead == ""
+}
+
+// joinIds is the ids t's join reads: each need and each implementation input, but a need that
+// joins as nothing (joinsAsNothing).
+func joinIds(tasks []Task, t Task) []string {
+	var ids []string
+	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
+		if need, _ := taskOf(tasks, id); !joinsAsNothing(need) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // joinInputs is the heads t's join takes, its direct needs' and its implementation inputs' passed
-// heads and the joined work of a direct need beyond its pass, and whether each has passed at a
-// recorded head.
+// heads (joinIds) and the joined work of a direct need beyond its pass, and whether each has passed
+// at a recorded head.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
-	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
+	for _, id := range joinIds(tasks, t) {
 		need, ok := taskOf(tasks, id)
 		if !ok || !stepsPassed(need) || need.PassedHead == "" {
 			return nil, false
@@ -561,9 +608,7 @@ func heldWorker(s State, pr PullRequest, at Phase) (string, bool) {
 	return worker, true
 }
 
-// holdReaches says whether a merge forward's hold goes to role (record.MergeForwardReaches): a role
-// of Legion's that works the head in the workspace every role shares, or one the deployment
-// defines.
+// holdReaches is whether a merge forward holds role while it uses the shared workspace head.
 func holdReaches(role string) bool {
 	switch role {
 	case Planner, Tester, Reviewer, Merger:
@@ -830,9 +875,10 @@ func (st *stepping) passAttested(ti int) bool {
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an
-// attesting plan where t does not merge, since only the merge's gate attests the task that merges.
+// attesting plan where t does not merge, since only the merge's gate attests the task that merges;
+// done where t has no work (noWork), since no step attests it and no head of it is read.
 func doneState(s State, t Task) TaskState {
-	if s.Attests && !Merges(t) {
+	if s.Attests && !Merges(t) && !noWork(t) {
 		return TaskPassed
 	}
 	return TaskDone
@@ -950,6 +996,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// The return is the task's own work again, so it ends a mark as carried unmerged (Task.EndedUnmerged).
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
 // each task whose own head's read lacks an input. An input that leaves its place for it leaves no
 // start owed there: each is mooted, no longer wanted.
@@ -967,7 +1014,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	input.At, input.State, input.Wait, input.Pass, input.EndedUnmerged = place, TaskRunning, "", input.Pass+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -1074,8 +1121,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // passes alone, from the stepping that sign-off pass left; a pass that moves a task on lowers the
 // count of tasks that run and wait for their attestation, which no pass raises, and the pass after a
 // pass that moves no task changes nothing (the copy's SettleFixpoint.settle_bound). Reaching the
-// bound right after a round that changed something leaves a fixpoint too.
+// bound right after a round that changed something leaves a fixpoint too. Once the rounds end, an
+// issue whose work ended with no merge enters verifying (verifyUnmerged).
 func (st *stepping) settleAttestations() {
+	defer st.verifyUnmerged()
 	for range len(st.s.Tasks) + 1 {
 		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
 		// done and verifying counts are read only for a round that added no effect.
@@ -1086,6 +1135,28 @@ func (st *stepping) settleAttestations() {
 			return
 		}
 	}
+}
+
+// verifyUnmerged moves the issue into verifying where its work ended with no merge (R22): every task
+// of its plan is done, no task's line holds a merge, and each task no task needs has no work
+// (noWork), as the record leaves such a task out of the merge (record.StoredPlan.MergingTask), so
+// no pull request of its plan merges and its close waits for the checks of its goal alone. Its own
+// state becomes verifying, where it stands over the done of its tasks (issueStanding), and the
+// runner enters that wait (EffectVerifyUnmerged), opening no production check, since none is of a
+// merge. An issue whose own state is verifying or done, a run with no plan rows, whose one task
+// merges, and a tree that lingers are left as they stand.
+func (st *stepping) verifyUnmerged() {
+	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
+		return
+	}
+	for _, t := range st.s.Tasks {
+		needed := slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
+		if t.ID == "" || t.State != TaskDone || Merges(t) || !needed && !noWork(t) {
+			return
+		}
+	}
+	st.s.OwnState = ownStateVerifying
+	st.emit(Effect{Kind: EffectVerifyUnmerged})
 }
 
 // settlePass is one whole pass of the settle: tasks whose attestation is complete are done
@@ -1276,7 +1347,8 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 
 // rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
 // first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, and the step's start waits for the join of its needs at the next attempt.
+// tasks are withdrawn, the step's start waits for the join of its needs at the next attempt, and a
+// mark as carried unmerged ends (Task.EndedUnmerged), since the rejoin is the task's own work again.
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
@@ -1301,7 +1373,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.EndedUnmerged = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
 	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}

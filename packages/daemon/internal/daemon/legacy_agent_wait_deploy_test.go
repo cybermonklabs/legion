@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,19 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// attestationBlockIdentityStamp is the stamp of 20261221211005_attestation_block_identity, which
-// adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
-// so a fixture that seeds through record below that stamp applies it first, out of order.
-const attestationBlockIdentityStamp = 20261221211005
-
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and the
-// additive block identity migration (attestationBlockIdentityStamp) the fixture's record writes
-// name. Its Migrate is the deploy of this release: it applies what the binary embeds at or above
-// that stamp and has not applied, and a release that ships no conversion of legacy waits embeds none
-// there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The test
+// seeds it through this release's record, whose reads of plan_tasks name the columns of
+// planColumnMigrations, so those migrations, which add columns and touch no wait, are applied too.
+// Its Migrate is the deploy of this release: it applies what the binary embeds that the database
+// lacks, and a release that ships no conversion of legacy waits embeds none of it.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -50,8 +44,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version] {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -74,6 +67,12 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}
 	return st
+}
+
+// The current reader needs these plan columns and binding tables even on the legacy rows.
+var planColumnMigrations = map[int]bool{
+	20261221042130: true, 20261221042131: true, 20261221181800: true, 20261221211005: true,
+	20261222023602: true, 20261222033750: true, 20261222034520: true, 20261222052603: true,
 }
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

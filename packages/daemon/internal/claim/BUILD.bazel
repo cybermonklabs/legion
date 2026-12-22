@@ -25,6 +25,7 @@ go_test(
         "claim_test.go",
         "sessionwork_test.go",
         "slot_resolution_test.go",
+        "sub_owner_test.go",
         "token_test.go",
         "tree_test.go",
     ],

@@ -828,7 +828,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var cleaned bool
 	settled(t, d, "finish the cleanup of "+free+"'s tree, or leave it open for its open retros", func(api.State) bool {
 		if err := pool.QueryRow(t.Context(), `select cleanup_confirmed_at is not null
-			or (not cleanup_started and exists (select 1 from run_retros r where r.tree = $1 and r.opened_at is not null and r.ended_at is null))
+			or (not cleanup_started and exists (select 1 from task_retros r where r.tree = $1 and r.opened_at is not null and r.ended_at is null))
 			from tree_lifecycles where tree = $1`, free).
 			Scan(&cleaned); err != nil {
 			t.Fatalf("read the lifecycle of %s's tree: %v", free, err)

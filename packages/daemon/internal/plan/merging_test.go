@@ -43,11 +43,15 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 			Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"needs": "a"}, Text: "Do the next thing."},
 		).Tasks, []string{"b"}},
 		{"one task, with no merges", []Task{{ID: "a"}}, []string{"a"}},
+		{"a plan with implementation work and a task with neither implementation nor needs",
+			[]Task{{ID: "a"}, {ID: "b", Steps: []Step{{Role: "reviewer"}}}}, []string{"a"}},
+		{"saying merges does not give a task work to merge",
+			[]Task{{ID: "a", Merges: true, Steps: []Step{{Role: "reviewer"}}}}, nil},
 		{"f and its part f1, which no task needs", []Task{{ID: "f"}, {ID: "f1", PartOf: "f"}}, []string{"f"}},
 		{"f and its part f1, which says merges", []Task{{ID: "f"}, {ID: "f1", PartOf: "f", Merges: true}}, []string{"f", "f1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Merging(tc.tasks); !slices.Equal(got, tc.want) {
+			if got := Merging(tc.tasks, func(t Task) bool { return taskImplements(t, builtin.Roles) }); !slices.Equal(got, tc.want) {
 				t.Fatalf("Merging = %q, want %q", got, tc.want)
 			}
 		})
@@ -61,7 +65,7 @@ func TestPartsAreNotSinks(t *testing.T) {
 	if got := Sinks(tasks); !slices.Equal(got, []string{"h"}) {
 		t.Errorf("Sinks = %q, want [h]", got)
 	}
-	if got := Merging(tasks); !slices.Equal(got, []string{"f2", "h"}) {
+	if got := Merging(tasks, func(t Task) bool { return taskImplements(t, builtin.Roles) }); !slices.Equal(got, []string{"f2", "h"}) {
 		t.Errorf("Merging = %q, want [f2 h]", got)
 	}
 }

@@ -235,8 +235,6 @@ func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
 			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task f last-step pass"}},
 		{"an attester also needs work blocked on the merge", attestation, "f1",
 			[]string{"task f1 finish waits for task ft step 1 (tester) report", "task ft start waits for task f2 last-step pass", "task f2 start waits for task f1 merge"}},
-		{"the same attestation cycle in top-level tasks", topAttestation, "f1",
-			[]string{"task f1 finish waits for task ft step 1 (tester) report", "task ft start waits for task f2 last-step pass", "task f2 start waits for task f1 merge"}},
 		{"a merging part inherits a wait for its task's input to be attested", inherited, "f1",
 			[]string{"task f1 finish waits for task t step 1 (tester) report", "task t start waits for task x last-step pass", "task x start waits for task f1 merge"}},
 		// Giving b a default implementation line would stop t's attestation at b and miss the cycle.
@@ -264,6 +262,11 @@ func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
 				}
 			}
 		})
+	}
+	got := Validate(planOf(t, 1, topAttestation...), builtin)
+	if len(got) != 2 || got[0].Task != "ft" || !strings.Contains(got[0].Reason, "step 1 of task ft attests task f1") ||
+		got[1].Task != "f1" || !strings.Contains(got[1].Reason, "the waits of the plan form a cycle") {
+		t.Fatalf("top-level attestation cycle = %+v, want the attester and cycle reasons", got)
 	}
 }
 

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "plan",
     srcs = [
@@ -11,6 +13,7 @@ go_library(
         "validate.go",
         "validate_steps.go",
         "validate_waits.go",
+        "waits.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",
@@ -40,15 +43,21 @@ go_test(
         "staged_join_test.go",
         "unattested_test.go",
         "validate_test.go",
+        "waits_lean_test.go",
+        "waits_test.go",
         "words_test.go",
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
     deadline = 900,  # keep
     embed = [":plan"],
     tags = ["x86_64"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan/waitslean",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
     ] + select({

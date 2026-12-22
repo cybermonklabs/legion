@@ -386,7 +386,7 @@ theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h :
         · simp at h
         · exact h
       · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
-        exact h
+        exact (List.mem_filter.mp h).1
     · exfalso
       have : ((stepAt t p).2 = false ∨ (stepAt t p).1.attests = false) := by
         by_cases h1 : (stepAt t p).2 = true
@@ -602,9 +602,30 @@ theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
   unfold attesterInputs
   rw [implements_of_view h, h.1, implementationInputs_view _ h]
 
-theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
-    (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
-  unfold attestedInputs; rw [ha, implementationInputs_agree h t]
+/-- What an attesting step reads on `a` it reads on `b`, where the tasks of `b` are `a`'s of one view each: only a
+carried mark may have ended on `b`, which drops a task from no step's reads. -/
+theorem attestedInputs_mono {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
+    (p : Int64) {id : String} (hid : id ∈ attestedInputs a t p) : id ∈ attestedInputs b t p := by
+  have hm : (Workflow.taskOf b.tasks id).1.endedUnmerged = true →
+      (Workflow.taskOf a.tasks id).1.endedUnmerged = true := (h.find id).2.2.2.2.2.2.2.2.2.2.2
+  unfold attestedInputs at hid ⊢
+  rw [ha, implementationInputs_agree h t]
+  generalize stepAt t p = sp at hid ⊢
+  obtain ⟨step, ok⟩ := sp
+  dsimp only at hid ⊢
+  by_cases h1 : (!a.attests) = true
+  · simp [h1] at hid
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hid ⊢
+    by_cases h2 : (!ok || !step.attests) = true
+    · simp [h2] at hid
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hid ⊢
+      by_cases h3 : implements t = true
+      · simpa only [h3, ↓reduceIte] using hid
+      · simp only [h3, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at hid ⊢
+        refine ⟨hid.1, ?_⟩
+        cases hb : (Workflow.taskOf b.tasks id).1.endedUnmerged
+        · rfl
+        · exact absurd (hm hb) (by rw [hid.2]; decide)
 
 theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attesterInputs b u = attesterInputs a u := by
@@ -655,7 +676,7 @@ theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   have hv' : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem hj
   obtain ⟨k, hk, hp, id, hid, hcf⟩ := attesterCovered_false hc
   have hid' : id ∈ attestedInputs S (S.tasks.getD j default) (Int64.ofNat (k + 1)) := by
-    rw [attestedInputs_view _ hvv, attestedInputs_agree hF.views hF.attests]; exact hid
+    rw [attestedInputs_view _ hvv]; exact attestedInputs_mono hF.views hF.attests _ _ hid
   exact attesterCovered_false_of ⟨k, by rw [hvv.2.1]; exact hk, by rw [isStepPlace_view hvv]; exact hp, id, hid',
     coverFails_back hI hF hv' hvv hid' hcf⟩
 

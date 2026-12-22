@@ -27,10 +27,11 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// attestationBlockIdentityStamp is the stamp of 20261221211005_attestation_block_identity, which
-// adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
-// so a fixture that seeds through record below that stamp applies it first, out of order.
-const attestationBlockIdentityStamp = 20261221211005
+// The current reader needs these plan columns and binding tables even on the legacy rows.
+var seedReadColumns = map[int]bool{
+	20261221042130: true, 20261221042131: true, 20261221181800: true, 20261221211005: true,
+	20261222023602: true, 20261222033750: true, 20261222034520: true, 20261222052603: true,
+}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -79,11 +80,11 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and the
-// additive block identity migration (attestationBlockIdentityStamp) the fixtures' record writes
-// name. It answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store
-// whose Migrate is the deploy of this release: it applies what the binary embeds at or above that
-// stamp and has not applied.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The
+// fixtures seed it through this release's store, whose reads of plan_tasks name the columns of
+// seedReadColumns, so those migrations, which add columns and touch no wait, are applied too. It
+// answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate
+// is the deploy of this release: it applies what the binary embeds that the database lacks.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -99,8 +100,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyWaitConversionStamp && !seedReadColumns[migration.Version] {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

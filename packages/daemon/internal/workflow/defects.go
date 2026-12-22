@@ -55,14 +55,14 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 		return refused("DEFECT_ISSUE_CLOSED", fmt.Sprintf(
 			"%s is closed, so no change of it carries a defect; report it as a finding outside the issue. This report recorded nothing.", issue.Key)), nil
 	}
-	if !record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) {
-		return refused("DEFECT_BEFORE_LAST_STEP", fmt.Sprintf(
-			"%s stands in %s, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.",
-			issue.Key, record.StandsAt(issue))), nil
-	}
 	allowed, err := e.mayReportDefect(ctx, tx, issue, fact)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if !record.StandsIn(issue, phase.Retro, phase.Merging, phase.Verifying) && (!allowed || fact.Role == claim.RoleArchitect) {
+		return refused("DEFECT_BEFORE_LAST_STEP", fmt.Sprintf(
+			"%s stands in %s, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.",
+			issue.Key, record.StandsAt(issue))), nil
 	}
 	if !allowed {
 		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_CALLER_NOT_ALLOWED", Message: fmt.Sprintf(
@@ -218,30 +218,42 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 }
 
 // mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
-// task's last step: the worker of an open retro of this run, the implementer in the legacy retro
-// phase, the merger in merging and in verifying until its completion of the merged generation
-// lands (Issue.MergerCompletionOwed), and the architect that owns the issue by the rule of
-// sign_off from retro on, a hold included. The open retro names its actual agent, which may work
-// another role's step (retroAgent).
+// task's last step: the worker of its open retro, the merger in merging and in verifying until
+// its completion of the merged generation lands (Issue.MergerCompletionOwed), and the architect
+// that owns the issue by the rule of sign_off from retro on, a hold included.
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
-	switch fact.Role {
-	case claim.RoleImplementer:
-		if issue.Phase == phase.Retro {
-			return true, nil
-		}
-	case claim.RoleMerger:
-		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
-	case claim.RoleArchitect:
+	if fact.Role == claim.RoleArchitect {
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+	}
+	if issue.Phase == phase.Retro {
+		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return false, err
+		}
+		for i := range runs {
+			run := &runs[i]
+			if run.Ref.Generation() == issue.Generation && run.Ref.Kind() == record.PlaceRetro {
+				return fact.By == run.Claim, nil
+			}
+		}
+		// A legacy retro without a run record belongs to the issue's implementer.
+		return fact.Role == claim.RoleImplementer, nil
+	}
+	if fact.Role == claim.RoleMerger {
+		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
 	}
 	if fact.By == "" {
 		return false, nil
 	}
-	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	if err != nil || open == nil {
+	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
+	if err != nil || open == nil || !open.Open() {
 		return false, err
 	}
-	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	return record.TaskRetroHolds(issue, stored, *open), nil
 }
 
 // ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the
@@ -271,6 +283,13 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase == phase.Verifying {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
+	}
+	early, err := e.hasEarlyMerge(ctx, tx, issue, "")
+	if err != nil {
+		return err
+	}
+	if early {
+		return e.rememberEarlyCheckWait(ctx, tx, issue, withdrawn)
 	}
 	// An open next change ends with no pull request once each reason it carries is resolved, a
 	// reported defect by its withdrawal, so a report or a withdrawal judges the change it works

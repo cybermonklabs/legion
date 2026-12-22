@@ -278,8 +278,8 @@ type Issue struct {
 	// next change keeps the merge it continues.
 	Merge Merge
 	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
-	// merge, or the time the request applied for a change a request started. Nil for an issue
-	// whose close waits for nothing.
+	// merge, the time the request applied for a change a request started, or the moment of the entry
+	// of an issue whose work ended with no merge. Nil for an issue whose close waits for nothing.
 	CloseWaitSince *time.Time
 	// CloseWait is the stored wait, the record close-wait.md renders: each item the close waits for
 	// with its state and since when it stands, the time of the issue's newest entry into
@@ -747,7 +747,7 @@ func (i Issue) CarriesRun() bool {
 // TaskHolds says whether a task queued for token, a claim of role, for phase queuedFor on run
 // generation, is still the work of issue, read from the issue alone. An issue the record does not
 // hold holds it. Otherwise the issue stands in queuedFor (at phase.Step with a running step of role
-// there, since every role the deployment defines runs as that one phase) on the task's run
+// there, since every role the issue's plan defines runs as that one phase) on the task's run
 // (generation 0 for a task of no run); and, for the roles a join takes (the tester and the
 // reviewer, plan.Supported), that claim's step still runs at that phase: the running step whose
 // claim (RunningStep.RunsAsAgent) is the agent token names, or role's own agent where it names
@@ -790,7 +790,7 @@ func ParentOf(key string) *string {
 
 // stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
+// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
 // runs as, and one at done has left its task.
