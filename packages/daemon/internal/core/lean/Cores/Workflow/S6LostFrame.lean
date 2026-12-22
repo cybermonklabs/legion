@@ -759,7 +759,7 @@ theorem restartOut_lwKept (s : State) (t : Core.Time) (j : Restart) (hr : ∀ o 
   | resend o => exact lwKept_of (lw_emit h0)
   | enter ti fresh reason => exact lwKept_of (Lw.enter h0)
   | stopped o p l => exact absurd rfl (hs o p l)
-  | awaitChildren ti reason => exact lwKept_of (Lw.awaitChildren h0)
+  | awaitChildren ti reason => exact lwKept_of (Lw.awaitChildren (Lw.forgetRunningAgent h0))
 
 /-- **Only a lost worker writes the kept points**: every other event leaves `State.lostWorkers` as it stood. -/
 theorem step_lostWorkers (s : State) (e : Event) (hk : e.kind ≠ EventWorkerLost) :
