@@ -1714,8 +1714,8 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 // TestABootThatDoesNotFollowMakesOneWholeRead: a boot event whose sequence does not follow the
 // cursor, one at or below it under a run the cursor has not followed (a daemon of the same store
 // whose counter went back), and one whose schema version is not the starting point's each read the
-// project whole once; a boot that follows reads nothing, under the cursor's run or another, and
-// neither does a boot replayed under the run the cursor followed last.
+// project whole once; a boot that follows reads nothing if the project has never reported a
+// generation, and neither does a boot replayed under the run the cursor followed last.
 func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 	t.Parallel()
 	const otherRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19"
@@ -1822,6 +1822,48 @@ func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestANewBootRechecksGenerationWithAnUnchangedSchema(t *testing.T) {
+	t.Parallel()
+	const project, field = "INFRA", "INFRA-1/generation"
+	const oldRun, currentRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19", "9e3c5a71-2f4d-4b86-a0c9-6d1e8b7f3a52"
+	const observed = `"INFRA-1":{"phase":"verifying","generation":1}`
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState(project, 10, observed))
+	seedLegionProject(t, rig.database, project, daemon.URL)
+	rig.start()
+	rig.awaitStartingRead(project)
+
+	requireGeneration := func(want string) {
+		t.Helper()
+		if got := currentValues(t, rig.database, project)[field]; got != want {
+			t.Errorf("current generation = %q, want %q", got, want)
+		}
+	}
+	requireGeneration("1")
+	release := daemon.holds(t)
+	daemon.serves(strings.Replace(daemonState(project, 11, `"INFRA-1":{"phase":"verifying"}`), rigRun, oldRun, 1))
+	rig.publishIn(project, oldRun, rigStateID, rig.clock.Now(), false, booted(11, stateSchema, 2))
+	finished := rig.finishedThrough(rig.lastStreamSeq())
+	rig.waitFor(20*time.Second, func() bool { return daemon.served() == 2 || finished() },
+		func() string { return "the earlier daemon's new boot neither requested a whole read nor finished" })
+	if daemon.served() != 2 {
+		t.Errorf("the earlier daemon's new boot did not request a whole read")
+	}
+	requireGeneration("null")
+	release()
+	rig.settled()
+	requireGeneration("null")
+
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	daemon.serves(strings.Replace(daemonState(project, 12, observed), rigRun, currentRun, 1))
+	rig.publishIn(project, currentRun, rigStateID, rig.clock.Now(), false, booted(12, stateSchema, 2))
+	rig.settled()
+	if daemon.served() != 3 {
+		t.Errorf("the current daemon's new boot did not request a whole read")
+	}
+	requireGeneration("1")
 }
 
 // TestABootOfTheRunTheStartingReadServedMakesNoRead: a daemon commits its boot event before it
