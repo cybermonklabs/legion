@@ -59,7 +59,21 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "The person pods' cluster could not be asked whom this pod acts for; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "The pod's roster is unavailable; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.", nil, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
+	// A session name another identity holds, as heldNameHint names its holder: the configuration's
+	// entry, the trading person's own other identity, another person, a machine, a pod's account,
+	// a workflow, and a principal of a kind the broker does not spell.
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", []any{corpusSession}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: one of their Dispatch sign-ins, which holds it until %d days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: their sign-in on a machine or their machine login, which holds it until %d days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: another person, who holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	// A person's trade through a machine that holds the name, whose own authorization could not be
+	// decided (machineUndecided).
+	{oauth2.ErrTemporarilyUnavailable, "Whether the machine this sign-in acts through may write under the session name could not be decided; try again.", nil, "exchange.go"},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
 	// place of the library's invalid_grant sentence (registeredPodSession).
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},

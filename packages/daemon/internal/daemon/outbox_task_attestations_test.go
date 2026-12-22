@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
@@ -160,7 +161,9 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 		t.Fatal(err)
 	}
 	row.ID = 9001
-	// Moving the branch is not a step pass. E's read still attests D at its old own-pass head.
+	// Moving the branch is not a step pass. E's read still attests D at its old own-pass head, and the
+	// ancestry read reads D's joined head, the head of its last own pass, whatever the branch holds:
+	// the merge of C's branch is a join of another task's work, no merge of main, so it carries nothing.
 	tree := git.Run(r.github.Dir(), "git", "merge-tree", "--write-tree", d, attested)
 	merged := git.Run(r.github.Dir(), "git", "commit-tree", tree, "-p", d, "-p", attested, "-m", "include the attested input")
 	git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+r.branch(t, "d"), merged, d)
@@ -183,20 +186,15 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	if task.State == record.TaskDone || task.JoinedHead != d || task.PassedHead != d {
 		t.Fatalf("an unpassed branch head became done using old own-step or attester evidence: %+v", task)
 	}
-	if err == nil {
-		t.Fatal("a moved but unpassed branch head did not hold finalization")
-	}
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", d, merged)
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", attested, merged)
 
 	// At D's own-pass head the read finds that head lacks C's attestation of A, at the head C read.
 	// The head cannot change, so D goes back to its implementation step, whose start names that head.
-	git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+r.branch(t, "d"), d, merged)
-	err = r.runner.execute(ctx, row)
 	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("D's read = %v, want a wait that ends %q", err, want)
+		t.Fatalf("D's read with its branch at %s = %v, want a wait that ends %q", merged, err, want)
 	}
-	if task := r.task(t, "d"); task.State != record.TaskRunning || task.Place.Position != 1 || task.Counts.Pass != 1 {
+	if task.State != record.TaskRunning || task.Place.Position != 1 || task.Counts.Pass != 1 {
 		t.Fatalf("D, whose head lacks the head that attested A, = %+v, want it running again at its implementation step, one pass counted", task)
 	}
 	var starts string
@@ -209,7 +207,9 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	}
 }
 
-func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *testing.T) {
+// The ancestry read reads the head of the task's last pass, its joined head, a commit that does not
+// change, so a deleted branch does not stop it, whatever its pull request holds.
+func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -336,19 +336,6 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 			mu.Lock()
 			seen := slices.Clone(requests)
 			mu.Unlock()
-			if tc.state != record.PullRequestMerged || tc.otherHead {
-				if err == nil || !strings.Contains(err.Error(), "read refs/heads/"+branch) ||
-					!strings.Contains(err.Error(), "GitHub named no commit") {
-					t.Fatalf("the read without a matching merge answered %v, want the missing-ref error", err)
-				}
-				if want := []string{"GET /repos/acme/widgets/git/ref/heads/" + branch}; !slices.Equal(seen, want) {
-					t.Fatalf("GitHub requests = %v, want the deleted branch read %v", seen, want)
-				}
-				if after := r.task(t, "c"); !reflect.DeepEqual(after, before) {
-					t.Fatalf("the failed branch read changed task C from %+v to %+v", before, after)
-				}
-				return
-			}
 			if want := []string{"GET /repos/acme/widgets/compare/" + a + "..." + head}; !slices.Equal(seen, want) {
 				t.Fatalf("GitHub requests = %v, want only the input comparison %v and no deleted branch read", seen, want)
 			}
@@ -361,14 +348,20 @@ func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *test
 				}
 			} else {
 				if err != nil {
-					t.Fatalf("read the merged head after branch deletion: %v", err)
+					t.Fatalf("read the joined head after branch deletion: %v", err)
 				}
 				wantInputs["a"], wantState = a, record.TaskDone
 			}
-			if after := r.task(t, "c"); after.JoinedHead != head || after.PassedHead != head || after.State != wantState ||
-				!reflect.DeepEqual(after.JoinedInputs, wantInputs) {
-				t.Fatalf("TaskJoined did not persist the merged head and the compared input coverage: %+v; want state %s and inputs %v",
-					after, wantState, wantInputs)
+			after := r.task(t, "c")
+			if after.JoinedHead != head || after.PassedHead != head || !reflect.DeepEqual(after.JoinedInputs, wantInputs) {
+				t.Fatalf("TaskJoined did not persist the joined head and the compared input coverage: %+v; want inputs %v",
+					after, wantInputs)
+			}
+			if tc.state != record.PullRequestMerged || tc.otherHead {
+				return
+			}
+			if after.State != wantState {
+				t.Fatalf("task C after the read of its merged head = %+v, want state %s", after, wantState)
 			}
 			if !tc.lacksInput {
 				return
@@ -462,6 +455,105 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 			}
 			if len(lines) != 0 {
 				t.Fatalf("the current read logged a stale-run drop: %v", lines)
+			}
+		})
+	}
+}
+
+// A task's pass carries across a merge of main pushed to its branch after the pass: the ancestry
+// read reads the head of that pass, a commit that does not change, whatever the branch holds now,
+// and the core reads Dispatch's answer of whether only merges of main lead from that head to the
+// pull request's head (Task.Forward, here already answered).
+//   - control: the branch and the pull request stand at the head of the pass; the task is done.
+//   - a merge of main lands past the head of the pass: the answer carries it; the task is done.
+//   - a commit that is no merge of main lands past it: the pass is stale, and the task returns to
+//     its implementation step, one pass counted.
+//
+// The fault it catches: a read of the branch head that refuses a branch moved off the joined head
+// ("has no last-step pass") fails at every retry, so the task waits for good.
+func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// move is what lands on the branch past the head of the pass: nothing, a merge of main, or a
+		// commit that is no merge of main.
+		move string
+	}{
+		{name: "control: the branch stands at the head of the pass"},
+		{name: "a merge of main lands past the head of the pass", move: "merge"},
+		{name: "a commit that is no merge of main lands past the head of the pass", move: "commit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// B keeps the issue in the workflow while A waits for its ancestry read.
+			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			r.run(t, "a")
+			branch := r.branch(t, "a")
+			head := r.github.Head(t, branch)
+			moved := head
+			git := fixturegit.Isolated(t, t.TempDir())
+			switch tc.move {
+			case "merge":
+				mainHead := r.github.Commit(t, "main", map[string]string{"main.txt": "main moved on\n"}, "main moves on")
+				tree := strings.Fields(git.Run(r.github.Dir(), "git", "merge-tree", "--write-tree", head, mainHead))[0]
+				moved = git.Run(r.github.Dir(), "git", "-c", "user.name=merger", "-c", "user.email=merger@example.invalid",
+					"commit-tree", tree, "-p", head, "-p", mainHead, "-m", "Merge main into a")
+				git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+branch, moved, head)
+			case "commit":
+				moved = r.github.Commit(t, branch, map[string]string{"more.txt": "not a merge of main\n"}, "a commit past the pass")
+			}
+			ctx := t.Context()
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
+					return err
+				}
+				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"),
+					record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+					return err
+				}
+				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", head); err != nil {
+					return err
+				}
+				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "a", head, nil); err != nil {
+					return err
+				}
+				pr := record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo, Number: 42, Branch: branch,
+					Base: "main", HeadSHA: moved, State: record.PullRequestOpen}
+				if moved != head {
+					pr.ForwardRead = &record.ForwardRead{
+						ForwardMergeRead: record.ForwardMergeRead{ID: "forward-a", Generation: 1, Task: "a", Repo: taskBranchIssue.Repo,
+							Number: 42, BaseBranch: "main", From: head, Head: moved, Carry: true},
+						Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: r.github.Head(t, "main"), From: head, To: moved,
+							BaseMergesOnly: new(tc.move == "merge"), ConflictMerges: []string{}}}
+				}
+				return r.records.PutPullRequest(ctx, tx, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			run := roleEntryRun(t, r.pool, taskBranchIssue.Key, claim.RoleImplementer)
+			before := r.task(t, "a")
+			row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: 1, Task: "a", Attempt: before.JoinAttempt,
+				ReadAttestations: true, AttestationPosition: before.Place.Position, AttestationEntry: run.Entry.Entry}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.ID = 9004
+
+			if err := r.runner.execute(ctx, row); err != nil {
+				t.Fatalf("read the ancestry of a's head with its branch at %s: %v", moved, err)
+			}
+			after := r.task(t, "a")
+			if after.JoinedHead != head || after.JoinedInputs["head:a"] != head {
+				t.Fatalf("the read did not record the head of a's pass %s: %+v", head, after)
+			}
+			if tc.move == "commit" {
+				if after.State != record.TaskRunning || after.Place.Position != 1 || after.Counts.Pass != before.Counts.Pass+1 {
+					t.Fatalf("a after a commit that is no merge of main = %+v, want it running at its implementation step, one pass counted", after)
+				}
+				return
+			}
+			if after.State != record.TaskDone {
+				t.Fatalf("a with its pull request at %s = %+v, want it done", moved, after)
 			}
 		})
 	}
