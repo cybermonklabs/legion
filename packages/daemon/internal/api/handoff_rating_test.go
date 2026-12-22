@@ -741,14 +741,16 @@ func completionSpent(t *testing.T, h *harness, key string) bool {
 //   - Its unrated twin: PLAN_RATING_REQUIRED, naming the retro the workflow read, with nothing
 //     recorded: no completion on the implementer's row, no rated record, and the fact left
 //     unspent. The same completion, rated, is then taken.
-//   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
-//     held issue (HANDOFF_NOT_CURRENT_PHASE) comes before any rule of the rating.
+//   - A held issue's rated and unrated completions, with no retry: the issue is held from its retro
+//     for its owner's stop, the hold this release writes there, and the workflow's own refusal of
+//     a stopped task (HANDOFF_NOT_CURRENT_PHASE) comes before any rule of the rating.
 //   - An unrated completion from a plugin before the rating, in retro: taken, with no rating.
 //   - A rated completion read held and judged in implementing: PLAN_RATING_UNEXPECTED, naming
 //     implementing, the phase the workflow read, with nothing recorded.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
-	// standing is how the issue stands when its completion is sent: in its phase, held from it, or
-	// held from it and retried inside the fact's transaction before the workflow reads it.
+	// standing is how the issue stands when its completion is sent: in its phase, held from it for
+	// its owner's stop, or held from it and retried inside the fact's transaction before the
+	// workflow reads it.
 	type standing int
 	const (
 		inPhase standing = iota
@@ -809,7 +811,10 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != row.contract {
 				t.Fatalf("the claim is %s at contract %d, want working at %d: this row proves nothing", c.State, c.PluginContract, row.contract)
 			}
-			if row.stands != inPhase {
+			switch row.stands {
+			case held:
+				heldByStop(t, h, key, row.at)
+			case retried:
 				holdFrom(t, h, key, row.at)
 			}
 			retry[key] = row.stands == retried

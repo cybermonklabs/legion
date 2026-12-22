@@ -98,7 +98,9 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 }
 
 // The role that works a signed-off root's retro or merge moves the root back; the architect's own
-// move back is refused outside accepting. No role can move a root back while it is held from retro.
+// move back is refused outside accepting. No role can move a root back while its owner's stop holds
+// it from retro, the hold this release writes there (an earlier release's generic hold is released
+// by store migration 20261222065143_obsolete_holds).
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	steps := []struct {
 		role, key string
@@ -165,7 +167,7 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 
 	t.Run("held from retro", func(t *testing.T) {
 		h, _ := seed(t)
-		holdFrom(t, h, statusRoot, phase.Retro)
+		heldByStop(t, h, statusRoot, phase.Retro)
 
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
