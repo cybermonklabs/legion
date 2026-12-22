@@ -436,8 +436,8 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 // rejectedAttestation says whether a request for changes returns the work. A task whose own pull
 // request merged to main returns nothing: no step changes it except to close it, and its own pull
 // request alone decides that its work is on main, so no rejection returns it, a linked pull request's
-// included. A task that implements its own work, or a step that attests nothing, returns as any
-// other. Else the failure must name the inputs it failed — evidence of this entry and join attempt,
+// included. A step that attests nothing or attests only its own task returns as any other.
+// Otherwise the failure must name what it failed: evidence of this entry and join attempt,
 // read at the head the decision was given at and of the input's passed head — or, where the step
 // attests one input alone and the decision read a head that input's work is at, that input is
 // recorded failed; where every input it fails is on main by its own pull request the failure is
@@ -449,11 +449,8 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if onMain(t) {
 		return false
 	}
-	if implements(t) {
-		return true
-	}
 	inputs := attestedInputs(st.s, t, t.At)
-	if len(inputs) == 0 {
+	if len(inputs) == 0 || len(inputs) == 1 && inputs[0] == t.ID {
 		return true
 	}
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
@@ -494,11 +491,8 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true
 	}
-	if implements(t) {
-		return "", nil, false
-	}
 	inputs := attestedInputs(s, t, t.At)
-	if len(inputs) == 0 {
+	if len(inputs) == 0 || len(inputs) == 1 && inputs[0] == t.ID {
 		return "", nil, false
 	}
 	entry, _ := entryRun(s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)

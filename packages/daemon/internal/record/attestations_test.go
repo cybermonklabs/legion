@@ -222,9 +222,8 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	}
 }
 
-// A testing or review step attests its own implementing task, or else each task its task lists in
-// attests that it needs and that implements; a need alone attests nothing, and acceptance attests
-// nothing.
+// A testing or review step attests its own completed implementation and the implementation tasks
+// it lists in attests. A need alone attests nothing, and acceptance attests nothing.
 func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
@@ -241,8 +240,8 @@ func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	if got := p.AttestedInputs("c", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("c's tester attests %v, want the tasks c lists, a and b", got)
 	}
-	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a"}) {
-		t.Fatalf("e's tester attests %v, want a alone: c implements nothing and e does not need b", got)
+	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("e's tester attests %v, want a and transitive input b: c implements nothing", got)
 	}
 	if got := p.AttestedInputs("g", 1); len(got) != 0 {
 		t.Fatalf("g's tester attests %v, want nothing: g lists no task in attests", got)
