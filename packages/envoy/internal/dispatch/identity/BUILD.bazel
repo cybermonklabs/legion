@@ -25,6 +25,17 @@ go_library(
     ],
 )
 
+# The package's non-test Go files, which dispatch/api's TestEveryCredentialKindHasAnAuthLabel
+# reads (../identity/*.go) to find every Identity with a Login method.
+filegroup(
+    name = "go_files",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
 go_test(
     name = "identity_test",
     srcs = [
