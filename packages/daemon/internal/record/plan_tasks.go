@@ -205,19 +205,33 @@ func ReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation ui
 	return refs, err
 }
 
-func UnverifiedReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string][]string, error) {
+// UnverifiedReaddedTaskRefs lists the unread refs branch preparation still needs.
+// Before a branch is assigned, the registration's provisional refs stand.
+func (p *StoredPlan) UnverifiedReaddedTaskRefs(ctx context.Context, tx pgx.Tx) (map[string][]string, error) {
+	issue := Issue{Key: p.Version.Issue}
 	rows, err := tx.Query(ctx, `select t.task, ref.key
 		from plan_tasks t cross join lateral jsonb_each(t.readded_refs) ref
 		left join task_ref_starts s on s.allocation = t.branch_allocation and s.branch = ref.key
 		where t.issue = $1 and t.generation = $2 and ref.value->'unread' = 'true'::jsonb
 			and not coalesce(s.written, false)
-		order by t.task, ref.key`, issue, int64(generation))
+		order by t.task, ref.key`, issue.Key, int64(p.Version.Generation))
 	if err != nil {
 		return nil, err
 	}
 	var task, ref string
 	var pending map[string][]string
 	_, err = pgx.ForEachRow(rows, []any{&task, &ref}, func() error {
+		if branch, isJoin := strings.CutSuffix(ref, claim.JoinBranchSuffix); isJoin {
+			if row, ok := p.TaskOf(task); ok && row.Branch != "" && row.Branch == branch {
+				join, err := p.JoinOf(issue, row)
+				if err != nil {
+					return err
+				}
+				if !join.OnJoinBranch {
+					return nil
+				}
+			}
+		}
 		if pending == nil {
 			pending = make(map[string][]string)
 		}

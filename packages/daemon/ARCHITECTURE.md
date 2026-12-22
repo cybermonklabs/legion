@@ -114,6 +114,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
   When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
   If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
+  Once a re-added task has its branch, `register_plan` only lists its join ref as unverified if preparing the branch still needs that ref.
   Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
   If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
