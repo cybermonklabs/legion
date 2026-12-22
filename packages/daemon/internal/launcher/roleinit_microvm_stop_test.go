@@ -483,8 +483,9 @@ type microVMRecorder struct {
 // TestMicroVMRecorderHelper is the recorder: role B's shim and the stage's sentinel. It records
 // the name of every signal it gets, one a line, but SIGURG, which the Go runtime sends its own
 // threads, and SIGCHLD; SIGKILL, which no process can catch, reads as its end.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRecorderHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMRecorderEnv)
 	if encoded == "" {
 		return
