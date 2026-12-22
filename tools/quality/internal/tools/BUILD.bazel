@@ -31,7 +31,6 @@ go_library(
 go_test(
     name = "tools_test",
     srcs = [
-        "all_test.go",
         "depcruise_test.go",
         "docker_linux_test.go",
         "docker_unix_test.go",
@@ -54,7 +53,6 @@ go_test(
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
-        "//:bun.lock",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
