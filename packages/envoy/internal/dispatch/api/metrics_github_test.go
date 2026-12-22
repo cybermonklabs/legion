@@ -662,6 +662,10 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		interrupted       bool
 	}{
 		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, false, false},
+		{"forbidden-typed-envelope", `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`, "primary", http.StatusForbidden, false, false},
+		{"forbidden-rest-message", `{"message":"You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, false, false},
+		{"forbidden-duplicate-envelopes", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, false},
+		{"forbidden-interrupted-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, true},
 		{"successful-retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "", http.StatusOK, true, false},
 		{"permission-quoting-secondary-limit", `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for 'secondary rate limit'."}]}`, "", http.StatusOK, false, false},
 		{"duplicate-error-arrays", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusOK, false, false},

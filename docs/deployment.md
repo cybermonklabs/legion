@@ -555,7 +555,8 @@ scrape from this short-lived command.
 The relay inspects bodies as it forwards them. It does not wait for the rest of a refusal before
 forwarding the bytes already received. If a body cannot be inspected, the relay reports any
 valid budget or refusal evidence from the headers and emits `msg: "legion_gh_quota_gap"` with
-`source: "response"` and `uninspected: 1`. That gap is not proof that GitHub served the request.
+`source: "response"` and `uninspected: 1`. The gap includes response status, resource,
+observation time, and the installation when known. A gap by itself does not prove a refusal.
 The relay does not wait for log space. A gap with `unwritten` counts receipts the pipe did not
 take, if the log is reachable when the command ends. A killed command or unavailable log can
 leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,

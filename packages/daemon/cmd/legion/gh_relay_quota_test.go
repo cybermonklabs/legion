@@ -140,9 +140,14 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 
 	for _, row := range []struct {
 		name, body, class, coding                string
+		status                                   int
 		retryAfter, noBudget, truncated, unknown bool
 	}{
 		{name: "primary typed error", body: primary, class: "primary", noBudget: true},
+		{name: "primary typed forbidden", body: primary, class: "primary", status: http.StatusForbidden},
+		{name: "typed too many requests", body: primary, class: "primary", status: http.StatusTooManyRequests},
+		{name: "forbidden permission with GraphQL errors", body: `{"errors":[{"type":"FORBIDDEN"}]}`, status: http.StatusForbidden},
+		{name: "truncated forbidden typed error", body: strings.TrimSuffix(primary, "}"), status: http.StatusForbidden, unknown: true},
 		{name: "provider secondary wording", body: secondary, class: "secondary"},
 		{name: "served despite Retry-After", body: `{"data":{"viewer":{"login":"` + private + `"}}}`, retryAfter: true},
 		{name: "nested data and permission text", body: `{"data":{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for repository 'secondary rate limit'.","extensions":{"type":"RATE_LIMITED"}}]}`},
@@ -153,6 +158,10 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 		{name: "JSON ends after an error entry", body: strings.TrimSuffix(primary, "}"), unknown: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			status := row.status
+			if status == 0 {
+				status = http.StatusOK
+			}
 			header := quotaFixtureHeaders(86, 14, reset)
 			if row.noBudget {
 				header = make(http.Header)
@@ -180,18 +189,23 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 					body = body[:len(body)-5]
 				}
 			}
-			proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Headers: header, Body: body})
+			proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Status: status, Headers: header, Body: body})
 			run := ghRelayRun(t, env, "api", "--include", "graphql")
 			shown, payload, ok := strings.Cut(run.stdout, "\r\n\r\n")
-			if run.code != 0 || !ok || !strings.HasPrefix(shown, "HTTP/1.1 200 ") || payload != body ||
+			wantExit := 0
+			if status >= 400 {
+				wantExit = 1
+			}
+			if run.code != wantExit || !ok || !strings.HasPrefix(shown, fmt.Sprintf("HTTP/1.1 %d ", status)) || payload != body ||
 				(row.coding != "" && !strings.Contains(shown+"\r\n", "\r\nContent-Encoding: "+row.coding+"\r\n")) {
-				t.Fatalf("relay changed the HTTP 200 reply: exit=%d headers=%q body bytes=%d want=%d stderr=%q", run.code, shown, len(payload), len(body), run.stderr)
+				t.Fatalf("relay changed the HTTP %d reply: exit=%d headers=%q body bytes=%d want=%d stderr=%q", status, run.code, shown, len(payload), len(body), run.stderr)
 			}
 			requests := proxy.relayTake()
 			if len(requests) != 1 || requests[0].uri != "/graphql" || requests[0].auth != "token "+token {
 				t.Fatalf("expected one direct GraphQL call with the routed token; got %d", len(requests))
 			}
-			if strings.Contains(run.log.String(), private) || strings.Contains(run.log.String(), token) || run.stderr != "" {
+			if strings.Contains(run.log.String(), private) || strings.Contains(run.log.String(), token) ||
+				strings.Contains(run.stderr, private) || strings.Contains(run.stderr, token) || wantExit == 0 && run.stderr != "" {
 				t.Fatal("quota inspection leaked upstream data or wrote to caller stderr")
 			}
 			receipts := ghQuotaFixtureLines(t, run)
@@ -199,7 +213,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				if len(receipts) == 0 || receipts[0]["msg"] == "legion_gh_quota_gap" {
 					t.Fatalf("missing GraphQL response receipt: %v", receipts)
 				}
-				want := ghQuotaFixtureSample("101", http.StatusOK, 86, 14, reset)
+				want := ghQuotaFixtureSample("101", status, 86, 14, reset)
 				want["resource"] = "graphql"
 				if row.noBudget {
 					for _, key := range []string{"used", "remaining", "limit", "reset_timestamp_seconds"} {
@@ -218,7 +232,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				}
 				wantQuotaReceipt(t, receipts[0], map[string]any{
 					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
-					"resource": "graphql", "status": float64(200), "uninspected": float64(1),
+					"resource": "graphql", "status": float64(status), "uninspected": float64(1),
 				})
 			} else if len(receipts) != 0 {
 				t.Errorf("unexpected extra GraphQL receipt: %v", receipts)

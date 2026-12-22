@@ -426,12 +426,6 @@ func (p *graphQLReceipt) finish(body []byte, complete bool) {
 	quota.finish(body, complete)
 }
 
-// GraphQLReceipt exposes the shared pricing hook through an installed transport,
-// including the daemon's githubrest client, without a second accumulator.
-func (t countingTransport) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {
-	return t.counter.GraphQLReceipt(ctx)
-}
-
 func (t countingTransport) GraphQLReceiptWithQuota(ctx context.Context) (context.Context, func([]byte, bool)) {
 	return t.counter.GraphQLReceiptWithQuota(ctx)
 }

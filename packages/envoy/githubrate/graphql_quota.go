@@ -1,6 +1,7 @@
 package githubrate
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json/jsontext"
 	"errors"
@@ -11,9 +12,9 @@ import (
 	"time"
 )
 
-// ObserveGraphQLQuotaResponse watches an actual upstream HTTP 200 GraphQL response. Attach it
-// before anyone reads or translates the response. Pass the installation bound to the outgoing
-// credential, or an empty string if unknown. Other statuses belong to ObserveHTTPQuotaResponse.
+// ObserveGraphQLQuotaResponse watches an actual upstream GraphQL response. Attach it before
+// anyone reads or translates the response. Pass the installation bound to the outgoing
+// credential, or an empty string if unknown.
 //
 // The caller still owns reading and closing Body and sees its original bytes and errors. The
 // observer never reads ahead from Body. It calls observe once, on end of read or early Close
@@ -21,12 +22,20 @@ import (
 // cannot be read within the decoder's bounds, refusal is unknown (inspected is false), but any
 // valid budget headers are still in answer. The callback must not read or close Body.
 func ObserveGraphQLQuotaResponse(installation string, response *http.Response, at time.Time, observe func(answer QuotaResponse, inspected bool)) {
-	if response == nil || response.StatusCode != http.StatusOK {
+	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
 	}
 	answer := quotaResponseHeaders(installation, "/graphql", response, at)
 	if answer.Resource == "unknown" {
 		answer.Resource = GraphQL
+	}
+	if isRefusalStatus(response.StatusCode) {
+		observeHTTPQuotaBody(response, answer, true, observe)
+		return
+	}
+	if response.StatusCode != http.StatusOK {
+		observe(answer, true)
+		return
 	}
 	compressed, supported := quotaBodyEncoding(response.Header)
 	if response.Body == nil || response.Body == http.NoBody || !supported {
@@ -43,6 +52,20 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 		}
 		observe(answer, result.inspected)
 	})
+}
+
+// An HTTP refusal on a GraphQL endpoint can carry an errors envelope or a REST message.
+// The wire and decoded body caps have already been checked for either form.
+func classifyGraphQLQuotaFailure(kind LimitKind, body []byte) quotaBodyResult {
+	var message string
+	result := readGraphQLQuotaEnvelope(bytes.NewReader(body), &message)
+	if !result.inspected {
+		return quotaBodyResult{kind, false}
+	}
+	if result.kind != NoLimit {
+		kind = result.kind
+	}
+	return quotaBodyResult{quotaKindFromMessage(kind, message), true}
 }
 
 func quotaBodyEncoding(header http.Header) (compressed, supported bool) {
@@ -153,6 +176,10 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 		defer reader.Close()
 		body = reader
 	}
+	return readGraphQLQuotaEnvelope(body, nil)
+}
+
+func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResult {
 	input := graphQLQuotaInput{Reader: body}
 	// Do not retain all object keys in data. Reject duplicate keys we actually interpret.
 	dec := jsontext.NewDecoder(&input, jsontext.AllowDuplicateNames(true))
@@ -161,11 +188,25 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 		return quotaBodyResult{}
 	}
 	var kind LimitKind
-	var seenErrors bool
+	var seenErrors, seenMessage bool
 	for dec.PeekKind() != jsontext.KindEndObject {
 		name, err := dec.ReadToken()
 		if err != nil {
 			return quotaBodyResult{}
+		}
+		if restMessage != nil && name.String() == "message" {
+			if seenMessage {
+				return quotaBodyResult{}
+			}
+			seenMessage = true
+			value, err := dec.ReadToken()
+			if err != nil || (value.Kind() != jsontext.KindString && value.Kind() != jsontext.KindNull) {
+				return quotaBodyResult{}
+			}
+			if value.Kind() == jsontext.KindString {
+				*restMessage = value.String()
+			}
+			continue
 		}
 		if name.String() != "errors" {
 			if err := dec.SkipValue(); err != nil {
@@ -181,6 +222,9 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 		if kind, ok = readGraphQLQuotaErrors(dec); !ok {
 			return quotaBodyResult{}
 		}
+	}
+	if restMessage != nil && !seenErrors && !seenMessage {
+		return quotaBodyResult{}
 	}
 	if _, err := dec.ReadToken(); err != nil {
 		return quotaBodyResult{}

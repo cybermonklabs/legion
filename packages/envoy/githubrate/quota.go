@@ -133,7 +133,7 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
 	if isRefusalStatus(answer.Status) {
-		observeHTTPQuotaBody(response, answer, q.recordObservation)
+		observeHTTPQuotaBody(response, answer, false, q.recordObservation)
 	}
 }
 
@@ -149,20 +149,20 @@ func ObserveHTTPQuotaResponse(installation, path string, response *http.Response
 		observe(answer, true)
 		return
 	}
-	observeHTTPQuotaBody(response, answer, observe)
+	observeHTTPQuotaBody(response, answer, false, observe)
 }
 
 type quotaBodySnapshotter interface {
 	QuotaBodySnapshot() (body []byte, complete bool)
 }
 
-func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, observe func(QuotaResponse, bool)) {
+func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, graphQL bool, observe func(QuotaResponse, bool)) {
 	kind := quotaLimitFromHeaders(answer.Status, response.Header)
 	requestID := quotaRequestID(response.Header)
 	if kind != NoLimit {
 		answer.Kind, answer.RequestID = kind, requestID
 	}
-	if !refusalNeedsBody(response) || response.Body == http.NoBody {
+	if response.Body == http.NoBody || !graphQL && !refusalNeedsBody(response) {
 		observe(answer, true)
 		return
 	}
@@ -184,18 +184,18 @@ func observeHTTPQuotaBody(response *http.Response, answer QuotaResponse, observe
 		case !complete || len(body) > limitPeek:
 			finish(quotaBodyResult{kind, false})
 		case compressed:
-			finish(readHTTPQuota(bytes.NewReader(body), true, kind))
+			finish(readHTTPQuota(bytes.NewReader(body), true, kind, graphQL))
 		default:
-			finish(classifyHTTPQuotaBody(kind, body))
+			finish(classifyHTTPQuotaBody(kind, body, graphQL))
 		}
 		return
 	}
 	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
-		return readHTTPQuota(reader, compressed, kind)
+		return readHTTPQuota(reader, compressed, kind, graphQL)
 	}, finish)
 }
 
-func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind) quotaBodyResult {
+func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind, graphQL bool) quotaBodyResult {
 	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
 	reader = wire
 	if compressed {
@@ -211,21 +211,28 @@ func readHTTPQuota(reader io.Reader, compressed bool, kind LimitKind) quotaBodyR
 	if err != nil || wire.N == 0 || len(body) > limitPeek {
 		return quotaBodyResult{kind, false}
 	}
-	return classifyHTTPQuotaBody(kind, body)
+	return classifyHTTPQuotaBody(kind, body, graphQL)
 }
 
-func classifyHTTPQuotaBody(kind LimitKind, body []byte) quotaBodyResult {
+func classifyHTTPQuotaBody(kind LimitKind, body []byte, graphQL bool) quotaBodyResult {
+	if graphQL {
+		return classifyGraphQLQuotaFailure(kind, body)
+	}
 	var reply struct {
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(body, &reply); err != nil || reply.Message == "" {
 		return quotaBodyResult{kind, false}
 	}
-	if isSecondaryRefusalMessage(reply.Message) ||
-		kind == NoLimit && hasRefusalPrefix(reply.Message, "API rate limit exceeded") {
-		kind = SecondaryLimit
+	return quotaBodyResult{quotaKindFromMessage(kind, reply.Message), true}
+}
+
+func quotaKindFromMessage(kind LimitKind, message string) LimitKind {
+	if isSecondaryRefusalMessage(message) ||
+		kind == NoLimit && hasRefusalPrefix(message, "API rate limit exceeded") {
+		return SecondaryLimit
 	}
-	return quotaBodyResult{kind, true}
+	return kind
 }
 
 func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
@@ -410,7 +417,7 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	switch {
 	case isRefusalStatus(response.StatusCode):
 		answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
-		observeHTTPQuotaBody(response, answer, q.recordObservation)
+		observeHTTPQuotaBody(response, answer, isGraphQL, q.recordObservation)
 	case response.StatusCode == http.StatusOK && isGraphQL:
 		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
 		compressed, supported := quotaBodyEncoding(response.Header)

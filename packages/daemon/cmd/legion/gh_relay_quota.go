@@ -69,7 +69,7 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {
 			installation := r.quota.installationOf(request.Header)
-			if response.StatusCode == http.StatusOK && request.Method == http.MethodPost && request.URL.Path == "/graphql" {
+			if request.Method == http.MethodPost && request.URL.Path == "/graphql" {
 				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, call.writeObservedQuota)
 			} else {
 				githubrate.ObserveHTTPQuotaResponse(installation, request.URL.Path, response, at, call.writeObservedQuota)
