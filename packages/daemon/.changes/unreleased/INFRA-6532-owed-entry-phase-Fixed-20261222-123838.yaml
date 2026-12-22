@@ -1,7 +1,7 @@
 kind: Fixed
 body: >-
-  When a late report causes the daemon to resend a newer workflow start, the start names the phase of the
-  step it will run, even if the reporting task no longer has that step.
+  When the workflow core refuses a late report and resends a newer entry, its internal `owe_entry`
+  effect records the phase at that entry's task and place. The start the worker receives is unchanged.
 time: 2026-12-22T12:38:38Z
 custom:
     Issue: INFRA-6532
