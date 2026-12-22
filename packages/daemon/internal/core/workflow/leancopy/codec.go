@@ -49,7 +49,6 @@ const (
 	KindStepRecord
 	KindPullRequestKey
 	KindTell
-	KindLateReview
 	KindReadInputs
 	KindJoin
 	KindMessage
@@ -436,8 +435,6 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.String(p.ConflictingHead)
 	PutReviewDecision(w, p.Decision)
 	w.String(p.Base)
-	w.Int64(int64(p.SeenAt))
-	w.Int64(p.SeenID)
 	PutApproval(w, p.Approval)
 	w.String(p.ResetWhy)
 	w.String(p.MergerTold)
@@ -451,7 +448,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 		ReviewRequestsRead: r.Bool(), NullMergeableReads: r.Int64(), NullMergeableSince: core.Time(r.Int64()),
 		StateReadAt: core.Time(r.Int64()), EvidenceReadAt: core.Time(r.Int64()), ConflictRead: r.String(),
 		ConflictingHead: r.String(), Decision: GetReviewDecision(r)}
-	p.Base, p.SeenAt, p.SeenID = r.String(), core.Time(r.Int64()), r.Int64()
+	p.Base = r.String()
 	p.Approval = GetApproval(r)
 	p.ResetWhy, p.MergerTold = r.String(), r.String()
 	return p
@@ -474,9 +471,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		EvidenceReadAt:     core.Time(leancodec.MarkInt64(at+21, int64(p.EvidenceReadAt))),
 		ConflictRead:       leancodec.MarkString(at+22, p.ConflictRead),
 		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
-		Base: leancodec.MarkString(at+25, p.Base), SeenAt: core.Time(leancodec.MarkInt64(at+26, int64(p.SeenAt))),
-		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval),
-		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold)}
+		Base: leancodec.MarkString(at+25, p.Base), Approval: MarkApproval(at+26, p.Approval),
+		ResetWhy: leancodec.MarkString(at+27, p.ResetWhy), MergerTold: leancodec.MarkString(at+28, p.MergerTold)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {
@@ -1079,7 +1075,6 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutPullRequestKey(w, e.Read)
 	PutPullRequestKey(w, e.Merge)
 	PutTell(w, e.Tell)
-	PutLateReview(w, e.Late)
 	PutReadInputs(w, e.Inputs)
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
@@ -1095,7 +1090,7 @@ func GetEffect(r *leancodec.Reader) workflow.Effect {
 	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
+		Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
 		Bind:    workflow.ApprovalBinding{Task: r.String(), Head: r.String(), Entry: r.Int64(), PullRequest: r.Int64()},
 		Forward: GetReadForward(r)}
 }
@@ -1107,7 +1102,7 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Open: leancodec.MarkOpen(at+6, e.Open), Close: leancodec.MarkClose(at+7, e.Close),
 		Moot: leancodec.MarkMoot(at+8, e.Moot), Step: MarkStepRecord(at+9, e.Step),
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
-		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
+		Tell:   MarkTell(at+12, e.Tell),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
 		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
 		Bind: workflow.ApprovalBinding{Task: leancodec.MarkString(at+19, e.Bind.Task),
@@ -1173,28 +1168,6 @@ func GetTell(r *leancodec.Reader) workflow.Tell {
 func MarkTell(at int64, t workflow.Tell) workflow.Tell {
 	return workflow.Tell{Claim: leancodec.MarkString(at+1, t.Claim), Role: leancodec.MarkString(at+2, t.Role),
 		Task: leancodec.MarkString(at+3, t.Task), Why: leancodec.MarkString(at+4, t.Why)}
-}
-
-func PutLateReview(w *leancodec.Writer, l workflow.LateReview) {
-	w.String(l.Claim)
-	w.String(l.Role)
-	w.String(l.Task)
-	w.String(l.Reviewed)
-	PutHandoff(w, l.Report)
-	w.String(l.ReviewHead)
-	w.String(l.ReviewBody)
-}
-
-func GetLateReview(r *leancodec.Reader) workflow.LateReview {
-	return workflow.LateReview{Claim: r.String(), Role: r.String(), Task: r.String(), Reviewed: r.String(),
-		Report: GetHandoff(r), ReviewHead: r.String(), ReviewBody: r.String()}
-}
-
-func MarkLateReview(at int64, l workflow.LateReview) workflow.LateReview {
-	return workflow.LateReview{Claim: leancodec.MarkString(at+1, l.Claim), Role: leancodec.MarkString(at+2, l.Role),
-		Task: leancodec.MarkString(at+3, l.Task), Reviewed: leancodec.MarkString(at+4, l.Reviewed),
-		Report: MarkHandoff(at+5, l.Report), ReviewHead: leancodec.MarkString(at+6, l.ReviewHead),
-		ReviewBody: leancodec.MarkString(at+7, l.ReviewBody)}
 }
 
 func PutReadInputs(w *leancodec.Writer, i workflow.ReadInputs) {

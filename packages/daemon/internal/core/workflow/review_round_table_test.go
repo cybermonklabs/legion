@@ -39,10 +39,10 @@ func TestRoundTable(t *testing.T) {
 	}{
 		{name: "a_linked_rejection_cannot_decide_without_an_own_pull_request", start: linkedOnly, verdict: VerdictPass,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", "effect owe_task task=c place=1", "effect open"}},
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect owe_task task=c place=1", "effect open"}},
 		{name: "a_stuck_mark_cannot_turn_a_linked_rejection_into_a_decision", start: linkedStuck, verdict: VerdictPass,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", "effect owe_task task=c place=1", "effect open"}},
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect owe_task task=c place=1", "effect open"}},
 		{name: "completion_with_no_own_pull_request_opens_the_round", start: open, verdict: VerdictPass,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", msRoundC},

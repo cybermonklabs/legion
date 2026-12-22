@@ -121,7 +121,7 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
-		Decision: g.reviewDecision(), Base: g.text(), SeenAt: core.Time(g.num()), SeenID: g.num(), Approval: g.approval(),
+		Decision: g.reviewDecision(), Base: g.text(), Approval: g.approval(),
 		ResetWhy: g.text(), MergerTold: g.text()}
 }
 
@@ -299,7 +299,7 @@ func (g *codecGen) effect() workflow.Effect {
 			WorkLimit: core.Bound(g.text()), Until: core.Time(g.num())},
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
-		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
+		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
 		Bind:    workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()},
 		Forward: g.readForward()}
@@ -317,11 +317,6 @@ func (g *codecGen) pullRequestKey() workflow.PullRequestKey {
 
 func (g *codecGen) tell() workflow.Tell {
 	return workflow.Tell{Claim: g.text(), Role: g.text(), Task: g.text(), Why: g.text()}
-}
-
-func (g *codecGen) lateReview() workflow.LateReview {
-	return workflow.LateReview{Claim: g.text(), Role: g.text(), Task: g.text(), Reviewed: g.text(),
-		Report: g.handoff(), ReviewHead: g.text(), ReviewBody: g.text()}
 }
 
 func (g *codecGen) readInputs() workflow.ReadInputs {
@@ -452,8 +447,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.PutPullRequestKey, leancopy.GetPullRequestKey, leancopy.MarkPullRequestKey)},
 		{"Tell", codecRoundTrip(leancopy.KindTell, (*codecGen).tell, leancopy.PutTell, leancopy.GetTell,
 			leancopy.MarkTell)},
-		{"LateReview", codecRoundTrip(leancopy.KindLateReview, (*codecGen).lateReview, leancopy.PutLateReview,
-			leancopy.GetLateReview, leancopy.MarkLateReview)},
 		{"ReadInputs", codecRoundTrip(leancopy.KindReadInputs, (*codecGen).readInputs, leancopy.PutReadInputs,
 			leancopy.GetReadInputs, leancopy.MarkReadInputs)},
 		{"Join", codecRoundTrip(leancopy.KindJoin, (*codecGen).join, leancopy.PutJoin, leancopy.GetJoin,

@@ -1010,7 +1010,7 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
-		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID}
+		Base: pr.Base}
 	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})

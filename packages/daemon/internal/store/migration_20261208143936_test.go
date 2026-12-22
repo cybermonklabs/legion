@@ -269,7 +269,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
+		execAll(t, store, wayBackOf(t, signOffHeadVersion, signOffHeadRelease), wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
 			wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, AttestationPullsVersion, attestationPullsRelease),
 			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
 			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
@@ -290,6 +290,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, signOffHeadVersion, signOffHeadRelease))
 	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, AttestationPullsVersion, attestationPullsRelease))

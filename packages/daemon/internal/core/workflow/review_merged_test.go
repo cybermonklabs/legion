@@ -32,23 +32,22 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		state    string
-		head     string
 		onBranch bool
 		intoBase bool
 		wantKeep bool
 	}{
-		{name: "open", state: PullRequestOpen, head: "h2"},
-		{name: "open but head on the base branch", state: PullRequestOpen, head: "h2", onBranch: true},
-		{name: "merged into another issue", state: PullRequestMerged, head: "h2", intoBase: true, wantKeep: true},
-		{name: "own pull request merged", state: PullRequestMerged, head: "h2", wantKeep: true},
+		{name: "open", state: PullRequestOpen},
+		{name: "merged outside Legion", state: PullRequestOpen, onBranch: true, wantKeep: true},
+		{name: "merged into another issue", state: PullRequestMerged, intoBase: true},
+		{name: "own pull request merged to main", state: PullRequestMerged, wantKeep: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := with(abRerunOwed(), func(s *State) {
 				task := &s.Tasks[0]
-				task.PullState, task.PullHead, task.PullMergedIntoIssueBase = tc.state, tc.head, tc.intoBase
+				task.PullState, task.PullHead, task.PullMergedIntoIssueBase = tc.state, "h2", tc.intoBase
 				task.PullRepo, task.PullNumber = "o/r", 7
-				task.PassedHead, task.PassedHeadOnMain = tc.head, tc.onBranch
-				s.PullRequest.State = tc.state
+				task.PassedHead, task.PassedHeadOnMain = "h2", tc.onBranch
+				s.PullRequest.State, s.PullRequest.MergedIntoIssueBase = tc.state, tc.intoBase
 			})
 			next, effects := Step(start, NewReport(400, fail))
 			task := next.Tasks[0]
@@ -69,33 +68,67 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 				})
 				wantState := TaskVerifying
 				wantEffects := []EffectKind{EffectNotice, EffectRoleMessage, EffectEndStep, EffectTakeMerge}
-				if tc.intoBase {
-					wantState, wantEffects = TaskRunning, wantEffects[:3]
+				if tc.onBranch {
+					wantState, wantEffects[3] = TaskRunning, EffectRoleMessage
+					if next.PullRequest.MergerTold != "merge@h2" {
+						t.Errorf("open pull request whose work is on main: merger mark = %q, want merge@h2", next.PullRequest.MergerTold)
+					}
 				}
 				if task.At != 6 || task.State != wantState || task.Pass != 0 || len(task.Reruns) != 0 ||
 					!slices.Equal(effectKinds(effects), wantEffects) ||
 					effects[2].Step.Place != 4 || effects[2].Step.Result != ResultFailed || effects[2].Step.Entry != 2 ||
-					effects[2].Step.ReturnedTo != 0 || !toldOwner || !toldReviewer || tookMerge == tc.intoBase {
-					t.Errorf("failed review of merged work: task=%+v, effects=%+v; want notice to the owner and reviewer, a failed rerun without return, and effects %v",
-						task, effects, wantEffects)
+					effects[2].Step.ReturnedTo != 0 || !toldOwner || !toldReviewer || tookMerge == tc.onBranch {
+					t.Errorf("failed review of work on main: place=%d, state=%s, returns=%d, effects=%v; want no return, a failed rerun, notices to the owner and reviewer, and effects %v",
+						task.At, task.State, task.Pass, effectKinds(effects), wantEffects)
 				}
-			} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {
-				t.Errorf("control: failed review of unmerged work: task=%+v, effects=%v; want return to implementation and a failed run",
-					task, effectKinds(effects))
+			} else {
+				if task.At != 2 || task.State != TaskRunning || task.Pass != 1 || !endsFailed(effects) {
+					t.Errorf("failed review of work not on main: place=%d, state=%s, returns=%d, effects=%v; want return to implementation and a failed run",
+						task.At, task.State, task.Pass, effectKinds(effects))
+				}
+				if slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewFailureOnMain
+				}) {
+					t.Error("a failure off main sent a notice that the work was on main")
+				}
 			}
 		})
 	}
 }
 
-func TestAReviewFailureDoesNotUseAnInputsMergeAtAnotherHead(t *testing.T) {
+func TestAReviewFailureDoesNotReturnAnInputMergedToMainAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	start := msIntegration(PullRequestMerged, ReviewDecision{}, nil)
 	start.Tasks[0].PullHead = "a2"
 	fail := msReviewerReport("c", "c1", "review-old-input", VerdictFail)
 	next, effects := Step(start, NewReport(200, fail))
-	if input := next.Tasks[0]; input.State != TaskRunning || input.Pass != 1 || !endsFailed(effects) {
-		t.Fatalf("input still %s at pass %d and effects %v; want it returned when the review failed a1 and its pull request merged at a2",
+	if input := next.Tasks[0]; input.State != TaskPassed || input.Pass != 0 || !endsFailed(effects) {
+		t.Fatalf("input state %s at pass %d and effects %v; want it still passed without a return when the review failed a1 and its pull request merged to main at a2",
 			input.State, input.Pass, effectKinds(effects))
+	}
+}
+
+func TestAMixedReviewFailureReturnsOnlyTheInputNotOnMain(t *testing.T) {
+	t.Parallel()
+	start := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	a, c := start.Tasks[0], start.Tasks[1]
+	a.PassedHeadOnMain = true
+	b := msDoneInput("b", "ib", "b1", PullRequestMerged)
+	b.PullHead, b.PullMergedIntoIssueBase = "b1", true
+	c.Needs = []string{"a", "b"}
+	c.JoinedInputs = append(c.JoinedInputs, Input{Key: "b", Head: "b1"})
+	start.Tasks = []Task{a, b, c}
+	fail := msReviewerReport("c", "c1", "review-mixed-inputs", VerdictFail)
+	fail.FailedTasks = []string{"a", "b"}
+	next, effects := Step(start, NewReport(200, fail))
+	if refusalOf(effects) != "" || !endsFailed(effects) {
+		t.Fatalf("review refused %q; effects = %v, want a failed run", refusalOf(effects), effectKinds(effects))
+	}
+	if a := taskIn(t, next, "a"); a.State != TaskPassed || a.Pass != 0 {
+		t.Errorf("input merged outside Legion: state=%s, returns=%d; want passed without a return", a.State, a.Pass)
+	}
+	if b := taskIn(t, next, "b"); b.State != TaskRunning || b.Pass != 1 {
+		t.Errorf("input merged into another issue: state=%s, returns=%d; want running after one return", b.State, b.Pass)
 	}
 }
 

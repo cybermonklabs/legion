@@ -72,15 +72,12 @@
         "Stuck": null
       },
       "Base": "",
-      "SeenAt": 0,
-      "SeenID": 0,
       "Approval": {
         "Yes": false,
         "Head": ""
       },
       "ResetWhy": "",
-      "MergerTold": "",
-      "CommentReviews": false
+      "MergerTold": ""
     },
     "Implementer": "legion-infra-LEG-7-impl",
     "MovedAt": 1724009533076,
@@ -196,7 +193,6 @@
         "Phase": "planning",
         "ReviewType": false,
         "BeforeWait": false,
-        "RaisedAt": 0,
         "PullRequest": 0,
         "LinkedPulls": null
       },
@@ -213,7 +209,6 @@
         "Phase": "step",
         "ReviewType": false,
         "BeforeWait": false,
-        "RaisedAt": 0,
         "PullRequest": 0,
         "LinkedPulls": null
       },
@@ -230,7 +225,6 @@
         "Phase": "step",
         "ReviewType": false,
         "BeforeWait": false,
-        "RaisedAt": 0,
         "PullRequest": 0,
         "LinkedPulls": null
       },
@@ -247,7 +241,6 @@
         "Phase": "",
         "ReviewType": false,
         "BeforeWait": false,
-        "RaisedAt": 0,
         "PullRequest": 0,
         "LinkedPulls": null
       }
@@ -464,15 +457,12 @@
           "Stuck": null
         },
         "Base": "",
-        "SeenAt": 0,
-        "SeenID": 0,
         "Approval": {
           "Yes": false,
           "Head": ""
         },
         "ResetWhy": "",
-        "MergerTold": "",
-        "CommentReviews": false
+        "MergerTold": ""
       }
     ],
     "CloseHeld": false,
@@ -505,7 +495,6 @@
       "Phase": "",
       "ReviewType": false,
       "BeforeWait": false,
-      "RaisedAt": 0,
       "PullRequest": 0,
       "LinkedPulls": null
     }
@@ -1038,24 +1027,6 @@
         "Task": "",
         "Why": ""
       },
-      "Late": {
-        "Claim": "",
-        "Role": "",
-        "Task": "",
-        "Reviewed": "",
-        "Report": {
-          "Word": "",
-          "Version": 0,
-          "Role": "",
-          "Session": "",
-          "Head": "",
-          "Verdict": "",
-          "Summary": "",
-          "Body": ""
-        },
-        "ReviewHead": "",
-        "ReviewBody": ""
-      },
       "Inputs": {
         "Task": "",
         "Attempt": 0,
@@ -1199,24 +1170,6 @@
         "Task": "",
         "Why": ""
       },
-      "Late": {
-        "Claim": "",
-        "Role": "",
-        "Task": "",
-        "Reviewed": "",
-        "Report": {
-          "Word": "",
-          "Version": 0,
-          "Role": "",
-          "Session": "",
-          "Head": "",
-          "Verdict": "",
-          "Summary": "",
-          "Body": ""
-        },
-        "ReviewHead": "",
-        "ReviewBody": ""
-      },
       "Inputs": {
         "Task": "",
         "Attempt": 0,
@@ -1359,24 +1312,6 @@
         "Role": "",
         "Task": "",
         "Why": ""
-      },
-      "Late": {
-        "Claim": "",
-        "Role": "",
-        "Task": "",
-        "Reviewed": "",
-        "Report": {
-          "Word": "",
-          "Version": 0,
-          "Role": "",
-          "Session": "",
-          "Head": "",
-          "Verdict": "",
-          "Summary": "",
-          "Body": ""
-        },
-        "ReviewHead": "",
-        "ReviewBody": ""
       },
       "Inputs": {
         "Task": "",

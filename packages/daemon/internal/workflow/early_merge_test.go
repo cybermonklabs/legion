@@ -152,7 +152,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "an unread new head cannot inherit the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			checkApproval: true, facts: []intake.Fact{approval, mergeOfAnotherHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, head: headTwo},
 		{name: "a verified forward head keeps the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			checkApproval: true, facts: []intake.Fact{approval, forwardMerge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headTwo},

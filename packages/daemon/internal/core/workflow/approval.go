@@ -477,8 +477,12 @@ func (st *stepping) resetForReplacement(ti int) bool {
 	if newCode {
 		st.clearStaleAcceptance(t, pr.Head)
 	}
-	if place := rolePlace(t, Reviewer); place != 0 {
-		if row, ok := rowOf(st.s.Rows, t.ID, place, Reviewer); ok && row.Decision.State != "" {
+	for place, merge := int64(1), mergePlace(t); place < merge; place++ {
+		step := t.Line[place-1]
+		if !reviewStep(step) {
+			continue
+		}
+		if row, ok := rowOf(st.s.Rows, t.ID, place, step.Role); ok && row.Decision.State != "" {
 			row.Decision = takenBack(row.Decision)
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
@@ -595,7 +599,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 		moved := old.Head != pr.Head
 		unbacked := (moved || standing(t) == Merging) && st.discardUnbackedApproval(t)
 		old = st.s.PullRequest
-		pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
+		pr.Approval, pr.ResetWhy, pr.MergerTold = old.Approval, old.ResetWhy, old.MergerTold
 		st.s.PullRequest = pr
 		from := old.Head
 		if p.NewWork && moved {
@@ -612,8 +616,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	if !found {
 		return
 	}
-	old := st.s.Linked[li]
-	pr.Decision, pr.SeenAt, pr.SeenID = old.Decision, old.SeenAt, old.SeenID
+	pr.Decision = st.s.Linked[li].Decision
 	if pr.Decision.State != "" && !approvalStands(pr, false, pr.Decision.Head) {
 		pr.Decision = takenBack(pr.Decision)
 	}

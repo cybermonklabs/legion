@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +16,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestSaveKeepsTheExactLegacyReviewOrder(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	// PostgreSQL stores microseconds, but the workflow clock has millisecond precision.
+	seen := record.ReviewOrder{ID: 91, SubmittedAt: epoch.Add(234 * time.Microsecond)}
+	r.seedPullRequest(record.PullRequest{HeadSHA: "h1", Base: "main", State: record.PullRequestOpen, ReviewSeen: seen})
+	was := r.load(workflow.Event{Kind: workflow.EventPullRequest, PullRequest: workflow.PullRequestEvent{Task: "default"}})
+	if was.PullRequest.Number != 42 {
+		t.Fatalf("loaded pull request = %+v, want #42", was.PullRequest)
+	}
+	next := was
+	next.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h1"}
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		return r.adapter().Save(ctx, tx, issueKey, was, next)
+	})
+
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := record.NewStore().PullRequestByNumber(ctx, tx, "sjawhar/legion", 42)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.Approval == nil || !pr.Approval.Yes || pr.Approval.Head != "h1" {
+			t.Fatalf("pull request after save = %+v, want approval at h1", pr)
+		}
+		if got := pr.ReviewSeen; got.ID != seen.ID || !got.SubmittedAt.Equal(seen.SubmittedAt) {
+			t.Fatalf("legacy review order after save = %+v, want %+v", got, seen)
+		}
+		return nil
+	})
+}
 
 // A move whose step waits for its task's join is Save's to write, before the join's wait: a task
 // waiting for its needs that the step starts at its next place with its join pending stands running

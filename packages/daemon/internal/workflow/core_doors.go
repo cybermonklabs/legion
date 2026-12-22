@@ -516,17 +516,14 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 	return pulls.scoped, err
 }
 
-// PutPullRequestReview writes the review record the workflow core keeps of the pull request
-// repo#number (INFRA-3570 S3, LEGION's Q5): decision, nil for none, as the review decision it holds
-// of its own, seen as the newest deciding review it consumed, and approval, nil for none, as its
-// approval as the task's own. The core alone writes these; no fact handler does.
-func (e *Engine) PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder,
+// PutPullRequestReview retains the stored GitHub review order for rollback.
+func (e *Engine) PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int,
 	decision *record.ReviewDecision, approval *record.Approval) error {
 	pr, err := e.pullRequest(ctx, tx, repo, number)
 	if err != nil || pr == nil {
 		return err
 	}
-	pr.ReviewDecision, pr.ReviewSeen, pr.Approval = decision, seen, approval
+	pr.ReviewDecision, pr.Approval = decision, approval
 	return e.putPullRequest(ctx, tx, *pr)
 }
 

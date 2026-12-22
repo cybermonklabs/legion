@@ -180,6 +180,28 @@ func TestASameHeadReplacementStartsAReviewRerunOnTheNewPullRequest(t *testing.T)
 	}
 }
 
+func TestAReplacementWithNewCodeTakesBackAConfiguredReviewDecision(t *testing.T) {
+	t.Parallel()
+	const role = "auditor"
+	start := rpAtMerge("h3", func(s *State) {
+		s.Tasks[0].MergePullHead = "h2"
+		s.Tasks[0].Line[3] = LineStep{Phase: StepPhase, Type: TypeReview, Role: role, Claim: "auditor-claim"}
+		row := completedReviewRow(VerdictPass, DecisionApproved)
+		row.Role, row.Claim = role, "auditor-claim"
+		s.Rows[3] = row
+	})
+	next, effects := rrStep(t, start, abChange(start.PullRequest, "synchronize", true))
+	if task := next.Tasks[0]; task.MergePull != 8 || !slices.Equal(task.Reruns, []int64{3, 4}) {
+		t.Fatalf("replacement bound #%d with reruns %v, want #8 and [3 4]", task.MergePull, task.Reruns)
+	}
+	if _, owed := rpStart(effects, Tester, 3); !owed {
+		t.Fatalf("replacement did not owe the tester before the configured review: %v", effectKinds(effects))
+	}
+	if row := rowAt(next.Rows, "a", 4, role); row.Decision.State != "" {
+		t.Errorf("configured review kept %s at %s after the replacement changed the code; want no decision", row.Decision.State, row.Decision.Head)
+	}
+}
+
 // After a re-admission the settle finds task a at its merge with the tester's step stale (Reruns
 // [3], owed because the head changed), its merge bound to o/r#7 and its own pull request now o/r#8
 // (quality review of #11469, finding 1), and no run of the new generation: #8 inherits neither #7's

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,9 +81,6 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	// The core writes each pull request's review record (INFRA-3570 S3, LEGION's Q5): the decision a
-	// linked pull request holds of its own, the newest deciding review each consumed, and the
-	// approval of the task's own. A pull request whose review record is as it was is left alone.
 	prs := append([]workflow.PullRequest{next.PullRequest}, next.Linked...)
 	before := append([]workflow.PullRequest{was.PullRequest}, was.Linked...)
 	for _, pr := range prs {
@@ -96,8 +92,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}); i >= 0 && reviewRecordOf(before[i]) == reviewRecordOf(pr) && reflect.DeepEqual(before[i].Decision, pr.Decision) {
 			continue
 		}
-		if err := c.flow.PutPullRequestReview(ctx, tx, pr.Repo, int(pr.Number), record.ReviewOrder{SubmittedAt: clockOrZero(pr.SeenAt), ID: pr.SeenID},
-			decisionTo(pr.Decision), approvalTo(pr)); err != nil {
+		if err := c.flow.PutPullRequestReview(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision), approvalTo(pr)); err != nil {
 			return err
 		}
 	}
@@ -459,19 +454,14 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 	return written
 }
 
-// reviewRecord is the part of a pull request's review record other than its decision, compared
-// whole: the newest deciding review it consumed, its approval, why the approval last reset, and the
-// merger's mark.
 type reviewRecord struct {
-	seenAt     core.Time
-	seenID     int64
 	approval   workflow.Approval
 	resetWhy   string
 	mergerTold string
 }
 
 func reviewRecordOf(pr workflow.PullRequest) reviewRecord {
-	return reviewRecord{seenAt: pr.SeenAt, seenID: pr.SeenID, approval: pr.Approval, resetWhy: pr.ResetWhy, mergerTold: pr.MergerTold}
+	return reviewRecord{approval: pr.Approval, resetWhy: pr.ResetWhy, mergerTold: pr.MergerTold}
 }
 
 // approvalTo is the approval of pr, a task's own pull request, as the record keeps it (R13 v117): yes
@@ -481,14 +471,6 @@ func approvalTo(pr workflow.PullRequest) *record.Approval {
 		return nil
 	}
 	return &record.Approval{Yes: pr.Approval.Yes, Head: pr.Approval.Head, ResetWhy: pr.ResetWhy, MergerTold: pr.MergerTold}
-}
-
-// clockOrZero is t as the record keeps a moment, the zero moment for 0.
-func clockOrZero(t core.Time) time.Time {
-	if t == 0 {
-		return time.Time{}
-	}
-	return clockOf(t)
 }
 
 // reviewsTo is reviews as a phases row keeps them, by claim; nil for none.

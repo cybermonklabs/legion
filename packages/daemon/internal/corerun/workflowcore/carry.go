@@ -593,16 +593,10 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	return found, on.line.phases[place-1], nil
 }
 
-// acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
-// nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
-// since the acceptance writes no completion. A worker's report always carries its completion. An
-// empty report of no role is not one of these: it is a start no step reported (unreported), which
-// reportOf answers before it reaches here, so the sign-off of an acceptance that is its task's
-// first step carries no row and no phase, as the engine wrote that start before the core took the
-// sign-off (engine_acceptance.go:311-313 at 57ca8770).
+// The owner's sign-off can name the head it accepted, but it writes no completion row.
 func acceptanceHandoff(h workflow.Handoff) bool {
 	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" &&
-		h.Head == "" && h.Verdict == "" && h.Summary == ""
+		h.Verdict == "" && h.Summary == ""
 }
 
 // carries says whether row, a phases row, holds h, the report a move carries: its role, record

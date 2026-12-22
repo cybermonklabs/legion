@@ -658,6 +658,8 @@ const generationBoundsMigration = 20261215102522
 // before holds none of it either.
 const signOffTimeMigration = 20261217084900
 
+const signOffHeadMigration = 20261222201734
+
 // noRoundCountMigration drops the round counts of phases and plan_tasks
 // (20261217084908_no_round_count), columns the step runs copy, so it applies only after the step
 // runs; the release before writes those columns.
@@ -693,7 +695,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == signOffTimeMigration || migration.Version == signOffHeadMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == attestationPullsStamp || migration.Version == ownerPlanSelectionMigration ||
 			migration.Version == attestationBlockIdentityStamp
 	}))

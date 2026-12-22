@@ -47,16 +47,22 @@ func TestAReviewFailureOnMainDoesNotRejoinItsAttester(t *testing.T) {
 	if a := taskIn(t, next, "a"); a.State == TaskRunning || a.Pass != 0 {
 		t.Errorf("input returned after a failure on main: %+v", a)
 	}
-	if c := taskIn(t, next, "c"); c.Wait != WaitAttestation || c.At != 1 || c.JoinAttempt != 1 || c.Pass != 0 {
-		t.Errorf("attester on main = %+v; want it still at its merge gate without another pass or join", c)
+	if c := taskIn(t, next, "c"); c.Wait != "" || c.At != 2 || c.State != TaskVerifying || c.JoinAttempt != 1 || c.Pass != 0 {
+		t.Errorf("attester on main = %+v; want it to take its merge without another pass or join", c)
 	}
 	if row := rowAt(next.Rows, "c", 1, Reviewer); row.Completed == 0 || row.Commit != "c1" || row.Verdict != VerdictFail ||
 		row.Decision.State != DecisionChangesRequested {
 		t.Errorf("review row = %+v; want the completed failure at c1", row)
 	}
-	if len(next.Evidence) != 1 || next.Evidence[0].Task != "a" || next.Evidence[0].Verdict != VerdictFail ||
-		slices.Contains(effectKinds(effects), EffectJoin) {
-		t.Errorf("the failure should be recorded for merged input a without a join: evidence=%+v, effects=%v", next.Evidence, effectKinds(effects))
+	if len(next.Evidence) != 0 || slices.Contains(effectKinds(effects), EffectJoin) {
+		t.Errorf("a review failure of work already on main should not change the input's attestation or rejoin: evidence=%+v, effects=%v",
+			next.Evidence, effectKinds(effects))
+	}
+	if !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewFailureOnMain &&
+			e.Notice.ReviewFailure != nil && slices.Equal(e.Notice.ReviewFailure.FailedTasks, []string{"c"})
+	}) {
+		t.Errorf("want an on-main failure notice for attester c, got %v", effectKinds(effects))
 	}
 }
 

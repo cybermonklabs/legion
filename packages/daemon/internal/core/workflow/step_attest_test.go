@@ -158,10 +158,23 @@ func TestAConfiguredReviewApprovesAProvedRead(t *testing.T) {
 	report.Commit, report.Read.Head = "m2", "m2"
 	next, effects := Step(start, NewReport(200, report))
 	got, ok := evidenceOf(next.Evidence, "m", "m", 2)
-	if code := refusalOf(effects); code != "" || next.Tasks[0].At != 3 || !ok ||
+	if code := refusalOf(effects); code != "" || !ok ||
 		got.Verdict != VerdictPass || got.SourceHead != "m1" || got.ReadHead != "m2" {
-		t.Fatalf("configured review of its own proved read left task m at %d with evidence %+v and effects %v (refusal %q); want a pass of m1 at m2 and a move to place 3",
-			next.Tasks[0].At, next.Evidence, effectKinds(effects), code)
+		t.Fatalf("configured review of its own proved read left evidence %+v (refusal %q); want a pass of m1 at m2",
+			next.Evidence, code)
+	}
+	if task := next.Tasks[0]; task.At != 2 || task.Wait != WaitAttestation ||
+		!slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectReadInputs && e.Inputs == (ReadInputs{Task: "m", Position: 2, Entry: 1})
+		}) {
+		t.Fatalf("task at %d waiting for %q emitted %v; want it held at its review until the ancestry read",
+			task.At, task.Wait, effectKinds(effects))
+	}
+	next.Tasks[0].JoinedInputs = []Input{{Key: "head:m", Head: "m2"}}
+	settled, effects := Step(next, NewSettle(300))
+	if task := settled.Tasks[0]; task.At != 3 || task.Wait != "" {
+		t.Fatalf("after the ancestry read, task at %d waiting for %q emitted %v; want it to advance to place 3",
+			task.At, task.Wait, effectKinds(effects))
 	}
 }
 

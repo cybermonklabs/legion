@@ -233,29 +233,8 @@ type startMarks struct {
 	obligationGeneration uint64
 }
 
-// started enqueues the start each of its six callers makes, each of which has held role to one
-// that works a phase and composed the task itself. A level resume carries the run's existing entry
-// as its start row's fence; its delivery carries entry zero. Each caller names its own marks. This is
-// the one place a start of a phase worker is built, so a reader
-// asking what such a row carries reads this request and no other, and a field added here
-// reaches every one of those starts. The agent of the step the start is a run of
-// (record.SuperviseRequest.Agent, plan.AgentID) comes from role's own step on s's task.
-// startRequest uses s.of(role) and stepAgent, including a later joined step.
-// The same rule applies to every phase-worker start. Its agent is
-// "" only where stepAgent names none: an issue whose key records no steps, a walk with
-// no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
-// that agent as its session's, resuming its session where it holds that agent already and beginning
-// a session of its own where its session is another agent's (supervise.Claim.SessionAgent). It
-// goes through startOrOwe, so the worker comes back on
-// the one row that carries its new task, and that row waits for the issue's admission slot where
-// the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
-// worker to work on the change, which is exactly what the cap counts. The issue carries the
-// phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
-// start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked. The start names the claim of the worker on role's step of s's task, the claim
-// of that task's open run the role works (taskWorkerNamed, taskWorker: the run its entry opened on
-// the claim the start's rule chose, record.StepRunClaim), which the executor reaches where it is
-// not the role's own token.
+// started queues a worker's launch with its assignment so it cannot come back without
+// its work. The open run identifies the claim even when it is not the role's usual claim.
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
@@ -267,17 +246,6 @@ type startMarks struct {
 // again. A change whose run before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
-//
-// One of the six is called from outside the engine's own transitions: sendOwedEntry, which
-// admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
-// (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
-// whose agent has just reported ready while its claim stands below the entry its run
-// names (catch_up.go), which the boot's resume by rule and the cutover's repair call for a
-// suspended claim standing below it (startSuspendedOwner, for booted's claims and for the
-// released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
-// standing below it (repairSilence). A ready worker level with that row is given the phase's
-// resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
-// the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -292,7 +260,17 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks)
 	start.StartAt = startAtOf(s)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
+	// A step rerunning beside its task's merge belongs to work already admitted. Leave
+	// its request unmarked, as for other starts that do not wait for admission.
+	var rerunning bool
+	if s.walk.Place.Kind == record.PlaceStep {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		rerunning = task.Place.Kind == record.PlaceMerge && len(task.Reruns) > 0
+	}
+	if !rerunning {
+		start.NeedsSlot = e.cfg.SlotRule.KeepsSlotAt(s.issue, start.Phase)
+	}
+	return startOrOwe(ctx, tx, e.store, s.issue, start, e.now(), move, s.plan)
 }
 
 // readmissionKey is the context key of the re-admission withReadmission names.
@@ -388,85 +366,10 @@ const (
 	reassertion movement = false
 )
 
-// StartOrOwe writes the start of a phase worker as one outbox row in the caller's own
-// transaction: the caller's own request, the task on it. The outbox's start case does the whole
-// start on that row — it stops the role elsewhere, re-points a carried claim at this tree,
-// provisions the workspace and creates the claim when there is none, records the start against
-// the claim, spawns, resumes or retries it by state, and delivers the task — so a worker that
-// comes back comes back with its work, rather than spending a turn asking what it is for.
-//
-// It is exported for the tests of other packages that queue a start the way the engine does
-// (internal/admit's slot cases, internal/daemon's outbox cases), so that what those cases write
-// is the row production writes. The one production caller is Engine.started, which is where the
-// entry a start hands and each of its marks are set, so production code adds no caller here: a
-// request composed at this call would carry no entry and no mark. Admission's start of a
-// mid-phase worker goes through started too, by way of Engine.StartPromotedWorker (admit's
-// startMidPhaseMembers).
-//
-// Admission counts an issue at its recorded standing, which need not match the phase of the
-// worker's task. A stale testing step can run again while the issue stays at its merge. If the
-// merge has no live approval binding, a start marked from the testing phase would wait for a
-// slot the admission line cannot give it.
-//
-// A start the rule leaves unmarked stands in no waiting line — Store.OwedStarts lists a marked
-// row alone, since that line is about slot-waiting — and it is coalesced like every other start
-// of a phase worker. Store.EnqueueStart takes out the issue's pending start that names a phase,
-// carries that phase's task and waits for what this start waits for, so a retro's or a merger's
-// start is written in place of the start the issue already holds rather than beside it: two
-// rows serving the phase the issue stands in, at its own generation and at one entry, would
-// start its worker twice for one piece of work, and no fence of the outbox's ends the second.
-// That pair is what the held phase's retry writes (restart, which sends the entry its row
-// already names), while the first start is still queued. The one row is claimable the moment it
-// commits, since no slot holds it back, and the outbox's own phase, generation and entry fences
-// still end a stale one.
-//
-// A start that waits for a slot and one that waits for none take each other out nowhere, and
-// need not: the phase, generation and entry fences end a stale row. If a binding ends without a
-// phase change, ClearSlotBinding removes the mark from every queued start of the issue in
-// accepting, retro and merging.
-// What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
-// that waits and is not an unmarked row's to hand over, and the lane's own order behind a row
-// that waits, a close's suspend among it (admit's promotion of a re-admitted tree queues its start
-// behind that suspend, so the
-// worker comes back after the stop rather than before it).
-//
-// The outbox uses the task and phase to distinguish a phase worker's start from other
-// supervise requests, including starts that do not wait for admission.
-//
-// The row is written through Store.EnqueueStart, the one statement that takes out the start the
-// issue already owes the same task and writes this one in its place: a start of a run with plan
-// rows names the plan task whose step it starts (startRequest), and one of a run with none names
-// none, so the row is matched by its plan task and not by its claim, and by its role only at a
-// join. The starts of two tasks' steps stand side by side, whatever agents work them, and so do a
-// tester's and a reviewer's start of one plan task at one phase, the starts of tester+reviewer,
-// the one join this release runs: Store.EnqueueStart leaves a pending start of the same plan task
-// and the same phase alone only where the two starts' roles differ and both are roles that run
-// together (plan.RolesThatRunTogether). Every other start of a task's later step takes the place
-// of its earlier step's, of another role and agent as well. The row's creation time is the issue's
-// place in the waiting line: an issue that already owes a start of that task and has not had its
-// slot keeps that place — what is written is a row of its own carrying that creation time — and
-// carries the later transition's task instead, so two transitions of one task before the slot
-// start its worker once. The superseded step never starts, which is right — the task has
-// left it, so its role never had work to do, while the role the later transition names has it. A
-// row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start. Where there is no such row — the first start, or one the lane has
-// already leased because the slot came — the same statement writes the caller's own row, which
-// is what the daemon has always done for back-to-back transitions.
-//
-// No other start of the daemon's comes through here, and none may: the tree architect's start
-// (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
-// the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
-// its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
-// cap counts already or gave it back to wait on another issue, a wait that stops none of its
-// work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has
-// nothing to wait for in any case. The work of an entry that same ready worker stands below is
-// sent through SendOwedEntry, and that start comes through here with the rest.
+// StartOrOwe lets admission and outbox tests enqueue an ordinary worker start under the
+// daemon's admission rule.
+// A ready worker resuming its current entry is already at work; readyWorkerTask
+// enqueues that start directly without asking for admission again.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
 	recorded, err := store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -475,60 +378,23 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	if recorded == nil {
 		return fmt.Errorf("start a phase worker on %s: issue is not recorded", issue)
 	}
-	return startOrOwe(ctx, tx, store, record.MainRule, *recorded, payload, at, newsOfTheIssue, nil)
+	payload.NeedsSlot = record.MainRule.KeepsSlotAt(*recorded, payload.Phase)
+	return startOrOwe(ctx, tx, store, *recorded, payload, at, newsOfTheIssue, nil)
 }
 
-// startOrOwe is StartOrOwe under rule, told whether the start is news of its issue (movement).
-// The starts that are not are written through here all the same, so they take the slot mark, the
-// one statement that writes a start and the refusal of a start with no task or no phase from the
-// one implementation rather than from a second start path that would have to keep in step with
-// It uses the engine's slot rule in production and the main rule in the exported test entry point.
-func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
+// Unmarked phase starts still use EnqueueStart so a retry can replace another queued
+// start for the same work.
+func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, payload record.SuperviseRequest,
 	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue.Key)
 	}
-	slotPhase := payload.Phase
-	if record.StandsAt(issue) == phase.Merging && !record.PastReviewSlotPhase(slotPhase) {
-		slotPhase = phase.Merging
-	}
-	payload.NeedsSlot = rule.KeepsSlotAt(issue, slotPhase)
 	row, err := startRowOnPlan(ctx, tx, store, issue.Key, payload, at, stored)
 	if err != nil {
 		return err
 	}
-	// Putting a worker to work is a movement of the issue (the rule in workflow's dispatchIssue),
-	// and it is marked here rather than at each caller because this is where every start of a
-	// phase worker is written: every one of them is built by Engine.started, which a transition's
-	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
-	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
-	// repair's and the silence repair's) all go through. The moment
-	// is the one the caller was handed, the fact's own, not a clock read again here.
-	//
-	// It is marked whether or not the row written takes out one the issue already owes: an issue
-	// that has waited for its slot since its first start and takes a later transition's task has
-	// moved, and the row it keeps is only its place in the waiting line.
-	//
-	// A reassertion is not marked. It is the daemon sending a phase worker work the record
-	// already owes it: every send of an owed entry (sendOwedEntry, whose callers are admission's
-	// sweep on every pass and each minute, its slot repair, readyWorkerTask, the boot's resume by
-	// rule, the cutover's one-time repair (cutoverMergerRepair) and the silence repair), and the
-	// phase's resume task the boot's resume, the cutover's repair and the silence repair send a
-	// claim level with its entry. A movement is a fact new to the record, and the
-	// daemon's own re-assertions are none (dispatch://INFRA-2560, R3): nothing outside the daemon
-	// happened, and the work is not new to the record. The fact that made it so is the one that
-	// raised the entry, and that fact marked the issue where it raised it: a transition's phase
-	// write (Engine.transition) and its start, which comes through here as news, and a
-	// promotion's (admit's promoteHolds and readmit) with its start of a mid-phase member. It is
-	// the case of the pod wake (wake.go's wakeRow), whose start brings a woken role back to work
-	// it already holds and is enqueued directly, so it marks nothing either. The reason is what
-	// the mark is for: the quiet time measures a tree that has stopped, and these sends are the
-	// daemon reacting to that stop or closing a difference it already knew of, so marking them
-	// would make the measure read its own repair as recovery — a stopped tree's clock set back by
-	// the minute sweep sixty times an hour, and the stalled-tree notice put off for as long as
-	// the daemon kept sending. When a send works, the worker's own claim steps move the tree
-	// through the quiet measure (record.QuietTrees), which is where a recovery is read.
+	// A periodic resend must not make a stalled issue look active.
 	if move == newsOfTheIssue {
 		if err := store.MarkIssueMoved(ctx, tx, issue.Key, at); err != nil {
 			return err

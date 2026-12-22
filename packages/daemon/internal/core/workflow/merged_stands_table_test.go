@@ -404,7 +404,7 @@ func TestMergedStandsTable(t *testing.T) {
 			}),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictPass)),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", "effect owe_task task=c place=1", "effect open"}},
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect owe_task task=c place=1", "effect open"}},
 		{name: "control_a_completion_can_return_linked_work_not_yet_on_main",
 			start: readLinked(msIntegration(PullRequestOpen, ReviewDecision{}, linked)),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),

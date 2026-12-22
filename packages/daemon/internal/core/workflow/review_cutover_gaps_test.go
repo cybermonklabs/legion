@@ -21,13 +21,13 @@ func TestReviewFailureOnMainAdvancesWithoutReturningWork(t *testing.T) {
 			report: reviewerCompletion(VerdictFail), place: 5,
 		},
 		{
-			name: "configured review of own work",
+			name: "configured review of own work merged outside Legion",
 			start: with(trReviewStep(true), func(s *State) {
 				s.Attests = true
 				s.Tasks[0].Line[1].Attests = true
-				s.Tasks[0].PassedHead = "h2"
-				s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h2"
-				s.PullRequest = msOwnPull(PullRequestMerged, "r", "h2")
+				s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h2", true
+				s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestOpen, "h2"
+				s.PullRequest = msOwnPull(PullRequestOpen, "r", "h2")
 			}),
 			report: trCriticReport("h2"), place: 3,
 		},
@@ -86,9 +86,9 @@ func TestReviewFailureOnMainAdvancesWithoutReturningWork(t *testing.T) {
 	}
 }
 
-func TestARecordedFailureOfOnlyMergedInputsDoesNotHoldTheMerge(t *testing.T) {
+func TestARecordedFailureOfInputsMergedOutsideLegionDoesNotHoldTheMerge(t *testing.T) {
 	t.Parallel()
-	start := msIntegration(PullRequestMerged, ReviewDecision{}, nil)
+	start := onMainFact(msIntegration(PullRequestOpen, ReviewDecision{}, nil), true, "a")
 	task := &start.Tasks[1]
 	task.Wait, task.PassedHead = WaitAttestation, "c1"
 	task.JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "head:c", Head: "c1"}}

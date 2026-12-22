@@ -39,11 +39,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
 // either; 20261221103934_attestation_pulls, which adds the saved launch and publication
 // snapshots; 20261221115720_experiment_owner_plan_selections, which reads the generation and plan
-// version this migration adds to step_starts; and 20261221211005_attestation_block_identity,
-// whose step backfill also reads step_starts.generation. The fixture migrates the other embedded
-// migrations first, then applies these as the upgrading daemon does.
+// version this migration adds to step_starts; 20261221211005_attestation_block_identity,
+// whose step backfill also reads step_starts.generation; and the sign-off head, which uses
+// step_sign_offs. The fixture migrates the other migrations first.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
-	AttestationPullsVersion, ownerPlanSelectionVersion, AttestationBlockIdentityVersion}
+	AttestationPullsVersion, ownerPlanSelectionVersion, AttestationBlockIdentityVersion, signOffHeadVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

@@ -18,8 +18,8 @@ const legacyReviewerRunsMigration = 20261210084214
 // step_sign_offs (20261217084900_step_sign_off_time), a table the step runs make.
 const signOffTimeMigration = 20261217084900
 
-// noRoundCountMigration is the version of the migration that drops the counts of review rounds
-// (20261217084908_no_round_count), the newest of the five this test rolls back.
+const signOffHeadMigration = 20261222201734
+
 const noRoundCountMigration = 20261217084908
 
 // generationBoundsMigration is the migration that bounds the generation of a run and of a plan
@@ -61,11 +61,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the round counts', the sign-off moment's, which
-	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
-	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
-	// alone, before the step runs'.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{signOffHeadMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

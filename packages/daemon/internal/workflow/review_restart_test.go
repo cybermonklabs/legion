@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
+func TestAReviewRoundRestartsWithoutTellingTheArchitectWhenItsApprovalIsStale(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		verdict, decision string
@@ -37,8 +37,8 @@ func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
 			}
 			mustTake(t, "synchronize", apply("synchronize", intake.PullRequestSynchronized{Repo: root.Repo, Number: 42, Branch: branch, HeadSHA: headTwo}))
 			assertPhase(t, pool, phase.Reviewing)
-			if told := reviewStuckNotices(t, pool); len(told) != 1 {
-				t.Fatalf("the architect's review-stuck notices = %+v, want one", told)
+			if told := reviewStuckNotices(t, pool); len(told) != 0 {
+				t.Fatalf("the restarted round sent review-stuck notices %+v, want none", told)
 			}
 			start := deliverStart(t, pool, root.Key, first.Task, claim.RoleReviewer)
 			if start.Entry <= first.Entry {

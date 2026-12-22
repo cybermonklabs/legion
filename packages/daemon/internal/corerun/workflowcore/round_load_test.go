@@ -146,14 +146,10 @@ func TestAnUnreadLinkedPullRequestStartsANewReviewInsteadOfTakingALegacyVote(t *
 			}
 			applyReviewCompletion(r, key, fact)
 
-			var notices []record.Notice
 			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
 				if notice.Kind == "review-stuck" {
-					notices = append(notices, notice)
+					t.Errorf("restarting the round emitted a review-stuck notice: %+v", notice)
 				}
-			}
-			if len(notices) != 1 || !strings.Contains(notices[0].Reason, repo+"#43") || notices[0].Topic != "" {
-				t.Fatalf("the round's notices = %+v, want one naming unread link #43 with no request to the old reviewer", notices)
 			}
 			starts := r.starts()
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||

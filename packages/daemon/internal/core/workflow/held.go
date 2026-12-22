@@ -2,15 +2,10 @@ package workflow
 
 import "github.com/sjawhar/legion/daemon/internal/core"
 
-// gatePull is the task's own pull request as the implementing gate's own event leaves it
-// (INFRA-3570 spec v117, R13; the owner's answer to D7; the copy's gatePull): the pull request the
-// event carries, with the fields the core alone writes kept from old (its approval, why it last
-// reset, the merger's mark and the reviews it consumed, as changeOn keeps them), and its approval set
-// to no, with why, where the change is a reset event (resetBy). No step goes stale here: the task
-// returns through its review.
+// A held implementation returns through its review, so a reset here does not queue reruns.
 func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
 	pr := p.PullRequest
-	pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
+	pr.Approval, pr.ResetWhy, pr.MergerTold = old.Approval, old.ResetWhy, old.MergerTold
 	if why, _, ok := resetBy(ownEvent{old: old, new: pr, work: p.NewWork}); ok && old.Approval.Yes {
 		pr.Approval, pr.ResetWhy = Approval{}, why
 	}

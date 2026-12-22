@@ -109,9 +109,7 @@ type Engine interface {
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// LeftBehind excludes a pull request the issue left in a different repository.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
-	// PutPullRequestReview stores each pull request's part of the workflow review record.
-	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder, decision *record.ReviewDecision,
-		approval *record.Approval) error
+	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision, approval *record.Approval) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.

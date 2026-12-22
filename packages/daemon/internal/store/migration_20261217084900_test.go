@@ -108,6 +108,7 @@ func TestTheSignOffMomentWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.
 	}
 
 	// After the step runs' way back has dropped step_sign_offs, the way back still runs.
+	execAll(t, store, wayBackOf(t, signOffHeadVersion, signOffHeadRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease),
 		wayBackOf(t, signOffTimeVersion, signOffTimeRelease))

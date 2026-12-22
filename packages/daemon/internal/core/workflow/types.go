@@ -169,10 +169,7 @@ type PullRequest struct {
 	ConflictingHead    string
 	Decision           ReviewDecision
 	Base               string
-	// Kept for existing review records; neither field decides a round.
-	SeenAt   core.Time
-	SeenID   int64
-	Approval Approval
+	Approval           Approval
 	// R13 (v117): ResetWhy is why the approval last reset, which the merger and each stale step that
 	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
 	ResetWhy   string

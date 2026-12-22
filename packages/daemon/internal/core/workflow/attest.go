@@ -280,10 +280,6 @@ func ownOnMainFailure(t Task, r Report) bool {
 	return onMain(t) && returnsTask(t, r)
 }
 
-func ownPullMergedAt(t Task, head string) bool {
-	return head != "" && t.PullState == PullRequestMerged && t.PullHead == head
-}
-
 func reviewFailureOnMain(s State, t Task, row Row) bool {
 	_, merged := mergedReviewFailures(s, t, row)
 	return merged
@@ -297,13 +293,13 @@ func mergedReviewFailures(s State, t Task, row Row) ([]string, bool) {
 		for _, id := range failed {
 			input, _ := taskOf(s.Tasks, id)
 			a, _ := evidenceOf(s.Evidence, id, t.ID, row.Place)
-			if a.ReadHead != row.Decision.Head || !ownPullMergedAt(input, a.SourceHead) {
+			if a.ReadHead != row.Decision.Head || !onMain(input) {
 				return nil, false
 			}
 		}
 		return failed, true
 	}
-	return nil, ownPullMergedAt(t, row.Decision.Head)
+	return nil, onMain(t)
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -656,9 +652,7 @@ func attestationOf(s State, t Task, entry Run, r Report, place int64, current bo
 		return nil, code, words
 	case review && len(failed) > 0 && r.Verdict == VerdictPass:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case fails && review && ownPullMergedAt(t, r.Commit):
-		return nil, "", ""
-	case fails && !review && place != t.At && onMain(t):
+	case fails && (review || place != t.At) && onMain(t):
 		return nil, "", ""
 	case !review && onMainFailure(s, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
@@ -935,14 +929,13 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 	if len(failed) == 0 {
 		return false
 	}
-	review := row.Verdict == VerdictFail && completionDecided(row, row.Decision)
 	st.waitAttestation(ti)
 	for _, id := range failed {
 		input, _ := taskOf(st.s.Tasks, id)
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if failedInputOnMain(input, a.SourceHead, review) {
+		if onMain(input) {
 			continue
 		}
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
 	reviewBody := row.Decision.Body
@@ -953,21 +946,13 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		place := lastImplementation(input)
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if !stepsPassed(input) || failedInputOnMain(input, a.SourceHead, review) || place == 0 {
+		if !stepsPassed(input) || onMain(input) || place == 0 {
 			continue
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
 		st.returnInput(ii, place, why, carried)
 	}
 	return true
-}
-
-func failedInputOnMain(input Task, sourceHead string, review bool) bool {
-	if review {
-		return ownPullMergedAt(input, sourceHead)
-	}
-	return onMain(input)
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
@@ -1417,7 +1402,7 @@ func attesterCovered(s State, t Task) bool {
 				continue
 			}
 			row := rowAt(s.Rows, t.ID, p, t.Line[p-1].Role)
-			if a.Verdict != VerdictFail || !ownPullMergedAt(input, a.SourceHead) || a.Attempt != t.JoinAttempt ||
+			if a.Verdict != VerdictFail || !onMain(input) || a.Attempt != t.JoinAttempt ||
 				a.Entry != row.Decision.Entry || a.ReadHead != row.Commit || !reviewFailureOnMain(s, t, row) {
 				return false
 			}

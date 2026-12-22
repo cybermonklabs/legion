@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestAStuckReviewThatDoesNotRestartNotifiesTheOwner(t *testing.T) {
+	t.Parallel()
+	start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
+		pr.MergeState, pr.Checks = "behind", headChecksLine
+	}))
+	next, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
+	if next.Tasks[0].At != 4 || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck && e.Notice.To == start.Owner && e.Notice.Task == "a"
+	}) {
+		t.Fatalf("blocked review at place %d emitted %v; want a review-stuck notice to the owner", next.Tasks[0].At, effectKinds(effects))
+	}
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectOweTask && e.Owe.Role == Reviewer }) {
+		t.Fatalf("blocked review emitted a new review start: %v", effectKinds(effects))
+	}
+}
+
 func TestNewWorkRaisesANewReviewRunBeforeTheRoundCanEnd(t *testing.T) {
 	t.Parallel()
 	start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.MergeState = MergeStateUnknown }))
@@ -107,10 +123,10 @@ func requireReviewRestart(t *testing.T, s State, effects []Effect) int64 {
 	if entry == 0 {
 		t.Fatalf("stale approval raised no new review start: effects %v", effectKinds(effects))
 	}
-	if !slices.ContainsFunc(effects, func(e Effect) bool {
-		return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck && e.Notice.To == owner && e.Notice.Task == "a"
+	if slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck
 	}) {
-		t.Fatalf("stale approval did not notify the architect: effects %v", effectKinds(effects))
+		t.Fatalf("restarting the review emitted a review-stuck notice: %v", effectKinds(effects))
 	}
 	return entry
 }

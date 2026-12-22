@@ -505,11 +505,11 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 		}
 		st.moveOnWithApproval(ti, carried, ended, worked, row.Decision.Head, st.s.PullRequest.Number)
 	case roundStuck:
-		st.tellStuck(t, row, r, by)
 		if r.needsNewReview() && completionApproves(row, row.Commit) {
 			st.restartReviewRound(ti, row, r.reason)
 			return
 		}
+		st.tellStuck(t, row, r, by)
 		st.roundOpens(ti, by)
 	default:
 		st.roundOpens(ti, by)

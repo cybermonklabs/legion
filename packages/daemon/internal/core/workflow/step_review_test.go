@@ -509,15 +509,14 @@ func reviewSequences() []sequence {
 			s.Rows[3] = Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer}
 			s.PullRequest.Approval = Approval{}
 			s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
-			s.Owed = []Owed{{Effect: 2, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2}}
-			s.LastEffect = 3
+			s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2}}
+			s.LastEffect = 2
 		})
 	}
 	const linkReason = "the completed review did not decide head l1 of linked pull request o/r#9; the daemon needs a new review run at the current head"
 	linkedRestart := []Effect{
-		stuckNotice(1, linkReason, ""),
-		{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing, Entry: 2, Reason: linkReason}},
-		openStep(3, "LEG-7/a/4/reviewer/2", 2),
+		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing, Entry: 2, Reason: linkReason}},
+		openStep(2, "LEG-7/a/4/reviewer/2", 1),
 	}
 	behind := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
 	blocked := func(change func(*PullRequest)) State {
