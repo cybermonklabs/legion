@@ -712,17 +712,21 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
   const alice = await asUser(browser, READER);
   try {
     const page = await readerPage(alice, seeded.clock);
+    const split = hasReadingPane(page);
+    if (split) await page.setViewportSize({ ...DESKTOP, width: 1024 });
     await page.goto("/");
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      // Beside the list from 1280 px the header says the long form; below it the reading view's
-      // body under 32rem says the short form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
-      // The reading view's strip holds no urgency notch for an open card.
-      const wide = hasReadingPane(page);
+      // The short age follows the card's width, not whether the pane is beside the list.
+      // A narrow split pane and the phone reading view both draw the short form.
       const card = await expectAskCard(inboxPane(page), seeded, side);
-      await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
-      if (!wide) {
+      await expectAskHeaderAge(card, seeded, side, "short");
+      if (split) {
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expectAskHeaderAge(card, seeded, side, "long");
+        await page.setViewportSize({ ...DESKTOP, width: 1024 });
+      } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
       // The head holds the priority control: the pane's own header, or on a phone the reading
