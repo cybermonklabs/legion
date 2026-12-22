@@ -114,6 +114,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Dispatch publishes the state of each check by repository and commit, and the workflow core decides whether a completed job at the task's head starts a fix.
   Dispatch gets the current commit of a task branch without a pull request from the branch's GitHub push events.
   The fix uses the task's existing working copy, and its brief names the failed check and the commit.
+  If the issue released its admission slot after review, the fix takes a free slot or waits in the returning-work queue.
   The task waits for its continuous integration (CI) checks before it finishes, without requiring its tester to decide those checks.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
