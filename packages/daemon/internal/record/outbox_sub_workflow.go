@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"time"
 
@@ -21,9 +22,11 @@ type SubWorkflowBindRequest struct {
 
 func (SubWorkflowBindRequest) OutboxKind() OutboxKind { return OutboxKindSubWorkflowBind }
 
-// RequestKey stays the same across a carry so replay cannot create a second view.
+// RequestKey stays the same across a carry and fits Dispatch's header even when
+// the occurrence ID contains characters the header does not accept.
 func (r SubWorkflowBindRequest) RequestKey() string {
-	return "sub-workflow-bind:" + r.Issue + ":" + r.BlockID
+	digest := sha256.Sum256([]byte(r.Issue + "\x00" + r.BlockID))
+	return fmt.Sprintf("sub-workflow-bind:%x", digest)
 }
 
 type SubWorkflowInclusionRequest struct {

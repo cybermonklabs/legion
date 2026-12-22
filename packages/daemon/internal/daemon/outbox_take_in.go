@@ -139,7 +139,7 @@ func (r *outbox) takeInSubWorkflow(ctx context.Context, take record.TakeIn, arch
 		return err
 	}
 	if request != nil {
-		answer, err := r.dispatch.TakeIn(ctx, take.Issue, *request)
+		answer, err := r.dispatch.TakeIn(ctx, take.Parent, *request)
 		if err != nil {
 			var refused *dispatch.Error
 			if dispatch.VerdictOf(err) != dispatch.Refused || !errors.As(err, &refused) {
