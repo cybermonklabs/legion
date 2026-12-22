@@ -36,7 +36,7 @@ func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) 
 		Issue   issueResponse `json:"issue"`
 		TakenIn TakeInReceipt `json:"taken_in"`
 	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, req, &answer); err != nil {
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-ins", req.Operation, req, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
 	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil
@@ -65,7 +65,7 @@ func (c *HTTPClient) TakeOver(ctx context.Context, key string, req TakeOverReque
 		TakenOver TakeInReceipt `json:"taken_over"`
 		Changed   bool          `json:"changed"`
 	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/takeover", req.Operation, req, &answer); err != nil {
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/takeovers", req.Operation, req, &answer); err != nil {
 		return TakeOverAnswer{}, err
 	}
 	return TakeOverAnswer{Issue: answer.Issue.issue(), TakenOver: answer.TakenOver, Changed: answer.Changed}, nil

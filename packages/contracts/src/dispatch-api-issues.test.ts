@@ -14,7 +14,7 @@ const receipt = {
 
 test("the takeover route and issue event carry the same complete receipt", () => {
   type Answer =
-    paths["/api/v2/issues/{key}/takeover"]["post"]["responses"][200]["content"]["application/json"];
+    paths["/api/v2/issues/{key}/takeovers"]["post"]["responses"][200]["content"]["application/json"];
   const body: Answer["taken_over"] = { ...receipt, issues: ["ACME-2"] };
   expect(IssueEventChangesSchema.parse({ taken_in: body }).taken_in).toEqual(body);
 });

@@ -136,7 +136,7 @@ func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
 	current := rig.provenSession(t, childStatusArchitect)
 	body := issueTakeoverTestBody(nil, newRoot, childStatusArchitect, true, 0, oldTakeInArchitect, foreignTakeInArchitect)
 	send := issueTakeInKeyedDaemon(t, rig)
-	requireTaken(t, "take over without moving the issue", send(t, "/api/v2/issues/"+issue+"/takeover", body), http.StatusOK)
+	requireTaken(t, "take over without moving the issue", send(t, "/api/v2/issues/"+issue+"/takeovers", body), http.StatusOK)
 	laterChild := rig.issue(t, nil, issue, "triage")
 	keys := []string{oldRoot, oldBranch, newRoot, issue, child, laterChild}
 	before := childStatusSnapshotOf(t, rig, keys...)
@@ -190,7 +190,7 @@ func TestFreshArchitectOfTakenOverIssueCanStartItsChild(t *testing.T) {
 	rig.publishRoles(t, root, architectOf(childStatusArchitect))
 	rig.publishRoles(t, issue, architectOf(oldTakeInArchitect))
 	send := issueTakeInKeyedDaemon(t, rig)
-	requireTaken(t, "transfer management", send(t, "/api/v2/issues/"+issue+"/takeover",
+	requireTaken(t, "transfer management", send(t, "/api/v2/issues/"+issue+"/takeovers",
 		issueTakeoverTestBody(nil, root, childStatusArchitect, true, 0, oldTakeInArchitect)), http.StatusOK)
 
 	const fresh = "ses-fresh-child-architect"
@@ -214,7 +214,7 @@ func TestMovingTakenOverIssueMovesChildStatusAuthority(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			issue := rig.issue(t, nil, "", "in_progress")
 			child := rig.issue(t, nil, issue, "triage")
-			requireTaken(t, "take over the issue", send(t, "/api/v2/issues/"+issue+"/takeover",
+			requireTaken(t, "take over the issue", send(t, "/api/v2/issues/"+issue+"/takeovers",
 				issueTakeoverTestBody(nil, takingRoot, childStatusArchitect, true, 0)), http.StatusOK)
 			requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, later, child, "todo", false),
 				"STATUS_WRITE_NOT_PERMITTED", "architect")

@@ -23,7 +23,7 @@ func TestTakeOverUsesTheSeparateKeyedRoute(t *testing.T) {
 			var sent atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sent.Add(1)
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-208/takeover" || r.Header.Get(IdempotencyKeyHeader) != op {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-208/takeovers" || r.Header.Get(IdempotencyKeyHeader) != op {
 					t.Errorf("takeover request = %s %s under key %q", r.Method, r.URL.Path, r.Header.Get(IdempotencyKeyHeader))
 				}
 				var got, want map[string]any
@@ -34,7 +34,7 @@ func TestTakeOverUsesTheSeparateKeyedRoute(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if !supported {
 					w.WriteHeader(http.StatusNotFound)
-					_, _ = io.WriteString(w, `{"code":"NO_ROUTE","error":"no route for POST /api/v2/issues/LEGION-208/takeover"}`)
+					_, _ = io.WriteString(w, `{"code":"NO_ROUTE","error":"no route for POST /api/v2/issues/LEGION-208/takeovers"}`)
 					return
 				}
 				w.Header().Set(IdempotencyKeyHeader, op)

@@ -37,7 +37,7 @@ func takeInProxy(t *testing.T, board *scratchDispatch, wrap func(*httputil.Rever
 }
 
 func takeInPOST(r *http.Request) bool {
-	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/take-in")
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/take-ins")
 }
 
 func takeInOperation(r *tasksRig, key string, includeChildren bool) string {

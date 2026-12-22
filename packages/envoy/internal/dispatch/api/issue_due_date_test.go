@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -291,14 +292,14 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	}
 }
 
-// typeHoldsIssue reports whether typ is or recursively contains model.Issue or model.IssueSummary
+// typeHoldsIssue reports whether typ is or recursively contains model.Issue or displaymodel.IssueSummary
 // through pointers, slices, arrays, maps, struct fields, and embedded structs.
 func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	if typ == nil {
 		return false
 	}
 	issueType := reflect.TypeOf(model.Issue{})
-	summaryType := reflect.TypeOf(model.IssueSummary{})
+	summaryType := reflect.TypeOf(displaymodel.IssueSummary{})
 	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
 		if typ.Kind() == reflect.Map && typeHoldsIssue(typ.Key(), seen) {
 			return true
@@ -328,7 +329,7 @@ func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 }
 
 // TestEveryRouteAnsweringAnIssueCarriesItsDueDate walks every declared route whose Response type
-// holds model.Issue or model.IssueSummary (through slices, page[T], and embedding) and proves that
+// holds model.Issue or displaymodel.IssueSummary (through slices, page[T], and embedding) and proves that
 // every such route — including every listing form — carries due_date "2026-12-03" for an issue
 // holding that day.
 func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
@@ -346,7 +347,8 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		}
 	}
 
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	handler, database, served := rig.handler, rig.database, rig.served
 	createTestProject(t, handler, "ACME")
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -606,6 +608,71 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "DELETE /api/v2/issues/{key}/claim")
 			},
 		},
+		{
+			name: "POST /api/v2/issues/{key}/take-ins",
+			run: func(t *testing.T) {
+				created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": "ACME", "title": "Receiving Legion tree", "labels": []string{"legion"}, "force": true,
+				}, "alice")
+				requireTaken(t, "file the receiving tree", created, http.StatusCreated)
+				parent := decodeBody[model.Issue](t, created).Key
+				caller := newBrokerCaller(t)
+				const token = "due-date-take-in-daemon"
+				rig.broker.Says(token, liveDaemonTokenOf(caller.jkt, "ACME"))
+				published := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+parent+"/role-holders", token,
+					map[string]any{"holders": []issueRoleHolder{architectOf(childStatusArchitect)}}))
+				requireTaken(t, "publish the receiving architect", published, http.StatusOK)
+
+				body := issueTakeInTestBody(parent, nil, parent, childStatusArchitect, false)
+				request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/take-ins", token, body)
+				request.Header.Set("Idempotency-Key", body["operation"].(string))
+				response := rig.serve(request)
+				requireTaken(t, "take in the issue with a due date", response, http.StatusOK)
+				answer := decodeBody[struct {
+					Issue   map[string]json.RawMessage `json:"issue"`
+					Changed bool                       `json:"changed"`
+				}](t, response)
+				if !answer.Changed {
+					t.Fatalf("take-in did not move the issue: %s", response.Body)
+				}
+				assertDueDateMember(t, answer.Issue, want, "POST /api/v2/issues/{key}/take-ins issue")
+			},
+		},
+		{
+			name: "POST /api/v2/issues/{key}/takeovers",
+			run: func(t *testing.T) {
+				source := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": "ACME", "title": "Work with a deadline", "due_date": day, "force": true,
+				}, "alice")
+				requireTaken(t, "file the work with its due date", source, http.StatusCreated)
+				issue := decodeBody[model.Issue](t, source).Key
+				created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": "ACME", "title": "Receiving tree for deadline work", "labels": []string{"legion"}, "force": true,
+				}, "alice")
+				requireTaken(t, "file the receiving tree", created, http.StatusCreated)
+				parent := decodeBody[model.Issue](t, created).Key
+				caller := newBrokerCaller(t)
+				const token = "due-date-takeover-daemon"
+				rig.broker.Says(token, liveDaemonTokenOf(caller.jkt, "ACME"))
+				published := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+parent+"/role-holders", token,
+					map[string]any{"holders": []issueRoleHolder{architectOf(childStatusArchitect)}}))
+				requireTaken(t, "publish the receiving architect", published, http.StatusOK)
+
+				body := issueTakeoverTestBody(parent, parent, childStatusArchitect, false, 0)
+				request := caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/takeovers", token, body)
+				request.Header.Set("Idempotency-Key", body["operation"].(string))
+				response := rig.serve(request)
+				requireTaken(t, "take over the issue with a due date", response, http.StatusOK)
+				answer := decodeBody[struct {
+					Issue   map[string]json.RawMessage `json:"issue"`
+					Changed bool                       `json:"changed"`
+				}](t, response)
+				if !answer.Changed {
+					t.Fatalf("takeover did not move the issue: %s", response.Body)
+				}
+				assertDueDateMember(t, answer.Issue, want, "POST /api/v2/issues/{key}/takeovers issue")
+			},
+		},
 	}
 
 	covered := make(map[string]bool, len(checks))
@@ -617,7 +684,7 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	}
 	for name := range walked {
 		if !covered[name] {
-			t.Errorf("route %s returns model.Issue or model.IssueSummary, but TestEveryRouteAnsweringAnIssueCarriesItsDueDate has no row for it", name)
+			t.Errorf("route %s returns model.Issue or displaymodel.IssueSummary, but TestEveryRouteAnsweringAnIssueCarriesItsDueDate has no row for it", name)
 		}
 	}
 	for name := range covered {

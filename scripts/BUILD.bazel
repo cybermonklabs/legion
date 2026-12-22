@@ -161,7 +161,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: checks the guides' semantic line breaks.
+# Job test-arm64: checks the guides' semantic line breaks. Its data names each guide it reads, each
+# package's ARCHITECTURE.md by its own label, so an edit to one guide selects it and an edit to
+# anything else in that package does not.
 # To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
@@ -174,8 +176,20 @@ bun_test(
         ":e2e_files",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
+        "//packages/cipher-client:ARCHITECTURE.md",
+        "//packages/claude-envoy:ARCHITECTURE.md",
+        "//packages/contracts:ARCHITECTURE.md",
+        "//packages/daemon:ARCHITECTURE.md",
+        "//packages/dispatch:ARCHITECTURE.md",
+        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
+        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "//packages/pi-envoy:ARCHITECTURE.md",
+        "//packages/pi-legion:ARCHITECTURE.md",
+        "//packages/pi-shared:ARCHITECTURE.md",
+        "//packages/proof-editor:ARCHITECTURE.md",
+        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,

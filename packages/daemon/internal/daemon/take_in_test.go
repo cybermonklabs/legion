@@ -241,7 +241,7 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 		}
 		proxy := httputil.NewSingleHostReverseProxy(origin)
 		proxy.ModifyResponse = func(response *http.Response) error {
-			if response.StatusCode == http.StatusOK && strings.HasSuffix(response.Request.URL.Path, "/take-in") {
+			if response.StatusCode == http.StatusOK && takeInPOST(response.Request) {
 				if response.Header.Get(dispatch.IdempotencyReplayedHeader) == "?1" {
 					replayed.Add(1)
 				} else if lostAnswers.Add(1) == 1 {
@@ -257,7 +257,7 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 		}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/take-in") {
+			if takeInPOST(req) {
 				n := int(attempts.Add(1))
 				if n == 1 {
 					close(receiptHeld)
