@@ -1840,7 +1840,9 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 // order (refuseThreadPageAtCut), before the list parses the page or reads anything. A page whose
 // limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same,
 // and neither request at the cut runs a statement but the as_of gate's read of the database's
-// clock, so the list's handler read nothing. The same list at the cut with no order answers 200.
+// clock and the sight gate's resolve of the caller's viewer (withoutViewerResolve), both before
+// the handler, so the list's handler read nothing. The same list at the cut with no order answers
+// 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1881,7 +1883,7 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 					t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming order",
 						target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
 				}
-				ran := slices.DeleteFunc(counted, func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
+				ran := slices.DeleteFunc(withoutViewerResolve(t, counted), func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
 				if len(ran) > 0 {
 					t.Errorf("%s as of the cut ran %d statements besides the as_of gate's clock read, want none: the list read before it refused the page:\n%s",
 						target, len(ran), strings.Join(roundTripLines(ran), "\n"))
