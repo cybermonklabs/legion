@@ -103,17 +103,6 @@ func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo *string) *sp
 	return nil
 }
 
-// RunDefaultRepositoryIDsFill makes one boot pass. The delivery intake targets later authority changes.
-func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
-	s := &server{deps: deps}
-	s.fillDefaultRepositoryIDs(ctx)
-}
-
-func (s *server) fillDefaultRepositoryIDs(ctx context.Context) {
-	specresults.RefreshDefaultRepositoryIDs(ctx, s.deps.Store.Pool, s.deps.GitHub, s.log(),
-		store.GitHubAuthorityChange{EveryRepository: true})
-}
-
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the
 // project key names in tx, answering the project as tx holds it after the write and the
 // project.updated event for the caller to publish once tx commits. The update names
