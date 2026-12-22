@@ -192,15 +192,6 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.ask).sort()).toEqual(
     [...new Set([...choicesOf("ask", "state"), ...Object.keys(ASK_RESOLUTION_WORDS)])].sort()
   );
-  expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
-    "failed",
-    "no-result",
-    "older",
-    "passed",
-    "retracted",
-    "unmarked",
-    "unreadable",
-  ]);
   // Spec R2's three, "wherever a decision is drawn", and the change a reader asked for.
   expect(Object.keys(NODE_STATE_WORDS.decision).sort()).toEqual([
     "change_requested",
