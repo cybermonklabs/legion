@@ -22,7 +22,7 @@ func (c *Client) StartJournal(ctx context.Context, holdID string, w Workflow, st
 
 // Journal returns the verified `done` record and its `gen`.
 func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, error) {
-	records, err := c.Records(ctx, holdID, journalKind)
+	records, err := c.Records(ctx, holdID, JournalKind)
 	if err != nil {
 		return Done{}, 0, err
 	}
@@ -32,7 +32,7 @@ func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, erro
 		}
 		var d Done
 		if err := json.Unmarshal(record.Value, &d); err != nil {
-			return Done{}, 0, fmt.Errorf("holdrecord: hold %s's %s record does not decode: %s", holdID, journalKind, jsonFailure(err))
+			return Done{}, 0, fmt.Errorf("holdrecord: hold %s's %s record does not decode: %s", holdID, JournalKind, jsonFailure(err))
 		}
 		return d, record.Gen, nil
 	}
@@ -152,6 +152,9 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 	})
 }
 
+// withStopRecords is inputs with each stop entry's record of what its command left (Entry.Left),
+// keyed by the stop's index in the journal, in the format Entry.Left reads (leftInputPrefix); any
+// key of inputs' under that prefix is dropped.
 func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	out := make(map[string]string, len(inputs))
 	for k, v := range inputs {
@@ -175,6 +178,9 @@ func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	return out
 }
 
+// appendEntry writes one `done` or `stop` entry of command, which change makes given the row it
+// reads and verifies (the row the entry names), at the record's gen, when the command's latest
+// entry is its intent, and reads and writes again after a write that came between.
 func (c *Client) appendEntry(ctx context.Context, holdID, command string, change func(*Done, Row) error) error {
 	for attempt := 1; ; attempt++ {
 		d, gen, err := c.Journal(ctx, holdID)
@@ -204,8 +210,10 @@ func (c *Client) appendEntry(ctx context.Context, holdID, command string, change
 	}
 }
 
+// rowRef names row, the row a journal entry is written under.
 func rowRef(row Row) *RowRef { return &RowRef{Gen: row.Gen, SignedAt: row.SignedAt} }
 
+// writeJournal writes d as the hold's `done` record at expectedGen.
 func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen uint64, d Done) error {
 	if d.Ops == nil {
 		d.Ops = []Operation{}
@@ -214,10 +222,11 @@ func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen ui
 	if err != nil {
 		return fmt.Errorf("holdrecord: encode hold %s's done record: %s", holdID, jsonFailure(err))
 	}
-	_, err = c.PutRecord(ctx, holdID, journalKind, journalKey, expectedGen, value)
+	_, err = c.PutRecord(ctx, holdID, JournalKind, journalKey, expectedGen, value)
 	return err
 }
 
+// moved reports whether err is a record write refused because the record moved since its read.
 func moved(err error) bool {
 	var refusal *RouteError
 	return errors.As(err, &refusal) && refusal.Code == codeGenMismatch
