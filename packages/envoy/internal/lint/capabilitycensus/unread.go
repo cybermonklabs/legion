@@ -943,9 +943,6 @@ func (r *run) unreadFaults() []finding {
 		case !r.unread.met[name] && !r.c.mainMet[name]:
 			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.DepsFields names it, and no call a walk enters runs through it as a func-typed field "+
 				"main wires in: take the entry off, or point it at the field"))
-		case r.c.mainStored[name]:
-			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.DepsFields names it a field only main stores, and a non-test file of package "+
-				"api's closure stores it: take the entry off and follow what is stored"))
 		case deps:
 			if at := r.c.depsStore(field); at.IsValid() {
 				faults = append(faults, finding{at: at, check: checkUnread, subject: name, message: "Census.DepsFields names it a field only the copy from DepsInput " +

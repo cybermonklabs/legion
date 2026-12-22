@@ -67,11 +67,16 @@ type Bell interface{ Ring() error }
 
 func RingAll(b Bell) error { return b.Ring() }
 
-// Gong strikes; StrikeOne calls it and OnQuiet, and a judge alone reaches it (judgeTitler).
+// Gong strikes; StrikeOne calls it and OnQuiet, dials an endpoint and signs, and a judge alone
+// reaches it (judgeTitler).
 type Gong interface{ Strike() error }
 
 func StrikeOne(g Gong) error {
 	OnQuiet()
+	Dial(AnyEndpoint(nil))
+	if err := SignWith(nil); err != nil {
+		return err
+	}
 	return g.Strike()
 }
 

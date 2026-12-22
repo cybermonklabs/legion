@@ -190,11 +190,16 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 // through a scan helper after a read whose not-found a switch answers (indexer/deploys.go);
 // built-statement stops (built.go); same-read stops of a SELECT, of an UPDATE (sameread.go) and
 // of two statements built at run time (built.go); site stops that pin the code that builds an
-// upsert, one of them before its edit (built.go); and writeHandlerError's mapping of
-// pgx.ErrNoRows.
+// upsert, one of them before its edit (built.go); writeHandlerError's mapping of
+// pgx.ErrNoRows; indexer.Endpoint.Token, a field main wires in and the program writes too, with
+// main's function that stores it pinned (dial); and strings, a package whose calls compute only
+// their result.
 var forwarded = Census{
 	StatusAnswerers: answerers,
 	Mappings:        []Mapping{noRowsMapping},
+	DepsFields:      map[string]string{endpointToken: "main sets a literal that indexes"},
+	MainHashes:      map[string]string{endpointToken: dialHash},
+	ResultOnly:      map[string]string{"strings": "its functions compute their result from their arguments"},
 	Walk: map[string]WalkStop{
 		"api.stoppedStep": {Kind: Holds, Reason: "the literal it returns runs a step the forwards module stops"},
 	},
@@ -243,6 +248,13 @@ var forwarded = Census{
 			Reason:      "childParent reads the child first, whose parent_id this read selects by, and the foreign key keeps that parent while the child stands"}},
 	},
 }
+
+// endpointToken is the forwards module's field main wires in that the program writes too, and
+// dialHash the hash of main's dial, which stores it.
+const (
+	endpointToken = "indexer.Endpoint.Token"
+	dialHash      = "9dae6b392ef96bf2"
+)
 
 // upsertReason is why the forwards module's upsert answers one row.
 const upsertReason = "its one VALUES row is inserted, or on its key's conflict the stored row is updated with no WHERE; either is returned"
@@ -296,7 +308,9 @@ var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_
 // spreads its own variadic parameter on and its caller gives it the destinations (scanWrapped:
 // wrappedRow's are inert, handleWrappedNoted's are not), scanned into the fields a method lists
 // (methodRow), and given by a QueryRow on each of two paths, each read pinned on its own (twoPaths
-// pins one statement, twoPathsPinned both).
+// pins one statement, twoPathsPinned both). A field the table names a field main wires in holds
+// what the program writes there too, so indexer.Dial's call of a token the program writes as a
+// value the census cannot follow reports.
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -346,6 +360,7 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 			"5d8ce4eb86c50a77 leans on api.earlierTitle, which the route's judge does not reach"),
 		reported("internal/dispatch/api/sameread.go", 74, checkStop, "api.stepOther", "POST /api/v2/forwards/step-other: its same-read stop of the statement "+
 			"5d8ce4eb86c50a77 leans on api.stepRead, which the route's judge does not reach"),
+		reported("internal/dispatch/indexer/endpoints.go", 16, checkUnread, "indexer.Dial", "it calls e.Token, a func value the census cannot follow"),
 		handler(indexer, 14, "POST /api/v2/forwards/titled", "indexer.ReadTitle", "404 NOT_FOUND; beneath it indexer.ReadTitle ("+indexer+":14) 404 NOT_FOUND"),
 		handler(indexer, 35, "POST /api/v2/forwards/handed-title", "indexer.HandedTitle", "404 NOT_FOUND; beneath it indexer.scanTitle ("+indexer+":27) 404 NOT_FOUND"),
 		handler(narrowed, 109, "POST /api/v2/forwards/closers-own", "indexer.closeAssigned.Close", "409 STEP_REFUSED; beneath it indexer.closeAssigned.Close ("+narrowed+":109) 409 STEP_REFUSED"),
@@ -511,12 +526,16 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 // reaches, and its conversion to indexer.Chime, which only the handler of the unbound GET
 // /api/v2/forwards/chime reaches, are not reported, and its conversion to indexer.Gong, which
 // judgeTitler alone reaches, is. A type none of whose methods of the interface runs
-// something a rule reads (quietTitler), a write of a function that runs nothing
-// (indexer.OnQuiet), a setter's call that passes only such a function (rings' Queue.Add), and a
-// call of a function whose literal runs nothing the call hands it (notes' indexer.KeyNotes) are
-// not reported either, while a type whose method of the interface an interface it embeds answers
-// (wrappedTitler) is. The server has test files of its own package, as the real one does, so the
-// checks run once, in its test variant, which go vet vets in its place.
+// something a rule reads (quietTitler), or whose method runs only what it is handed and calls the
+// table names as computing only their result (paramSigner), a write of a function that runs
+// nothing (indexer.OnQuiet), a write of a field the table names a field main wires in
+// (indexer.Endpoint.Token, which main's dial writes), a setter's call that passes only such a
+// function (rings' Queue.Add), and a call of a function whose literal runs nothing the call hands
+// it (notes' indexer.KeyNotes) are not reported either, while a type whose method of the interface
+// an interface it embeds answers (wrappedTitler), and one whose method also runs a function of the
+// module (loudSigner) or a call outside it the table does not name (fileSigner), is. The server
+// has test files of its own package, as the real one does, so the checks run once, in its test
+// variant, which go vet vets in its place.
 func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(forwarded), linttest.Unmatched, serverTree),
@@ -527,7 +546,9 @@ func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 // the server's test variant.
 var servedReports = []string{
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: internal/dispatch/served.erringContext implements context.Context with an Err of its own",
+	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.fileSigner to internal/dispatch/indexer.Signer",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.gong to internal/dispatch/indexer.Gong",
+	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.loudSigner to internal/dispatch/indexer.Signer",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.titler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.wrappedTitler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
@@ -553,14 +574,14 @@ func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(whole), linttest.Unmatched, serverTree), servedReports...)
 	wrong := forwarded
 	wrong.Implementers = map[string][]string{"indexer.Pinger": {"served.titler"}, "served.Absent": nil}
-	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(wrong), linttest.Unmatched, serverTree), slices.Concat(servedReports[:5], []string{
+	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(wrong), linttest.Unmatched, serverTree), slices.Concat(servedReports[:7], []string{
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: indexer.Pinger: Census.Implementers lists served.titler, which is no type of the server's " +
 			"program whose method of it runs something a rule reads",
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: indexer.Pinger: served.pinger implements it with a method that runs something a rule reads, " +
 			"and Census.Implementers does not list it",
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: served.Absent: Census.Implementers names it, and the server's program holds no " +
 			"interface of that name",
-	}, servedReports[5:])...)
+	}, servedReports[7:])...)
 }
 
 // Each field the table names a field main wires in pins main's functions that store it
@@ -573,16 +594,18 @@ func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {
 	t.Parallel()
 	wired := forwarded
 	wired.DepsFields = map[string]string{
+		endpointToken:          forwarded.DepsFields[endpointToken],
 		"served.Options.Later": "main sets a literal that answers later, through served.Wiring",
 		"served.Options.Now":   "main sets a literal that answers now",
 		"served.Options.Then":  "main sets a literal that answers then",
 	}
-	wired.MainHashes = map[string]string{"served.Options.Later": "18401f563c8265c9", "served.Options.Now": "2febdfe7b0a4ae83", "served.Options.Then": "0000000000000000"}
+	wired.MainHashes = map[string]string{endpointToken: dialHash, "served.Options.Later": "18401f563c8265c9", "served.Options.Now": "2febdfe7b0a4ae83",
+		"served.Options.Then": "0000000000000000"}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(wired), linttest.Unmatched, serverTree),
-		slices.Concat(servedReports[:5], []string{
+		slices.Concat(servedReports[:7], []string{
 			servedVariant + `cmd/dispatch/main.go:3: capabilitycensus: unread: served.Options.Then: Census.MainHashes pins main's functions that store it at ` +
 				`"0000000000000000", and they hash to "2febdfe7b0a4ae83" (wire)`,
-		}, servedReports[5:])...)
+		}, servedReports[7:])...)
 }
 
 // Once each judge reaches every planted rule a judge may reach (testdata/full), the census reports

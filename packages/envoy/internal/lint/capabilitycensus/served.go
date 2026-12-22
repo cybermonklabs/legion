@@ -118,7 +118,7 @@ func servedPass(pass *analysis.Pass, table Census) error {
 			}
 		}
 	}
-	servedFollows(pass, prog, served, api, pass.ResultOf[routes.Analyzer].(*routes.Result).Table)
+	servedFollows(pass, prog, served, api, pass.ResultOf[routes.Analyzer].(*routes.Result).Table, table)
 	mainStores(pass, prog, table)
 	servedImplementers(pass, prog, served, table)
 	if apiContext {
@@ -357,8 +357,9 @@ func funcDeclName(decl *ast.FuncDecl) string {
 // summary keeps none of, a setter's call that passes such functions alone (keptValues,
 // keptArgument), and a call of a function whose literal runs no func value it captures from the
 // call (runsCaptured) do not count: the walk would enter nothing there that its own program does
-// not hold.
-func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table) {
+// not hold. Nor does a write of a field Census.DepsFields names, whose writes in main
+// Census.MainHashes pins (mainStores).
+func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table, census Census) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
 			if served[pkg.Path] && !api[pkg.Path] && !yield(pkg) {
@@ -408,7 +409,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	for pkg := range others {
 		for _, each := range pkg.Conversions {
 			to, from := pkg.Strings[each.Interface], pkg.Strings[each.From]
-			if !followed[to] || each.Via || !each.Outside && api[packageOf(strings.TrimPrefix(from, "*"))] || !keptMethods(prog, each, from, to) {
+			if !followed[to] || each.Via || !each.Outside && api[packageOf(strings.TrimPrefix(from, "*"))] || !keptMethods(prog, each, from, to, held, census) {
 				continue
 			}
 			report.Absence(pass, 0, "%s: %s: it converts %s to %s, whose calls package api's pass follows into the types of its own program alone: "+
@@ -445,7 +446,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	for pkg := range others {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
-			if !stores[key] || len(store.Params)+len(store.Results)+len(store.Copies) == 0 && !store.Open && !keptValues(prog, pkg, store.Values) {
+			if _, wired := census.DepsFields[fieldName(prog, key)]; wired || !stores[key] || len(store.Params)+len(store.Results)+len(store.Copies) == 0 && !store.Open && !keptValues(prog, pkg, store.Values) {
 				continue
 			}
 			report.Absence(pass, 0, "%s: %s: it writes %s, whose func values package api's pass follows through the writes of its own program alone: "+
@@ -509,12 +510,13 @@ func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 
 // keptMethods reports whether from, a type a package converts to the interface to (conversion,
 // by its keys), can run something a rule reads through a method of to: a named type of the module
-// one of whose methods of to the summary keeps (runsMethodOf), a generic one, one an embedded
-// interface answers a method of to for (program.Conversion's Promoted), and a value of an
-// interface or of an unnamed type, whose dynamic type the census cannot name. A named type of the
-// module none of whose methods the summary keeps (program.Package's Types holds none of it), and
-// a named type outside the module, run nothing the census reads.
-func keptMethods(prog *program.Program, conversion program.Conversion, from, to string) bool {
+// one of whose methods of to the summary keeps (runsMethodOf), but for one that runs only what it
+// is handed (paramsAlone), a generic one, one an embedded interface answers a method of to for
+// (program.Conversion's Promoted), and a value of an interface or of an unnamed type, whose
+// dynamic type the census cannot name. A named type of the module none of whose methods the
+// summary keeps (program.Package's Types holds none of it), and a named type outside the module,
+// run nothing the census reads.
+func keptMethods(prog *program.Program, conversion program.Conversion, from, to string, held map[*program.Func][]*program.Func, census Census) bool {
 	if conversion.Promoted {
 		return true
 	}
@@ -536,11 +538,131 @@ func keptMethods(prog *program.Program, conversion program.Conversion, from, to 
 		return true
 	}
 	for _, each := range pkg.Types {
-		if each.Name == name {
-			return runsMethodOf(pkg, each, methods)
+		if each.Name != name || !runsMethodOf(pkg, each, methods) {
+			continue
 		}
+		return slices.ContainsFunc(each.Methods, func(method program.Method) bool {
+			sig, ok := methods[method.ID]
+			fn := prog.Function(pkg, method.Func)
+			return ok && sig == pkg.Strings[method.Sig] && fn != nil && !paramsAlone(prog, fn, held, census)
+		})
 	}
 	return false
+}
+
+// paramsAlone reports whether method, a method the summary keeps, runs only what its caller hands
+// it, read from its body and the literals that body holds (held): each call runs a parameter of
+// the method, itself or as a literal captures it, or a literal the body holds, and names no
+// function of the module nor a method of an interface; each call outside the module is made in
+// the body itself and is one the census table names as computing only its result or as a read
+// (Census.ResultOnly, Census.ThirdParty, Census.OutboundReads); each error or code it returns is
+// nil, a parameter, or what such a call answers; and the body sends no statement, writes no store
+// and assigns no package-level variable. Such a method runs nothing a rule reads that the walk does
+// not meet at the call that hands it its parameters.
+func paramsAlone(prog *program.Program, method *program.Func, held map[*program.Func][]*program.Func, census Census) bool {
+	var fromParams func(frame *program.Func, reads []program.Read) bool
+	fromParams = func(frame *program.Func, reads []program.Read) bool {
+		for _, read := range reads {
+			switch read.Kind {
+			case program.ReadParam:
+				if frame != method || read.Value < 0 {
+					return false
+				}
+			case program.ReadCapture:
+				declaring := prog.Function(frame.Package, read.Value)
+				if declaring == nil || !fromParams(declaring, read.Of) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return len(reads) > 0
+	}
+	var handed func(frame *program.Func, reads []program.Read) bool
+	handed = func(frame *program.Func, reads []program.Read) bool {
+		for _, read := range reads {
+			switch read.Kind {
+			case program.ReadNil, program.ReadOutside:
+			case program.ReadParam, program.ReadParamCall:
+				if frame != method || read.Value < 0 {
+					return false
+				}
+			case program.ReadFuncCall:
+				if !fromParams(frame, read.Of) {
+					return false
+				}
+			case program.ReadEither:
+				if !handed(frame, read.Of) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	var alone func(fn *program.Func) bool
+	alone = func(fn *program.Func) bool {
+		body, pkg := fn.Function, fn.Package
+		if len(body.Statements)+len(body.Pools)+len(body.Interfaces)+len(body.StoreWrites)+len(body.RuntimeWrites)+len(body.Assigns)+
+			len(body.RawQueries)+len(body.Builds)+len(body.Projections) > 0 {
+			return false
+		}
+		// own reports whether value, what a call names or passes, is one of fn's literals or a
+		// function outside the module, whose calls body.Outside judges.
+		own := func(value program.Value) bool {
+			switch {
+			case value.Interface > 0:
+				return false
+			case value.Func > 0:
+				called := prog.Function(pkg, value.Func)
+				return called != nil && slices.Contains(held[fn], called)
+			case value.Func < 0:
+				return !report.InModule(pkg.Refs[-value.Func-1].Path)
+			}
+			return true
+		}
+		for _, c := range body.Calls {
+			passesOther := slices.ContainsFunc(c.Passed, func(value program.Value) bool { return !own(value) })
+			if !own(c.Names) || passesOther || c.Names == (program.Value{}) && !fromParams(fn, c.Through) {
+				return false
+			}
+		}
+		for _, call := range body.Outside {
+			if call.Via > 0 || !admitted(census, outsideIn(pkg, call)) {
+				return false
+			}
+		}
+		if len(body.FuncReturns) > 0 || slices.ContainsFunc(body.Returns, func(returned program.Returned) bool { return !handed(fn, returned.From) }) {
+			return false
+		}
+		return !slices.ContainsFunc(held[fn], func(literal *program.Func) bool { return !alone(literal) })
+	}
+	return alone(method)
+}
+
+// admitted reports whether the census table names call, a call outside the module, as computing
+// only its result (Census.ResultOnly, the standard library's) or as a read (Census.ThirdParty,
+// Census.OutboundReads).
+func admitted(census Census, call outsideCall) bool {
+	if standardLibrary(call.path) && slices.ContainsFunc(call.keys(), func(key string) bool { _, named := census.ResultOnly[key]; return named }) {
+		return true
+	}
+	_, third := census.ThirdParty[call.String()]
+	_, read := census.OutboundReads[call.String()]
+	return third || read
+}
+
+// fieldName is key, a variable's or a field's key ("<package path>.<name>"), as the census names
+// it: by its package's name.
+func fieldName(prog *program.Program, key string) string {
+	for _, pkg := range prog.Packages {
+		if rest, ok := strings.CutPrefix(key, pkg.Path+"."); ok && !strings.Contains(rest, "/") {
+			return pkg.Name + "." + rest
+		}
+	}
+	return key
 }
 
 // interfaceMethodsOf is interfaceMethods by the interface's key ("<package path>.<type>").

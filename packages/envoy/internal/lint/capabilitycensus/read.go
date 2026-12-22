@@ -352,8 +352,8 @@ type reader struct {
 	// seams is Census.Seams; seamsMet each seam a walk read a stored value of (storedFuncs),
 	// seamStored each one a non-test file writes anything but a setter's parameter in, and
 	// seamSetters, by seam, each function that sets it and that a function of the program calls;
-	// mainWired is Census.DepsFields, mainMet each entry beyond package api's Deps a walk read a
-	// stored value of, and mainStored each such entry a non-test file of the closure writes;
+	// mainWired is Census.DepsFields, and mainMet each entry beyond package api's Deps a walk read a
+	// stored value of;
 	// implementers is Census.Implementers, and implementersMet each entry a call a walk met names;
 	// storedNames each variable's or field's key as the census names it (storedName).
 	seams           map[string]string
@@ -362,7 +362,6 @@ type reader struct {
 	seamSetters     map[string]map[*node]bool
 	mainWired       map[string]string
 	mainMet         map[string]bool
-	mainStored      map[string]bool
 	implementers    map[string][]string
 	implementersMet map[string]bool
 	storedNames     map[string]string
@@ -393,7 +392,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		returnsReading: map[followKey]int{}, returnsGuess: map[followKey][]value{}, matches: map[*types.Named]bool{},
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
 		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
-		mainWired: table.DepsFields, mainMet: map[string]bool{}, mainStored: map[string]bool{}, storedNames: map[string]string{},
+		mainWired: table.DepsFields, mainMet: map[string]bool{}, storedNames: map[string]string{},
 		implementers: table.Implementers, implementersMet: map[string]bool{},
 		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{},
 	}
