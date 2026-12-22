@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -136,26 +137,102 @@ func TestTaskMovesAndRetroUseTheTaskOwner(t *testing.T) {
 	}
 }
 
-// A same-head return of a part invalidates F's already taken report. Settling before the return
-// is the control: it leaves F passed, and owes no second sub-owner start.
+// A part returning at the same head invalidates F's report. The single-mark control has only the
+// actual report; the other case also carries marks for later visit counters without those reports.
 func TestReturningPartReturnsReportedGroup(t *testing.T) {
 	t.Parallel()
-	s := subOwnerState(t)
-	r := Report{Key: "report-f", Claim: "group-owner", Role: "sub-owner", Task: "f", Generation: 3, Serving: 3, Commit: "group-head", Verdict: VerdictPass}
-	if err := json.Unmarshal([]byte(`{"Parts":{"Head":"group-head","Inputs":[{"Task":"f2","Head":"sink-head"}]}}`), &r); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name        string
+		futureMarks int
+	}{
+		{name: "current report only"},
+		{name: "marks without reports for later visits", futureMarks: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := subOwnerState(t)
+			s.Tasks = []Task{s.Tasks[0], s.Tasks[2]}
+			s.Tasks[1].Needs = nil
+			r := Report{Key: "report-f", Claim: "group-owner", Role: SubOwner, Task: "f", Generation: 3, Serving: 3,
+				Commit: "group-head", Verdict: VerdictPass, Parts: &PartsRead{Head: "group-head", Inputs: []PartInput{{Task: "f2", Head: "sink-head"}}}}
+			s, _ = Step(s, NewReport(300, r))
+			s, effects := Step(s, NewSettle(310))
+			if s.Tasks[0].State != TaskDone || countKind(effects, EffectOweTask) != 0 {
+				t.Fatalf("settle without a return left F at %s with %s", s.Tasks[0].State, encoded(effects))
+			}
+			i := slices.IndexFunc(s.Told, func(m Told) bool { return m.Kind == KeptPartsReport })
+			if i == -1 {
+				t.Fatal("the accepted report did not persist a report mark")
+			}
+			mark := s.Told[i]
+			suffix, ok := strings.CutPrefix(mark.Key, "LEG-7:3:f:0:")
+			if !ok {
+				t.Fatalf("report mark %q does not name the first visit", mark.Key)
+			}
+			for pass := 1; pass <= tc.futureMarks; pass++ {
+				s.Told = putTold(s.Told, Told{Kind: mark.Kind, Key: fmt.Sprintf("LEG-7:3:f:%d:%s", pass, suffix)})
+			}
+			s.Tasks[1].State = TaskRunning
+			s.Tasks[1].Pass++
+			s, effects = Step(s, NewSettle(320))
+			if f := s.Tasks[0]; f.At != 1 || f.State != TaskRunning || f.Pass != 1 || countKind(effects, EffectOweTask) != 1 ||
+				!slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectOweTask && e.Owe.Task == "f" && e.Owe.Claim == "group-owner" && e.Owe.MovedBack
+				}) {
+				t.Errorf("first settle left F at place %d with %d returns and %d effects; want one new sub-owner run, got %s",
+					f.At, f.Pass, len(effects), encoded(effects))
+			}
+			s, effects = Step(s, NewSettle(330))
+			if s.Tasks[0].Pass != 1 || len(effects) != 0 {
+				t.Errorf("settle without a new change left F with %d returns and %d effects; want one return total and no new effects",
+					s.Tasks[0].Pass, len(effects))
+			}
+			if t.Failed() {
+				return
+			}
+			s.Tasks[1].State = TaskDone
+			r.Key = "report-f-again"
+			s, effects = Step(s, NewReport(340, r))
+			if s.Tasks[0].State != TaskDone || s.Tasks[0].Pass != 1 || countKind(effects, EffectRefuse) != 0 {
+				t.Fatalf("F could not report again after its part passed: %+v, %s", s.Tasks[0], encoded(effects))
+			}
+			s.Tasks[1].Pass++
+			s, effects = Step(s, NewSettle(350))
+			if s.Tasks[0].Pass != 2 || countKind(effects, EffectOweTask) != 1 {
+				t.Fatalf("a changed part attempt left F with %d returns, want two and exactly one new start: %s",
+					s.Tasks[0].Pass, encoded(effects))
+			}
+		})
 	}
-	s, _ = Step(s, NewReport(300, r))
-	s, effects := Step(s, NewSettle(310))
-	if s.Tasks[0].State != TaskDone || countKind(effects, EffectOweTask) != 0 {
-		t.Fatalf("settle without a return left F at %s with %s", s.Tasks[0].State, encoded(effects))
+}
+
+// A return among the listed steps does not replace the stand-in's completed report. Leaving the
+// parts alone keeps F at that later step; returning a part sends F all the way to the stand-in.
+func TestPartReturnAfterAGroupReturnToALaterStep(t *testing.T) {
+	t.Parallel()
+	s := subOwnerState(t)
+	s.Tasks[0].Line = append(s.Tasks[0].Line,
+		LineStep{Phase: StepPhase, Role: "check", Claim: "checker"},
+		LineStep{Phase: StepPhase, Role: "finish", Claim: "finisher"})
+	for _, event := range []Event{
+		NewReport(300, Report{Key: "group", Task: "f", Claim: "group-owner", Role: SubOwner, Generation: 3, Serving: 3, Verdict: VerdictPass,
+			Commit: "group-head", Parts: &PartsRead{Head: "group-head", Inputs: []PartInput{{Task: "f2", Head: "sink-head"}}}}),
+		NewReport(310, Report{Key: "check", Task: "f", Claim: "checker", Role: "check", Generation: 3, Serving: 3, Verdict: VerdictPass}),
+		NewReport(320, Report{Key: "finish", Task: "f", Claim: "finisher", Role: "finish", Generation: 3, Serving: 3, Verdict: VerdictFail, ReturnTo: 2}),
+	} {
+		var effects []Effect
+		s, effects = Step(s, event)
+		if countKind(effects, EffectRefuse) != 0 {
+			t.Fatalf("report %s refused: %s", event.Report.Role, encoded(effects))
+		}
+	}
+	s, effects := Step(s, NewSettle(330))
+	if f := s.Tasks[0]; f.At != 2 || f.Pass != 1 || countKind(effects, EffectOweTask) != 0 {
+		t.Fatalf("unchanged parts left F at place %d after %d returns: %s", f.At, f.Pass, encoded(effects))
 	}
 	s.Tasks[2].State = TaskRunning
 	s.Tasks[2].Pass++
-	s, effects = Step(s, NewSettle(320))
-	if f := s.Tasks[0]; f.At != 1 || f.State != TaskRunning || f.Pass != 1 || !slices.ContainsFunc(effects, func(e Effect) bool {
-		return e.Kind == EffectOweTask && e.Owe.Task == "f" && e.Owe.Claim == "group-owner" && e.Owe.MovedBack
-	}) {
-		t.Fatalf("return left F at %+v with %s; want a new sub-owner run", f, encoded(effects))
+	s, effects = Step(s, NewSettle(340))
+	if f := s.Tasks[0]; f.At != 1 || f.Pass != 2 || countKind(effects, EffectOweTask) != 1 {
+		t.Fatalf("returning a part left F at place %d after %d returns, want place 1 after two returns: %s", f.At, f.Pass, encoded(effects))
 	}
 }
