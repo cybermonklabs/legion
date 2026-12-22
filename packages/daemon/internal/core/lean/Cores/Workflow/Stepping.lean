@@ -257,7 +257,7 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
-/-- Each task owns the completion of its own merger (`workflow/merger.go`). -/
+/-- `workflow.owesMerger` (`merger.go:29–31` at `3e34672a`). -/
 def owesMerger (s : State) (task : String) : Bool :=
   s.mergerOwed.any (fun d => d.task == task)
 

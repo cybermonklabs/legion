@@ -92,9 +92,9 @@ and waiting for nothing (`step.go:542–554` at `3e34672a`, used by `agent_wait.
 def mergerHeld (s : State) (except : String) (identity : AgentIdentity) : Bool :=
   s.tasks.any (mergerHolds s except identity)
 
-def agentHeld (s : State) («except» : String) (step : LineStep) (identity : AgentIdentity) : Bool :=
+def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentIdentity) : Bool :=
   auxiliaryAgentHeld s identity ||
-    (if step.phase == Merging then mergerHeld s «except» identity else agentRunning s «except» identity)
+    (if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity)
 
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
@@ -187,7 +187,7 @@ def giveAuxiliary (st : Stepping) (o : Owe) : Stepping :=
   let o := { o with entry := max (highestEntry st.s.runs o.role) (roleEntry st.s.entries o.role) + 1 }
   let run : Run :=
     { (default : Run) with
-      task := o.task, place := o.place, role := o.role, claim := o.claim,
+      task := o.task, place := o.place, role := o.role, claim := o.claim
       entry := o.entry, given := true, phase := o.phase, auxiliaryRead := o.auxiliaryRead }
   owe { st with s.runs := putRun st.s.runs run } EffectOweTask o
 
@@ -208,7 +208,7 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
     return st
   let o : Owe :=
     { (default : Owe) with
-      task := t.id, place, role := step.role, claim := claimOf st.s t place,
+      task := t.id, place, role := step.role, claim := claimOf st.s t place
       phase := step.phase, auxiliaryRead := some read }
   if o.claim == "" then return st
   let a := agentOfStep step o.claim
@@ -219,12 +219,12 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
     { generation := st.s.generation, since := st.«at», agent := a.planned, claimAgent := a.claim }
   let (id, st) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   let w : AgentWaiter :=
-    { generation := identity.generation, task := t.id, place, role := o.role, claim := o.claim,
+    { generation := identity.generation, task := t.id, place, role := o.role, claim := o.claim
       agent := a.planned, claimAgent := a.claim, since := st.«at», episode := id, childrenHeld := false, start := o }
   let st := { st with s.agentWaiters := put st.s.agentWaiters w fun x y =>
     (compare x.since y.since).then <| (compare x.task y.task).then (compare x.episode y.episode) }
   let opened : Core.Open :=
-    { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
+    { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id
       owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
@@ -263,7 +263,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`stepReasons`, cause `joinOff`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -550,8 +550,8 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
-                        endedUnmerged := false }
+  input := { input with
+    «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1, endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -582,8 +582,9 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
     return refuse st 400 "STEP_VERDICT_REQUIRED" "the extra attestation must report pass or fail"
   let ending : StepRecord :=
     { (default : StepRecord) with
-      task := run.task, place := run.place, role := run.role, claim := run.claim, entry := run.entry,
-      commit := r.commit, result := ResultStopped, generation := st.s.generation, auxiliary := true }
+      task := run.task, place := run.place, role := run.role, claim := run.claim
+      entry := run.entry, commit := r.commit, result := ResultStopped
+      generation := st.s.generation, auxiliary := true }
   let matchesRun := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
     o.claim == run.claim && o.entry == run.entry
   if !auxiliaryInputsCurrent st.s t run.place read then
@@ -595,14 +596,14 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
   let mut st := endAuxiliary (closeOwed (spend st r) matchesRun Core.Delivered)
     { ending with result := if r.verdict == VerdictFail then ResultFailed else ResultPassed, record := r.record }
   let carried : Handoff :=
-    { word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session,
-      head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body,
+    { word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session
+      head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body
       auxiliary := some { phase := run.phase, record := r.record } }
   for input in inputs do
     let verdict := if failed.contains input.key then VerdictFail else VerdictPass
     let evidence : Attestation :=
-      { task := input.key, attester := t.id, position := run.place, entry := run.entry, attempt := t.joinAttempt,
-        sourceHead := input.head, readHead := read.head, verdict, report := r.record }
+      { task := input.key, attester := t.id, position := run.place, entry := run.entry
+        attempt := t.joinAttempt, sourceHead := input.head, readHead := read.head, verdict, report := r.record }
     st := { st with s.evidence := putAttestation st.s.evidence evidence }
     if verdict == VerdictFail then
       let (u, found) := taskOf st.s.tasks input.key

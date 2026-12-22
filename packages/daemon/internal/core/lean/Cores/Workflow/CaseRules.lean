@@ -727,7 +727,8 @@ of the claim. A report naming no claim selects nothing. -/
 def ownRun (s : State) (r : Report) : Option Run :=
   if r.claim = "" then none
   else
-    let candidate := if 0 < r.entry then
+    let candidate :=
+      if 0 < r.entry then
         s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
       else none
     (candidate.filter fun run => run.auxiliaryRead.isNone).orElse fun _ =>
@@ -752,7 +753,7 @@ theorem reportedRun_rule (s : State) (r : Report) :
         s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
       else none) := by
     by_cases hp : 0 < r.entry
-    · simp [exactReportRun, hc, hp, and_assoc]
+    · simp [exactReportRun, hc, hp, Int64.not_le.mpr hp, and_assoc]
     · simp [exactReportRun, hc, hp, Int64.not_lt.mp hp]
   rw [if_neg hc, ← he, hh]
   have hc' : (r.claim == "") = false := by simpa using hc
@@ -769,6 +770,7 @@ theorem reportedRun_rule (s : State) (r : Report) :
       rw [htop]
       cases topOf q (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
     · simp [Option.filter, Option.orElse, ordinary]
+
 /-- An auxiliary report is dispatched separately; it cannot supersede an ordinary run. -/
 example :
     let ordinary : Run :=
@@ -781,7 +783,6 @@ example :
       (reportedRun s r).1.entry = 1 ∧
       (reportedRun { s with runs := [ordinary, { extra with auxiliaryRead := none }] } r).1.entry = 2 := by
   decide +kernel
-
 
 /-- doc.go:458-461, reported: the phase r's run's start recorded, else the phase of its place on its task's line;
 `stands`, phase(T), where r.Claim is "", no run is found, or it records no phase and its place is off the line. -/
