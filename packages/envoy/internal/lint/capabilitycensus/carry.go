@@ -971,3 +971,10 @@ var carryRewrites = map[SiteKey]string{
 	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: "the deferred literal sets the results only where the parse panicked, to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
 	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}:    "the deferred literal sets the results only where the read panicked, to the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
 }
+
+// carryContexts are the functions on the judges' walks that return a context.Context they derive
+// with a cause or a value, each with why that context carries no refusal (Census.Contexts).
+var carryContexts = map[string]string{
+	"api.withHidden": "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
+		"does not see: two lists of strings, which hold no error, no code and no at-call",
+}

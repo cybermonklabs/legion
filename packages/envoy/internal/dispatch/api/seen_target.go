@@ -37,8 +37,8 @@ import (
 // read as it stands now (asof.WithoutCut), whatever cut the request reads at, since nothing moves
 // an ask or an issue between projects, and a failed read is a 500.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	seen, hidden := s.seenTargetOf(route, handler)
-	if seen == nil {
+	target, hidden := s.seenTargetOf(route, handler)
+	if target == seenNothing {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +58,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
-		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
+		found, sees, err := readSeenTarget(asof.WithoutCut(r.Context()), s.deps.Store.Pool, target, r, viewer)
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
@@ -93,9 +93,31 @@ var (
 		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")
 )
 
-// seenResolver reads whether viewer sees what path names: found is false for a name no row holds,
-// and for a path value Postgres reads as no id (unaddressed).
-type seenResolver func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (found, sees bool, err error)
+// seenTarget is what of a route's path the hidden-target rule holds to what its caller sees
+// (seenTargetRule): nothing, the ask its {id} names, the ask a mark's path names, or the issue the
+// {key} of a comment's create names.
+type seenTarget int
+
+const (
+	seenNothing seenTarget = iota
+	seenTargetAsk
+	seenTargetMarkedAsk
+	seenTargetIssue
+)
+
+// readSeenTarget reads whether viewer sees target, what path names: found is false for a name no
+// row holds, for a path value Postgres reads as no id (unaddressed), and for seenNothing.
+func readSeenTarget(ctx context.Context, q queryer, target seenTarget, path pathValues, viewer model.Viewer) (found, sees bool, err error) {
+	switch target {
+	case seenTargetAsk:
+		return seenAsk(ctx, q, path, viewer)
+	case seenTargetMarkedAsk:
+		return seenMarkedAsk(ctx, q, path, viewer)
+	case seenTargetIssue:
+		return seenIssue(ctx, q, path, viewer)
+	}
+	return false, false, nil
+}
 
 // seenAsk reads whether viewer sees the ask path's {id} names (readAskSeen).
 func seenAsk(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
@@ -134,39 +156,39 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-// seenTargetOf is the resolver of whether a caller sees what route's path names, which
-// withinSeenTarget holds it to, and what the route answers a request for one its caller does not
-// see; nil for a route it does not hold (seenTargetRule). An ask its path names by the {id} is
-// marked by its id (markedByID). An issue the {key} of a comment's create names is marked by its
-// key (markPathKeyHidden), and the comment write's reads of the issue answer it as a key no issue
-// has (issueStatus, requireIssueV2).
-func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	seen, byKey := seenTargetRule(route)
-	switch {
-	case seen == nil:
-		return nil, nil
-	case byKey:
-		return seen, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
+// seenTargetOf is what of route's path withinSeenTarget holds to what its caller sees
+// (seenTargetRule), and what the route answers a request for one its caller does not see;
+// seenNothing for a route it does not hold. An ask its path names by the {id} is marked by its id
+// (markedByID), and a path {id} the mark cannot read is answered as the route answers an ask that
+// does not exist (missingAskAnswer). An issue the {key} of a comment's create names is marked by
+// its key (markPathKeyHidden), and the comment write's reads of the issue answer it as a key no
+// issue has (issueStatus, requireIssueV2).
+func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenTarget, http.HandlerFunc) {
+	switch target := seenTargetRule(route); target {
+	case seenNothing:
+		return seenNothing, nil
+	case seenTargetIssue:
+		return target, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
+	default:
+		return target, markedByID(handler, func(w http.ResponseWriter, r *http.Request) { missingAskAnswer(w, r, &route) })
 	}
-	return seen, markedByID(handler, missingAskAnswer(route))
 }
 
-// seenTargetRule is the resolver of whether a caller sees what route's path names, and whether the
-// path names it by its {key}, an issue's, rather than by its {id}; nil for a route the hidden-target
-// rule does not hold. It holds the ask the {id} names of a route whose {id} is an ask's
-// (idRoute.Kind), of a mark of an ask or of its thread, and of a thread's read mark, whose {id} is a
-// thread's root and so an ask's where it names an ask; and the issue the {key} of a comment's
-// create names.
-func seenTargetRule(route apiRoute) (seen seenResolver, byKey bool) {
+// seenTargetRule is what of route's path the hidden-target rule holds to what its caller sees;
+// seenNothing for a route it does not hold. It holds the ask the {id} names of a route whose {id}
+// is an ask's (idRoute.Kind), of a mark of an ask or of its thread, and of a thread's read mark,
+// whose {id} is a thread's root and so an ask's where it names an ask; and the issue the {key} of a
+// comment's create names.
+func seenTargetRule(route apiRoute) seenTarget {
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
-		return seenIssue, true
+		return seenTargetIssue
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return seenAsk, false
+		return seenTargetAsk
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return seenMarkedAsk, false
+		return seenTargetMarkedAsk
 	}
-	return nil, false
+	return seenNothing
 }
 
 // seenStepTarget is withinSeenTarget's rule for a planned step of route at path, read on q, the
@@ -175,12 +197,12 @@ func seenTargetRule(route apiRoute) (seen seenResolver, byKey bool) {
 // that name answers as for a name no row has, and ctx as it was for a viewer that sees every row,
 // which reads nothing.
 func seenStepTarget(ctx context.Context, q queryer, route *apiRoute, path pathValues, viewer model.Viewer) (context.Context, error) {
-	seen, byKey := seenTargetRule(*route)
-	if seen == nil || viewerSeesEveryRow(viewer) {
+	target := seenTargetRule(*route)
+	if target == seenNothing || viewerSeesEveryRow(viewer) {
 		return ctx, nil
 	}
 	hidden := hiddenNames{issues: []string{path.PathValue("key")}}
-	if !byKey {
+	if target != seenTargetIssue {
 		// An {id} Postgres reads as no uuid names no row, as the layer's read finds, and is not
 		// read here: a failed statement would end the check's transaction.
 		id, ok := postgresUUID(path.PathValue("id"))
@@ -189,7 +211,7 @@ func seenStepTarget(ctx context.Context, q queryer, route *apiRoute, path pathVa
 		}
 		hidden = hiddenNames{ids: []string{id}}
 	}
-	found, sees, err := seen(asof.WithoutCut(ctx), q, path, viewer)
+	found, sees, err := readSeenTarget(asof.WithoutCut(ctx), q, target, path, viewer)
 	if err != nil || !found || sees {
 		return ctx, err
 	}
@@ -212,28 +234,27 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// missingAskAnswer writes what route answers an ask that does not exist, from its declaration: 204
-// where it answers no 404 for an id it does not hold (idRoute.NoNotFound) and on a thread's read
-// mark, which writes nothing for a thread its caller holds no row of; a mark's 404 of its kind,
-// ASK_NOT_FOUND or THREAD_NOT_FOUND; and every other route's declared 404 (idRoute.NotFound). Its
-// words are the /api/v2 ask read's (askNotFoundV2).
-func missingAskAnswer(route apiRoute) http.HandlerFunc {
+// missingAskAnswer writes to w what route answers r where the ask r's path names does not exist,
+// from route's declaration: 204 where it answers no 404 for an id it does not hold
+// (idRoute.NoNotFound) and on a thread's read mark, which writes nothing for a thread its caller
+// holds no row of; a mark's 404 of its kind, ASK_NOT_FOUND or THREAD_NOT_FOUND; and every other
+// route's declared 404 (idRoute.NotFound). Its words are the /api/v2 ask read's (askNotFoundV2). It
+// writes the answer where it is called rather than return a handler, so the capability census's
+// walk meets a call of its stop, which holds these refusals, and no func value it cannot follow.
+func missingAskAnswer(w http.ResponseWriter, r *http.Request, route *apiRoute) {
+	code := apicode.AskNotFound
 	switch {
 	case route.IDs != nil && route.IDs.NoNotFound, holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+		w.WriteHeader(http.StatusNoContent)
+		return
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return func(w http.ResponseWriter, r *http.Request) {
-			code := apicode.AskNotFound
-			if r.PathValue("kind") == "thread" {
-				code = apicode.ThreadNotFound
-			}
-			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+		if r.PathValue("kind") == "thread" {
+			code = apicode.ThreadNotFound
 		}
+	default:
+		code = route.IDs.NotFound
 	}
-	code := route.IDs.NotFound
-	return func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
-	}
+	writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
 }
 
 // hiddenKey is the request-context key of what a request names that its caller does not see

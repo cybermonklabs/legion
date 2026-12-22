@@ -2156,9 +2156,10 @@ walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
 walk api.judgedDisplayExact	caller a function literal in api.displayTreeReader.resolve	1
 walk api.judgedDisplayExact	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-walk api.missingAskAnswer	a function literal in api.missingAskAnswer 404 ASK_NOT_FOUND	2
-walk api.missingAskAnswer	a function literal in api.missingAskAnswer a code it cannot read	2
-walk api.missingAskAnswer	caller api.server.seenTargetOf	1
+walk api.missingAskAnswer	api.missingAskAnswer 404 ASK_NOT_FOUND	2
+walk api.missingAskAnswer	api.missingAskAnswer 404 THREAD_NOT_FOUND	1
+walk api.missingAskAnswer	api.missingAskAnswer a code it cannot read	1
+walk api.missingAskAnswer	caller a function literal in api.server.seenTargetOf	1
 walk api.readDocumentBlocks	caller api.documentBlocksFor	1
 walk api.readDocumentBlocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.readDocumentBlocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2

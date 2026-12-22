@@ -458,7 +458,7 @@ var Stops = Census{
 	BuiltReads:      builtReads,
 	CheckLayers: []string{
 		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
-		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes",
+		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes", "api.server.withinSeenTarget",
 		"api.server.refuseChangedLoginLayer", "api.server.writeNeedsASignedInPerson", "api.server.withinSessionScope",
 		"api.server.withinProjectScope", "api.server.gateDelegatedWriteLayer", "api.server.withinGoingRunLayer", "api.server.readV2BodyLayer",
 		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
@@ -471,6 +471,7 @@ var Stops = Census{
 	Translations:  carryTranslations,
 	Results:       carryResults,
 	Rewrites:      carryRewrites,
+	Contexts:      carryContexts,
 	DepsFields:    depsFields,
 	MainHashes:    mainHashes,
 	Implementers:  implementers,
@@ -502,7 +503,7 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":          "44f52ba613be4d5a",
 	"api.Deps.LiveSocketAge":            "",
-	"api.Deps.ResolveWriteDestinations": "95230fd8e068638b",
+	"api.Deps.ResolveWriteDestinations": "5173760a577642be",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
 	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
 	"pglisten.Hub.Dial":                 "f6b5273237104eb4",
@@ -1343,6 +1344,17 @@ var noStatus = map[string]string{
 var notFoundReads = map[string]string{
 	"store.batchRow.Scan": "it answers pgx.ErrNoRows where the statement its caller queued with Queued.QueryRow returned no row " +
 		"(writebatch.go): the not-found of that read of one row, its own, as pgx's Row.Scan answers it for a QueryRow",
+	"api.server.loadAsk": "an ask its request's caller does not see, which the hidden-target row marks on ctx (hidesID), answers pgx.ErrNoRows " +
+		"in place of its read of the ask by its id: the not-found that read answers for an id no ask has, which the census counts at the read; " +
+		"the judges read the ask through loadAsk on the context the row's judge marks the same way (judgeSeenTarget, seenStepTarget)",
+	"api.server.loadAskOwnerForTransition": "an ask ctx marks hidden (hidesID) answers pgx.ErrNoRows in place of its read of the ask's owner " +
+		"by the ask's id (askOwnerForTransitionQuery): the not-found that read answers for an id no ask has, which the census counts at the read " +
+		"and its same-read stop holds; on PUT /api/v2/asks/{id}/state the handler reads the ask through loadAsk by the same id on the same " +
+		"context first, and the judge on the context judgeSeenTarget marks, each answering a marked id as this function does",
+	"api.issueStatus": "an issue ctx marks as one its request's caller does not see (hidesIssue) answers pgx.ErrNoRows in place of its read " +
+		"of the issue by its key (issueStatusStatement through read): the not-found that read answers for a key no issue has, which the census " +
+		"counts at the read; only the hidden-target row marks an issue, for a comment's create (seenTargetRule), and its judge marks the " +
+		"check's context the same way (judgeSeenTarget, seenStepTarget)",
 }
 
 // mappings are the 4xx mappings of errors declared outside the module that the error writers make,
@@ -1868,13 +1880,16 @@ const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFL
 // answer one row (Census.Built), by that function and the hash of the code that builds the
 // statement, each with why the built statement answers one row.
 var builtStops = map[string]map[string]string{
-	"access.Resolve": {"21b391333e76a685": "its WITH reads one viewer row from a select with no FROM, and its select over viewer, left-joined to " +
-		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.heldV2": {"2f63700e3f96dbbf": "each statement its callers hand it is select exists (…) with no FROM, which answers one row"},
+	"access.Resolve": {"f2f5a094c704133f": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
+		"viewer row from selects with no FROM, and whose select over viewer, left-joined to projects, groups by viewer's columns alone, so it " +
+		"answers one row"},
+	"api.heldV2": {"7d87f589266357b9": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
+		"that is no uuid, or one ctx marks hidden (hidesID), is not read"},
 	"api.readsRowOfNoProject": {"88a87f3f3ff668df": "each statement its callers hand it (noProjectMessageRead, noProjectCommentRead, " +
 		"noProjectAskRead) is select exists (…) with no FROM, which answers one row"},
-	"access.RecordedViewer": {"651e4b96d2cf1dab": "its statement is access.Resolve's VisibleProjectsSQL: its WITH reads one viewer row from a " +
-		"select with no FROM, and its select over viewer, left-joined to projects, groups by viewer's columns alone, so it answers one row"},
+	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
+		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
+		"projects, groups by viewer's columns alone, so it answers one row"},
 	"api.server.openAsk": {"1b0cc7e4304334c9": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
@@ -1908,7 +1923,8 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"cascade from issues, which no write deletes"}},
 	"api.server.loadAskOwnerForTransition": {"ccb1ce75e2f90b97": {Earlier: map[string]string{"api.server.loadAsk": ""},
 		Reason: "it reads, by its id, the path's ask, which the judge's loadAsk found, as readStepTargets did before it; the statement filters on nothing " +
-			"beyond the id, no write of this server deletes an ask, and no foreign key cascades into asks"}},
+			"beyond the id, no write of this server deletes an ask, and no foreign key cascades into asks. An id ctx marks hidden reads nothing here " +
+			"(hidesID): loadAsk answers it as missing first, by the same mark, in the handler and in the judge"}},
 	"api.server.commentEventPayload": {"cca53657b73aa617": {Earlier: map[string]string{"api.ownerStatus": ""},
 		Reason: "the judge's ownerStatus reads the comment's artifact row first, by the same id, and refuses a missing one; the comment's artifact_id " +
 			"references artifacts(id) with no delete action (0009_project_artifacts.up.sql:44), so the row this read selects by that id exists"}},
