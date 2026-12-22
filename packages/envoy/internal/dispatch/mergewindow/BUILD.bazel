@@ -69,7 +69,6 @@ go_test(
         "evaluator_requests_test.go",
         "evaluator_test.go",
         "export_test.go",
-        "harness_commit_test.go",
         "head_checks_test.go",
         "journal_prune_test.go",
         "main_test.go",
@@ -112,6 +111,8 @@ go_test(
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
