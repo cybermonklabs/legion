@@ -279,9 +279,9 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 // reviewTarget is the pull request a review submitted from position is of, at the head the record
 // holds for it: the task's own where named is nil or names it; else one the issue links, open,
 // where the task works the issue's links (the task that merges, or the one task of a run with no
-// plan rows); else the side pull request a review assignment of the issue records, at the assigned
-// head (assignedReview). Any other is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED, and a task's own
-// that is missing, not open or at no full head REVIEW_NO_PULL_REQUEST.
+// plan rows) and a run of the issue's plan names it. Any other is refused
+// REVIEW_PULL_REQUEST_NOT_ASSIGNED, and a task's own that is missing, not open or at no full head
+// REVIEW_NO_PULL_REQUEST.
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
@@ -312,17 +312,11 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 				if err != nil {
 					return err
 				}
-				if row != nil && row.Issue == issue.Key && row.State == record.PullRequestOpen && reviewround.IsHead(row.HeadSHA) {
+				if row != nil && row.Issue == issue.Key && row.Named && row.State == record.PullRequestOpen && reviewround.IsHead(row.HeadSHA) {
 					target = row
-					return nil
 				}
 			}
 		}
-		assigned, err := s.assignedReview(ctx, tx, issue.Key, named.Repo, named.Number)
-		if err != nil || assigned == nil {
-			return err
-		}
-		target = assigned
 		return nil
 	})
 	if err != nil {
@@ -332,7 +326,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		return *target, nil, nil
 	}
 	return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
-		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",
+		"%s#%d is neither the pull request of this claim's task of %s nor an open linked pull request that a run of the issue's plan names and the task works; nothing was posted",
 		named.Repo, named.Number, issue.Key)}, nil
 }
 
@@ -345,19 +339,6 @@ func worksLinks(position completionPosition) bool {
 	}
 	merging, _ := position.plan.MergingTask()
 	return position.task == merging
-}
-
-// assignedReview is the pull request a review assignment of issue records, at the assigned head,
-// where it is pull request number of repo, its repository compared without case as GitHub compares
-// names (record.ReviewAssignmentOf); nil for any other. It names the repository as the assignment
-// does, which is the spelling the route reads the pull request's reviews under.
-func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (*record.PullRequest, error) {
-	assigned, err := s.records.ReviewAssignmentOf(ctx, tx, issue)
-	if err != nil || assigned == nil || !strings.EqualFold(assigned.Repo, repo) || assigned.Number != number {
-		return nil, err
-	}
-	target := assigned.PullRequest()
-	return &target, nil
 }
 
 // reviewClient is the review App's client and bot identity for the submitted repository.

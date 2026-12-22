@@ -58,6 +58,9 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 		g.requests++
 		g.mu.Unlock()
 		path, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/")
+		if !ok {
+			path, ok = strings.CutPrefix(r.URL.Path, "/repos/"+sideReviewRepo+"/")
+		}
 		number, reviews := strings.CutSuffix(strings.TrimPrefix(path, "pulls/"), "/reviews")
 		reviews = reviews && strings.HasPrefix(path, "pulls/")
 		switch {
@@ -545,42 +548,57 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// assignedSideHead is the head a review assignment records for acme/widgets#77, a side pull
-// request no record of an issue names.
-const assignedSideHead = "7777777777777777777777777777777777777777"
+func recordWrite(t *testing.T, pool *store.Pool, fn func(ctx context.Context, tx pgx.Tx, records record.Store) error) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, tx, records)
+	}); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+}
 
-// A review assignment of the issue (an architect's assign_review) records a side pull request for its
-// reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
-// review on that pull request at the assigned head, its repository matched without case. A pull
-// request the assignment does not record, nor the task's own nor a link of the issue, is refused
-// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is assignedReview answering
-// no assignment, under which the assigned pull request is refused too.
-func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
-	h, _, github := newReviewHarness(t)
-	reviewer := inReview(t, h)
+const (
+	sideReviewRepo = "sjawhar/legion"
+	sideReviewHead = "7777777777777777777777777777777777777777"
+)
+
+func recordSideReviewLinks(t *testing.T, h *harness) {
+	t.Helper()
+	const issue = "LEGION-208"
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var generation, treeGeneration int64
-		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
-			Scan(&generation, &treeGeneration); err != nil {
+		if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{
+			{Repo: sideReviewRepo, Number: 77}, {Repo: sideReviewRepo, Number: 78},
+		}); err != nil {
 			return err
 		}
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
-			TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
-			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+		for i, branch := range []string{claim.IssueBranch(issue), "fix/person"} {
+			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
+				Issue: issue, Repo: sideReviewRepo, Number: 77 + i, State: record.PullRequestOpen,
+				Branch: branch, Base: "main", HeadSHA: sideReviewHead, Failing: []string{},
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
 
+func TestASubmittedReviewPostsOnlyToTheLinkedPullRequestNamedByTheRun(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	recordSideReviewLinks(t, h)
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
-		"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
-	if answer.Head != assignedSideHead || answer.ReviewID == 0 {
-		t.Fatalf("the submission answered %+v, want a review id and the assigned head %s", answer, assignedSideHead)
+		"pullRequest": map[string]any{"repo": strings.ToUpper(sideReviewRepo), "number": 77}}))
+	if answer.Head != sideReviewHead || answer.ReviewID == 0 {
+		t.Fatalf("the submission answered %+v, want a review id and head %s", answer, sideReviewHead)
 	}
 	creates := github.creates()
-	if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != assignedSideHead {
-		t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, assignedSideHead)
+	if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != sideReviewHead {
+		t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, sideReviewHead)
 	}
-
 	refused := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "Another side change.",
-		"pullRequest": map[string]any{"repo": "acme/widgets", "number": 78}})
+		"pullRequest": map[string]any{"repo": sideReviewRepo, "number": 78}})
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
 		t.Fatalf("the review of #78 = %d %s, want 409 REVIEW_PULL_REQUEST_NOT_ASSIGNED", refused.Code, refused.Body)
 	}
@@ -756,24 +774,15 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 	}
 }
 
-func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.T) {
+func TestASideReviewReceiptDoesNotDecideTheRound(t *testing.T) {
 	h, engine, _ := newReviewHarness(t)
 	reviewer := inReview(t, h)
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		var generation, treeGeneration int64
-		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
-			Scan(&generation, &treeGeneration); err != nil {
-			return err
-		}
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
-			TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
-			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
-	})
+	recordSideReviewLinks(t, h)
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "The side change reads well.",
-		"head": assignedSideHead, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 77}}))
+		"head": sideReviewHead, "pullRequest": map[string]any{"repo": sideReviewRepo, "number": 77}}))
 	var recorded record.SubmittedReview
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		owned, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
+		owned, err := records.SubmittedReviewOf(ctx, tx, sideReviewRepo, answer.ReviewID)
 		if err != nil {
 			return err
 		}
@@ -783,30 +792,21 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 		recorded = *owned
 		return nil
 	})
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
-		State: "approved", CommitID: assignedSideHead, HeadSHA: assignedSideHead, Author: owedReviewApp, Body: "The side change reads well."}
+	review := intake.PullRequestReview{Repo: sideReviewRepo, Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
+		State: "approved", CommitID: sideReviewHead, HeadSHA: sideReviewHead, Author: owedReviewApp, Body: "The side change reads well."}
 	now := time.Now().UTC()
 	stream := intake.StreamPoint{Created: now.Add(-time.Hour), Seq: 10}
 	ctx := intake.WithStreamPositionForTests(t.Context(), testProject, stream, now)
-	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-before-recording", review, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-submitted", review, engine); err != nil {
 		t.Fatal(err)
 	}
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
-	})
-	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen,
-		HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
-		StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "record-side-pull-request", opened, engine); err != nil {
-		t.Fatal(err)
-	}
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 77)
+		pr, err := records.PullRequestRowByNumber(ctx, tx, sideReviewRepo, 77)
 		if err != nil {
 			return err
 		}
 		if pr == nil || pr.ReviewDecision != nil || pr.ReviewSeen.ID != 0 {
-			t.Fatalf("the side pull request after recording = %+v; want the pull request with no decision from its GitHub review", pr)
+			t.Fatalf("the side pull request after submission = %+v; want no decision from its GitHub review", pr)
 		}
 		return nil
 	})

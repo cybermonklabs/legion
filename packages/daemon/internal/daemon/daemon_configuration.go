@@ -418,9 +418,8 @@ type plan struct {
 	// nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
-	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
-	// workflow.
-	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	// launch of a review claim (workflowRuntime.reviewCommits); nil without a workflow.
+	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
 	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
 	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch
 	// with no recorded pull request that waits for one; nil without a workflow, which waits for none.

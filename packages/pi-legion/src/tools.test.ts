@@ -143,7 +143,6 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "childRerun",
-    "reviewAssign",
     "planRegister",
     "taskStop",
     "issueStatus",
@@ -290,44 +289,16 @@ test("the schema the Oh My Pi tool exposes carries every field the phase ops tak
   for (const field of Object.keys(phaseOpParameters(z))) expect(properties).toContain(field);
 });
 
-// assign_review's pull_request is the pull request's number and submit_review's an object naming
-// repo and number. The tool's one field takes either form, so the host's check of the parameters
-// passes each operation's own call, and each operation refuses the other's form.
-test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
-  const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;
-  const head = "51de000000000000000000000000000000000042";
-  const assignment = {
-    op: "assign_review",
-    issue: "LEGION-209",
-    repo: "acme/widgets",
-    pull_request: 42,
-    head,
-  };
+test("submit_review's pull_request accepts an object and refuses a bare number", async () => {
+  const parameters = toolFor(claimSession("reviewer")).parameters as z.ZodType;
   const review = {
     op: "submit_review",
     event: "approve",
     pull_request: { repo: "acme/widgets", number: 1247 },
   };
-  expect(parameters.safeParse(assignment).error).toBeUndefined();
-  expect(parameters.safeParse(review).error).toBeUndefined();
+  expect(parameters.safeParse(review).success).toBeTrue();
+  expect(parameters.safeParse({ ...review, pull_request: 1247 }).success).toBeFalse();
   const { calls, daemon } = recordingDaemon({});
-  await expect(
-    defectTool(daemon, claimSession("architect")).execute(
-      "",
-      { ...assignment, pull_request: { repo: "acme/widgets", number: 42 } },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: expect.stringContaining("assign_review's pull_request is the pull request's number"),
-      },
-    ],
-  });
   await expect(
     defectTool(daemon, claimSession("reviewer")).execute(
       "",
@@ -342,7 +313,7 @@ test("pull_request takes assign_review's number and submit_review's object, each
       { type: "text", text: expect.stringContaining("submit_review's pull_request names `repo`") },
     ],
   });
-  expect(calls.filter(([name]) => name === "reviewAssign" || name === "reviewSubmit")).toEqual([]);
+  expect(calls.filter(([name]) => name === "reviewSubmit")).toEqual([]);
 });
 
 // A root architect completes nothing but the retro it does as the owner of a task that merges with
@@ -571,40 +542,10 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     details: {},
   });
   expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
-  // assign_review records the pull request and head the reviewer of an issue of the tree reviews:
-  // a pull request that is no whole number, and a head that is no full commit ID, are refused
-  // before any grant is minted.
-  const head = "51de000000000000000000000000000000000042";
-  const assignment = {
-    op: "assign_review",
-    issue: "LEGION-209",
-    repo: "acme/widgets",
-    pull_request: 42,
-    head,
-  } as const;
-  await expect(run(architect, assignment)).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "reviewAssign",
-    { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
-  ]);
-  const beforeRefusedAssignments = calls.length;
-  for (const [refused, words] of [
-    [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
-    [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
-    [{ repo: " " }, "assign_review requires repo"],
-  ] as const) {
-    await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining(words) }],
-    });
-  }
-  expect(calls).toHaveLength(beforeRefusedAssignments);
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
+  for (const op of ["sign_off", "close_root", "rerun_child"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -3892,7 +3833,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "withdraw_defect",
       "close_root",
       "rerun_child",
-      "assign_review",
       "read_record",
       "read_release_records",
       "handoff_complete",

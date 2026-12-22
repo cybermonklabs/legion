@@ -3,8 +3,8 @@ body: |-
   The daemon records whose review a review-App review is, so no review footer says it.
   `POST /legion/v1/reviews/submit` (`grantId`, `event` of `approve`, `request_changes` or
   `comment`, `body`, optional reviewed `head`, inline `comments` and `pullRequest`) posts the review
-  as the review App on the pull request of the grant's task, a link the task works, or the side
-  pull request an assignment records. A supplied head must match the record (`REVIEW_HEAD_MOVED`).
+  as the review App on the pull request of the grant's task or an open linked pull request that
+  the task works and a run of the issue's plan names. A supplied head must match the record (`REVIEW_HEAD_MOVED`).
   The plugins send the pane's `LEGION_REVIEW_HEAD` for the task's own pull request. For a named
   `pull_request`, the optional tool input `head` supplies the reviewed commit, not the pane's head.
   The daemon records the review's id, claim, registered session, head and served entry.

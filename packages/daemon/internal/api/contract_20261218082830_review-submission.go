@@ -14,9 +14,9 @@ import (
 // `pullRequest`, optional `{repo, number}`; `head`, the optional reviewed commit) and answers
 // `{reviewId, head}` (AnswerReviewSubmit). A supplied head must match the recorded head. An older
 // caller that omits it uses the record's head. The daemon posts the review as the review App on the grant's
-// task's own pull request, or on the one `pullRequest` names where the issue links it and the task
-// works the issue's links, or where a review assignment of the issue records it, and records the
-// review's id beside the claim, the claim's session, that head and the claim's entry
+// task's own pull request or on an open linked pull request the task works. A run of the issue's
+// plan must name that linked pull request. The daemon records the review's id beside the claim,
+// the claim's session, that head and the claim's entry
 // (record.SubmittedReview, migration `20261217084901_submitted_reviews`, which is no part of this
 // number). A retry recovers an exact, uniquely owned review. After an unknown create outcome,
 // including a 5xx, no new review is posted for two minutes while the retry finds no match.

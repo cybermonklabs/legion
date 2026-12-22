@@ -537,7 +537,7 @@ export const PHASE_OP_SENTENCES = {
     "read_build reads no project state. ",
   submitReview:
     "submit_review (`event`: approve or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
-    "posts your review as the review App on your task's pull request, or on the one `pull_request` names where the issue links it to your task or a review assignment names it. " +
+    "posts your review as the review App on your task's pull request. Use `pull_request` for an open pull request your task works that the issue links and a run of its plan names. " +
     "For your task's own pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
     "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +

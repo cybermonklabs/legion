@@ -13,8 +13,7 @@
 // queue named, a task the release before this one queued or an operator wrote (supervise's
 // Delivery.message), which names `none`. One reads the sentence back off a task's end, through
 // Split: the daemon's render of a task that carries news of the approved design, which puts that
-// news before it so that it stays the task's last. The package also holds the clause that ends the
-// failure of a reviewer whose assigned pull request moved (MovedHeadFix).
+// news before it so that it stays the task's last.
 package reviewround
 
 import "strings"
@@ -90,8 +89,7 @@ func Split(task string) (body, sentence string, named bool) {
 // characters, a SHA-1 commit. GitHub also names a SHA-256 repository's heads in 64 digits
 // (commitid.Valid, which intake, workflow and the defects route take), but a reviewer's launch
 // reads its commits through the review object store, a SHA-1 repository
-// (workspace/review_object.go's `--object-format=sha1`), so a head of 64 digits is refused here, at
-// assignment (`400 INVALID_HEAD`), rather than at the launch. Widen this only with that store.
+// (workspace/review_object.go's `--object-format=sha1`). Widen this only with that store.
 // Nothing shorter is compared with a head, since a prefix names a commit only by chance. It is the
 // one test of that spelling: the head the daemon records with a review it submits is held to it
 // (record.SubmittedReview), and workflow's namingTheReviewRound reads a deployment review step's
@@ -108,12 +106,3 @@ func IsHead(commit string) bool {
 	}
 	return true
 }
-
-// MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound
-// of its wait, because GitHub answers the pull request its architect assigned at another head than
-// the one assigned (the daemon's readReviewBase): the head GitHub answers is the architect's to
-// assign (assign_review), and the route that records that assignment (api's reviewAssign) retries
-// the failed reviewer. It is text for the architect alone: the route reads which failure that is
-// off the claim's cause (supervise.CauseAssignedHeadMoved), never off this clause, which any
-// launch error can quote.
-const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

@@ -106,6 +106,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The attester's own pull request and an attested input's are attested at the heads the workflow core checked the verdict at, and a later fail also reaches every pull request an earlier verdict of its task, attester and place reached (`task_attestations.publication_pulls`), while a pass or a read names only the pull requests its run read.
 
 - The workflow reads a review verdict only from the completion of the claim running that review step. The completion binds `approve` or `changes` to the commit the reviewer read.
+  A linked pull request takes part in the round only if it stands on a branch of a task in the issue's plan, in any repository.
+  The record classifies that once beside `Linked`, so review, merge and close use the same set.
   `submit_review` publishes findings as a GitHub comment review. In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately. Neither submission decides the workflow.
   A forward merge of `main` keeps the verdict at the approved commit. A fresh GitHub approval of the resulting head is only for repository protection. When new work makes a pass stale at the merge, the workflow reruns the stale steps without moving the task off its merge.
 
@@ -144,10 +146,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   State, issue records and the CLI show each standing wait.
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
-  It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
-  The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
-  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
+  The launch reads its run and the pull request head in one snapshot, so it cannot combine records from different generations.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.

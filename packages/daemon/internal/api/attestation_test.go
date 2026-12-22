@@ -296,7 +296,7 @@ func TestAReviewRerunReadsItsInputsAtTheReviewPlace(t *testing.T) {
 		if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 			return err
 		}
-		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1})
+		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1}, "")
 	})
 	req.Verdict, req.GrantID = "approve", reviewer.grant(t)
 	completion(t, h.complete(req))

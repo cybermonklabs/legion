@@ -1,0 +1,18 @@
+-- The release before this drop requires the table even when no issue has an assignment.
+-- Stop every daemon sharing the database before upgrading or running the way back.
+-- The way back restores the schema, not the discarded assignments.
+--
+-- begin;
+-- create table if not exists review_assignments (
+--   issue text primary key references issues (key) on delete cascade,
+--   generation bigint not null check (generation >= 0),
+--   tree_generation bigint not null check (tree_generation >= 0),
+--   own_pull_request integer not null check (own_pull_request >= 0),
+--   repo text not null check (btrim(repo) <> ''),
+--   number integer not null check (number > 0),
+--   head text not null check (head ~ '^[0-9a-f]{40}$'),
+--   assigned_by text not null check (btrim(assigned_by) <> ''),
+--   assigned_at timestamptz not null);
+-- delete from schema_version where version = 20261222081719;
+-- commit;
+drop table review_assignments;

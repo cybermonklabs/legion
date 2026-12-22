@@ -31,10 +31,8 @@ import (
 // produces; metadata:read is every read of the repository itself, which GitHub requires of any
 // token. Both Apps' roles read checks and statuses; Dispatch alone writes the verification check.
 //
-// workflows:write is in both sets because a role of either App may push a commit that touches
-// `.github/workflows`, and the review App's architect queues pull requests (GraphQL
-// `enqueuePullRequest`), which GitHub refuses from an App token without it when the pull
-// request's diff changes a file there, whichever App pushed that file.
+// GitHub also requires workflows:write to enqueue a pull request that changes a workflow,
+// regardless of which App pushed the change.
 //
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release

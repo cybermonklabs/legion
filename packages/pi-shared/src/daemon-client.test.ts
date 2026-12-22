@@ -635,7 +635,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
-    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -834,20 +833,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/children/rerun",
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
-    ],
-    // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
-    // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
-    [
-      "reviewAssign",
-      "/legion/v1/reviews/assign",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-209",
-        repo: "acme/widgets",
-        pullRequest: 42,
-        head: "51de000000000000000000000000000000000042",
-      },
-      "review-assign.json",
     ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [
@@ -2180,11 +2165,21 @@ const clientParseSites = once(() => parseSites(clientSource()));
  * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
  * parse site of the client parses. */
 function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+  const { answers, contract, requests } = daemonApiRecords(fixtureDir);
+  // Removed routes retain their answer rows for earlier plugins, but a current client has no
+  // success to parse there.
+  const currentRequests = new Set(
+    requests.filter((request) => request.contract === contract).map((request) => request.route)
+  );
+  const removedRoutes = new Set(
+    requests.filter((request) => !currentRequests.has(request.route)).map((request) => request.route)
+  );
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
-    const key = answerKey(row.noBody, row.routes);
-    unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
+  for (const row of answers) {
+    const routes = row.routes.filter((route) => !removedRoutes.has(route));
+    if (routes.length === 0 && row.routes.length !== 0) continue;
+    const key = answerKey(row.noBody, routes);
+    unmatched.set(key, [...(unmatched.get(key) ?? []), { ...row, routes }]);
   }
 
   const wrong: string[] = [];

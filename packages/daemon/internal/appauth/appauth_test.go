@@ -1931,7 +1931,7 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 // on an issue of the repository they work in, and attestations: read among it, since a role
 // reads the attestations of an artifact. The review App's set also asks for statuses: read, since
 // its roles read the commit statuses of a head and post none, and workflows: write, since its
-// architect queues pull requests, one that changes a workflow file among them. Either App's read
+// roles can push or enqueue changes to workflow files. Either App's read
 // lease asks for the read set a controller and a provisioning token need of a repository they
 // only read — contents, metadata, pull requests, issues, Actions, checks, commit statuses and
 // attestations — each at read and nothing writable. The installation holds more, such as

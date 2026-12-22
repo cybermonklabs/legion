@@ -9,21 +9,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reviewAssignmentsVersion is the version of the migration that records review assignments, whose
-// release adds the failure cause `assigned_head_moved` (supervise.CauseAssignedHeadMoved).
 const reviewAssignmentsVersion = 20261213104702
+const dropReviewAssignmentsVersion = 20261222081719
 
-// The release before review assignments serves claims.failure_cause as it stands, and every
-// plugin of its contract reads that field with a closed list of the words before this release, so
-// one claim failed under `assigned_head_moved` makes each of those plugins refuse the whole state
-// body. So the way back (migrations.WayBack) writes `launch_refused`, the word this release serves
-// such a caller in its place (api's failureCauseStandIn), over that word, and leaves every other
-// cause as it stands; it also drops the table and the migration's version row. The negative control
-// is the way back without that statement: the claim keeps the word.
+func TestDroppingReviewAssignmentsRestoresThePreviousSchemaOnRollback(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, dropReviewAssignmentsVersion-1)
+	before := schemaShape(t, st)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'review', 'reviewing', 1, 'in_progress', 'A', 1)`)
+	const assign = `insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at)
+		values ('LEGION-208', 1, 1, 0, 'acme/widgets', 77, repeat('7', 40), 'legion-LEGION-208-architect', now())`
+	execAll(t, st, assign)
+	if got := rowsAsText(t, st, `select number::text from review_assignments`); !reflect.DeepEqual(got, []string{"77"}) {
+		t.Fatalf("before the drop, the previous writer recorded %q, want pull request 77", got)
+	}
+	const table = `select (to_regclass('review_assignments') is not null)::text`
+	applyVersion(t, st, dropReviewAssignmentsVersion)
+	if got := rowsAsText(t, st, table); !reflect.DeepEqual(got, []string{"false"}) {
+		t.Fatalf("after the upgrade the table exists = %v, want false", got)
+	}
+	back := wayBackOf(t, dropReviewAssignmentsVersion, "the release that stops storing review assignments")
+	execAll(t, st, back, back)
+	if after := schemaShape(t, st); !reflect.DeepEqual(after, before) {
+		extra, missing := shapeDiff(after, before)
+		t.Fatalf("rollback differs from the previous schema: extra %q, missing %q", extra, missing)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from review_assignments`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("rollback restored %v assignments, want none", got)
+	}
+	execAll(t, st, assign)
+	if applied := migrateThrough(t, st, dropReviewAssignmentsVersion); applied != 1 {
+		t.Fatalf("rolling forward applied %d migrations, want only the drop", applied)
+	}
+	if got := rowsAsText(t, st, table); !reflect.DeepEqual(got, []string{"false"}) {
+		t.Fatalf("after the roll forward the table exists = %v, want false", got)
+	}
+}
+
 func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
+	execAll(t, store, wayBackOf(t, dropReviewAssignmentsVersion, "the release that stops storing review assignments"))
 	failed := func(token string, cause supervise.FailureCause) {
 		t.Helper()
 		c := tmuxClaim(claim.Token(token))
