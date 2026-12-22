@@ -274,7 +274,6 @@ func composedScopedView(t *testing.T) {
 		len(children.Children) != 1 || children.Children[0].Key != view {
 		t.Fatalf("replaying the selection did not leave exactly one view in Dispatch: %+v %v", children, err)
 	}
-	r.firstStep()
 	r.startInlineOwner()
 	if n := r.workflowCount(`select count(*) from sub_workflows where issue=$1 and child=$2 and task='f'`, r.key, view); n != 1 {
 		t.Fatalf("the view has %d execution-owner bindings, want one", n)

@@ -32,7 +32,6 @@ func runRegisteredSubOwner(t *testing.T, readGate func(*tasksRig, string, int, b
 	p := inlinePlan(false)
 	doc := r.document("plan.md", r.planText(p))
 	r.giveComposition(parent, r.key, doc, 1)
-	r.firstStep()
 	owner, group := r.startInlineOwner()
 	p = withInlineParts(p)
 	p.steps["f"] = "acceptance:owner"
@@ -149,7 +148,6 @@ func runVNested(t *testing.T) {
 	}
 	doc := r.document("plan.md", r.planText(p))
 	r.giveComposition(parent, r.key, doc, 1)
-	r.firstStep()
 	owner, group := r.startInlineOwner()
 	if topLevel {
 		p.order = append(p.order, "f1")
@@ -234,7 +232,6 @@ func TestInlineGroupWaitsForTheMergeOfItsBoundPart(t *testing.T) {
 	p := inlinePlan(true)
 	doc := r.document("plan.md", r.planText(p))
 	r.giveComposition(w.parentOwner, w.parent, doc, 1)
-	r.firstStep()
 	owner, group := r.startInlineOwner()
 	p.order = append(p.order, "f1", "bound")
 	p.parents = map[string]string{"f1": "f", "bound": "f"}
@@ -341,6 +338,32 @@ func (r *tasksRig) giveComposition(c *stepClaimant, issue, artifact string, vers
 
 func (r *tasksRig) startInlineOwner() (*stepClaimant, taskStep) {
 	r.t.Helper()
+	r.approveDesignGate()
+	if got := r.workflowCount(`select count(*) from design_gates where issue=$1 and approved_version=1 and ever_opened`, r.key); got != 1 {
+		r.t.Fatalf("the inline fixture did not open the design gate for %s", r.key)
+	}
+
+	startFailure := ""
+	launched := testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleSubOwner {
+				return true
+			}
+		}
+		for _, line := range logLines[struct {
+			Error string `json:"error"`
+		}](r.stepRecordsRig, "apply delivery rank") {
+			if strings.Contains(line.Error, "start:"+r.key+":f:step/1") && strings.Contains(line.Error, "SQLSTATE 23514") {
+				startFailure = line.Error
+				return true
+			}
+		}
+		return false
+	})
+	if !launched || startFailure != "" {
+		r.t.Fatalf("inline task f did not launch its sub-owner after %s's design gate opened: phase %s; start failure: %s",
+			r.key, r.d.state().Issues[r.key].Phase, startFailure)
+	}
 	owner, f := r.stepWhere("sub-owner's first step of f", func(s taskStep) bool { return s.task == "f" && s.place == 1 && s.phase == "step" })
 	if owner.role != claim.RoleSubOwner {
 		r.t.Fatalf("the first step of f ran as %s, want sub-owner", owner.role)

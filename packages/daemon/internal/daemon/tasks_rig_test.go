@@ -274,7 +274,16 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
+	// App access must use GitHub's installation and token routes, but commits and refs
+	// must still come from the real repository rather than the installation fixture's graph.
+	app := rigGitHubCore{t: t, repository: liveRepo}
+	routes := http.NewServeMux()
+	routes.HandleFunc("GET /app/installations", app.installations)
+	routes.HandleFunc("GET /repos/"+liveRepo+"/installation", app.installation)
+	routes.HandleFunc("POST /app/installations/{id}/access_tokens", app.accessToken)
+	routes.HandleFunc("GET /installation/repositories", app.repositories)
+	routes.HandleFunc("/", r.serveGitHub)
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: routes.ServeHTTP})
 	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
 	t.Cleanup(func() {
 		if t.Failed() {
