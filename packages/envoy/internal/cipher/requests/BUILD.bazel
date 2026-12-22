@@ -84,7 +84,7 @@ tree_files(
 
 go_test(
     name = "requests_test",
-    timeout = "eternal",  # keep
+    size = "enormous",  # keep
     srcs = [
         "airlock_access_test.go",
         "airlock_connection_test.go",

@@ -34,7 +34,7 @@ go_library(
 
 go_test(
     name = "enroll_test",
-    timeout = "long",  # keep
+    size = "large",  # keep
     srcs = [
         "carried_test.go",
         "daemon_carry_test.go",
