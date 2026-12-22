@@ -284,6 +284,7 @@ func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 		inputsOf(t, children, "example-nats-service")["networkConfiguration"].(map[string]any)["securityGroups"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-efs-ingress")["sourceSecurityGroupId"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-nfs-egress")["securityGroupId"])
+	requireWaitsFor(t, children, "example-nats-service", "example-nats-sg-ingress-4222", "example-nats-sg-egress")
 }
 
 func TestNatsServiceWithoutAClusterMakesItsOwn(t *testing.T) {
@@ -468,6 +469,7 @@ func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	require.NoError(t, err)
 	children := childrenOf(t, m)
 	requireOwnNetwork(t, children, "example-nats", map[string]any{"service": "example-nats"})
+	requireWaitsForNetwork(t, children, "example-nats-service", "example-nats")
 	for name, typ := range map[string]string{
 		"example-nats-sg": securityGroupType, "example-nats-cluster": clusterType, "example-nats-namespace": namespaceType,
 		"example-nats-execution-role": roleType, "example-nats-task-role": roleType,
@@ -554,6 +556,7 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 		service["networkConfiguration"].(map[string]any)["subnets"])
 	require.Equal(t, "example-nats-vpc-id", inputsOf(t, children, "example-listener-sg")["vpcId"])
 	require.Equal(t, "example-nats-namespace-id", inputsOf(t, children, "example-listener-cloudmap")["namespaceId"])
+	requireWaitsForNetwork(t, children, "example-listener-service", "example-nats")
 	clientRule := children["example-listener-sg-ingress-client-nats"]
 	require.Equal(t, "example-nats-sg-id", clientRule.Inputs["sourceSecurityGroupId"].StringValue())
 	require.Contains(t, clientRule.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(),

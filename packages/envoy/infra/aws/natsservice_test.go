@@ -444,6 +444,29 @@ func requireChildren(t *testing.T, want map[string]child, got map[string]pulumit
 	}
 }
 
+// requireWaitsFor checks startup ordering in what the provider receives, not in the generated
+// source. Require both registrations so a missing prerequisite cannot satisfy the assertion.
+func requireWaitsFor(t *testing.T, children map[string]pulumitest.Registration, dependent string, prerequisites ...string) {
+	t.Helper()
+	service := children[dependent]
+	require.NotNil(t, service.RPC, "%s must be registered", dependent)
+	for _, name := range prerequisites {
+		r := children[name]
+		require.NotNil(t, r.RPC, "%s must be registered", name)
+		parent := resource.URN(r.RPC.GetParent())
+		urn := resource.NewURN(parent.Stack(), parent.Project(), parent.QualifiedType(), tokens.Type(r.Type), r.Name)
+		require.Contains(t, service.RPC.GetDependencies(), string(urn), "%s must wait for %s", dependent, name)
+	}
+}
+
+func requireWaitsForNetwork(t *testing.T, children map[string]pulumitest.Registration, dependent, network string) {
+	t.Helper()
+	requireWaitsFor(t, children, dependent,
+		network+"-nat",
+		network+"-private-routes", network+"-private-0-routes", network+"-private-1-routes",
+		network+"-public-routes", network+"-public-0-routes", network+"-public-1-routes")
+}
+
 // The children, their inputs and the outputs, with and without authorization: only the task
 // definition's container definitions differ, each the reference's golden.
 func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
@@ -468,6 +491,22 @@ func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
 			}
+			// This named network needs no routes from the component. Both file systems
+			// still need a mount target in each subnet and traffic in both directions.
+			var mounts, nfs []string
+			for name, child := range children {
+				switch {
+				case child.Type == mountTargetType:
+					mounts = append(mounts, name)
+				case child.Type == ruleType && (strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress")):
+					nfs = append(nfs, name)
+				}
+			}
+			require.Len(t, mounts, 4)
+			require.Len(t, nfs, 4)
+			ready := append(mounts, nfs...)
+			requireWaitsFor(t, children, "example-nats-service", ready...)
+			require.ElementsMatch(t, ready, explicitDependencies(children["example-nats-service"]))
 			require.Equal(t, exampleOutputs, out)
 		})
 	}

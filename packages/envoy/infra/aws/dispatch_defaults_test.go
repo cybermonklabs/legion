@@ -140,9 +140,10 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 			require.NotContains(t, c.Inputs, resource.PropertyKey("permissionsBoundary"), name)
 		}
 	}
-	// The service starts once its tasks can reach the internet.
-	deps := children["dispatch-service"].RPC.GetDependencies()
-	require.Contains(t, strings.Join(deps, " "), "dispatch-private-routes")
+	// Both the service and the one-shot tasks need a route out before they can start.
+	for _, name := range []string{"dispatch-service", "dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-backup-first-run"} {
+		requireWaitsFor(t, children, name, "dispatch-private-routes", "dispatch-nat", "dispatch-task-sg-egress")
+	}
 	// Bucket names are unique across the partition: with no namePrefix each carries the account
 	// and region, and the backup key's alias follows its bucket.
 	for logical, name := range map[string]string{

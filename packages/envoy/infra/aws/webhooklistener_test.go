@@ -269,7 +269,7 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 
 // listenerRegistrationChildren omits pattern spelling and alarm prose from the reference
 // comparison. TestMetricFiltersAreTheFiltersEachComponentRegisters (packages/envoy/infra/render)
-// checks that each registered pattern is the rendered one,
+// checks that each registered pattern is the rendered one.
 // TestWebhookListenerCIRefusalFilterMatchesEmittedLines checks the CI filter's matches.
 // TestWebhookListenerAlarmsNameItsLogGroup checks the descriptions' log-group substitution.
 func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
@@ -300,7 +300,10 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 	}{
 		{"seed true", "listener-github-slack-seed.golden", true, func(*envoyaws.WebhookListenerArgs) {}},
 		{"seed false", "listener-github-slack-no-seed.golden", false, func(a *envoyaws.WebhookListenerArgs) { a.SeedSecretArn = nil }},
-		{"no webhooks", "listener-no-webhooks-seed.golden", true, noWebhooks},
+		{"no webhooks", "listener-no-webhooks-seed.golden", true, func(a *envoyaws.WebhookListenerArgs) {
+			noWebhooks(a)
+			a.NatsServiceArn = nil
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := exampleListenerArgs()
@@ -316,6 +319,12 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
 			}
+			requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-api-token-read")
+			if row.seed {
+				requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-nats-nkey-seed-read")
+			}
+			// The network is supplied by name, and no other service output orders this one.
+			require.Empty(t, explicitDependencies(children["example-listener-service"]))
 			require.Equal(t, exampleListenerOutputs, out)
 		})
 	}

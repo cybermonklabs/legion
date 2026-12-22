@@ -118,6 +118,7 @@ func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	requireRegistered(t, children, ruleType, "example-listener-sg-egress")
 	require.Equal(t, []any{"example-listener-sg-id"},
 		inputsOf(t, children, "example-listener-service")["networkConfiguration"].(map[string]any)["securityGroups"])
+	requireWaitsFor(t, children, "example-listener-service", "example-listener-sg-ingress-9020", "example-listener-sg-egress")
 }
 
 // A named vpcId beside subnetIds is the VPC the component makes its group and namespace in.
@@ -390,6 +391,7 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 	require.NoError(t, err)
 	children := childrenOf(t, m)
 	requireOwnNetwork(t, children, "example-listener", map[string]any{"service": "example-listener"})
+	requireWaitsForNetwork(t, children, "example-listener-service", "example-listener")
 	require.Equal(t, map[string]any{
 		"vpcId": "example-listener-vpc-id", "subnetIds": []string{"example-listener-private-0-id", "example-listener-private-1-id"},
 		"securityGroupId": "example-listener-sg-id", "clusterArn": "arn:example:example-listener-cluster",
