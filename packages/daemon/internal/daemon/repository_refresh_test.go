@@ -161,7 +161,7 @@ func startRefresher(t *testing.T, w *workflowRuntime) {
 	running, stop := context.WithCancel(context.Background())
 	refreshed := make(chan struct{})
 	go func() { w.refreshRepositories(running); close(refreshed) }()
-	t.Cleanup(func() { stop(); <-refreshed })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the refresher to return after its stop", refreshed) })
 	testwait.Eventually(t, "the refresher's first job keeping GitHub's answer for acme/widgets and zeta/tools", func() bool {
 		return prepared(w, "acme/widgets") && prepared(w, "zeta/tools")
 	})
@@ -805,7 +805,11 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 
 	if !within(10*time.Second, func() bool { return recordedIssue(t, w, served.Key) != nil }) {
 		position, _ := w.consumers.DispatchPosition(ctx)
@@ -1248,7 +1252,11 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool {
 		return recordedIssue(t, w, first) != nil && slices.Contains(slotHolders(t, w.pool), first)
 	})
@@ -2055,7 +2063,11 @@ func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func
 	run, cancel := context.WithCancel(context.Background())
 	polled := make(chan struct{})
 	go func() { h.w.pollHoldReleaseWith(run, poll); close(polled) }()
-	t.Cleanup(func() { h.pause(); cancel(); <-polled })
+	t.Cleanup(func() {
+		h.pause(t)
+		cancel()
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	return h
 }
 
@@ -2077,10 +2089,11 @@ func (h *heldRecovery) consume() {
 	go func() { h.done <- h.w.consumers.Run(run, h.w.handlers...) }()
 }
 
-func (h *heldRecovery) pause() {
+func (h *heldRecovery) pause(t *testing.T) {
+	t.Helper()
 	if h.cancel != nil {
 		h.cancel()
-		<-h.done
+		testwait.Receive(t, "the consumers to return after the pause", h.done)
 		h.cancel = nil
 	}
 }

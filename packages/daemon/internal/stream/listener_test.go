@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // One listener, both address families: a hello over either is acked, the connection is
@@ -709,7 +710,7 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	default:
 	}
 	close(mark.Done)
-	<-done
+	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
 	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}) {
 		t.Fatalf("third event = %#v, want the answer read after the mark", got)
@@ -762,7 +763,7 @@ func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
 	default:
 	}
 	close(mark.Done)
-	<-done
+	testwait.Receive(t, "the pass mark's answer once its consumer closed it", done)
 	h.stop()
 	select {
 	case <-h.listener.Pass():

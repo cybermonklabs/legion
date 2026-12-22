@@ -343,7 +343,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if final := m.Claim(); final.Generation != 1 || final.State != supervise.StateLaunching {
 		t.Fatalf("claim after the boot pass = %+v, want untouched", final)
 	}
@@ -449,7 +449,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		return len(resumesOf(rt, live)) == 1
 	})
 	m, _ := sup.Machine(live)
-	m.Wait()
+	testwait.Returns(t, "the live claim's machine's decisions in flight to end", m.Wait)
 	if c := m.Claim(); c.State != supervise.StateLaunching {
 		t.Fatalf("the live claim after the boot's two passes is %s, want %s: the lane refreshes it in this same pass",
 			c.State, supervise.StateLaunching)
@@ -458,7 +458,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		t.Fatalf("resumed the suspended claim %v, want it left suspended: it has no process to replace", calls)
 	}
 	sus, _ := sup.Machine(suspended)
-	sus.Wait()
+	testwait.Returns(t, "the suspended claim's machine's decisions in flight to end", sus.Wait)
 	if c := sus.Claim(); c.State != supervise.StateSuspended {
 		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateSuspended)
 	}
@@ -498,7 +498,7 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if held := m.Claim(); held.State != supervise.StateWorking {
 		t.Fatalf("the claim after the boot pass = %s, want it left %s: its turn is not the boot pass's to cut",
 			held.State, supervise.StateWorking)
@@ -629,7 +629,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	}
 	t.Cleanup(func() {
 		stop()
-		s.wg.Wait()
+		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
 		sup.stop()
 	})
 

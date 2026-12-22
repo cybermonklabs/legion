@@ -43,6 +43,7 @@ const (
 	neverComes   = "a fact that never comes"
 	neverHolds   = "a reading that never holds"
 	nothingSends = "a value nothing sends"
+	neverReturns = "a call that never returns"
 	failStacks   = "testwait: " + childTest + ": the goroutine stacks as the wait gave up: "
 	watchStacks  = "testwait: " + childTest + ": the goroutine stacks read at "
 	stacksEnd    = "testwait: " + childTest + ": end of the goroutine stacks: "
@@ -67,6 +68,9 @@ var children = map[string]child{
 	"span/receive": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
 		Receive(t, nothingSends, make(chan int))
 	}},
+	"span/returns": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
+		Returns(t, neverReturns, func() { <-make(chan struct{}) })
+	}},
 	"span/context": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
 		began := time.Now()
 		ctx := Context(t)
@@ -82,6 +86,10 @@ var children = map[string]child{
 		}
 		waitPast(t, left+pastSpanGrace)
 		t.Fatalf("a wait of its own under Remaining's %s ended", left)
+	}},
+	"span/teardown": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
+		requireTeardownsEndAtTheSpan(t)
+		t.Log(childEnd)
 	}},
 	"slow": {timeout: "10m", span: 4 * time.Second, run: func(t *testing.T) {
 		slowFacts(t, defaultSpan/4)
@@ -101,6 +109,9 @@ var children = map[string]child{
 	"raised/receive": {timeout: "10m", span: time.Second, run: func(t *testing.T) {
 		Receive(t, nothingSends, make(chan int), Span(4*defaultSpan))
 	}},
+	"raised/returns": {timeout: "10m", span: time.Second, run: func(t *testing.T) {
+		Returns(t, neverReturns, func() { <-make(chan struct{}) }, Span(4*defaultSpan))
+	}},
 	"deadline/eventually": {timeout: "40s", run: func(t *testing.T) {
 		Eventually(t, neverComes, func() bool { return false })
 	}},
@@ -117,6 +128,14 @@ var children = map[string]child{
 		left := Remaining(t)
 		if after := time.Now(); left > limit.Sub(before) || left < limit.Sub(after) {
 			t.Fatalf("Remaining = %s, want what is left of the deadline less Margin, from %s to %s", left, limit.Sub(after), limit.Sub(before))
+		}
+		ctx, cancel := TeardownContext(t)
+		defer cancel()
+		if got, _ := ctx.Deadline(); got.Before(deadline.Add(-TeardownGrace)) || !got.Before(deadline) {
+			t.Fatalf("TeardownContext's deadline is %s, want the test binary's deadline %s less its reserve of at most %s", got, deadline, TeardownGrace)
+		}
+		if flagged, _ := flagDeadline(); !TeardownDeadline().Equal(flagged.Add(TeardownGrace)) {
+			t.Fatalf("TeardownDeadline is %s, want the -timeout flag's deadline plus TeardownGrace, %s", TeardownDeadline(), flagged.Add(TeardownGrace))
 		}
 		t.Log(childEnd)
 	}},
@@ -139,6 +158,7 @@ var children = map[string]child{
 			t.Fatalf("Context's deadline is %s (%t), want the end of its span %s from the call, from %s to %s",
 				deadline, ok, defaultSpan, before.Add(defaultSpan), after.Add(defaultSpan))
 		}
+		requireTeardownsEndAtTheSpan(t)
 		t.Log(childEnd)
 	}},
 	"spans/two": {timeout: "10m", run: func(t *testing.T) {
@@ -149,6 +169,10 @@ var children = map[string]child{
 		closed := make(chan int)
 		close(closed)
 		Receive(t, "a closed channel", closed, Span(DefaultSpan))
+		t.Log(childEnd)
+	}},
+	"spans/short-returns": {timeout: "10m", run: func(t *testing.T) {
+		Returns(t, "a call that returns", func() {}, Span(DefaultSpan))
 		t.Log(childEnd)
 	}},
 }
@@ -195,9 +219,9 @@ func waitPast(t *testing.T, span time.Duration) {
 	WithinPolling(t, span+childBound, Poll, span.String()+" to pass", after(span))
 }
 
-// slowFacts runs Eventually, Until, Receive and a call under Context, each on a fact that comes
-// once passes has passed since it began, giving each call spans, and fails t where a wait does not
-// return what its fact gave or the context ends first.
+// slowFacts runs Eventually, Until, Receive, Returns and a call under Context, each on a fact that
+// comes once passes has passed since it began, giving each call spans, and fails t where a wait
+// does not return what its fact gave or the context ends first.
 func slowFacts(t *testing.T, passes time.Duration, spans ...Span) {
 	t.Helper()
 	Eventually(t, "a slow fact", after(passes), spans...)
@@ -211,10 +235,40 @@ func slowFacts(t *testing.T, passes time.Duration, spans ...Span) {
 	if got := Receive(t, "a slow value", sendAfter(passes, 7), spans...); got != 7 {
 		t.Fatalf("Receive = %d, want the 7 sent", got)
 	}
+	returned := false
+	Returns(t, "a slow call", func() { returned = <-sendAfter(passes, 7) == 7 }, spans...)
+	if !returned {
+		t.Fatalf("Returns returned before its call did")
+	}
 	ctx := Context(t, spans...)
 	Eventually(t, "a slow fact under Context", after(passes), spans...)
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("the context Context gave ended before the fact came, %s after it began: %v", passes, err)
+	}
+}
+
+// requireTeardownsEndAtTheSpan fails t unless TeardownContext's deadline and TeardownDeadline are
+// each the end of the span from its call.
+func requireTeardownsEndAtTheSpan(t *testing.T) {
+	t.Helper()
+	for _, teardown := range []struct {
+		name string
+		end  func() time.Time
+	}{
+		{"TeardownContext's deadline", func() time.Time {
+			ctx, cancel := TeardownContext(t)
+			defer cancel()
+			deadline, _ := ctx.Deadline()
+			return deadline
+		}},
+		{"TeardownDeadline", TeardownDeadline},
+	} {
+		before := time.Now()
+		got := teardown.end()
+		if after := time.Now(); got.Before(before.Add(defaultSpan)) || got.After(after.Add(defaultSpan)) {
+			t.Fatalf("%s is %s, want the end of its span %s from the call, from %s to %s",
+				teardown.name, got, defaultSpan, before.Add(defaultSpan), after.Add(defaultSpan))
+		}
 	}
 }
 
@@ -344,11 +398,11 @@ func spanGaveUp(what string, span time.Duration) string {
 	return fmt.Sprintf("testwait: %s: gave up waiting for %s after its span of %s", childTest, what, span)
 }
 
-// receiveGaveUp is the give-up of a Receive in run's stderr whose end reads ended, and how long it
-// says the wait waited. It fails t where run's stderr has no such line.
-func receiveGaveUp(t *testing.T, run childRun, ended string) (string, time.Duration) {
+// receiveGaveUp is the give-up of a Receive or a Returns waiting for what in run's stderr whose end
+// reads ended, and how long it says the wait waited. It fails t where run's stderr has no such line.
+func receiveGaveUp(t *testing.T, run childRun, what, ended string) (string, time.Duration) {
 	t.Helper()
-	pattern := regexp.MustCompile(`(?m)^testwait: ` + childTest + `: gave up waiting for ` + nothingSends +
+	pattern := regexp.MustCompile(`(?m)^testwait: ` + childTest + `: gave up waiting for ` + what +
 		` after (\S+) at \S+, ` + ended + `$`)
 	match := pattern.FindStringSubmatch(run.stderr)
 	if match == nil {
@@ -364,10 +418,11 @@ func receiveGaveUp(t *testing.T, run childRun, ended string) (string, time.Durat
 // A wait whose fact never comes gives up at the end of its span, minutes before its test binary's
 // deadline less the margin: each child here runs under a -timeout of 10 minutes with a span of 2 s,
 // and its parent stops it after childBound, so a wait that ignored its span fails here within that
-// bound. Eventually, Until and Receive write their give-up to stderr at once and fail the test with
-// it, the goroutine stacks after it; a call under Context ends at the span's end with
+// bound. Eventually, Until, Receive and Returns write their give-up to stderr at once and fail the
+// test with it, the goroutine stacks after it; a call under Context ends at the span's end with
 // context.DeadlineExceeded, and Remaining gives the span. The failure a test makes after the bound
 // of Context or Remaining ended, here more than a second after, gets the stacks from the watch.
+// TeardownContext's deadline and TeardownDeadline are the end of the span from their call.
 func TestAWaitWhoseFactNeverComesGivesUpAtTheEndOfItsSpan(t *testing.T) {
 	t.Parallel()
 	t.Run("Eventually", func(t *testing.T) {
@@ -385,7 +440,16 @@ func TestAWaitWhoseFactNeverComesGivesUpAtTheEndOfItsSpan(t *testing.T) {
 	t.Run("Receive", func(t *testing.T) {
 		t.Parallel()
 		run := runChild(t, "span/receive")
-		line, waited := receiveGaveUp(t, run, `the end of its span of 2s`)
+		line, waited := receiveGaveUp(t, run, nothingSends, `the end of its span of 2s`)
+		requireGaveUp(t, run, line)
+		if waited < 2*time.Second {
+			t.Fatalf("the give-up %q says it waited less than its span", line)
+		}
+	})
+	t.Run("Returns", func(t *testing.T) {
+		t.Parallel()
+		run := runChild(t, "span/returns")
+		line, waited := receiveGaveUp(t, run, neverReturns, `the end of its span of 2s`)
 		requireGaveUp(t, run, line)
 		if waited < 2*time.Second {
 			t.Fatalf("the give-up %q says it waited less than its span", line)
@@ -408,10 +472,14 @@ func TestAWaitWhoseFactNeverComesGivesUpAtTheEndOfItsSpan(t *testing.T) {
 		run := runChild(t, "span/remaining")
 		requireWatched(t, run, "a wait of its own under Remaining's 2s ended", "2s testwait.Remaining")
 	})
+	t.Run("TeardownContext and TeardownDeadline", func(t *testing.T) {
+		t.Parallel()
+		requirePassed(t, runChild(t, "span/teardown"))
+	})
 }
 
-// The control of the cases above: Eventually, Until, Receive and a call under Context, each on a
-// fact that comes once a quarter of its span of 4 s has passed, pass.
+// The control of the cases above: Eventually, Until, Receive, Returns and a call under Context,
+// each on a fact that comes once a quarter of its span of 4 s has passed, pass.
 func TestASlowFactThatComesWithinTheSpanPasses(t *testing.T) {
 	t.Parallel()
 	run := runChild(t, "slow")
@@ -439,7 +507,16 @@ func TestASpanACallGivesOutlastsTheDefaultSpan(t *testing.T) {
 	t.Run("Receive", func(t *testing.T) {
 		t.Parallel()
 		run := runChild(t, "raised/receive")
-		line, waited := receiveGaveUp(t, run, `the end of its span of 4s`)
+		line, waited := receiveGaveUp(t, run, nothingSends, `the end of its span of 4s`)
+		requireGaveUp(t, run, line)
+		if waited < 4*time.Second {
+			t.Fatalf("the give-up %q says it waited less than its Span", line)
+		}
+	})
+	t.Run("Returns", func(t *testing.T) {
+		t.Parallel()
+		run := runChild(t, "raised/returns")
+		line, waited := receiveGaveUp(t, run, neverReturns, `the end of its span of 4s`)
 		requireGaveUp(t, run, line)
 		if waited < 4*time.Second {
 			t.Fatalf("the give-up %q says it waited less than its Span", line)
@@ -449,8 +526,9 @@ func TestASpanACallGivesOutlastsTheDefaultSpan(t *testing.T) {
 
 // The test binary's deadline less the margin still ends a wait where it comes before the end of
 // the span: under a -timeout of 40 s, with DefaultSpan, Eventually gives up 10 s after the binary
-// began, Context's deadline is that moment, and Remaining is what is left until it; under a
-// -timeout of 12 s, whose margin for Receive is a quarter of it, Receive gives up 9 s after.
+// began, Context's deadline is that moment, Remaining is what is left until it, TeardownContext's
+// deadline is the deadline less its reserve and TeardownDeadline the deadline plus TeardownGrace;
+// under a -timeout of 12 s, whose margin for Receive is a quarter of it, Receive gives up 9 s after.
 func TestTheTestBinarysDeadlineEndsAWaitWhereItComesFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("Eventually", func(t *testing.T) {
@@ -462,18 +540,19 @@ func TestTheTestBinarysDeadlineEndsAWaitWhereItComesFirst(t *testing.T) {
 	t.Run("Receive", func(t *testing.T) {
 		t.Parallel()
 		run := runChild(t, "deadline/receive")
-		line, _ := receiveGaveUp(t, run, `3s before the test binary's deadline \S+ \(-test\.timeout 12s\)`)
+		line, _ := receiveGaveUp(t, run, nothingSends, `3s before the test binary's deadline \S+ \(-test\.timeout 12s\)`)
 		requireGaveUp(t, run, line)
 		requireLasted(t, run, 9*time.Second)
 	})
-	t.Run("Context and Remaining", func(t *testing.T) {
+	t.Run("Context, Remaining and the teardown bounds", func(t *testing.T) {
 		t.Parallel()
 		requirePassed(t, runChild(t, "deadline/bounds"))
 	})
 }
 
 // Under -timeout 0 the test binary has no deadline, and a wait ends at the end of its span of 2 s:
-// Eventually and Receive give up there, Context's deadline is there and Remaining is the span.
+// Eventually and Receive give up there, Context's deadline, TeardownContext's deadline and
+// TeardownDeadline are there, and Remaining is the span.
 func TestUnderTimeoutZeroTheSpanAloneEndsAWait(t *testing.T) {
 	t.Parallel()
 	t.Run("Eventually", func(t *testing.T) {
@@ -485,13 +564,13 @@ func TestUnderTimeoutZeroTheSpanAloneEndsAWait(t *testing.T) {
 	t.Run("Receive", func(t *testing.T) {
 		t.Parallel()
 		run := runChild(t, "unbounded/receive")
-		line, waited := receiveGaveUp(t, run, `the end of its span of 2s`)
+		line, waited := receiveGaveUp(t, run, nothingSends, `the end of its span of 2s`)
 		requireGaveUp(t, run, line)
 		if waited < 2*time.Second {
 			t.Fatalf("the give-up %q says it waited less than its span", line)
 		}
 	})
-	t.Run("Context and Remaining", func(t *testing.T) {
+	t.Run("Context, Remaining and the teardown bounds", func(t *testing.T) {
 		t.Parallel()
 		requirePassed(t, runChild(t, "unbounded/bounds"))
 	})
@@ -509,5 +588,10 @@ func TestASecondSpanOrOneNotLongerThanTheDefaultFailsAtOnce(t *testing.T) {
 		t.Parallel()
 		requireFailedOnce(t, runChild(t, "spans/short"), fmt.Sprintf(
 			"testwait.Receive: Span %s is not longer than the default span %s; a shorter bound is Bounded's or WithinPolling's", DefaultSpan, DefaultSpan))
+	})
+	t.Run("a Span of the default span given to Returns", func(t *testing.T) {
+		t.Parallel()
+		requireFailedOnce(t, runChild(t, "spans/short-returns"), fmt.Sprintf(
+			"testwait.Returns: Span %s is not longer than the default span %s; a shorter bound is Bounded's or WithinPolling's", DefaultSpan, DefaultSpan))
 	})
 }
