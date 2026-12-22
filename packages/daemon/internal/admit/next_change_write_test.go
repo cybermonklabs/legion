@@ -764,16 +764,15 @@ func suspendsOf(key string, generation uint64) []string {
 	return rows
 }
 
-// childParked is what main gives a person's backlog of the child on its change at seq: the child
-// leaves the workflow at its generation, its change still named, each claim of its run suspended
-// and released, and the architect above it told.
-func childParked(seq int64) changeMoveOutcome {
-	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Done, status: "backlog", shown: "backlog", seq: seq, tree: ncwRoot,
-		readmitted: "0@0", queued: append(suspendsOf(ncwChild, 2),
-			ncwChild+" claim_release",
-			ncwChild+" issue_suspend",
-			noticeRow(ncwChild, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ncwChild + " is backlog"}),
-		)}
+// childStopped is what a person's backlog of the child on its change at seq gives: Dispatch backlog
+// stops the child (record.BacklogStop) and keeps it in the workflow, so its generation, its change,
+// its phase and its own status stand as they were, Dispatch shows backlog, and the one row queued is
+// the stop of the child's writers. No claim is released, no session is ended by a row of its own,
+// no pod is suspended by an issue_suspend and no architect is told: the stop does each of those
+// itself, and a later todo restores the same run.
+func childStopped(seq int64) changeMoveOutcome {
+	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Planning, status: "in_progress", shown: "backlog", seq: seq, tree: ncwRoot,
+		readmitted: "0@0", queued: []string{ncwChild + " " + string(record.OutboxKindBacklogStop)}}
 }
 
 // A boot listing of the promoted child whose newest status change, at or below the listing's
@@ -783,7 +782,7 @@ func childParked(seq int64) changeMoveOutcome {
 // fence failed, and the identity stays open until the sweep). Each listing gives its result by
 // value: the person's todo asks for the work the child's running change does already, so the child
 // keeps that change with its phase rows, and one write sets its status back over the todo
-// (keptChange); the backlog takes it out of the workflow, as on main; the in_progress is recorded
+// (keptChange); the backlog stops it and keeps it on its change (childStopped); the in_progress is recorded
 // as what Dispatch shows, and nothing else moves, as on main. The identity stays open.
 func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
@@ -795,7 +794,7 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 		kept bool
 	}{
 		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), kept: true},
-		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
+		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childStopped(4)},
 		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", "", 0), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
 			phase: phase.Planning, status: "in_progress", shown: "in_progress", seq: 2, tree: ncwRoot, readmitted: "0@0", queued: []string{}}},
 	} {
@@ -838,7 +837,7 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 // preparation; read past the listing, the newest change was the person's backlog, which names no
 // write, and the listed todo re-entered the child. Through admission the listed todo moves nothing
 // and matches the identity at the write's sequence, 2, which is the listing's. The person's
-// backlog, when its event comes, then acts as on main: the child leaves the workflow, by value.
+// backlog, when its event comes, then stops the child and keeps it on its change (childStopped).
 func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 	t.Parallel()
 	r := newNCWRig(t, true)
@@ -853,7 +852,7 @@ func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 	backlog := childTodo(3, false)
 	backlog.Status = "backlog"
 	r.apply("dispatch", backlog)
-	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {
-		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childParked(3))
+	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childStopped(3)) {
+		t.Fatalf("%s after the person's backlog = %+v\nwant %+v", ncwChild, got, childStopped(3))
 	}
 }
