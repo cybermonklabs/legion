@@ -159,9 +159,8 @@ func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInpu
 }
 
 // invalidAgentWait distinguishes an obsolete owned wait from a still-held wait. A children-held
-// start stays in the queue until the tree's own return releases it. A wait of a member of a group
-// of joined steps (waitMember) holds while that member stands (memberStanding): the task itself
-// waits for nothing and stands at its group's first member, beside the other members' runs.
+// start stays in the queue until the tree's own return releases it. A person's review can decide a
+// joined review while its worker's start still waits.
 func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if w.Generation != s.Generation {
 		return core.RunEnd
@@ -171,7 +170,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 		return core.TaskWithdrawn
 	}
 	t := s.Tasks[ti]
-	if !memberStanding(t, w.Place) && (t.Wait != WaitAgent || t.At != w.Place) {
+	if tookReport(t, w.Place) || !memberStanding(t, w.Place) && (t.Wait != WaitAgent || t.At != w.Place) {
 		return core.EntrySuperseded
 	}
 	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {

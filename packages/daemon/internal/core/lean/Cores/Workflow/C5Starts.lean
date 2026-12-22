@@ -20,7 +20,7 @@ held (its `Failed`, doc.go's `await_agent`; `setAgentWaitFailure`, `Step.lean`).
 task, place, role, claim, agents, episode, since or payload the step rewrites, and a start whose failed input it
 rewrites without holding that start, must be ended. The statement implies the reading by episode (no held start of the
 output carries the episode). It holds under the runner's id contract: the input's held starts carry ids already minted
-(at most `LastEffect`, the load's `episodesMinted` check), and the step's effects carry ids above `LastEffect` (the
+(at most `LastEffect`), and the step's effects carry ids above `LastEffect` (the
 runner's `mintedInOrder`).
 
 The proof is a frame, `KeepsStarts a b`: `b` keeps `a`'s issue and every effect of `a` (up to the failed input an owe
@@ -68,8 +68,8 @@ def HeldAs (effs : List Effect) (x w : AgentWaiter) : Prop :=
 /-- C5 for a held start (R7, `doc.go:308-312` and `109-110`): at every event, a core-owned held start of the input
 (episode above 0) that the output no longer holds as it was (`HeldAs`) is ended by the step: its `Moot`, or its
 `Close` `started`, as a start, of its subject and episode, is among the step's effects. It holds under the runner's id
-contract: every held start of the input carries an id the runner already minted (at most `LastEffect`; the load's
-`episodesMinted` check), and every effect the step emits carries an id above `LastEffect` (the runner's
+contract: every held start of the input carries an id the runner already minted (at most `LastEffect`), and every
+effect the step emits carries an id above `LastEffect` (the runner's
 `mintedInOrder` refuses an apply that emits an id at or below the subject's minted id). Under it a new held start's
 episode is no stored one, so the queue's `put` (`Stepping.lean`), which replaces an entry its order finds equal, never
 replaces another held start of the task (`waitMember` leaves the task's other members' waits in the queue). -/

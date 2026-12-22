@@ -1256,6 +1256,26 @@
       "test": "TestLean_Witnesses_GroupEntryRetirement_no_old_run_control"
     },
     {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.grouped_named_witness",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_grouped_named"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.unnamed_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_unnamed"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.serial_named_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_serial_named"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.serial_unnamed_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_serial_unnamed"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"

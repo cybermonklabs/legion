@@ -80,17 +80,19 @@ func joinedBranchCases() []stepCase {
 
 	r := start(1, step(workflow.Tester, workflow.Testing, false), step(critic, workflow.StepPhase, true))
 	r.Runs = []workflow.Run{caseRun("a", 1, workflow.Tester, 1), caseRun("a", 2, critic, 1)}
+	r.Tasks[0].GroupTaken = []int64{1}
+	r.Rows = []workflow.Row{{Task: "a", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester),
+		Commit: "h2", Verdict: workflow.VerdictPass, Completed: 100}}
 	for _, run := range r.Runs {
 		r.OpenRuns = append(r.OpenRuns, workflow.OpenRun{Task: run.Task, Place: run.Place, Role: run.Role, Claim: run.Claim, Entry: run.Entry, Generation: 3})
 	}
-	pass := caseReport("tester-1", workflow.Tester, 1, workflow.VerdictPass, "passed", "")
 	fail := caseReport("critic-1", critic, 1, workflow.VerdictFail, "failed", "")
 	fail.ReturnTo = 1
 	cases = append(cases, stepCase{name: "return_names_the_failed_run_before_group_entry", start: r,
-		events: []workflow.Event{workflow.NewReport(200, pass), workflow.NewReport(300, fail)},
+		events: []workflow.Event{workflow.NewReport(300, fail)},
 		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 			ends, failed, starts := 0, -1, -1
-			for i, e := range effects[1] {
+			for i, e := range effects[0] {
 				if e.Kind == workflow.EffectEndStep && e.Step.Role == critic && e.Step.Entry == 1 {
 					ends++
 					if e.Step.Generation == 3 && e.Step.Claim == genClaim(critic) && e.Step.Result == workflow.ResultFailed {
@@ -101,8 +103,8 @@ func joinedBranchCases() []stepCase {
 					starts = i
 				}
 			}
-			if a := states[1].Tasks[0]; a.At != 1 || a.Pass != 1 || ends != 1 || failed < 0 || starts <= failed {
-				t.Fatalf("return did not end the failed run once before re-entry: task %+v, effects %+v", a, effects[1])
+			if a := states[0].Tasks[0]; a.At != 1 || a.Pass != 1 || ends != 1 || failed < 0 || starts <= failed {
+				t.Fatalf("return did not end the failed run once before re-entry: task %+v, effects %+v", a, effects[0])
 			}
 		}})
 

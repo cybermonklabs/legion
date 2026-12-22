@@ -414,7 +414,7 @@ def ContractBase (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The loader's additional conditions for the held starts and occupants of a joined line. -/
+/-- The proof's input conditions for held starts and occupants of a joined line. -/
 def MemberContract (s : State) : Prop :=
   HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s ∧ HeldRelease.MemberWaitsUnique s ∧
     HeldRelease.NoGroupedTaskAgentWait s
