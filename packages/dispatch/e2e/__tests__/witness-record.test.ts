@@ -490,33 +490,37 @@ test("rollback: a line of each message the previous release logs where it refuse
       "a schema or admission refusal",
       line(
         "WARN",
-        "dispatch: close a document socket whose token step could not read the document's count of deletes under its lock; the page connects again",
-        'error="lock wait"'
+        "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
+        'client=7 clock=3 error="outside"'
       ),
     ],
     [
       "a deletion",
       line(
         "INFO",
-        "dispatch: close a document socket whose page read the document before a delete the room loaded after; the page reads it again",
-        "carried_deletes=0 deletes=1"
+        "dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+        ""
       ),
     ],
     [
       "a deletion",
       line(
-        "INFO",
-        "dispatch: close a document socket that joined a room behind the document's deletes or one that dropped an update; the page reads the document again",
-        "deletes=1 room_deletes=0"
+        "WARN",
+        "dispatch: settlement stores the updates of a retired document and writes no version of it",
+        "latest_version=4"
       ),
     ],
     [
-      "a deletion",
+      "a repair of the stored history",
       line(
         "INFO",
-        "dispatch: close a document socket whose room is not the document's at the count of deletes its token step read under the lock; the page reads the document again",
-        "deletes=1 room_deletes=0"
+        "dispatch: decisions step rebuilt a document's history past the decode cap",
+        "removed_updates=4"
       ),
+    ],
+    [
+      "a failed document room",
+      line("WARN", "dispatch: a document room's load failed", 'stage=load error="timeout"'),
     ],
     [
       "a repair of the stored history",

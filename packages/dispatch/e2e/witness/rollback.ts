@@ -57,12 +57,14 @@ export function storedVector(state: string): string {
  *  or for its admission, refuses or closes a socket, a write or a room's update for a document's
  *  delete, removal or retirement, finds, rebuilds or replaces a document's stored history, or
  *  fails a document's room, each the start of the `msg` the server's text log writes for it: from
- *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v40.2.0, the release
- *  `--previous-release` builds for an older merge base, socket_admission.go, schema_admission.go,
- *  websocket.go, replica.go, settlement.go and deleted_socket.go (schema and admission),
- *  deleted_socket.go, service.go, settlement.go and retire.go (deletion), upload_rebuild.go,
- *  room_catch_up.go, service.go and livewrite.go (stored history), and service.go's
- *  failRoomLocked (a failed room, which its eviction closes with every socket in it). */
+ *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v41.0.1, the release
+ *  `--previous-release` builds for this tree's merge base, socket_admission.go,
+ *  schema_admission.go, websocket.go, replica.go, settlement.go and page_update_check.go (schema
+ *  and admission), deleted_socket.go, service.go, settlement.go, settlement_version.go and
+ *  retire.go (deletion), upload_rebuild.go, decision_step_restore.go, room_catch_up.go,
+ *  service.go and livewrite.go (stored history), and service.go's failRoomLocked (a failed room,
+ *  which its eviction closes with every socket in it) and websocket.go's logLoadFailure (a
+ *  room's failed load, which ygo answers each waiting socket with a 500). */
 const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[] = [
   [
     "a schema or admission refusal",
@@ -79,7 +81,9 @@ const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[
       "dispatch: settle document holding an element this build cannot read",
       "dispatch: updated document outside Proof schema",
       "dispatch: updated document holds an element this build cannot read",
-      "dispatch: close a document socket whose token step could not read the document's count of deletes under its lock",
+      "dispatch: refuse a page's document update that inserts what the Proof schema never admits",
+      "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
+      "dispatch: store the refusal of a parked part of a page's document update",
     ],
   ],
   [
@@ -89,11 +93,9 @@ const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[
       "dispatch: refuse a document socket whose room is behind the document's deletes",
       "dispatch: close the editor room of a removed document",
       "dispatch: close the editor room of a deleted document",
-      "dispatch: document settlement ended on a room update its document's delete refused",
+      "dispatch: document settlement ended on a room update the store will never hold",
       "dispatch: refuse a write into a retired document",
-      "dispatch: close a document socket whose page read the document before a delete the room loaded after",
-      "dispatch: close a document socket that joined a room behind the document's deletes",
-      "dispatch: close a document socket whose room is not the document's at the count of deletes",
+      "dispatch: settlement stores the updates of a retired document and writes no version of it",
     ],
   ],
   [
@@ -110,9 +112,15 @@ const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[
       "dispatch: closed a document room whose browser's update was stored on a history replaced under it",
       "dispatch: refuse a write on a document room closing on a replaced stored history",
       "dispatch: an upload past the decode cap rebuilt its document's history",
+      "dispatch: an edit past the decode cap rebuilt its document's history",
+      "dispatch: decisions step rebuilt a document's history past the decode cap",
+      "dispatch: a committed write's catch-up found the stored history replaced under its room",
     ],
   ],
-  ["a failed document room", ["dispatch: a document room failed"]],
+  [
+    "a failed document room",
+    ["dispatch: a document room failed", "dispatch: a document room's load failed"],
+  ],
 ];
 
 /** What `line` of b's log reports (`REPORTED`), or undefined where it reports none of it. */
