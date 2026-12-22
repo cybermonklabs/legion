@@ -183,6 +183,11 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json with $STUB_TEST_WORK_JSON when set;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   run //packages/envoy/cmd/merge-bot-check -- failed-targets ... --out FILE
+#         logs the directory it runs in, then, as Bazel's build of merge-bot-check fails in a tree
+#         whose packages do not compile, fails with a compile error where that directory is
+#         $STUB_UNBUILDABLE, and otherwise writes a version-1 file to FILE;
+#   clean --expunge and shutdown   do nothing;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
@@ -216,7 +221,7 @@ while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
 case "$command" in
-  shutdown) ;;
+  shutdown | clean) ;;
   build)
     if [ -n "${STUB_FAILING_BUILD:-}" ]; then
       for target in "$@"; do
@@ -362,6 +367,12 @@ case "$command" in
         esac
         ;;
       //packages/envoy/cmd/merge-bot-check)
+        printf 'merge-bot-check run in %s\n' "$PWD" >> "$STUB_LOG"
+        if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
+          echo "packages/envoy/internal/bus/nats.go:4017:9: undefined: envelopeMsgID" >&2
+          echo "ERROR: Build did NOT complete successfully" >&2
+          exit 1
+        fi
         file=
         while [ "$#" -gt 0 ]; do
           [ "$1" != --out ] || file=$2
@@ -446,8 +457,9 @@ STUB
 # checkout: whether it is shallow ($STUB_SHALLOW, false unless a case says otherwise), whether it
 # holds the change base ($STUB_BASE_MISSING names a commit it does not hold), whether that base is
 # an ancestor of the commit the leg tests ($STUB_ANCESTOR_EXIT, 0 unless a case says otherwise),
-# and ci-leg.sh's update-ref. A git call no step of the leg makes is an error, so a step that
-# fetched would fail the case rather than pass it.
+# and ci-leg.sh's update-ref; and, for failed-targets, a detached worktree added (an empty
+# directory) and removed. A git call no step of the leg makes is an error, so a step that fetched
+# would fail the case rather than pass it.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -459,6 +471,8 @@ case "$*" in
     ;;
   "merge-base --is-ancestor "*) exit "${STUB_ANCESTOR_EXIT:-0}" ;;
   "update-ref refs/remotes/origin/main "*) ;;
+  "worktree add --quiet --detach "*) mkdir -p "$5" ;;
+  "worktree remove --force "*) rm -rf "$4" ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
@@ -495,7 +509,7 @@ new_case() {
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
     STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
-    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS
+    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS STUB_UNBUILDABLE
   # No case runs the real planted kill (sudo systemd-run): a case that reads the counts names its own.
   export CI_LEG_OOM_CONTROL=:
   event=pull_request
@@ -2665,16 +2679,55 @@ check "queries the tools ci.yaml executes" "$(is "$([[ $calls == *'let t = set("
 check "the query file names its label first" "$(is "$(head -n 1 "$temp/leg-failed-work/inputs/1.txt")" "//b:b_test")"
 check "queries the failed targets' own tags and local attribute" \
   "$(is "$([[ $calls == *'query set("//b:b_test")'* && $calls == *'--output=streamed_jsonproto '*'--proto:output_rule_attrs=tags,local'* ]] && echo yes)" yes)"
-check "runs merge-bot-check failed-targets on the verdict, under the frozen rc" \
-  "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
+check "runs merge-bot-check failed-targets on the verdict" \
+  "$(is "$([[ $calls == *"run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
+check "builds it from base.txt's commit, in a worktree of its own" \
+  "$(has "$git_calls" "worktree add --quiet --detach $temp/leg-failed-work/base $base_sha")"
+check "runs it there" "$(has "$calls" "merge-bot-check run in $temp/leg-failed-work/base")"
+check "on the files of the checkout under test" "$(is "$([[ $calls == *"--workspace $root --out"* ]] && echo yes)" yes)"
 check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
 check "with the out-of-memory counts the ordinary run recorded" \
   "$(is "$([[ $calls == *"--oom-kills $temp/leg/ordinary/oom-kills.json"* ]] && echo yes)" yes)"
 check "into the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
+check "then expunges the worktree's output base" "$(has "$calls" "clean --expunge")"
+check "and removes the worktree" "$(has "$git_calls" "worktree remove --force $temp/leg-failed-work/base")"
+check "  which is gone" "$(is "$(test -e "$temp/leg-failed-work/base" && echo yes || echo no)" no)"
 rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3
 check "no verdict fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$err" "no verdict names this leg's failed targets")"
+
+# Staging run 51114548132: a member's change broke the compile of packages/envoy/internal/bus, which
+# merge-bot-check depends on, so a merge-bot-check built from the tree under test could not be built
+# to write the file, and the bot had no cause. Built from the change base, it writes the file.
+new_case "failed-targets writes the file of a group whose tree does not compile, since merge-bot-check is built from the base"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
+select_leg test-arm64 3 '["//packages/dispatch:e2e_webkit_alone"]'
+mkdir -p "$temp/leg/ordinary"
+printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//packages/dispatch:e2e_webkit_alone","outcome":"FAIL","complete":true,"reasons":[],"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"packages/envoy/internal/bus/nats.go:4017:9: undefined: envelopeMsgID","exit":1}}]}' \
+  > "$temp/leg/ordinary/verdict.json"
+printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "$temp/ci-targets/ci-executed.json"
+export STUB_UNBUILDABLE=$root
+leg failed-targets test-arm64 3
+check "exits 0" "$(is "$status" 0)"
+check "writes the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
+check "builds merge-bot-check in the base's worktree" "$(has "$calls" "merge-bot-check run in $temp/leg-failed-work/base")"
+check "  and not in the tree under test" "$(is "$(has "$calls" "merge-bot-check run in $root")" false)"
+
+new_case "failed-targets with no change base fails by name, and builds nothing"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
+actions=false
+select_leg test-arm64 3 '["//b:b_test"]'
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+mkdir -p "$temp/leg/ordinary"
+printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//b:b_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"]}]}' \
+  > "$temp/leg/ordinary/verdict.json"
+printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "$temp/ci-targets/ci-executed.json"
+leg failed-targets test-arm64 3
+check "exits 1" "$(is "$status" 1)"
+check "names the missing base" "$(contains "$err" "no change base to build merge-bot-check from: LEGION_BASE_SHA is \"\"")"
+check "runs no merge-bot-check" "$(is "$([[ $calls == *merge-bot-check* ]] && echo yes || echo no)" no)"
+check "makes no worktree" "$(is "$(count "$git_calls" "worktree")" 0)"
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
 leg verdict test-gpu 1

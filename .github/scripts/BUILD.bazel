@@ -144,6 +144,8 @@ exports_files(
         "go-vet-tool.sh",
         "go_build_tags.py",
         "gofmt-check.sh",
+        # merge-bot-check's test runs it on a group whose tree does not compile.
+        "leg-failed-targets.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",
