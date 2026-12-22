@@ -45,9 +45,11 @@ Any plan registration must follow those checks and a confirmed `goal-check.md` w
 A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
 The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
 A later failed lookup in a Bash batch does not erase a plan read that exited successfully and returned its text.
+For a current plan read recovered this way, the displayed text and document token must match the staging snapshot.
+The retry diff check requires the fixture log's added line in the patch, not a reference to the log in the plan or specification.
 The second root starts with a clean plan, which must stay unchanged.
 The scratch pull request contains the CSV export and a passing check of its timestamp, redaction, error and retry behavior.
-The clean child plan already tests the checksum of the final output after a retry and the absence of a sidecar on terminal failure.
+The clean child plan calls for tests of the checksum of the final output after a retry and the absence of a sidecar on terminal failure.
 It runs the existing export checks on the same commit, so the root does not need a second join task.
 Staging verifies a completed implementer, tester and reviewer run for every done root task.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
