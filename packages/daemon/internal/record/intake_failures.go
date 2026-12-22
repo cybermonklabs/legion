@@ -293,7 +293,7 @@ func utcOrZero(at *time.Time) time.Time {
 // messageArgs is message's key and contents as the statements below take them, $1 to $7: the
 // project, the consumer, the subject as bytes, which the bytea column keeps as they came, the
 // stream sequence, the stored time truncated to the microseconds PostgreSQL keeps (never rounded
-// up, as intake's recordStreamPosition truncates it), the header block and the payload. An empty
+// up), the header block and the payload. An empty
 // payload is written as no bytes rather than as null, which the column refuses: a NATS message may
 // carry none.
 func messageArgs(message IntakeMessage) []any {
