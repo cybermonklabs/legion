@@ -2,7 +2,7 @@
 
 `@legion/test-fixtures` is a private workspace package of the helpers the Bun tests of the other TypeScript packages share.
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads; these helpers are how a test waits, makes scratch state and leaves nothing behind.
-The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this package has no `AGENTS.md`.
+The rules they serve are in `docs/testing/`; this package has no `AGENTS.md`.
 
 ## Parts
 

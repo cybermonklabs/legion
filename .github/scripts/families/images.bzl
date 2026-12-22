@@ -28,6 +28,7 @@ _CI_IMAGES_REACH = [
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
     "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+    "//packages/envoy/infra:frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
     "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
@@ -131,8 +132,7 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # Job test-arm64: the image trigger path check.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
@@ -141,8 +141,6 @@ def images_targets():
             "test-lib.sh",
             "workflow_paths.py",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree-aggregates.sh",
-            "//bazel/go:defs.bzl",
         ],
         tools = _PYYAML,
     )
@@ -411,6 +409,9 @@ def images_targets():
         args = ["package"],
         data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
         env = {"CI_IMAGES_BASE_STATE": "$(rlocationpath @ci_images_base//:base)"},
+        # Its subject is the package's state, which changes under a run that changes none of its
+        # data (a row deleted or never copied there): requires-network, so it runs on every run
+        # and its result is never reused from the cache.
         tags = ["requires-network"],
         tools = _PYYAML,
     )

@@ -24,7 +24,7 @@ import (
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
 // run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
+// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
 // which). Those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that
 // does neither.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
@@ -33,9 +33,8 @@ import (
 // server allows (the shared one allows 483). Four is the runner's own count, the one the race
 // step's measurements were taken at.
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins:
-// daemon_test's Bazel target passes -test.parallel=8 (BUILD.bazel), since its tests mostly wait
-// on processes and clocks, and the group targets keep four.
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins; no Bazel
+// target of the package passes one (BUILD.bazel), so daemon_test and each group part run four.
 const daemonTestParallelism = 4
 
 // processDSN is LEGION_TEST_PG_DSN as this test process started with it, after the guard: the

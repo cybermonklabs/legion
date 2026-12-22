@@ -185,7 +185,7 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 	var original contracts.Envelope
 	_ = json.Unmarshal(msg.Data, &original)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
-	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Data), seq: seq,
+	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
 }
@@ -282,11 +282,12 @@ type noticeTexts struct {
 	repoUnread bool
 }
 
-// heldNoticeTexts is each text of original, the message the stream stored as data, as the message
-// holds it (noticeTexts). Its repo is the repository the GitHub event names (eventRepository),
-// owner/name, and none for an event that names none; an event that names one in a way readers
-// disagree on holds one no notice carries (repoUnread).
-func heldNoticeTexts(original contracts.Envelope, data []byte) noticeTexts {
+// heldNoticeTexts is each text of original, the message the stream stored as data on subject, as
+// the message holds it (noticeTexts). Its repo is the repository the GitHub event names
+// (eventRepository, which reads a CI delivery's by its subject), owner/name, and none for an event
+// that names none; an event that names one in a way readers disagree on holds one no notice
+// carries (repoUnread).
+func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) noticeTexts {
 	held := noticeTexts{
 		eventID:        original.EventID,
 		originalTopic:  original.Topic,
@@ -296,7 +297,7 @@ func heldNoticeTexts(original contracts.Envelope, data []byte) noticeTexts {
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(data)
+	owner, name, named, err := eventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

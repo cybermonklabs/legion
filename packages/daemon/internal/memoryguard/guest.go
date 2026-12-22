@@ -137,7 +137,7 @@ import (
 // unnamed line, with the pod's memory at its first rise, and no role is told of them.
 //
 // The rule has one documented limit, where a pass can name a process in a kernel victim's place
-// or leave the victim's kill unnamed. docs/kubernetes.md ("What the sign does not show") is its
+// or leave the victim's kill unnamed. docs/kubernetes/memory-in-a-microvm-pod.md ("What the sign does not show") is its
 // one statement: its class, its known cases and the SIGKILL senders of a microVM pod. This
 // package's comments, and the launcher's, refer to that statement and do not repeat it.
 //

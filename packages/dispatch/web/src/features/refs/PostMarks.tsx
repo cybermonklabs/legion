@@ -28,6 +28,7 @@ export function DeletedBody({
   actorName,
   className = "",
   deleted,
+  elementTiming,
   marks,
   onRendered,
 }: {
@@ -36,6 +37,7 @@ export function DeletedBody({
   actorName?: string;
   className?: string;
   deleted: PostDeletion;
+  elementTiming?: string;
   /** The attributes a host marks its own words with (`own`), which the line carries, and those
    *  it marks words it did not write with (`theirs`), which the actor's name and the time carry
    *  (the issue page's `pageChrome` and `authorText`). */
@@ -56,6 +58,7 @@ export function DeletedBody({
     <span
       className={`italic ${textMutedOnSurface} ${className}`}
       data-post-deleted=""
+      {...{ elementtiming: elementTiming }}
       {...marks?.own}
     >
       {actor === undefined ? (

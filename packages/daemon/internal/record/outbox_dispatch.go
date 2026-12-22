@@ -269,7 +269,7 @@ type PlanDocument struct {
 // the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
 // a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
 // the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
+// release before decodes strictly (DisallowUnknownFields), so the way back in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
 //

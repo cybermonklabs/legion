@@ -261,8 +261,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent held before retro reads as accepted")
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)

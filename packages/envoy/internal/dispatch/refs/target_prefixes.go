@@ -37,7 +37,8 @@ type ShortID struct {
 // through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
 // id that it shares with one item who may see names that item and is not ambiguous. A nil who
 // is no person and reads every item. Nor is an item viewer's projects leave out a candidate
-// (Viewer.Projects), by the predicate ResolvePrefix binds in the same place (queryArgs.andReads).
+// (Viewer.Projects), by the predicate ResolvePrefix binds in the same place (queryArgs.andReads,
+// and for an ask queryArgs.andItemReads).
 //
 // The first answer, whole, holds the one item that each id names, under that id. An id that
 // nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
@@ -136,7 +137,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
-		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, itemProject)+`
+		args.andVisible(who, kind, `item.id::text`)+args.andItemReads(reads, kind)+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
 		left join issues issue on issue.key = item.issue_key

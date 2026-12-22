@@ -639,6 +639,13 @@ static_build() {
   CGO_ENABLED=0 go build -ldflags='-s -w' -o "$1" "${@:2}"
 }
 
+# static_dispatch OUT builds ./cmd/dispatch as static_build builds a package, with -tags testhooks,
+# as that target's dispatch (//packages/envoy/cmd/dispatch:dispatch_test_plain) is built: the test
+# server, which holds the test hooks. The other programs are built untagged, as Bazel builds them.
+static_dispatch() {
+  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
+}
+
 # verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows with
 # CGO_ENABLED=0, as //packages/envoy:dispatch_e2e_binaries and
 # :dispatch_e2e_verified_github_binaries build them: dispatch, dev-oidc-issuer and natsd,
@@ -648,8 +655,9 @@ static_build() {
 verified_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_verified_dir"
-  static_build "$dgv_verified_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  static_dispatch "$dgv_verified_dir/"
+  static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
+  CGO_ENABLED=0 go test -c -tags testhooks -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
@@ -695,7 +703,8 @@ listener_build() {
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
-  static_build "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  static_dispatch "$dgv_static_dir/"
+  static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
   static_build "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
@@ -906,7 +915,7 @@ export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_filer_collection dgv_st
 export dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
-export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build
+export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build static_dispatch
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
 export -f file_store_start file_store_ready file_store_endpoint chromium_launch go_tests profile_env
 export -f playwright_test pw_list pw_run
