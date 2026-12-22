@@ -49,8 +49,8 @@ func TestFirstPlanSettlementUpgradeDistinguishesSelectionFromRegistration(t *tes
 		`update issues set work_start = '{"at":"2026-12-22T01:00:00Z","generation":2}' where key = 'LEGION-821'`,
 		`update issues set work_start = '{"at":"2026-12-22T01:00:00Z","generation":2,"claim":"legion-legion-legion-824-architect","session":"ses_architect","summary":"Build it.","report":"{\"summary\":\"Build it.\"}"}'
 		where key = 'LEGION-824'`)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the upgrade applied %d migrations (%v), want one", applied, err)
+	if applied := migrateThrough(t, st, firstPlanSettlementsVersion); applied != 1 {
+		t.Fatalf("the upgrade applied %d migrations, want the settlement migration alone", applied)
 	}
 	got := rowsAsText(t, st, `select issue || '/' || generation from first_plan_settlements order by issue, generation`)
 	want := []string{"LEGION-822/2", "LEGION-823/2", "LEGION-824/2", "LEGION-826/2", "LEGION-827/2"}
