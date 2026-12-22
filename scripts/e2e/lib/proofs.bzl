@@ -237,8 +237,9 @@ def live_proofs():
             script = script,
             size = "large",
             deadline = _DEADLINES["large"],
+            envoy = _CLI_ENVOY if script == "late-completion.sh" else [],
             legion = True,
-            tools = ["bun", "omp"],
+            tools = ["bun", "gh", "omp", "tmux"],
             data = _PLUGINS.values(),
             env = {key: _runfile(label) for key, label in _PLUGINS.items()},
         )
@@ -246,6 +247,7 @@ def live_proofs():
         script = "plan-guidance.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
+        envoy = _CLI_ENVOY,
         legion = True,
         tools = ["gh", "omp", "tmux"],
         data = ["//scripts/e2e/lib:process-tree.sh"],

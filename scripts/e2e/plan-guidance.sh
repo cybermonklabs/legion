@@ -63,7 +63,7 @@ export LEGION_OMP_PATH
 LEGION_GIT_PATH=$(first_native git) || refuse "$LEGION_GIT_PATH"
 LEGION_JJ_PATH=$(first_native jj) || refuse "$LEGION_JJ_PATH"
 LEGION_GH_PATH=$(first_native gh) || refuse "$LEGION_GH_PATH"
-LEGION_TMUX_PATH=$(first_native tmux) || refuse "$LEGION_TMUX_PATH"
+LEGION_TMUX_PATH=${LEGION_TEST_TMUX:-$(first_native tmux)} || refuse "$LEGION_TMUX_PATH"
 export LEGION_GIT_PATH LEGION_JJ_PATH LEGION_GH_PATH LEGION_TMUX_PATH
 # The library keeps its own `evidence`, which sourcing it resets, so the run's root is another name.
 evidence_root=${PLAN_GUIDANCE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-plan-guidance-evidence.XXXXXXXX")}
