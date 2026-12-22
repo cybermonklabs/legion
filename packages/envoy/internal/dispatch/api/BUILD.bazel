@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
@@ -322,6 +323,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -458,6 +460,7 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/approvalreaders",
         "//packages/envoy/internal/lint/askedofexpr",
+        "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/gatenames",
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
@@ -789,6 +792,7 @@ go_test_part(
         "-test.run",
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
+            "TestNoMigrationOrScriptWritesTheCIRecord",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",

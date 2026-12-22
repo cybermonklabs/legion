@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // testPasswords are the logins' passwords the users.d golden holds the digests of.
@@ -247,8 +248,8 @@ case "$last" in
 *system.role_grants*) echo "$FAKE_HELD" ;;
 esac
 `
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "clickhouse-client"), []byte(client), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0o755))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "clickhouse-client"), []byte(client), 0o755))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0o755))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", script)
