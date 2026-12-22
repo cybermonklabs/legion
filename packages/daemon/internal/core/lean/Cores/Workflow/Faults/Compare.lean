@@ -100,12 +100,17 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words
+  let partsReport := isPartsReport t place r current
+  if let some refusal := partsReportRefusal s t r partsReport then
+    return refuse st refusal.status refusal.code refusal.words
   let (word, writer) := handoffOf reported
   let mut word := word
   let takes := word != "" && writer == r.role
+  if partsReport && r.record != "" then
+    word := SubOwner
   if takes && r.body == "" then
     return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
+  if !takes && !partsReport && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
 
@@ -125,6 +130,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     o.entry == entry.entry) Core.Advanced
   if current && s.attests then
     st := keepAttestations st ti r kept
+  if partsReport then
+    st := keepPartsReport st ti r
   if !current then
     if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
       st := mergerCompleted st t r entry
@@ -135,7 +142,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
     return settleStep st
-  if !takes then
+  if !takes && (!partsReport || r.record == "") then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
                              head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
@@ -413,7 +420,7 @@ def settleSignOffsMovedBack (st : Stepping) : Stepping := Id.run do
   return st
 
 def attestRoundMovedBack (st : Stepping) : Stepping :=
-  settlePassMovedBack (settleSignOffsMovedBack st)
+  settlePassMovedBack (settleSignOffsMovedBack (settleParts st))
 
 def settleRoundsMovedBack : Nat → Stepping → Stepping
   | 0, st => st
@@ -424,7 +431,7 @@ def settleRoundsMovedBack : Nat → Stepping → Stepping
     else settleRoundsMovedBack fuel next
 
 def settleAttestationsMovedBack (st : Stepping) : Stepping :=
-  verifyUnmerged (settleRoundsMovedBack (st.s.tasks.length + 1) st)
+  verifyUnmerged (settleRoundsMovedBack (settleFuel st.s.tasks) st)
 
 def endHoldMovedBack (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
@@ -555,12 +562,17 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words
+  let partsReport := isPartsReport t place r current
+  if let some refusal := partsReportRefusal s t r partsReport then
+    return refuse st refusal.status refusal.code refusal.words
   let (word, writer) := handoffOf reported
   let mut word := word
   let takes := word != "" && writer == r.role
+  if partsReport && r.record != "" then
+    word := SubOwner
   if takes && r.body == "" then
     return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
+  if !takes && !partsReport && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
 
@@ -581,6 +593,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     o.entry == entry.entry) Core.Advanced
   if current && s.attests then
     st := keepAttestations st ti r kept
+  if partsReport then
+    st := keepPartsReport st ti r
   if !current then
     if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
       st := mergerCompleted st t r entry
@@ -591,7 +605,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
     return settleStep st
-  if !takes then
+  if !takes && (!partsReport || r.record == "") then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
                              head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
