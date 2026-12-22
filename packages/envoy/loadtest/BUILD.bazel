@@ -133,6 +133,21 @@ go_library(
     ],
 )
 
+# Metrics, mention distribution, and generated schedules use synthetic samples.
+# gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_test.go
+# gazelle:exclude schedule_test.go
+# keep
+go_test(
+    name = "loadtest_measurements_test",
+    srcs = [
+        "mentions_test.go",
+        "metrics_test.go",
+        "schedule_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
 go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
