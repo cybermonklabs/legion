@@ -444,14 +444,28 @@ prompts_of() {
   grep -rh --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null | grep -c '"role":"user"' || true
 }
 files_of() { grep -rl --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null || true; }
+# withheld_of ISSUE TASK: the user entries holding the seam's withheld text in the session file of
+# the newest claim that works TASK, the turns a dropped send started.
+withheld_of() {
+  local file
+  file=$(db "select session_file from claims where token='$(claim_of "$1" "$2")'" 2>/dev/null)
+  [ -n "$file" ] && [ -f "$file" ] || { printf '0'; return; }
+  grep -F "$withheld" "$file" | grep -c '"role":"user"' || true
+}
 snapshot() {
-  local label=$1 dir=$evidence/captures/$1
+  local label=$1 dir=$evidence/captures/$1 task issue
   mkdir -p "$dir"
   date -u +%FT%TZ >"$dir/at"
   db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}') order by c.token" \
     >"$dir/claims.tsv" 2>&1
   claims_json >"$dir/claims.json" 2>&1 || true
-  for task in x-noask x-wrong y-wait y-drop y-old y-noask; do printf '%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(files_of "$task" | tr '\n' ' ')"; done >"$dir/prompts.tsv"
+  # One line per task: the prompts holding its task's text, the turns of its claim's session that
+  # read the withheld text instead, and the session files holding its task's text.
+  for task in x-noask x-wrong y-wait y-drop y-old y-noask; do
+    issue=${issue_y:-}
+    [[ $task == x-* ]] && issue=${issue_x:-}
+    printf '%s\t%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(withheld_of "$issue" "$task")" "$(files_of "$task" | tr '\n' ' ')"
+  done >"$dir/prompts.tsv"
   cp "$work/faults.json" "$dir/faults.json"
   note "snapshot $label: $dir"
 }
@@ -537,6 +551,14 @@ legion_b0=$(build "$b0_tree" e2e,legion_stagefault packages/daemon ./cmd/legion 
 legion_b2=$(build "$b2_tree" e2e,legion_stagefault packages/daemon ./cmd/legion legion)
 b0_commit=$(git -C "$b0_tree" rev-parse HEAD) b2_commit=$(git -C "$b2_tree" rev-parse HEAD)
 note "B0 $b0_commit ($legion_b0), B2 $b2_commit ($legion_b2), Oh My Pi $omp_bin, run $run_id, project $project"
+# The text the seam sends in place of a dropped first task (stagefault.WithheldPrompt), from each
+# build's own seam, which must agree: the evidence shows the agent read this and not its task.
+withheld=$(sed -n 's/^const WithheldPrompt = "\(.*\)"$/\1/p' "$b0_tree/packages/daemon/internal/stagefault/stagefault.go")
+[ -n "$withheld" ] || fail "B0's seam holds no WithheldPrompt: it drops a send to nowhere, which the daemon re-sends and fails"
+[ "$withheld" = "$(sed -n 's/^const WithheldPrompt = "\(.*\)"$/\1/p' "$b2_tree/packages/daemon/internal/stagefault/stagefault.go")" ] ||
+  fail "B2's seam withholds a first task with other text than B0's, or not at all"
+printf '%s\n' "$withheld" >"$evidence/withheld-prompt.txt"
+note "a dropped first task reaches its session as: $withheld"
 silence_minutes=6
 write_faults '{}'
 start_postgres
