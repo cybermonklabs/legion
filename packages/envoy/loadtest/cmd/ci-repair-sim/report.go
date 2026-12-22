@@ -78,6 +78,7 @@ func reportCmd(args []string) error {
 	}
 	passes, passErr := readPasses(*dispatchLog)
 	r.Readings = append(r.Readings,
+		endReading(*dir),
 		skewReading(world),
 		callsReading(*dir, world),
 		backlogReading(*dir, world, r),
@@ -101,6 +102,25 @@ func orUnknown(s string) string {
 		return "UNKNOWN"
 	}
 	return s
+}
+
+// endReading is whether the run sent every delivery and observed its tail, from ended.json: a
+// stopped run, or a directory with no ended.json, is UNKNOWN, so its report never reads as a pass.
+func endReading(dir string) Reading {
+	read := Reading{Name: "the run's end", Rule: "every phase and the tail ran to the end (ended.json complete)"}
+	var ended struct {
+		Complete bool   `json:"complete"`
+		Stopped  string `json:"stopped"`
+	}
+	switch err := readJSONFile(filepath.Join(dir, "ended.json"), &ended); {
+	case err != nil:
+		read.Verdict, read.Value = Unknown, "no readable ended.json: "+err.Error()
+	case !ended.Complete:
+		read.Verdict, read.Value = Unknown, "stopped: "+orUnknown(ended.Stopped)
+	default:
+		read.Verdict, read.Value = Pass, "every phase and the tail ran"
+	}
+	return read
 }
 
 // skewProvisional says how the run drew the skew between related deliveries: until Step 0b

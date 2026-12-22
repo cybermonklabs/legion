@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +43,10 @@ type Sender struct {
 	// latest of them.
 	late   [3]int
 	latest time.Duration
+	// refusedSince is when the listener first refused a send after the last one it took (zero
+	// while it takes them), and refusal its last refusal's answer.
+	refusedSince time.Time
+	refusal      string
 }
 
 type sendKey struct {
@@ -109,7 +114,7 @@ func (s *Sender) send(ctx context.Context, i int, d *Delivery) {
 	signature := verify.GithubSignature(s.Secret, body)
 	first := time.Now()
 	s.SentAt[i].Store(first.UnixNano())
-	status := 0
+	status, answer := 0, ""
 	for try := range sendTries {
 		if try > 0 {
 			s.count(d.At, d.Kind, func(c *sendCount) { c.Retried++ })
@@ -119,18 +124,24 @@ func (s *Sender) send(ctx context.Context, i int, d *Delivery) {
 				return
 			}
 		}
-		status, err = s.post(ctx, d, guid, signature, body)
+		status, answer, err = s.post(ctx, d, guid, signature, body)
 		if err == nil && status >= 200 && status < 300 {
 			break
 		}
 	}
 	s.Status[i].Store(int32(status))
 	if status < 200 || status >= 300 {
-		reason := fmt.Sprintf("answered %d", status)
+		reason := fmt.Sprintf("answered %d: %s", status, answer)
 		if err != nil {
 			reason = err.Error()
 		}
 		s.loss(d, reason)
+		s.mu.Lock()
+		if s.refusedSince.IsZero() {
+			s.refusedSince = time.Now()
+		}
+		s.refusal = reason
+		s.mu.Unlock()
 		return
 	}
 	s.count(d.At, d.Kind, func(c *sendCount) { c.Sent++ })
@@ -142,13 +153,31 @@ func (s *Sender) send(ctx context.Context, i int, d *Delivery) {
 		}
 	}
 	s.latest = max(s.latest, late)
+	s.refusedSince, s.refusal = time.Time{}, ""
 	s.mu.Unlock()
 }
 
-func (s *Sender) post(ctx context.Context, d *Delivery, guid, signature string, body []byte) (int, error) {
+// Refusing is how long, at now, the listener has refused every send (from its first refusal after
+// the last send it took), and its last refusal's answer; 0 and "" while it takes them.
+func (s *Sender) Refusing(now time.Time) (time.Duration, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refusedSince.IsZero() {
+		return 0, ""
+	}
+	return now.Sub(s.refusedSince), s.refusal
+}
+
+// refusalAnswer is how much of a refusal's body the sender keeps: enough for the listener's
+// reason, such as a full stream's "maximum bytes exceeded".
+const refusalAnswer = 300
+
+// post sends d once and answers the listener's status, and for a status that is not 2xx the first
+// refusalAnswer bytes of its body.
+func (s *Sender) post(ctx context.Context, d *Delivery, guid, signature string, body []byte) (int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GitHub-Hookshot/ci-repair-sim")
@@ -158,11 +187,16 @@ func (s *Sender) post(ctx context.Context, d *Delivery, guid, signature string, 
 	req.Header.Set("X-Hub-Signature-256", signature)
 	resp, err := s.Client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	var answer string
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, refusalAnswer))
+		answer = strings.TrimSpace(string(text))
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	return resp.StatusCode, nil
+	return resp.StatusCode, answer, nil
 }
 
 func (s *Sender) count(at time.Time, kind string, update func(*sendCount)) {

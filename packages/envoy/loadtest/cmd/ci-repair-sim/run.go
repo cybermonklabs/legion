@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,7 +31,7 @@ type runOptions struct {
 	listener, secretFile, keyFile, addr, database, natsURL, dispatchURL, out, startFile string
 	fixtures, repairSource, phases                                                      string
 	seed                                                                                uint64
-	tail, lead                                                                          time.Duration
+	tail, lead, refuseLimit                                                             time.Duration
 	concurrency                                                                         int
 }
 
@@ -56,6 +57,7 @@ func runCmd(ctx context.Context, args []string) error {
 	fs.DurationVar(&o.tail, "tail", 90*time.Minute, "the longest the run observes after its last delivery")
 	fs.DurationVar(&o.lead, "lead", 3*time.Minute, "from the world's generation to its traffic's start")
 	fs.IntVar(&o.concurrency, "concurrency", 512, "sends in flight at once")
+	fs.DurationVar(&o.refuseLimit, "refuse-limit", 10*time.Minute, "stop the run once the listener has refused every send this long")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -157,9 +159,21 @@ func runCmd(ctx context.Context, args []string) error {
 	sender := NewSender(world, bodies, o.listener, strings.TrimSpace(string(secret)), o.concurrency)
 	obs.sender = sender
 	sending, stopSending := context.WithCancel(ctx)
+	var stopped atomic.Pointer[string]
 	go heartbeat(sending, "sending", time.Now(), sender, obs, len(world.Deliveries))
-	sender.Run(ctx)
+	go watchRefusals(sending, sender.Refusing, o.refuseLimit, 15*time.Second, func(reason string) {
+		stopped.Store(&reason)
+		stopSending()
+	})
+	sender.Run(sending)
 	stopSending()
+	if reason := stopped.Load(); reason != nil {
+		// A run whose every send is refused measures nothing more: it writes what it saw and
+		// stops, so its files outlive the pod, and its report reads UNKNOWN, never a pass.
+		fmt.Printf("STOPPED: %s; %s\n", *reason, obs.streamState())
+		obs.stop()
+		return errors.Join(fmt.Errorf("the run stopped: %s", *reason), obs.write(standIn.Requests()), writeEnded(o.out, *reason))
+	}
 	last := time.Now()
 	fmt.Println("every delivery sent at", last.UTC().Format(time.RFC3339))
 
@@ -179,7 +193,16 @@ func runCmd(ctx context.Context, args []string) error {
 		}
 	}
 	obs.stop()
-	return obs.write(standIn.Requests())
+	return errors.Join(obs.write(standIn.Requests()), writeEnded(o.out, ""))
+}
+
+// writeEnded writes ended.json: whether the run sent every delivery and observed its tail
+// (complete), or the reason it stopped before that. The report reads the run's end from it.
+func writeEnded(out, stopped string) error {
+	return writeJSON(filepath.Join(out, "ended.json"), struct {
+		Complete bool   `json:"complete"`
+		Stopped  string `json:"stopped,omitempty"`
+	}{stopped == "", stopped})
 }
 
 // startNotBefore is the time the start file holds (RFC 3339), zero where it holds none. The harness
