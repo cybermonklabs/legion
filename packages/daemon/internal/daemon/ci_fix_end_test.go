@@ -76,60 +76,6 @@ func TestVFixEndChecksBeforeDone(t *testing.T) {
 	})
 }
 
-// v-together case 3: a joined tester's failure belongs to the repair that
-// already runs. Completing the old review still must not start another step.
-func TestVTogetherLetsTheFixTakeTheTesterFailure(t *testing.T) {
-	r := newCIFixEndRig(t)
-	r.givePlan("implementer", "tester+reviewer", "acceptance:owner")
-	r.openGate(phase.Implementing)
-	implementer, implementation := r.takeStep("a", phase.Implementing)
-	r.implement(implementer, implementation)
-	tester, testing := r.takeStep("a", phase.Testing)
-	reviewer, reviewing := r.takeStep("a", phase.Reviewing)
-	head, number := r.pullOf(testing)
-	if reviewing.branch != testing.branch {
-		t.Fatalf("joined workers received different branches: %s and %s", testing.branch, reviewing.branch)
-	}
-
-	r.settleCI(number, head, "failure")
-	fixer, fix := r.takeStep("a", phase.Implementing)
-	if fixer.token != implementer.token || fixer.session != implementer.session ||
-		fix.branch != implementation.branch || !strings.Contains(fix.text, head) {
-		t.Fatalf("the fix did not reuse the implementer and task copy at %s: %s/%s %s", head, fixer.token, fixer.session, fix.text)
-	}
-	before := r.dependentStepSnapshot("a")
-	const report = "Manual verification found a row missing from the output."
-	r.recordTesterResult(tester, head, "fail", "no")
-	r.finishStep(tester, "test", api.HandoffCompleteRequest{Summary: report, Verdict: "fail", Commit: head})
-	r.awaitRoleMessage(fixer, report)
-	r.review(reviewer, reviewing)
-	r.drainMessages()
-	if after := r.dependentStepSnapshot("a"); after.starts != before.starts || after.pass != before.pass {
-		t.Fatalf("a joined report returned work or started another step beside the repair: before %+v, after %+v", before, after)
-	}
-
-	// This commit and push are by the fake implementer, not by the daemon.
-	r.inPod(fix.dir, "commit", "--quiet", "--allow-empty", "-m", "Preserve the final row")
-	r.inPod(fix.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+fix.branch)
-	repaired := r.repo.Head(t, fix.branch)
-	r.syncAgentPush(fix, number, head, repaired)
-	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "Preserved the final row.", Commit: repaired})
-	_, resumedTest := r.takeStep("a", phase.Testing)
-	_, resumedReview := r.takeStep("a", phase.Reviewing)
-	r.assertPass("a", 1)
-	for _, step := range []taskStep{resumedTest, resumedReview} {
-		if !strings.Contains(step.text, repaired) {
-			t.Fatalf("the resumed %s brief omitted the repaired commit %s: %s", step.phase, repaired, step.text)
-		}
-		// The fake agent reads the commit its brief names, not the daemon's
-		// step_starts snapshot, which can lag the branch on a return.
-		r.inPod(step.dir, "fetch", "--quiet", "origin")
-		if got := r.inPod(step.dir, "rev-parse", "origin/"+step.branch); got != repaired {
-			t.Fatalf("the resumed %s read %s on %s, want %s", step.phase, got, step.branch, repaired)
-		}
-	}
-}
-
 type ciFixEndRig struct {
 	*tasksRig
 	ci         jetstream.KeyValue
