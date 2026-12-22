@@ -97,7 +97,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 	for _, name := range bytes.Split(bytes.TrimSuffix(files, []byte{0}), []byte{0}) {
 		path := string(name)
 		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, 0)
+		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
 		}
@@ -267,6 +267,7 @@ var wantLockSites = []string{
 	"internal/store/issue_release.go Store.issueRelease transactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
+	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.CheckLaunch TransactScoped(treelock.Exclusive())",
