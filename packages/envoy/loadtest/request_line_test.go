@@ -1,9 +1,21 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// readTestdata is the fixture name under testdata/, whole.
+func readTestdata(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
 
 // readServerLine reads each captured line of request-lines-forms.txt, an earlier build's text lines
 // and the head's JSON lines: the request lines with the request line's message, a string as its

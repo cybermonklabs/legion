@@ -238,7 +238,7 @@ async function keepPort(
   const socket = join(dir, `${listener.id}.sock`);
   const { child } = supervisor.startPiped(
     name,
-    ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
+    ["python3", "-S", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
     dispatchPackage,
     environment
   );
