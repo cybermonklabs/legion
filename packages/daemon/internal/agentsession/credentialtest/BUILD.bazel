@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # The E2E and executor packages build their own launchers from this file and
 # supply different guest test binaries. Neither guest links this library.
@@ -19,4 +19,22 @@ go_library(
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
     ],
+)
+
+go_test(
+    name = "credentialtest_test",
+    srcs = [
+        "fixture_env_test.go",
+        "slice_a_test.go",
+    ],  # keep
+    args = [
+        "-test.run",
+        anchored(["TestCredentialFixtureOverrideReachesLauncher"]),
+    ],  # keep
+    data = [
+        "//packages/daemon/internal/agentsession/auditcontrols:BUILD.bazel",
+        "//packages/daemon/internal/agentsession/auditcontrols:defs.bzl",
+        "//packages/daemon/internal/agentsession/e2e:BUILD.bazel",
+    ],  # keep
+    embed = [":credentialtest"],
 )

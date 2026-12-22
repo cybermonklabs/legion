@@ -3,6 +3,15 @@ load(":defs.bzl", "audit_control", "audit_inventory")
 
 all_files()
 
+# keep
+exports_files(
+    [
+        "BUILD.bazel",
+        "defs.bzl",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
+)
+
 _HARNESS = "//packages/daemon/internal/agentsession/"
 
 _LEGION = "//packages/daemon/cmd/legion:legion_lib"
