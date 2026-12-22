@@ -716,6 +716,8 @@ type InterestRow struct {
 type SubscribeRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Dir       string `json:"dir,omitempty"`
+	// RegistrationProof authorizes a box registration to replace a different recorded key.
+	RegistrationProof string `json:"registration_proof,omitempty"`
 	// Topics are the topics the session follows. Absent and empty decode to different values, nil
 	// and the empty list, so the field is written whatever it holds and the listener reads the
 	// value the client had.

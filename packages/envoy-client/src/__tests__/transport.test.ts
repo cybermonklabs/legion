@@ -2265,6 +2265,24 @@ describe("EnvoyClient", () => {
       };
     }
 
+    test("a malformed registration success cannot disclose a proof in the error or outage notice", async () => {
+      const canary = "unprinted_registration_proof_canary_123456";
+      const session = registrations(
+        async () => new Response(`{"registration_proof":"${canary}",`, { status: 200 })
+      );
+      session.at(BOUND);
+      const error = await session.register().catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(String(error).includes(canary)).toBe(false);
+      expect(session.told).toHaveLength(1);
+      const [kind] = session.kinds;
+      const [why] = session.told;
+      if (kind === undefined || why === undefined)
+        throw new Error("expected a registration outage notice");
+      const notice = inboundUnavailableNoticeText({ kind, why });
+      expect(notice.includes(canary)).toBe(false);
+    });
+
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
       const session = registrations(() => {
         // What AbortSignal.timeout raises when the listener holds the request past the deadline.

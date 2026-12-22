@@ -9,6 +9,9 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,8 +197,9 @@ type Admission struct {
 	// still at revision, the confirmation a registration's skip of a record its copy holds
 	// unchanged needs (writeWithin).
 	holds bool
-	// keyThumbprint is the proof key held at revision when holds is true.
+	// These fields come from the leader read that fenced this admission.
 	keyThumbprint string
+	proofHash     string
 	// notOpen says the admission found the store's bucket not open and read nothing
 	// (ErrKnownSessionsUnavailable), so the registration's write writes nothing either. A write
 	// admitted with the bucket open can still find it deleted (RecordRegistrationWithin).
@@ -215,6 +219,25 @@ func (a Admission) Revision() uint64 { return a.revision }
 // admission's revision (KnownSessions.LeaderHoldsAdmission).
 func (a Admission) Holds(keyThumbprint string) bool {
 	return a.holds && a.keyThumbprint == keyThumbprint
+}
+
+// BoxRegistrationKey returns the key a box registration may record and whether to mint a
+// proof. On an unproven key change, retain the prior key but clear its hash; a second
+// registration under the unproven key cannot turn that key into an established one.
+func (a Admission) BoxRegistrationKey(presented, proof string) (string, bool) {
+	if a.notOpen {
+		return presented, false
+	}
+	if a.keyThumbprint == "" || a.keyThumbprint == presented {
+		return presented, true
+	}
+	hash := sha256.Sum256([]byte(proof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	if proof != "" && subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
+		return presented, true
+	}
+	return a.keyThumbprint, false
 }
 
 // ClearTried reports whether the admission tried to clear another principal from the record and
@@ -299,9 +322,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	held, recorded, keyThumbprint, _ := leaderPrincipal(stored)
+	held, recorded, keyThumbprint, proofHash := leaderPrincipal(stored)
 	if !recorded || held == principal {
-		return Admission{revision: stored.Revision, holds: recorded, keyThumbprint: keyThumbprint}, nil
+		return Admission{revision: stored.Revision, holds: recorded, keyThumbprint: keyThumbprint, proofHash: proofHash}, nil
 	}
 	if beforeClear != nil {
 		beforeClear()
@@ -313,7 +336,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision, clearTried: true}, nil
+	return Admission{revision: revision, clearTried: true, keyThumbprint: keyThumbprint, proofHash: proofHash}, nil
 }
 
 // clearPrincipal writes sessionID's record, as the bucket's leader held it in stored, again with

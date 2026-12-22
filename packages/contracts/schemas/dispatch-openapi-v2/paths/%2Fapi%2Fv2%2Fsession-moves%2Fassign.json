@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record the current Sandbox of a session moved without a reservation. Only a verified service-account token whose subject and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. A retry with the same Sandbox and session returns the existing assignment without changing its time. A Sandbox already reserved or assigned elsewhere is 409 ALREADY_ACTIONED.",
+    "description": "Record the next Sandbox for a session with a consumed move. Only a verified service-account token whose subject and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's record, not the report's send time. The person must match Dispatch's recorded owner. A retry with the same current Sandbox, session, person and generation returns the assignment unchanged. An older generation, a different or missing owner, or a Sandbox already reserved or assigned differently is 409 ALREADY_ACTIONED.",
     "operationId": "postApiV2SessionMovesAssign",
     "requestBody": {
       "content": {

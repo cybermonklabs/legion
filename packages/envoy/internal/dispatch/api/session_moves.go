@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -39,18 +40,27 @@ var sessionMoveWatchRoutes = []string{
 	http.MethodPost + " /api/v2/session-moves/assign",
 }
 
-// currentSessionSandbox is the latest assignment the session watch recorded for this id.
-// An empty uid means the session has never been assigned to a Sandbox.
-func (s *server) currentSessionSandbox(ctx context.Context, session string) (string, error) {
-	var sandbox string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-        select sandbox_uid::text from session_moves
+type sessionMoveCurrent struct {
+	sandbox    string
+	person     string
+	generation time.Time
+}
+
+// currentSessionMove returns the session's current Sandbox and its recorded owner. A session
+// with no assignment has an empty Sandbox UID.
+func currentSessionMove(ctx context.Context, q queryer, session string) (sessionMoveCurrent, error) {
+	var current sessionMoveCurrent
+	var submicro int16
+	err := q.QueryRow(ctx, `
+        select sandbox_uid::text, person, generation, generation_submicro from session_moves
         where session_id = $1 and consumed_at is not null
-        order by consumed_at desc, sandbox_uid desc limit 1`, session).Scan(&sandbox)
+        order by generation desc, generation_submicro desc, consumed_at desc, sandbox_uid desc limit 1`,
+		session).Scan(&current.sandbox, &current.person, &current.generation, &submicro)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return sessionMoveCurrent{}, nil
 	}
-	return sandbox, err
+	current.generation = current.generation.Add(time.Duration(submicro))
+	return current, err
 }
 
 type sessionMoveInput struct {
@@ -64,8 +74,9 @@ type sessionMoveReserveInput struct {
 
 type sessionMoveAssignInput struct {
 	sessionMoveInput
-	SessionID string `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
-	Person    string `json:"person" required:"true" description:"The person who owns the session and the Sandbox."`
+	SessionID  string `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
+	Person     string `json:"person" required:"true" description:"The owner label, or full login, that the watch observed. Dispatch stores its own recorded login."`
+	Generation string `json:"generation" required:"true" format:"date-time" description:"The RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox."`
 }
 
 type sessionMoveAnswer struct {
@@ -83,6 +94,8 @@ var (
 	sessionMoveConsumerRefusal = apicode.Refusal{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired}
 	sessionMoveUnheldRefusal   = apicode.Refusal{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound}
 	sessionMoveAssignedRefusal = apicode.Refusal{Condition: apicode.SessionMoveSandboxHeld, Code: apicode.AlreadyActioned}
+	sessionMoveOwnerRefusal    = apicode.Refusal{Condition: apicode.SessionMoveOwnerConflict, Code: apicode.AlreadyActioned}
+	sessionMoveStaleRefusal    = apicode.Refusal{Condition: apicode.SessionMoveStale, Code: apicode.AlreadyActioned}
 )
 
 // boxSessionPerson is the person a request's caller acts for where the caller is a session on its
@@ -213,9 +226,14 @@ func consumesSessionMoves(caller model.Actor, consumers []ServiceSubject) bool {
 	return slices.Contains(consumers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }
 
-// consumeSessionMove answers POST /api/v2/session-moves/consume for the session watch: the
-// first consume of a live reservation records the assignment. A retry reads that assignment
-// without changing its timestamp; an absent or expired, unconsumed reservation is still 404.
+// Take the session lock in its own statement so the next read sees its holder's commit.
+func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
+	return err
+}
+
+// consumeSessionMove records a live reservation as the assignment, retaining its owner.
+// A retry reads the current assignment without changing it; a superseded one is refused.
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSessionMoveWatch(w, r) {
 		return
@@ -232,17 +250,46 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var consumed sessionMoveConsumed
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-        update session_moves set consumed_at = clock_timestamp()
-        where sandbox_uid = $1::uuid and consumed_at is null and expires_at > clock_timestamp()
-        returning session_id, person`, sandbox.String()).Scan(&consumed.SessionID, &consumed.Person)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = s.deps.Store.Pool.QueryRow(ctx, `
-            select session_id, person from session_moves
-            where sandbox_uid = $1::uuid and consumed_at is not null`, sandbox.String()).
-			Scan(&consumed.SessionID, &consumed.Person)
-	}
+	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
+		var session string
+		if err := tx.QueryRow(ctx, `select session_id from session_moves where sandbox_uid = $1::uuid`,
+			sandbox).Scan(&session); err != nil {
+			return err
+		}
+		if err := lockSessionMoves(ctx, tx, session); err != nil {
+			return err
+		}
+		var wasConsumed bool
+		if err := tx.QueryRow(ctx, `
+            select person, consumed_at is not null from session_moves
+            where sandbox_uid = $1::uuid and session_id = $2 and (consumed_at is not null or expires_at > clock_timestamp())`,
+			sandbox, session).Scan(&consumed.Person, &wasConsumed); err != nil {
+			return err
+		}
+		consumed.SessionID = session
+		current, err := currentSessionMove(ctx, tx, session)
+		if err != nil {
+			return err
+		}
+		if current.sandbox != "" && current.person != consumed.Person {
+			return errSessionMoveOwnerConflict
+		}
+		if wasConsumed {
+			if current.sandbox != input.SandboxUID {
+				return errStaleSessionMoveGeneration
+			}
+			return nil
+		}
+		return tx.QueryRow(ctx, `
+            update session_moves set consumed_at = statement_timestamp(), generation = statement_timestamp()
+            where sandbox_uid = $1::uuid and session_id = $2 and person = $3
+                and consumed_at is null and expires_at > clock_timestamp()
+            returning session_id, person`, sandbox, session, consumed.Person).Scan(&consumed.SessionID, &consumed.Person)
+	})
 	switch {
+	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errStaleSessionMoveGeneration):
+		writeError(w, r, apicode.AlreadyActioned, err.Error())
+		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, r, apicode.SessionMoveNotFound, "no live reservation or assignment names this Sandbox")
 		return
@@ -268,6 +315,12 @@ func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
+var (
+	sessionMoveGenerationPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
+	errStaleSessionMoveGeneration = errors.New("this session already has a newer assignment")
+	errSessionMoveOwnerConflict   = errors.New("the assignment must match the session owner already recorded by Dispatch")
+)
+
 func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSessionMoveWatch(w, r) {
 		return
@@ -288,20 +341,47 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a session move assignment requires session_id and person")
 		return
 	}
-	ctx := r.Context()
-	var assignment sessionMoveConsumed
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-        insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at)
-        values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp())
-        on conflict (sandbox_uid) do nothing
-        returning session_id, person`, sandbox, input.SessionID, input.Person).Scan(&assignment.SessionID, &assignment.Person)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = s.deps.Store.Pool.QueryRow(ctx, `
-            select session_id, person from session_moves
-            where sandbox_uid = $1::uuid and session_id = $2 and consumed_at is not null`, sandbox, input.SessionID).
-			Scan(&assignment.SessionID, &assignment.Person)
+	generation, err := time.Parse(time.RFC3339Nano, input.Generation)
+	if err != nil || !sessionMoveGenerationPattern.MatchString(input.Generation) {
+		writeError(w, r, apicode.InvalidAsk, "a session move assignment requires generation as an RFC 3339 UTC timestamp with at most nine fractional digits")
+		return
 	}
+	ctx := r.Context()
+	micros := generation.Truncate(time.Microsecond)
+	submicro := int16(generation.Nanosecond() % 1000)
+	assignment := sessionMoveConsumed{SessionID: input.SessionID}
+	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
+		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
+			return err
+		}
+		current, err := currentSessionMove(ctx, tx, input.SessionID)
+		if err != nil {
+			return err
+		}
+		// The watch's Sandbox label is the local part of the login. Use it only
+		// to check consistency; the prior assignment supplies the full owner.
+		ownerLabel, _, _ := strings.Cut(current.person, "@")
+		if current.sandbox == "" || (input.Person != ownerLabel && input.Person != current.person) {
+			return errSessionMoveOwnerConflict
+		}
+		assignment.Person = current.person
+		if generation.Before(current.generation) {
+			return errStaleSessionMoveGeneration
+		}
+		if current.sandbox == input.SandboxUID && generation.Equal(current.generation) {
+			return nil
+		}
+		return tx.QueryRow(ctx, `
+            insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation, generation_submicro)
+            values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5)
+            on conflict (sandbox_uid) do nothing
+            returning session_id, person`, sandbox, input.SessionID, assignment.Person, micros, submicro).
+			Scan(&assignment.SessionID, &assignment.Person)
+	})
 	switch {
+	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errStaleSessionMoveGeneration):
+		writeError(w, r, apicode.AlreadyActioned, err.Error())
+		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, r, apicode.AlreadyActioned, "this Sandbox already has a reservation or assignment; it cannot be assigned here")
 		return

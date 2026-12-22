@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -245,6 +246,53 @@ func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 		t.Fatal("an interest change returned a registration proof")
 	}
 	checkStored(second, secondHash)
+}
+
+func TestBoxRegistrationProofRequiresKeyContinuity(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	other := ciphertokentest.NewCaller(t)
+	register := func(caller *ciphertokentest.Caller, token, proof string) string {
+		t.Helper()
+		claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
+		claims.Machine = token + "@project.iam.gserviceaccount.com"
+		rig.broker.Says(token, claims)
+		data, err := json.Marshal(map[string]any{
+			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+			"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
+			"registration_proof": proof,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(data)))
+		requireStatus(t, answer, http.StatusOK, "register the box session")
+		var returned string
+		if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
+			if err := json.Unmarshal(raw, &returned); err != nil {
+				t.Fatal("could not read the registration proof")
+			}
+		}
+		return returned
+	}
+	first := register(rig.caller, "first-box", "")
+	fresh := register(rig.caller, "first-box", "")
+	if first == "" || fresh == "" || first == fresh {
+		t.Fatal("same key did not rotate its proof")
+	}
+	moved := register(other, "second-box", fresh)
+	if moved == "" || moved == fresh {
+		t.Fatal("a different box with the current proof did not get a fresh proof")
+	}
+	for _, presented := range []string{"", fresh} {
+		if got := register(rig.caller, "first-box", presented); got != "" {
+			t.Error("a different box without the current proof received a registration proof")
+		}
+		record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
+		if err != nil || !found || record.ProofHash != "" || record.KeyThumbprint != other.JKT() {
+			t.Fatal("an unproven registration must clear the leader's hash without replacing its key")
+		}
+	}
 }
 
 func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {

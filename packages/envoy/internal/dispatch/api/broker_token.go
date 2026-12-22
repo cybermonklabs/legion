@@ -249,16 +249,16 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	// The watch records the current Sandbox. A person's pod token for a moved session
-	// must be attested to that Sandbox, even if the broker issued it before a later move.
+	// A person's pod token for a moved session must name the owner and be attested
+	// to its current Sandbox, even if the broker issued it before a later move.
 	if caller.PersonPod && caller.Session != "" {
-		sandbox, err := s.currentSessionSandbox(r.Context(), caller.Session)
+		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
 		if err != nil {
 			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 		}
-		if sandbox != "" && caller.SandboxUID != sandbox {
+		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
 			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-				"the secrets broker did not attest this pod's token to the session's current Sandbox")
+				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 		}
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's

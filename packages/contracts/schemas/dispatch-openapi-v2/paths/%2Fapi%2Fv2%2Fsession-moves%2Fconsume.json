@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Consume a live session move reservation for a Sandbox uid and return the session id and its owner, which the session watch records on that Sandbox. A retry for the same uid returns its assignment without changing it. Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names (the session watch) consumes one; while the setting lists any entry, an unlisted service-account token is 401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, is 403 SESSION_MOVE_CONSUMER_REQUIRED before anything is read. An absent reservation or one that expired without being consumed is 404 SESSION_MOVE_NOT_FOUND.",
+    "description": "Consume a live session move reservation for a Sandbox uid and return the session id and its owner, which the session watch records on that Sandbox. A retry for the current Sandbox returns its assignment without changing it. Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names (the session watch) consumes one; while the setting lists any entry, an unlisted service-account token is 401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, is 403 SESSION_MOVE_CONSUMER_REQUIRED before anything is read. An absent reservation or one that expired without being consumed is 404 SESSION_MOVE_NOT_FOUND. A superseded assignment or a conflicting owner is 409 ALREADY_ACTIONED.",
     "operationId": "postApiV2SessionMovesConsume",
     "requestBody": {
       "content": {
@@ -56,6 +56,7 @@
       "no_command": "program-only:session-watch"
     },
     "x-refusal-codes": {
+      "ALREADY_ACTIONED": 409,
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,

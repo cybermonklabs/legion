@@ -4576,17 +4576,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// handover (handoverRefusal). The admission keeps that state, so its own write below
 		// writes nothing even where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
+		caller, broker := brokerCaller(r)
 		var keyThumbprint string
-		if _, ok := brokerCaller(r); ok {
+		if broker {
 			keyThumbprint = ciphertoken.PresentedThumbprint(r)
-		}
-		var proof, proofHash string
-		if keyThumbprint != "" {
-			var nonce [32]byte
-			rand.Read(nonce[:])
-			proof = base64.RawURLEncoding.EncodeToString(nonce[:])
-			sum := sha256.Sum256([]byte(proof))
-			proofHash = hex.EncodeToString(sum[:])
 		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
@@ -4597,6 +4590,19 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			w.Header().Set("Retry-After", "1")
 			writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 			return
+		}
+		recordedKey, issueProof := keyThumbprint, keyThumbprint != ""
+		if issueProof && caller.BoxMachine != "" && !caller.PersonPod {
+			recordedKey, issueProof = admission.BoxRegistrationKey(keyThumbprint, body.RegistrationProof)
+		}
+		body.RegistrationProof = ""
+		var proof, proofHash string
+		if issueProof {
+			var nonce [32]byte
+			rand.Read(nonce[:])
+			proof = base64.RawURLEncoding.EncodeToString(nonce[:])
+			sum := sha256.Sum256([]byte(proof))
+			proofHash = hex.EncodeToString(sum[:])
 		}
 		// At the edge every claim the session holds of a role of none of the token's projects,
 		// which another listener granted it or a token that listed more did, is released before
@@ -4692,7 +4698,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		record := func(row store.Interest) session.KnownSession {
 			return session.KnownSession{
 				SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
-				Topics: row.Topics, Principal: principal, KeyThumbprint: keyThumbprint, ProofHash: proofHash,
+				Topics: row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
 			}
 		}
 		// The unchanged path is tried first. A registration it does not take, and one whose
@@ -4717,7 +4723,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _ := registrationAnswer(ctx, body, requested, hold, released, registered)
-			if proof != "" {
+			if keyThumbprint != "" {
 				// The session entry and consumer may be unchanged, but every broker
 				// registration replaces its proof at the admission's revision.
 				accepted = answerRegistration(w, r, d, budgetEnds, admission, record(registered.row), answer, proof, &body, logger, true)
@@ -4951,7 +4957,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	case err == nil:
 		if d.known != nil {
 			answer.RegistrationProof = proof
-			if proof != "" {
+			if record.KeyThumbprint != "" {
 				answer.RegistrationProofRevision = new(admission.Revision())
 			}
 		}

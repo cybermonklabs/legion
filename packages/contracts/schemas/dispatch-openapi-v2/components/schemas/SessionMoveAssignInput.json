@@ -1,7 +1,12 @@
 {
   "properties": {
+    "generation": {
+      "description": "The RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox.",
+      "format": "date-time",
+      "type": "string"
+    },
     "person": {
-      "description": "The person who owns the session and the Sandbox.",
+      "description": "The owner label, or full login, that the watch observed. Dispatch stores its own recorded login.",
       "type": "string"
     },
     "sandbox_uid": {
@@ -16,7 +21,8 @@
   "required": [
     "sandbox_uid",
     "session_id",
-    "person"
+    "person",
+    "generation"
   ],
   "type": "object"
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Oh My Pi keeps the latest Envoy registration proof when replies reach two extension processes out of order. Both processes use the same per-session lock, and shutting down the older process leaves the replacement proof in place.
+time: 2026-12-22T03:39:14Z
+custom:
+  Issue: INFRA-9402

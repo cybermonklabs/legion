@@ -491,6 +491,10 @@ const DeliveryRefusalSchema = z.object({
 /** What an answer whose `delivery` field this build cannot read at all is reported as. */
 const DELIVERY_UNREADABLE = "answered a delivery field this build cannot read";
 
+function hasRegistrationProof(body: unknown): body is Record<"registration_proof", unknown> {
+  return typeof body === "object" && body !== null && "registration_proof" in body;
+}
+
 /**
  * Reads a registration answer. A session receives only what its own consumer holds, so an answer
  * that names no consumer delivery — none at all (a listener predating session consumers), the
@@ -518,20 +522,34 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
     );
   }
   const result: SubscribeResult = { ...interest, delivery: delivery.data };
-  if (typeof body === "object" && body !== null && "registration_proof" in body) {
+  if (hasRegistrationProof(body)) {
     const proof = body.registration_proof;
     if (typeof proof === "string" && /^[A-Za-z0-9_-]{43}$/.test(proof)) {
-      // Only the registering extension takes this field. Keep it out of ordinary object
-      // spreads, serializers and notices that use a registration answer as an interest.
+      // Only the registering extension takes this field, never ordinary spreads or notices.
       Object.defineProperty(result, "registrationProof", { value: proof });
-      const revision =
-        "registration_proof_revision" in body ? body.registration_proof_revision : undefined;
-      if (typeof revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(revision)) {
-        Object.defineProperty(result, "registrationProofRevision", { value: BigInt(revision) });
-      }
+    }
+  }
+  if (typeof body === "object" && body !== null && "registration_proof_revision" in body) {
+    const revision = body.registration_proof_revision;
+    if (typeof revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(revision)) {
+      Object.defineProperty(result, "registrationProofRevision", { value: BigInt(revision) });
     }
   }
   return result;
+}
+
+// Keep only structured listener refusals, never a raw excerpt or a success a proxy gave a different status.
+function registrationRefusal(body: string): string {
+  try {
+    const raw: unknown = JSON.parse(body);
+    if (!hasRegistrationProof(raw)) {
+      const refusal = ErrorWireSchema.safeParse(raw);
+      if (refusal.success) return JSON.stringify(refusal.data);
+    }
+  } catch {
+    // A malformed body is not a listener refusal.
+  }
+  return "";
 }
 
 /**
@@ -1362,14 +1380,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   /** `url` as a text names it: on a clean base, as built, and otherwise the base's phrase. */
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
 
-  /** `raw`, the body of a 2xx answer to `method` `path`, as JSON. One that is not JSON throws a
-   *  `SyntaxError` naming the body through `bodyForText`, never the parser's own message, which
-   *  quotes the word it stopped at: whatever answered in the listener's place chose that word. */
-  const answerJson = (raw: string, method: string, path: string): unknown => {
+  /** Parse a 2xx as JSON without using the parser's error, which quotes the word it stopped at. */
+  const answerJson = (raw: string, method: string, path: string, privateBody = false): unknown => {
     try {
       return JSON.parse(raw);
     } catch {
-      const named = bodyForText(raw, tokens(), "JSON");
+      const named = privateBody
+        ? "unreadable registration JSON"
+        : bodyForText(raw, tokens(), "JSON");
       throw new SyntaxError(`${method} ${shown(`${baseUrl}${path}`)} answered with ${named}`);
     }
   };
@@ -1558,8 +1576,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             method: init.method ?? "GET",
             url: shown(url),
             status: response.status,
-            // A proxy can change the status while forwarding a successful registration's body.
-            responseBody: call === "subscribe" && body.includes('"registration_proof"') ? "" : body,
+            responseBody: call === "subscribe" ? registrationRefusal(body) : body,
           },
           {
             tokens: redacted,
@@ -1673,23 +1690,28 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   };
 
   const client: EnvoyClient = {
-    subscribe: async (input) =>
-      parseSubscribeAnswer(
-        answerJson(
-          await post(
-            "subscribe",
-            "/v1/interests/subscribe",
-            subscribeBody(input),
-            // Every call below whose body names the session it acts for presents that session's
-            // own credential, since the listener binds a broker token's session to it. A
-            // registration an attempt of which got the bus-outage 503 fails with that answer where
-            // a later attempt gets no answer or a 5xx that names no reason (`busUnansweredStands`).
-            { actingSession: input.sessionID, busUnansweredStands: true }
-          ),
-          "POST",
-          "/v1/interests/subscribe"
-        )
-      ),
+    subscribe: async (input) => {
+      const body = answerJson(
+        await post(
+          "subscribe",
+          "/v1/interests/subscribe",
+          subscribeBody(input),
+          // Bind the request to the session named in the body. Keep a bus-outage 503 if a
+          // later attempt gets no answer or a 5xx that gives no reason.
+          { actingSession: input.sessionID, busUnansweredStands: true }
+        ),
+        "POST",
+        "/v1/interests/subscribe",
+        true
+      );
+      try {
+        return parseSubscribeAnswer(body);
+      } catch (error) {
+        if (hasRegistrationProof(body))
+          throw new Error("the listener gave an unreadable registration answer");
+        throw error;
+      }
+    },
     unsubscribe: (input) => removeTopics("unsubscribe", input),
     getInterest: async (sessionID) =>
       InterestWireSchema.parse(

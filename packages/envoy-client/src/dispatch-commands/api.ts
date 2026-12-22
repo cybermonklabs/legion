@@ -9,6 +9,8 @@
 // byte. An attachment (a file version, a document version read with `?download=true`) is stored
 // content whatever its type, JSON included, so it is never parsed. A 2xx whose body holds a
 // credential the command presented is not printed: it is refused (`DispatchCredentialEchoError`).
+// The session-move reservation is the exception: the client returns only a fixed message and
+// the status, even if an intermediary echoes the proof in the request body.
 // The contract's rule refused a path that could leave `/api/v1` (`apiPathProblem`), and a body
 // with no method (`apiCallProblem`), before this runs. The request goes through
 // `DispatchClient.readRoute` or `sendRoute`, with no redirect followed and no `Idempotency-Key`,

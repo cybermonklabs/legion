@@ -853,6 +853,10 @@ var (
 	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
 	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
 	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the session already has a newer assignment"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
