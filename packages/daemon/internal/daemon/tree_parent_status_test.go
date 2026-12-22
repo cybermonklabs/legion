@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,9 +48,9 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	r.walkReviewToMerging(doneByChecksPull, stepRecordsHead)
 	// The same parent and grandchild are already present while the parent's own task writes retro.
 	awaitParentBoardStatus(r, "retro")
-	before, err := parentStatusWrites(r, parent, 0)
-	if err != nil || len(before) == 0 || treeStatusChange(before[len(before)-1]) != "retro" {
-		t.Fatalf("no status history for the parent's own execution: %v", err)
+	before := parentStatusWrites(r, parent, 0)
+	if len(before) == 0 || before[len(before)-1].Status != "retro" {
+		t.Fatalf("daemon status writes during the parent's own execution: %v, want retro last", before)
 	}
 	fence := before[len(before)-1].Seq
 	awaitParentStatusRows(r)
@@ -105,9 +107,9 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 		return err == nil && status == record.DoneStatus
 	})
 	r.awaitIssue(parent, "the parent's required pass", inPhase(phase.Done))
-	events, err := parentStatusWrites(r, parent, fence)
-	if err != nil || len(events) != 2 || treeStatusChange(events[0]) != "testing" || treeStatusChange(events[1]) != "done" {
-		t.Fatalf("daemon status writes after the last descendant closed = %v, want testing and done (read error: %v)", events, err)
+	events := parentStatusWrites(r, parent, fence)
+	if len(events) != 2 || events[0].Status != "testing" || events[1].Status != "done" {
+		t.Fatalf("daemon status writes after the last descendant closed = %v, want testing and done", events)
 	}
 	assertParentWireWrites(r, writes, baseline, []string{"testing", "done"})
 }
@@ -295,46 +297,27 @@ func treeStatusChange(event doneByChecksEvent) string {
 	return ""
 }
 
-func parentStatusWrites(r *doneByChecksRig, key string, after int64) ([]doneByChecksEvent, error) {
-	client := dispatch.New(r.dispatch.base, roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		req = req.Clone(req.Context())
-		req.Header.Set("X-Dispatch-User", "step-records")
-		return http.DefaultTransport.RoundTrip(req)
-	}))
-	events, err := client.EventsAfter(r.t.Context(), key, after)
-	if err != nil {
-		return nil, err
-	}
-	var writes []doneByChecksEvent
-	for _, raw := range events {
-		var event struct {
-			doneByChecksEvent
-			Actor dispatch.Actor `json:"actor"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, fmt.Errorf("decode %s event after sequence %d: %w", key, after, err)
-		}
-		if event.Seq > after && treeStatusChange(event.doneByChecksEvent) != "" &&
-			event.Actor.Kind == "session" && event.Actor.ID == dispatch.DaemonSession(key) {
-			writes = append(writes, event.doneByChecksEvent)
-		}
-	}
-	return writes, nil
+func parentStatusWrites(r *doneByChecksRig, key string, after int64) []intake.DispatchIssue {
+	r.t.Helper()
+	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
+	facts := issueFactsOf(loggedEventsAfter(r.t, client, key, after))
+	return slices.DeleteFunc(facts, func(fact intake.DispatchIssue) bool {
+		return !fact.DaemonActor || !fact.StatusChanged
+	})
 }
 
 func assertNoParentStatusWrite(r *doneByChecksRig, after int64) {
 	r.t.Helper()
-	writes, err := parentStatusWrites(r, r.key, after)
-	if err != nil || len(writes) != 0 {
-		r.t.Fatalf("daemon status writes of %s while it waits: %v, want none (read error: %v)", r.key, writes, err)
+	if writes := parentStatusWrites(r, r.key, after); len(writes) != 0 {
+		r.t.Fatalf("daemon status writes of %s while it waits: first at sequence %d, status %s; want none", r.key, writes[0].Seq, writes[0].Status)
 	}
 }
 
 func assertSingleParentClose(r *doneByChecksRig, after int64) {
 	r.t.Helper()
-	writes, err := parentStatusWrites(r, r.key, after)
-	if err != nil || len(writes) != 1 || treeStatusChange(writes[0]) != record.DoneStatus {
-		r.t.Fatalf("daemon status writes of %s after its child closed: %v, want exactly done (read error: %v)", r.key, writes, err)
+	writes := parentStatusWrites(r, r.key, after)
+	if len(writes) != 1 || writes[0].Status != record.DoneStatus {
+		r.t.Fatalf("daemon status writes of %s after its child closed: %v, want exactly done", r.key, writes)
 	}
 }
 

@@ -89,7 +89,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}
-	view := closeView{facts: facts, assessed: assessedOf(issue, checks, true), members: members, holds: holds}
+	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
 	decoded := facts.DecodeRead()
 	view.answer, view.countedRead = decoded.Answer(), decoded.CountsFor(facts)
 	if answer := view.answer; answer != nil {
@@ -1206,7 +1206,7 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 }
 
 // assessedChecksOf is each production check of issue's generation, oldest first, less each
-// assessment a corrective merge replaced (assessedOf): a reopened look and a result's selection
+// assessment a corrective merge replaced: a reopened look and a result's selection
 // must never read a replaced assessment's outcome as the change's. The close's judge reads every
 // check and leaves replaced assessments out itself.
 func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
@@ -1214,24 +1214,18 @@ func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return nil, err
 	}
-	return assessedOf(issue, checks, false), nil
+	return slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) }), nil
 }
 
-// Keep the original checks for the close judge, but reuse the slice when the caller owns it.
-func assessedOf(issue record.Issue, checks []record.ProductionCheck, keepOriginal bool) []record.ProductionCheck {
+// assessedOf omits replaced assessments without changing checks, which the close judge still reads.
+func assessedOf(issue record.Issue, checks []record.ProductionCheck) []record.ProductionCheck {
 	for at, check := range checks {
 		if check.ReplacedAssessment(issue) {
-			out := checks[:at]
-			if keepOriginal {
-				out = append(make([]record.ProductionCheck, 0, len(checks)-1), out...)
-			}
+			out := append(make([]record.ProductionCheck, 0, len(checks)-1), checks[:at]...)
 			for _, later := range checks[at+1:] {
 				if !later.ReplacedAssessment(issue) {
 					out = append(out, later)
 				}
-			}
-			if !keepOriginal {
-				clear(checks[len(out):])
 			}
 			return out
 		}
