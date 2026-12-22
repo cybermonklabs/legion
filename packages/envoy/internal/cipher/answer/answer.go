@@ -376,6 +376,9 @@ type RefusalNote struct {
 	// who it named as its subject. The line writes them as session and subject, after
 	// correlation_id, where the airlock's proxy port writes the session of its grant.
 	Session, Subject string
+	// Holder is the principal that holds the session name the request was refused, as the broker
+	// records it, which the line writes as holder after subject.
+	Holder string
 }
 
 // NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
@@ -395,7 +398,7 @@ func (rec *Recorder) NoteRefusal(note RefusalNote) {
 
 // fields is the note's fields as a refusal's line writes them: extras, a port's own fields that
 // come before correlation_id, with reason after them, and the fields that come after
-// correlation_id, session and subject; each only where the note names it.
+// correlation_id, session, subject and holder; each only where the note names it.
 func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	if n.Reason != "" {
 		extras = append(extras, "reason", n.Reason)
@@ -406,6 +409,9 @@ func (n RefusalNote) fields(extras []any) ([]any, []any) {
 	}
 	if n.Subject != "" {
 		trailing = append(trailing, "subject", n.Subject)
+	}
+	if n.Holder != "" {
+		trailing = append(trailing, "holder", n.Holder)
 	}
 	return extras, trailing
 }
