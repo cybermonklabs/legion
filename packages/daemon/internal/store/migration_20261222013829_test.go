@@ -7,7 +7,7 @@ import (
 
 // branchStartMarkRemovedVersion is the version of the migration this file tests, which drops
 // issues.branch_started_generation.
-const branchStartMarkRemovedVersion = 20261221155250
+const branchStartMarkRemovedVersion = 20261222013829
 
 // branchStartMarkRemovedRelease names the release whose way back the migration's header carries,
 // as a failure to read that block names it.
@@ -18,7 +18,7 @@ const branchStartMarkRemovedRelease = "the release that marks no start at the br
 const branchStartIssue = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('LEGION-208', 'LEGION-208', 'LEGION', 'Persist every workflow fact', 'implementing', 3, 'in_progress', 'A', 1)`
 
-// 20261221155250 takes the mark of a next change's start at the branch off the issues: a database
+// 20261222013829 takes the mark of a next change's start at the branch off the issues: a database
 // migrated through it holds no issues.branch_started_generation, and an issue recorded before it
 // keeps its row. The control is the column before the migration, with a mark written on it, and
 // issues.next_change_start_number beside it, which stays: a migration that dropped the wrong
@@ -51,7 +51,7 @@ func TestTheBranchStartMarkLeavesTheIssues(t *testing.T) {
 	}
 }
 
-// The way back of 20261221155250, the last paragraph of its header (migrations.WayBack), leaves
+// The way back of 20261222013829, the last paragraph of its header (migrations.WayBack), leaves
 // the schema the release before runs: a store migrated through this migration and then run
 // through its way back holds the schema of a store migrated through the migration before it, and
 // an issue recorded while the column was gone reads the column's default, 0, the release before's

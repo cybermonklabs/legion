@@ -155,7 +155,7 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 // its own generation, none of the wait's columns, no merge snapshot and no start of its working
 // copy at its branch (branch_started_generation 0). A delivery it finds starts no working copy
 // anywhere. The test reads the database at this migration's own version, since
-// 20261221155250_branch_start_mark_removed drops branch_started_generation.
+// 20261222013829_branch_start_mark_removed drops branch_started_generation.
 //
 // The negative control is the migration without verifying in issues_phase_check: the write of
 // verifying after it is refused, and this test fails at it.
