@@ -50,7 +50,7 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 - **One more run of a job that failed outside the repository.** One retry per job and head across roles. Record the job link and log line on the pull request. The implementer fixes failures the change causes. The merger fixes a required failure reproduced on base in an unlinked pull request against base. Others do not wait.
 
-- **Use the task's working copy.** Run its `legion working-copy` command if given. Target that copy in commands. Use pod wrappers and your grants. Report refusals.
+- **Use the task's working copy.** Use the directory in `Working copy:`, or `$LEGION_WORKSPACE` if it names none. Run its `legion working-copy` command if given. Use pod wrappers and your grants. Report refusals.
 
 - **Before your turn's first commit.** Fetch the task branch. Start from the newest comparable local head, remote head or working-copy parent. Set aside edits you did not make or cannot attribute. Stop and tell the architect if fetch fails or heads diverge.
 
