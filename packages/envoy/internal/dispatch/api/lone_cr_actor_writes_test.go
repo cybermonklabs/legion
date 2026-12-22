@@ -15,8 +15,9 @@ const actorWriter = "session-actor-writer"
 
 // An actor's id is stored unchanged. Author checks still compare exact session identities: a
 // spelling with a CR is not the plain author's id, but it can write and correct its own post.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	live := &liveRegistry{}
 	handler, database, _ := claimHandler(t, live)
@@ -192,8 +193,9 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 
 // Follower paths keep their existing trims. The trimmed id is the stored key and event's id;
 // the warning names the mounted route, never the request path containing the untrimmed id.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	handler, database := newTestHandlerWithStore(t)
 	handler = eachIdentifierCaller(handler)
@@ -256,8 +258,9 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 
 // Personal tokens keep the existing session trims in both the query and the body. Equal v2
 // answered and declined PUTs keep their old act and append no event, even if the new id holds a CR.
+//
+//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
 	handler, database := newTestHandlerWithStore(t)
 	handler = eachIdentifierCaller(handler)
