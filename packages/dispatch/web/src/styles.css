@@ -1288,11 +1288,6 @@ html[data-issue-page-drawn]
   margin-bottom: 0.5rem;
 }
 
-/* Keep the single-line footprint when the type label shares the row with attributes. */
-:is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
-  min-block-size: 17px;
-}
-
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
   min-height: 17px;
 }
