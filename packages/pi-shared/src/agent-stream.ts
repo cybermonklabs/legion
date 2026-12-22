@@ -53,6 +53,7 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import { contentText } from "./card-content";
+import { LOOP_SLICE_MS, LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
@@ -224,12 +225,6 @@ export interface AgentStreamPublisherDeps {
    *  transcript again. */
   readonly failed?: (error: unknown) => void;
 }
-
-/** How long one slice of the read of the whole transcript (`#continueOrdering`) holds the event
- *  loop before the read goes on in a later turn of it: a Stop or a Send waits no longer, and while a
- *  streaming turn keeps the loop busy each turn of it advances the read by one slice, so a shorter
- *  slice holds back the viewer's first frame. */
-const ORDER_SLICE_MS = 50;
 
 /** The longest transcript placed in the call that asks for it, so a viewer of a short session is
  *  armed at once; a longer one is placed in slices, since a long session's hundreds of thousands of
@@ -1299,7 +1294,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261221-175147 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261221-184018 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,
@@ -1615,7 +1610,7 @@ export class AgentStreamPublisher {
 
   /**
    * Runs the read of the whole transcript a partial restore left (`#orderWalk` over
-   * `#pendingOrder`) for one slice of the event loop, until `ORDER_SLICE_MS` has passed after a
+   * `#pendingOrder`) for one slice of the event loop, until `LOOP_SLICE_MS` has passed after a
    * message; the read of a transcript no longer than `ORDER_UNSLICED_MESSAGES` is one slice. A
    * read that ends in the slice changes the ring as one call would, a viewer that watches seeing
    * each move. One that does not leaves the ring unarmed and goes on in a later turn of the loop,
@@ -1631,7 +1626,7 @@ export class AgentStreamPublisher {
     if (pending === undefined) return false;
     this.#ordering ??= this.#orderWalk(pending);
     const walk = this.#ordering;
-    const until = performance.now() + ORDER_SLICE_MS;
+    const until = performance.now() + LOOP_SLICE_MS;
     try {
       for (;;) {
         const step = walk.next();
@@ -2138,19 +2133,16 @@ export class AgentStreamPublisher {
       };
       this.#pageIndex = index;
     }
-    let sliceStart = performance.now();
+    const slice = new LoopSlice();
     while (index.read < messages.length) {
       const position = index.read;
       const raw = messages[position];
       const entry = raw === undefined ? undefined : this.#placeNext(index.walk, raw, positionOf);
       if (entry !== undefined) index.rows.add(entry.key, entry.at, position);
       index.read = position + 1;
-      if (performance.now() - sliceStart < ORDER_SLICE_MS) continue;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setImmediate(resolve);
-      await promise;
+      if (!slice.spent) continue;
+      await slice.next();
       if (this.#attachedHistory() !== history || !this.watched) return undefined;
-      sliceStart = performance.now();
     }
     return index;
   }

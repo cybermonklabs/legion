@@ -3,7 +3,7 @@ import { customData } from "@legion/pi-shared/custom-entry";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { storedFacts, storedTag } from "@legion/pi-shared/read-once";
+import { storedFacts } from "@legion/pi-shared/read-once";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
@@ -132,13 +132,6 @@ function writtenMessageOf(message: object): string | undefined {
 function writtenMessage(entry: unknown): string | undefined {
   const message = writtenCandidate(entry);
   return message === undefined ? undefined : writtenMessageOf(message);
-}
-
-/** The tag of `entry` when it is a user message, read once per process (`storedFacts`). */
-export function userMessageTag(entry: unknown): string | undefined {
-  const message = writtenCandidate(entry);
-  if (message === undefined || !("role" in message) || message.role !== "user") return undefined;
-  return storedTag(message);
 }
 
 /** The Dispatch messages the host wrote, of each entry that names one (`writtenMessage`), walked

@@ -22839,9 +22839,9 @@ describe("envoy OMP extension", () => {
       });
       let pages = 0;
       // Up to two pages, while the history holds older rows.
-      const twoPages = async (earlier: string | undefined) => {
+      const twoPages = async (earlier: string | null | undefined) => {
         let cursor = earlier;
-        for (let page = 0; page < 2 && cursor !== undefined; page++) {
+        for (let page = 0; page < 2 && typeof cursor === "string"; page++) {
           const before = new Map(reads);
           const read = await controlAnswer(
             { type: "history", v: 1, before: cursor },
@@ -23014,6 +23014,71 @@ describe("envoy OMP extension", () => {
       expect(afterCut(third.frames)).toBe(true);
       expect(Math.max(...times(third.frames))).toBeLessThan(Math.min(...times(cleared.frames)));
       expect(readsBefore()).toBe(earlierReads);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a page read from the transcript once the ring evicts hands the next page the array it indexed", async () => {
+      const session = "ses_delivery";
+      // The page index walks the messages the source hands: note each message a read reaches.
+      let reached = new Set<string>();
+      const counted = (message: Record<string, unknown>, text: string) =>
+        new Proxy(message, {
+          get(target, key, receiver) {
+            if (key === "role") reached.add(text);
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(3, new Map(), "e", session);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-evicted", { branch, entries });
+      await armedReplay();
+
+      // The session outgrows the ring while a viewer watches, so pages read the transcript, which
+      // holds more than two pages beyond it.
+      let parentId = String(branch.at(-1)?.id);
+      let at = Date.now();
+      for (let index = 0; index < AGENT_STREAM_LIMITS.historyMessages * 3 + 50; index += 1) {
+        at += 1;
+        const text = `Turn ${index}.`;
+        const message = counted(
+          { role: "user", content: [{ type: "text", text }], timestamp: at },
+          text
+        );
+        const id = `evicted-${index}`;
+        const entry = {
+          type: "message",
+          id,
+          parentId,
+          timestamp: new Date(at).toISOString(),
+          message,
+        };
+        parentId = id;
+        branch.push(entry);
+        entries.push(entry);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-evicted-replay");
+      expect(typeof replay.earlier).toBe("string");
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-evicted-1"
+      );
+      expect(typeof first.earlier).toBe("string");
+
+      reached = new Set();
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-evicted-2"
+      );
+      const answered = new Set(
+        second.frames.flatMap((frame) =>
+          frame.kind === "message"
+            ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : []
+        )
+      );
+      expect(answered.size).toBeGreaterThan(0);
+      expect([...reached].filter((text) => !answered.has(text))).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

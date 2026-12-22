@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { grownWalk } from "./grown-fold";
+import { LOOP_SLICE_MS } from "./loop-slice";
 
 /** `count` entries from one root, each its own object, as the host keeps a session's entries. */
 const entriesOf = (count: number, prefix: string) =>
@@ -51,7 +52,7 @@ test("an advance folds what an array gained so the next call folds none of it, a
     const { id } = entry as { id: string };
     read.push(id);
     // Each entry takes long enough that the advance yields between entries.
-    const end = performance.now() + 11;
+    const end = performance.now() + LOOP_SLICE_MS + 1;
     while (performance.now() < end) {}
     return id;
   });

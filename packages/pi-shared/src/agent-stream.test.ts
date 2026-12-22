@@ -14,7 +14,7 @@ import {
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
-
+import { olderEvents } from "../test/slow-events";
 import {
   type AgentStreamContextTiming,
   type AgentStreamEvent,
@@ -3150,19 +3150,7 @@ describe("a row's place in the conversation", () => {
     "a draft a viewer has read that its host commits once a restore's read began stands after the rows the read places at its place, and a row the journal places after the arm after it (%s)",
     async (_read, count, micros) => {
       // Events behind the restored tail, each read taking `micros` µs.
-      const older = Array.from({ length: count }, (_, index) =>
-        Object.defineProperty(
-          { id: `older-${index}`, origin: "Oh My Pi", role: "event", timestamp: 50 },
-          "tag",
-          {
-            get() {
-              const end = performance.now() + micros / 1_000;
-              while (performance.now() < end);
-              return undefined;
-            },
-          }
-        )
-      );
+      const older = olderEvents(count, micros);
       const { publisher } = journalHarness();
       publisher.attachHistory("s1", { read: () => undefined }, () => true);
       publisher.noteViewer();

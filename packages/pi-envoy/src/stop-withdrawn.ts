@@ -1,6 +1,6 @@
 import { customData } from "@legion/pi-shared/custom-entry";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
-import { userMessageTag } from "./untaken-messages";
+import { storedTag } from "@legion/pi-shared/read-once";
 
 /** A private transcript entry for Dispatch inputs removed by a successful Stop abort call. */
 export const STOP_WITHDRAWN_ENTRY = "envoy-stop-withdrawn";
@@ -12,7 +12,7 @@ export interface StopWithdrawn {
 }
 
 /** What one entry says of a Stop's withdrawals: the messages a Stop withdrew, or the message a
- *  later typed user turn took (its tag, read once per process: `userMessageTag`). */
+ *  later typed user turn took (its tag, read once per process: `storedTag`). */
 type WithdrawalEvent = { readonly withdrew: readonly string[] } | { readonly took: string };
 
 const withdrawalEvents = grownWalk((entry): WithdrawalEvent | undefined => {
@@ -26,7 +26,12 @@ const withdrawalEvents = grownWalk((entry): WithdrawalEvent | undefined => {
   ) {
     return { withdrew: data.messageIds };
   }
-  const tag = userMessageTag(entry);
+  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
+  if (entry.type !== "message" || !("message" in entry)) return undefined;
+  const message = entry.message;
+  if (typeof message !== "object" || message === null) return undefined;
+  if (!("role" in message) || message.role !== "user") return undefined;
+  const tag = storedTag(message);
   return tag === undefined ? undefined : { took: tag };
 });
 

@@ -54,7 +54,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
 
-- A history page does work in proportion to its page, not to the history: the agent stream places the transcript's rows once, keeps them in place order while the source hands the same array of messages, and walks only the rows that array gains (`AgentStreamPublisher`'s page index).
+- While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.

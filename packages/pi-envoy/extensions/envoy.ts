@@ -4690,7 +4690,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       const activeMessages = (): unknown[] | undefined => {
         const read = readActive();
-        return read === undefined || Array.isArray(read) ? read : [...read];
+        if (read === undefined || Array.isArray(read)) return read;
+        const messages = [...read];
+        // A projection read to its end is kept, and the next read grows and hands that array:
+        // hand it now too, so the publisher's page index is not built again over a copy.
+        return projected?.messages ?? messages;
       };
       if (hasEarlier) whole = readActive;
       ring.attachHistory(

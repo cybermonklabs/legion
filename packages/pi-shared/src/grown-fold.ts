@@ -1,3 +1,5 @@
+import { LoopSlice } from "./loop-slice";
+
 /** What a `grownFold` has walked of one array: how far, the entry it ended at, and its state. */
 interface Walk<S> {
   length: number;
@@ -7,9 +9,6 @@ interface Walk<S> {
 
 /** How many arrays of one session a `grownFold` keeps a walk of: a reader is handed one kind. */
 const WALKS_KEPT = 4;
-
-/** How long `GrownFold.advance` folds before it lets the event loop run. */
-const SLICE_MS = 10;
 
 /** A fold of a session's entries that folds only what an array gained since its last walk. */
 export interface GrownFold<S> {
@@ -74,7 +73,7 @@ export function grownFold<S>(
   const advance = async (entries: readonly unknown[]): Promise<void> => {
     const walk = walkOf(entries);
     if (walk === undefined) return;
-    let sliceStart = performance.now();
+    const slice = new LoopSlice();
     // A call can take the walk past `entries` while this one yields, or along another array: it
     // goes on only while the walk still ends where `entries` holds its tip.
     while (
@@ -82,9 +81,7 @@ export function grownFold<S>(
       (walk.length === 0 || entries[walk.length - 1] === walk.tip)
     ) {
       stepNext(walk, entries);
-      if (performance.now() - sliceStart < SLICE_MS) continue;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      sliceStart = performance.now();
+      if (slice.spent) await slice.next();
     }
   };
   return Object.assign(fold, { advance });

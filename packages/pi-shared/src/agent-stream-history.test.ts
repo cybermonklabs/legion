@@ -14,6 +14,7 @@ import {
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
+import { olderEvents } from "../test/slow-events";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
@@ -34,6 +35,16 @@ interface AssistantMessage extends AssistantMetadata {
 const assistant = (timestamp: number, text: string): AssistantMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
+  timestamp,
+});
+
+/** A row of the transcript whose role read adds it to `read()`, the set a test counts reads into:
+ *  each row once however many of its fields a page read. */
+const countedRow = (timestamp: number, read: () => Set<object>): AssistantMetadata => ({
+  get role(): "assistant" {
+    read().add(this);
+    return "assistant";
+  },
   timestamp,
 });
 
@@ -418,15 +429,9 @@ test("indexed history reads bodies only until the page reaches its byte budget",
 // source's array gains are read once, as they come.
 test("after the first page, a page reads no transcript row again, and rows the source's array gains are read once", async () => {
   const stream = publisher();
-  // The messages a page read, each once however many of its fields it read.
+  // The messages a page read.
   let read = new Set<object>();
-  const row = (timestamp: number): AssistantMetadata => ({
-    get role(): "assistant" {
-      read.add(this);
-      return "assistant";
-    },
-    timestamp,
-  });
+  const row = (timestamp: number) => countedRow(timestamp, () => read);
   const messages = Array.from({ length: 5_000 }, (_, index) => row(index + 1));
   const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
     messages,
@@ -504,25 +509,12 @@ test("a page whose walk of the transcript a later page's read overtook places it
   const reads: number[] = [];
   const read = () => {
     const at = reads.push(0) - 1;
+    // Read once each time the row is read, and slow enough that a walk of the array takes more
+    // than one slice of the event loop.
     return materializedHistory(
-      Array.from({ length: count }, (_, index) =>
-        Object.defineProperties(
-          { content: `older ${index}`, id: `older-${index}`, origin: "Oh My Pi" },
-          {
-            role: { enumerable: true, value: "event" },
-            timestamp: { enumerable: true, value: 50 },
-            // Read once each time the row is read, and slow enough that a walk of the array takes
-            // more than one slice of the event loop.
-            tag: {
-              get() {
-                reads[at] = (reads[at] ?? 0) + 1;
-                spin(5);
-                return undefined;
-              },
-            },
-          }
-        )
-      )
+      olderEvents(count, 5, () => {
+        reads[at] = (reads[at] ?? 0) + 1;
+      })
     );
   };
   const stream = publisher();
@@ -544,13 +536,7 @@ test("the page index goes with the watch: the first page after a viewer arms a l
   let now = 1_000;
   const stream = new AgentStreamPublisher({ now: () => now, publish: () => undefined });
   let read = new Set<object>();
-  const row = (timestamp: number): AssistantMetadata => ({
-    get role(): "assistant" {
-      read.add(this);
-      return "assistant";
-    },
-    timestamp,
-  });
+  const row = (timestamp: number) => countedRow(timestamp, () => read);
   const messages = Array.from({ length: 1_000 }, (_, index) => row(index + 1));
   const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
     messages,
@@ -864,30 +850,12 @@ test("a viewer is armed only once the whole transcript can be read, and is never
   ]);
 });
 
-/** Holds the event loop for about `micros` microseconds. */
-function spin(micros: number): void {
-  const end = performance.now() + micros / 1_000;
-  while (performance.now() < end);
-}
-
-/** `compacted`'s transcript behind `count` older events, as a long session's history stands
- *  behind its live context: each event's read takes about 5 µs of the event loop, as a cold read
- *  of a stored message takes longer than a read of one in memory, and is counted. */
+/** `compacted`'s transcript behind `count` older events (`olderEvents`), each read taking about
+ *  5 µs of the event loop and counted. */
 function longCompacted(count: number): { cut: number; reads: () => number; transcript: unknown[] } {
   let reads = 0;
-  const older = Array.from({ length: count }, (_, index) => {
-    const event = { content: `older ${index}`, id: `older-${index}`, origin: "Oh My Pi" };
-    return Object.defineProperties(event, {
-      role: { enumerable: true, value: "event" },
-      timestamp: { enumerable: true, value: 50 },
-      tag: {
-        get() {
-          reads += 1;
-          spin(5);
-          return undefined;
-        },
-      },
-    });
+  const older = olderEvents(count, 5, () => {
+    reads += 1;
   });
   const { cut, transcript } = compacted();
   return { cut: count + cut, reads: () => reads, transcript: [...older, ...transcript] };
