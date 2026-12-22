@@ -1,15 +1,15 @@
+//go:build testhooks
+
 package refs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
-	"testing"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,13 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestStatementTimings measures this package's changed statements on the seeded measurement
-// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, so
-// CI never runs a measurement; api/search_bench_test.go and api/related_recall_test.go are gated
-// the same way.
+// MeasureStatements measures the changed reference reads on a seeded database.
 //
 // A pair of one text with itself measures no change and passes or fails by chance, so a read whose
 // text is main's is no pair of main's text against the head's: refs.Edges' out reads and
@@ -46,7 +42,7 @@ import (
 //     with the most replies, subjects.AnchoredDocument as the route reads it, the ask whose
 //     current parts most links end at, the same ask as its panel reads it, and the comment whose
 //     current blocks most links end at. The before side is main's statement for the same Query,
-//     held in graph_test.go letter for letter as b459fa923705 wrote it and bound with the
+//     frozen in measurement_oracles.go and bound with the
 //     arguments its comment names; the after side is the statement readEdgeRows sends at the
 //     head, recorded as it sent it, and it must bind the node, the ids and the lists main's binds,
 //     in its own order and with the acting credential (headArgs). Both texts run on
@@ -61,8 +57,8 @@ import (
 //   - refs.Closure, the references read, is a strict series pair (PairSeries) over each of two
 //     subjects: subjects.Issue, and the issue of the largest project with the most link rows into
 //     it and its own content (linksIntoIssue), the worst case for the in statement. The before
-//     side is mainClosureQuery, main's eight-hop statement, held in closure_test.go letter for
-//     letter; the after side is every statement Closure sends for the subject, recorded as it
+//     side is mainClosureQuery, main's frozen eight-hop statement; the after side is every
+//     statement Closure sends for the subject, recorded as it
 //     sent them (the out statement, the in statement and each loader that names their nodes),
 //     each after the set_config statement the route's budget sends before it
 //     (closureBudgetStatement). Both texts run on this release's schema, so one database holds
@@ -76,8 +72,8 @@ import (
 //     is held to no bound: it reads the links into the issue and its own content, new work that
 //     no statement of main did, so it has no before side.
 //   - The four loaders the change keys, loadCommentNodes, loadAskNodes, loadMessageNodes and
-//     loadBlockNodes, are bounded pairs (PairWithin): main's statement, held in graph_test.go
-//     letter for letter, against the head's, recorded as the loader sent it for the same ids
+//     loadBlockNodes, are bounded pairs (PairWithin): the frozen statements in measurement_oracles.go
+//     against the head's, recorded as the loader sent it for the same ids
 //     (timedLoader.statement). They are bounded because the change keys their reads, each join
 //     a probe by key that stops at its first row, rather than making them faster, so a slower
 //     head is a regression and a faster one is not required. The bound is main's median times
@@ -132,51 +128,68 @@ import (
 // before it spends its time on the others. An empty list of a loader fails the run, naming the
 // loader (loaderList.pair, timedLoader.passedBy).
 //
-// The fixture is written after every other pair, so they measure the seed as it is, and through
-// a connection of its own, since the runner's connection is for reading (benchtime.Runner.Conn);
-// it is committed and analyzed for its pairs, and t.Cleanup deletes it.
-//
-//nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
-func TestStatementTimings(t *testing.T) {
-	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
+// The probe fixture is written after every other pair, through a separate connection, and
+// removed when the command returns.
+func MeasureStatements(ctx context.Context, databaseURL string, out io.Writer) (result error) {
+	runner, err := benchtime.Connect(ctx, databaseURL, out)
+	if err != nil {
+		return err
+	}
+	defer runner.Close()
+	m := statementMeasurements{ctx: ctx, out: out, runner: runner}
 	subjects := runner.Subjects()
 
 	// The issue read's count: one issue's inbound edges, the number its page carries.
 	issueCount, ok := backlinkCountSQL("issue", nil, false)
 	if !ok {
-		t.Fatal("backlinkArms declares no arm for an issue, so the issue read's count has no statement")
+		return errors.New("backlinkArms declares no arm for an issue, so the issue read's count has no statement")
 	}
 	issueIDs := []string{subjects.Issue}
-	runner.Pair(t, "refs.BacklinkCounts over an issue",
+	result = errors.Join(result, runner.Pair("refs.BacklinkCounts over an issue",
 		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
-		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
+		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}}))
 
 	// The ask page's count: every ask of one issue at once, each ask's own clarification thread
 	// and its own parts excluded, which is what the page's cards show. Its subject is the issue
 	// carrying the most asks, read from the database rather than taken from subjects.Issue: the
 	// heavily linked issue the other readings bind is linked by children and blockers, and
 	// carries no ask.
-	askIDs := askPageSubject(t, runner)
+	askIDs, err := m.askPageSubject()
+	if err != nil {
+		return errors.Join(result, err)
+	}
 	askCount, ok := backlinkCountSQL("ask", AskBacklinkExclusions, false)
 	if !ok {
-		t.Fatal("backlinkArms declares no arm for an ask, so the ask page's count has no statement")
+		return errors.Join(result, errors.New("backlinkArms declares no arm for an ask, so the ask page's count has no statement"))
 	}
-	runner.Pair(t, "refs.BacklinkCounts over an issue's asks",
+	result = errors.Join(result, runner.Pair("refs.BacklinkCounts over an issue's asks",
 		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
-		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
+		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}}))
 
 	// The edges pairs' subjects, each with the count it was chosen by.
-	message := timingSubject(t, runner, "the root message with the most replies", "replies", `
+	message, err := m.timingSubject("the root message with the most replies", "replies", `
 		select m.id::text, count(*) from messages m join messages r on r.in_reply_to = m.id
 		where m.in_reply_to is null
 		group by m.id order by count(*) desc, m.id limit 1`)
-	ask := itemBlocksSubject(t, runner, ItemAsk)
-	comment := itemBlocksSubject(t, runner, ItemComment)
-	document := timingSubject(t, runner, "subjects.AnchoredDocument, by its ref_key", "links that end at its current blocks", `
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	ask, err := m.itemBlocksSubject(ItemAsk)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	comment, err := m.itemBlocksSubject(ItemComment)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	document, err := m.timingSubject("subjects.AnchoredDocument, by its ref_key", "links that end at its current blocks", `
 		select a.ref_key, (select count(*) from document_blocks d
 		                   join graph_edges g on g.to_kind = 'block' and g.to_id = d.node_id
 		                   where d.artifact_id = a.id)
 		from artifacts a where a.id = $1::uuid`, subjects.AnchoredDocument)
+	if err != nil {
+		return errors.Join(result, err)
+	}
 
 	part := []string{"part_of"}
 	// The acting credential every head statement binds: somebody who proves no author, as the
@@ -210,93 +223,153 @@ func TestStatementTimings(t *testing.T) {
 	// different arguments stops the run before it spends its time on the others.
 	strictSides := make([][2]benchtime.Statement, len(strict))
 	for index, read := range strict {
-		strictSides[index][0], strictSides[index][1] = read.sides(t, runner)
+		before, after, err := read.sides(m.ctx, runner.Conn())
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		strictSides[index] = [2]benchtime.Statement{before, after}
 	}
-	referencedByBefore, referencedByAfter := referencedBy.sides(t, runner)
+	referencedByBefore, referencedByAfter, err := referencedBy.sides(m.ctx, runner.Conn())
+	if err != nil {
+		return errors.Join(result, err)
+	}
 	for index, read := range strict {
-		runner.Pair(t, read.name, strictSides[index][0], strictSides[index][1])
+		result = errors.Join(result, runner.Pair(read.name, strictSides[index][0], strictSides[index][1]))
 	}
-	runner.PairWithin(t, referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter})
+	result = errors.Join(result, runner.PairWithin(referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter}))
 
 	// The references read over its two subjects, and the four loaders it keys over the lists the
 	// graph read passes them. Every read is recorded, its subject or its list logged, before the
 	// first of them is measured.
-	mostLinked := timingSubject(t, runner, "the issue of "+subjects.Project+" with the most link rows into it and its own content",
+	mostLinked, err := m.timingSubject("the issue of "+subjects.Project+" with the most link rows into it and its own content",
 		"link rows into it and its own content", `
 		select i.key, `+linksIntoIssue("i.key")+` from issues i
 		where i.project_key = $1
 		order by 2 desc, i.key limit 1`, subjects.Project)
-	closures := []closureRead{
-		readClosure(t, runner, "subjects.Issue", subjects.Issue),
-		readClosure(t, runner, "the issue with the most links into it and its own content", mostLinked),
+	if err != nil {
+		return errors.Join(result, err)
 	}
-	documentRead := recordGraphRead(t, runner, "the anchored document's read", documentQuery)
-	messageRead := recordGraphRead(t, runner, "the root message's read", messageQuery)
-	comments := commentLoader.passedBy(t, runner, documentRead)
-	lists := []loaderList{
-		comments,
-		askLoader.passedBy(t, runner, documentRead),
-		blockLoader.passedBy(t, runner, documentRead),
-		messageLoader.passedBy(t, runner, messageRead),
+	first, err := m.readClosure("subjects.Issue", subjects.Issue)
+	if err != nil {
+		return errors.Join(result, err)
 	}
-	for _, closure := range closures {
-		closure.measure(t, runner)
+	second, err := m.readClosure("the issue with the most links into it and its own content", mostLinked)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	documentRead, err := m.recordGraphRead("the anchored document's read", documentQuery)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	messageRead, err := m.recordGraphRead("the root message's read", messageQuery)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	var lists [4]loaderList
+	for index, loader := range [...]timedLoader{commentLoader, askLoader, blockLoader, messageLoader} {
+		read := documentRead
+		if index == 3 {
+			read = messageRead
+		}
+		lists[index], err = loader.passedBy(m, read)
+		if err != nil {
+			return errors.Join(result, err)
+		}
+	}
+	for _, closure := range [...]closureRead{first, second} {
+		result = errors.Join(result, closure.measure(runner))
 	}
 	for _, list := range lists {
-		list.measure(t, runner)
+		result = errors.Join(result, list.measure(m))
 	}
 	// The comment loader at the first 1,000 ids of its list, or at the whole list where the read
 	// passes fewer, which its name then counts.
-	comments.pair(t, runner, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))])
+	comments := lists[0]
+	result = errors.Join(result, comments.pair(m, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))]))
 
 	// The index pairs on subjects.Issue, after the plan under each side's Setup is known to read
 	// the index that Setup builds.
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", subjects.Issue, false)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", subjects.Issue, false)
+	if err := m.requireTargetIndexRead(mainsTargetIndex, "block_refs_to", subjects.Issue, false); err != nil {
+		return errors.Join(result, err)
+	}
+	if err := m.requireTargetIndexRead(headsTargetIndex, "block_refs_to_source", subjects.Issue, false); err != nil {
+		return errors.Join(result, err)
+	}
 	issueEdges := []any{"issue", subjects.Issue}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue, under main's index of targets",
+	result = errors.Join(result, runner.PairWithin("refs.BacklinkCounts over an issue, under main's index of targets",
 		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
-	runner.PairWithin(t, "refs.Edges in, the issue, under main's index of targets",
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}}))
+	result = errors.Join(result, runner.PairWithin("refs.Edges in, the issue, under main's index of targets",
 		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
+		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}}))
 
 	// The probe fixture's pairs, after every pair that measures the seed as it is.
-	fixture := writeProbeFixture(t)
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue, true)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
-	probeEdges := []any{"issue", fixture.issue}
-	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
+	conn, err := openProbeConnection(ctx, databaseURL)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	if err := removeProbeFixture(ctx, conn); err != nil {
+		return errors.Join(result, err)
+	}
+	defer func() {
+		cleanup := context.WithoutCancel(ctx)
+		result = errors.Join(result, removeProbeFixture(cleanup, conn))
+		if _, err := conn.Exec(cleanup, probeFixtureAnalyze); err != nil {
+			result = errors.Join(result, fmt.Errorf("remove the probe fixture: %s: %w", probeFixtureAnalyze, err))
+		}
+	}()
+	issue, err := m.writeProbeFixture(conn)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	if err := m.requireTargetIndexRead(mainsTargetIndex, "block_refs_to", issue, true); err != nil {
+		return errors.Join(result, err)
+	}
+	if err := m.requireTargetIndexRead(headsTargetIndex, "block_refs_to_source", issue, true); err != nil {
+		return errors.Join(result, err)
+	}
+	probeEdges := []any{"issue", issue}
+	return errors.Join(result, runner.Pair("refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
-		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
+		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex}))
+}
+
+type statementMeasurements struct {
+	ctx    context.Context
+	out    io.Writer
+	runner *benchtime.Measurement
+}
+
+func (m statementMeasurements) logf(format string, args ...any) {
+	fmt.Fprintf(m.out, format+"\n", args...)
 }
 
 // askPageSubject is every ask of the issue that carries the most, the set the ask page counts
 // backlinks for in one call. The issue is read from the database so the measurement follows a
 // re-seed, and a database with no ask at all fails the run rather than measuring a count over an
 // empty array, which answers no row whatever the statement reads.
-func askPageSubject(t *testing.T, runner *benchtime.Runner) []string {
-	t.Helper()
+func (m statementMeasurements) askPageSubject() ([]string, error) {
 	var issueKey string
-	if err := runner.Conn().QueryRow(context.Background(), `
+	if err := m.runner.Conn().QueryRow(m.ctx, `
 		select issue_key from asks where issue_key is not null
 		group by issue_key order by count(*) desc, issue_key limit 1
 	`).Scan(&issueKey); err != nil {
-		t.Fatalf("read the issue carrying the most asks: %v", err)
+		return nil, fmt.Errorf("read the issue carrying the most asks: %w", err)
 	}
-	rows, err := runner.Conn().Query(context.Background(),
+	rows, err := m.runner.Conn().Query(m.ctx,
 		`select a.id::text from asks a where a.issue_key = $1 order by a.created_at, a.id`, issueKey)
 	if err != nil {
-		t.Fatalf("read %s's asks: %v", issueKey, err)
+		return nil, fmt.Errorf("read %s's asks: %w", issueKey, err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read %s's asks: %v", issueKey, err)
+		return nil, fmt.Errorf("read %s's asks: %w", issueKey, err)
 	}
 	if len(ids) == 0 {
-		t.Fatalf("%s holds no ask, so the ask page's count has no subject", issueKey)
+		return nil, fmt.Errorf("%s holds no ask, so the ask page's count has no subject", issueKey)
 	}
-	return ids
+	return ids, nil
 }
 
 // timingSubject reads one node a pair reads, with statement, which answers the node's id and the
@@ -304,19 +377,18 @@ func askPageSubject(t *testing.T, runner *benchtime.Runner) []string {
 // the count is 0 or the statement answers no row: a read of a node nothing of that kind ends at
 // measures reads that answer nothing, and the seed then holds no subject of the kind the pair is
 // about.
-func timingSubject(t *testing.T, runner *benchtime.Runner, what, counted, statement string, args ...any) string {
-	t.Helper()
+func (m statementMeasurements) timingSubject(what, counted, statement string, args ...any) (string, error) {
 	var id string
 	var count int64
-	err := runner.Conn().QueryRow(context.Background(), statement, args...).Scan(&id, &count)
+	err := m.runner.Conn().QueryRow(m.ctx, statement, args...).Scan(&id, &count)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read %s: %v", what, err)
+		return "", fmt.Errorf("read %s: %w", what, err)
 	}
 	if count == 0 {
-		t.Fatalf("%s: 0 %s, so a pair over it measures reads that answer nothing", what, counted)
+		return "", fmt.Errorf("%s: 0 %s, so a pair over it measures reads that answer nothing", what, counted)
 	}
-	t.Logf("timing subject, %s: %s, %d %s", what, id, count, counted)
-	return id
+	m.logf("timing subject, %s: %s, %d %s", what, id, count, counted)
+	return id, nil
 }
 
 // itemBlocksSubject is the item of kind whose current blocks most links end at. What it counts
@@ -327,17 +399,16 @@ func timingSubject(t *testing.T, runner *benchtime.Runner, what, counted, statem
 // current, and the replies whose replies_to_block names the block (comments for a comment's
 // block or an ask's part, told apart by the prefix). Those are the rows the keyed arm reads, so
 // the subject is the item that arm reads most of.
-func itemBlocksSubject(t *testing.T, runner *benchtime.Runner, kind ItemKind) string {
-	t.Helper()
+func (m statementMeasurements) itemBlocksSubject(kind ItemKind) (string, error) {
 	tables, err := kind.tables()
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	blocks := "current blocks"
 	if kind == ItemAsk {
 		blocks = "current parts"
 	}
-	return timingSubject(t, runner, "the "+string(kind)+" whose "+blocks+" most links end at", "links", `
+	return m.timingSubject("the "+string(kind)+" whose "+blocks+" most links end at", "links", `
 		select b.`+tables.item+`::text, count(*) from `+tables.blocks+` b
 		join graph_edges g on g.to_kind = '`+kind.BlockKind()+`' and g.to_id = b.node_id
 		where b.position is not null
@@ -345,7 +416,7 @@ func itemBlocksSubject(t *testing.T, runner *benchtime.Runner, kind ItemKind) st
 }
 
 // timedEdgesRead is one edges pair: its name, the Query the head's read is for, main's held
-// statement for that Query with the arguments its comment in graph_test.go names, in order, and
+// statement for that Query with the arguments its comment in measurement_oracles.go names, in order, and
 // the arguments the head's statement binds for the same Query: the same node, ids and lists, the
 // node's kind written into its text and not bound, and the acting credential beside them.
 type timedEdgesRead struct {
@@ -361,21 +432,20 @@ type timedEdgesRead struct {
 // recorded as it sent it, text and arguments. The run fails unless the head binds read.headArgs,
 // the node and the lists main's statement is bound with, since sides that read different nodes
 // measure no change of text.
-func (read timedEdgesRead) sides(t *testing.T, runner *benchtime.Runner) (benchtime.Statement, benchtime.Statement) {
-	t.Helper()
-	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, read.query); err != nil {
-		t.Fatalf("%s: read the head's statement: %v", read.name, err)
+func (read timedEdgesRead) sides(ctx context.Context, conn *pgx.Conn) (benchtime.Statement, benchtime.Statement, error) {
+	recorder := &statementRecorder{Queryer: conn}
+	if _, err := readEdgeRows(ctx, recorder, model.Actor{}, read.query); err != nil {
+		return benchtime.Statement{}, benchtime.Statement{}, fmt.Errorf("%s: read the head's statement: %w", read.name, err)
 	}
 	if len(recorder.statements) != 1 {
-		t.Fatalf("%s: readEdgeRows sent %d statements; the pair measures its one", read.name, len(recorder.statements))
+		return benchtime.Statement{}, benchtime.Statement{}, fmt.Errorf("%s: readEdgeRows sent %d statements; the pair measures its one", read.name, len(recorder.statements))
 	}
 	head := recorder.statements[0]
 	if !reflect.DeepEqual(head.args, read.headArgs) {
-		t.Fatalf("%s: the head's statement binds %#v, and not %#v, the node and the lists main's held statement is bound with (%#v)",
+		return benchtime.Statement{}, benchtime.Statement{}, fmt.Errorf("%s: the head's statement binds %#v, and not %#v, the node and the lists main's held statement is bound with (%#v)",
 			read.name, head.args, read.headArgs, read.mainArgs)
 	}
-	return benchtime.Statement{SQL: read.main, Args: read.mainArgs}, benchtime.Statement{SQL: head.sql, Args: head.args}
+	return benchtime.Statement{SQL: read.main, Args: read.mainArgs}, benchtime.Statement{SQL: head.sql, Args: head.args}, nil
 }
 
 // linksIntoIssue is a statement's count of the link rows that end at the issue whose key issue
@@ -434,47 +504,47 @@ type closureRead struct {
 // out and in the read answers, and the rows mainClosureQuery answers for it. It fails unless the
 // read sent its out statement and then its in statement first, which the out and the in
 // measurements read alone.
-func readClosure(t *testing.T, runner *benchtime.Runner, name, issue string) closureRead {
-	t.Helper()
-	ctx := context.Background()
+func (m statementMeasurements) readClosure(name, issue string) (closureRead, error) {
+	ctx, conn := m.ctx, m.runner.Conn()
 	var linksIn int64
-	if err := runner.Conn().QueryRow(ctx, `select `+linksIntoIssue("$1::text"), issue).Scan(&linksIn); err != nil {
-		t.Fatalf("%s: count the link rows into %s and its own content: %v", name, issue, err)
+	if err := conn.QueryRow(ctx, `select `+linksIntoIssue("$1::text"), issue).Scan(&linksIn); err != nil {
+		return closureRead{}, fmt.Errorf("%s: count the link rows into %s and its own content: %w", name, issue, err)
 	}
-	recorder := &statementRecorder{Queryer: runner.Conn()}
+	recorder := &statementRecorder{Queryer: conn}
 	references, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{})
 	if err != nil {
-		t.Fatalf("%s: read %s's references: %v", name, issue, err)
+		return closureRead{}, fmt.Errorf("%s: read %s's references: %w", name, issue, err)
 	}
 	sent := recorder.statements
 	if len(sent) < 2 || sent[0].sql != ClosureTag+linksOutQuery() || sent[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("%s: Closure sent %d statements for %s, and not its out statement and then its in statement first", name, len(sent), issue)
+		return closureRead{}, fmt.Errorf("%s: Closure sent %d statements for %s, and not its out statement and then its in statement first", name, len(sent), issue)
 	}
 	var mainRows, depthOne int64
-	if err := runner.Conn().QueryRow(ctx,
+	if err := conn.QueryRow(ctx,
 		`select count(*), count(*) filter (where m.depth = 1) from (`+mainClosureQuery+`) m`, issue).Scan(&mainRows, &depthOne); err != nil {
-		t.Fatalf("%s: count the rows mainClosureQuery answers for %s: %v", name, issue, err)
+		return closureRead{}, fmt.Errorf("%s: count the rows mainClosureQuery answers for %s: %w", name, issue, err)
 	}
-	t.Logf("closure subject, %s: %s, %d link rows into it and its own content; refs.Closure sent %d statements and answered %d links out and %d linked from; mainClosureQuery answers %d rows, %d of them at depth 1",
+	m.logf("closure subject, %s: %s, %d link rows into it and its own content; refs.Closure sent %d statements and answered %d links out and %d linked from; mainClosureQuery answers %d rows, %d of them at depth 1",
 		name, issue, linksIn, len(sent), len(references.Links), len(references.LinkedFrom), mainRows, depthOne)
-	return closureRead{name: name, issue: issue, sent: sent}
+	return closureRead{name: name, issue: issue, sent: sent}, nil
 }
 
-// measure runs read's three measurements (TestStatementTimings says why each is under its
-// protocol): the whole read against main's statement for the same issue, every statement Closure
+// measure runs the three closure measurements: the whole read against the oracle for the
+// same issue, every statement Closure
 // sent each after closureBudgetStatement, as the route sends them; the out statement alone
 // against the same; and the in statement alone, one side with no bound.
-func (read closureRead) measure(t *testing.T, runner *benchtime.Runner) {
-	t.Helper()
+func (read closureRead) measure(runner *benchtime.Measurement) error {
 	main := benchtime.Statement{SQL: mainClosureQuery, Args: []any{read.issue}}
 	whole := make([]benchtime.Statement, 0, 2*len(read.sent))
 	for _, statement := range read.sent {
 		whole = append(whole, closureBudgetStatement, benchtime.Statement{SQL: statement.sql, Args: statement.args})
 	}
 	out, in := read.sent[0], read.sent[1]
-	runner.PairSeries(t, "refs.Closure over "+read.name, main, whole)
-	runner.PairSeries(t, "refs.Closure's out statement over "+read.name, main, []benchtime.Statement{{SQL: out.sql, Args: out.args}})
-	runner.AfterSeries(t, "refs.Closure's in statement over "+read.name, []benchtime.Statement{{SQL: in.sql, Args: in.args}})
+	return errors.Join(
+		runner.PairSeries("refs.Closure over "+read.name, main, whole),
+		runner.PairSeries("refs.Closure's out statement over "+read.name, main, []benchtime.Statement{{SQL: out.sql, Args: out.args}}),
+		runner.AfterSeries("refs.Closure's in statement over "+read.name, []benchtime.Statement{{SQL: in.sql, Args: in.args}}),
+	)
 }
 
 // recordedGraphRead is a read of refs.Edges whose statements bind the loaders' lists: name, the
@@ -488,17 +558,16 @@ type recordedGraphRead struct {
 
 // recordGraphRead reads query's edges through a statementRecorder on the runner's connection, as
 // a graph read of the seed reads them.
-func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query Query) recordedGraphRead {
-	t.Helper()
-	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := Edges(context.Background(), recorder, model.Actor{}, query); err != nil {
-		t.Fatalf("%s, refs.Edges' %s read of %s %s: %v", name, query.Direction, query.Kind, query.ID, err)
+func (m statementMeasurements) recordGraphRead(name string, query Query) (recordedGraphRead, error) {
+	recorder := &statementRecorder{Queryer: m.runner.Conn()}
+	if _, err := Edges(m.ctx, recorder, model.Actor{}, query); err != nil {
+		return recordedGraphRead{}, fmt.Errorf("%s, refs.Edges' %s read of %s %s: %w", name, query.Direction, query.Kind, query.ID, err)
 	}
-	return recordedGraphRead{name: name, query: query, sent: recorder.statements}
+	return recordedGraphRead{name: name, query: query, sent: recorder.statements}, nil
 }
 
 // timedLoader is one of the four loaders the change keys: its name; the node kind resolveNodes
-// calls it for; the function; main's statement, held in graph_test.go; and the table, with the
+// calls it for; the function; the frozen statement; and the table, with the
 // loader's id as an expression over it, that fills the loader's list of 256 ids.
 type timedLoader struct {
 	name, kind string
@@ -519,14 +588,13 @@ var (
 // ids, as main's statement binds them, and the acting credential, and nothing else: the ids as
 // their array, which the block loader binds as the one id itself where it is passed one, under
 // the plan mode it names for more (blockNodesAddressed).
-func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
-	t.Helper()
-	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
-		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
+func (loader timedLoader) statement(m statementMeasurements, ids []string) (recordedStatement, error) {
+	recorder := &statementRecorder{Queryer: m.runner.Conn()}
+	if err := loader.load(m.ctx, recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
+		return recordedStatement{}, fmt.Errorf("%s over %s: %w", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {
-		t.Fatalf("%s sent %d statements; its pairs measure its one", loader.name, len(recorder.statements))
+		return recordedStatement{}, fmt.Errorf("%s sent %d statements; its pairs measure its one", loader.name, len(recorder.statements))
 	}
 	head := recorder.statements[0]
 	want := []any{ids, VisibilityArg(model.Actor{})}
@@ -534,9 +602,9 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 		_, want = blockNodesAddressed(ids, model.Actor{})
 	}
 	if !reflect.DeepEqual(head.args, want) {
-		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
+		return recordedStatement{}, fmt.Errorf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
 	}
-	return head
+	return head, nil
 }
 
 // loaderList is the ids a graph read passed a loader, in the order it passed them, and the read's
@@ -551,75 +619,80 @@ type loaderList struct {
 // statements read sent by the text loader sends for a list. It logs how many, and fails naming the
 // read and the loader when the read passed the loader no id, since the seed then holds no list a
 // graph read passes it.
-func (loader timedLoader) passedBy(t *testing.T, runner *benchtime.Runner, read recordedGraphRead) loaderList {
-	t.Helper()
-	text := loader.statement(t, runner, nil).sql
+func (loader timedLoader) passedBy(m statementMeasurements, read recordedGraphRead) (loaderList, error) {
+	loaded, err := loader.statement(m, nil)
+	if err != nil {
+		return loaderList{}, err
+	}
 	for _, statement := range read.sent {
-		if statement.sql != text {
+		if statement.sql != loaded.sql {
 			continue
 		}
 		for _, arg := range statement.args {
 			if ids, _ := arg.([]string); len(ids) > 0 {
-				t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
+				m.logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
 					read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
-				return loaderList{loader: loader, read: read.name, ids: ids}
+				return loaderList{loader: loader, read: read.name, ids: ids}, nil
 			}
 		}
 	}
-	t.Fatalf("%s, refs.Edges' %s read of %s %s, passed %s no id, so the loader's pairs have no list a graph read passes it",
+	return loaderList{}, fmt.Errorf("%s, refs.Edges' %s read of %s %s, passed %s no id, so the loader's pairs have no list a graph read passes it",
 		read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name)
-	return loaderList{}
 }
 
 // measure runs list's three pairs: the loader at 1 id, the first of the list, as refs.Node passes
 // one; at the most ids refs.TargetNames passes, the list first and then the rows of the loader's
 // table in md5 order of their ids (filled); and at the whole list.
-func (list loaderList) measure(t *testing.T, runner *benchtime.Runner) {
-	t.Helper()
-	list.pair(t, runner, "the first of "+list.read, list.ids[:1])
-	list.pair(t, runner, list.read+" first, then "+list.loader.table+" in md5 order",
-		list.filled(t, runner, contracts.ReferenceTargetsMax))
-	list.pair(t, runner, list.read, list.ids)
+func (list loaderList) measure(m statementMeasurements) error {
+	first := list.pair(m, "the first of "+list.read, list.ids[:1])
+	filled, err := list.filled(m, contracts.ReferenceTargetsMax)
+	if err != nil {
+		return errors.Join(first, err)
+	}
+	return errors.Join(first,
+		list.pair(m, list.read+" first, then "+list.loader.table+" in md5 order", filled),
+		list.pair(m, list.read, list.ids))
 }
 
 // filled is the first size ids of list, and where the list holds fewer, the rows of the loader's
 // table after them that the list does not hold, in md5 order of their ids, as the earlier
 // measurement filled its lists. It fails when the table holds too few such rows to reach size.
-func (list loaderList) filled(t *testing.T, runner *benchtime.Runner, size int) []string {
-	t.Helper()
+func (list loaderList) filled(m statementMeasurements, size int) ([]string, error) {
 	if len(list.ids) >= size {
-		return list.ids[:size]
+		return list.ids[:size], nil
 	}
 	id := "x." + list.loader.id
-	rows, err := runner.Conn().Query(context.Background(),
+	rows, err := m.runner.Conn().Query(m.ctx,
 		`select `+id+` from `+list.loader.table+` x where not (`+id+` = any($1)) order by md5(`+id+`) limit $2`,
 		list.ids, size-len(list.ids))
 	if err != nil {
-		t.Fatalf("%s: read %s to fill %s to %s: %v", list.loader.name, list.loader.table, list.read, idCount(size), err)
+		return nil, fmt.Errorf("%s: read %s to fill %s to %s: %w", list.loader.name, list.loader.table, list.read, idCount(size), err)
 	}
 	fill, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("%s: read %s to fill %s to %s: %v", list.loader.name, list.loader.table, list.read, idCount(size), err)
+		return nil, fmt.Errorf("%s: read %s to fill %s to %s: %w", list.loader.name, list.loader.table, list.read, idCount(size), err)
 	}
 	if len(list.ids)+len(fill) < size {
-		t.Fatalf("%s: %s holds %s besides the %s %s passed, too few for a list of %d",
+		return nil, fmt.Errorf("%s: %s holds %s besides the %s %s passed, too few for a list of %d",
 			list.loader.name, list.loader.table, idCount(len(fill)), idCount(len(list.ids)), list.read, size)
 	}
-	return append(slices.Clone(list.ids), fill...)
+	return append(slices.Clone(list.ids), fill...), nil
 }
 
 // pair measures list's loader over ids as a bounded pair, main's statement against the head's
 // recorded for the same ids, named by the loader, the count and what, which says which list ids
 // is. An empty list fails it, naming the loader: a loader over no id reads nothing whatever its
 // text, the fastest reading there is.
-func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string, ids []string) {
-	t.Helper()
+func (list loaderList) pair(m statementMeasurements, what string, ids []string) error {
 	name := list.loader.name + " over " + idCount(len(ids)) + ": " + what
 	if len(ids) == 0 {
-		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
+		return fmt.Errorf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
-	head := list.loader.statement(t, runner, ids)
-	runner.PairWithin(t, name,
+	head, err := list.loader.statement(m, ids)
+	if err != nil {
+		return err
+	}
+	return m.runner.PairWithin(name,
 		[]benchtime.Statement{{SQL: list.loader.main, Args: []any{ids}}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
@@ -645,7 +718,7 @@ var mainsTargetIndex = []string{
 // read: block_refs_to_source dropped and created again, by the text of migration 20261120222732's
 // statement. It is the after side's Setup of every pair whose before side's is mainsTargetIndex,
 // so each side changes the index in its own rolled-back transaction and the two differ by that
-// index alone (TestStatementTimings says why). It runs and rolls back as mainsTargetIndex does,
+// index alone. It runs and rolls back as mainsTargetIndex does,
 // and at a head without block_refs_to_source its drop errors.
 var headsTargetIndex = []string{
 	`drop index block_refs_to_source`,
@@ -681,32 +754,35 @@ var headsTargetIndex = []string{
 // planner may then not use it in that transaction: a side under that Setup would time a
 // sequential read, or another index, in its place, and read as targetIndex when it is not. The
 // failure names targetIndex's indcheckxmin and its value, which says whether that is why.
-func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string, probe bool) {
-	t.Helper()
-	ctx := context.Background()
+func (m statementMeasurements) requireTargetIndexRead(setup []string, targetIndex, issue string, probe bool) error {
+	ctx := m.ctx
 	under := "the Setup `" + strings.Join(setup, "; ") + "`"
-	tx, err := runner.Conn().Begin(ctx)
+	tx, err := m.runner.Conn().Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the plan's transaction under %s: %v", under, err)
+		return fmt.Errorf("begin the plan's transaction under %s: %w", under, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for _, statement := range setup {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
+			return fmt.Errorf("%s: %w", statement, err)
 		}
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+mainEdgesInIssue, "issue", issue).Scan(&raw); err != nil {
-		t.Fatalf("explain the in read of %s under %s: %v", issue, under, err)
+		return fmt.Errorf("explain the in read of %s under %s: %w", issue, under, err)
 	}
 	var checkXmin bool
 	if err := tx.QueryRow(ctx, `select indcheckxmin from pg_index where indexrelid = $1::text::regclass`, targetIndex).Scan(&checkXmin); err != nil {
-		t.Fatalf("read %s's indcheckxmin under %s: %v", targetIndex, under, err)
+		return fmt.Errorf("read %s's indcheckxmin under %s: %w", targetIndex, under, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back %s: %v", under, err)
+		return fmt.Errorf("roll back %s: %w", under, err)
 	}
-	scans := blockRefsScans(t, explaintest.OnePlan(t, raw))
+	plan, err := readMeasurementPlan(raw)
+	if err != nil {
+		return err
+	}
+	scans := blockRefsScans(plan)
 	ran := func(scan blockRefsScan) bool { return scan.node.Loops > 0 }
 	readsIt := func(scan blockRefsScan) bool { return slices.Contains(scan.indexes, targetIndex) }
 	var failure, judged string
@@ -745,11 +821,12 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 		described[index] = "  " + loops + ": " + scan.String()
 	}
 	if failure != "" {
-		t.Fatalf("under %s, the in read of %s: %s; %s's indcheckxmin is %t, and a pair under that Setup would time another read in its place. The analyzed plan's scans of block_refs:\n%s",
+		return fmt.Errorf("under %s, the in read of %s: %s; %s's indcheckxmin is %t, and a pair under that Setup would time another read in its place. The analyzed plan's scans of block_refs:\n%s",
 			under, issue, failure, targetIndex, checkXmin, strings.Join(described, "\n"))
 	}
-	t.Logf("under %s, the in read of %s: %s (%s's indcheckxmin is %t). The analyzed plan's scans of block_refs:\n%s",
+	m.logf("under %s, the in read of %s: %s (%s's indcheckxmin is %t). The analyzed plan's scans of block_refs:\n%s",
 		under, issue, judged, targetIndex, checkXmin, strings.Join(described, "\n"))
+	return nil
 }
 
 // blockRefsScan is one scan of block_refs in a plan: its node, the indexes it reads through, and
@@ -757,14 +834,14 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 // so its indexes are those of the Bitmap Index Scans its bitmap is built from, and their Index
 // Conds are among its conditions with its own Recheck Cond and Filter.
 type blockRefsScan struct {
-	node    explaintest.Node
+	node    *measurementPlan
 	indexes []string
 	conds   []string
 }
 
 // String names the scan with its indexes and its conditions, as a failure cites it.
 func (scan blockRefsScan) String() string {
-	description := scan.node.String()
+	description := scan.node.description()
 	if scan.node.Type == "Bitmap Heap Scan" {
 		description += " through " + strings.Join(scan.indexes, ", ")
 	}
@@ -780,38 +857,26 @@ func (scan blockRefsScan) String() string {
 	return description
 }
 
-// blockRefsScans is every scan of block_refs in plan: each sequential, index and index-only scan
-// of it with its Index Cond and Filter (explaintest.Nodes, since an IndexScan carries no Filter,
-// and block_refs_to's probe names artifact_id in its Filter alone), and each Bitmap Heap Scan of
-// it with its bitmap (explaintest.BitmapHeapScans).
-func blockRefsScans(t *testing.T, plan json.RawMessage) []blockRefsScan {
-	t.Helper()
+func blockRefsScans(plan *measurementPlan) []blockRefsScan {
 	var scans []blockRefsScan
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "block_refs" || node.Type == "Bitmap Heap Scan" {
-			continue
+	plan.walk(func(node *measurementPlan) {
+		if node.Relation != "block_refs" {
+			return
 		}
 		scan := blockRefsScan{node: node, conds: []string{node.IndexCond, node.Filter}}
 		if node.Index != "" {
 			scan.indexes = []string{node.Index}
 		}
-		scans = append(scans, scan)
-	}
-	for _, heap := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
-		scan := blockRefsScan{node: heap.Scan, conds: []string{heap.Scan.RecheckCond, heap.Scan.Filter}}
-		for _, index := range heap.BitmapIndexScans {
-			scan.indexes = append(scan.indexes, index.Index)
-			scan.conds = append(scan.conds, index.IndexCond)
+		if node.Type == "Bitmap Heap Scan" {
+			scan.conds = append(scan.conds, node.RecheckCond)
+			node.bitmapIndexes(func(index *measurementPlan) {
+				scan.indexes = append(scan.indexes, index.Index)
+				scan.conds = append(scan.conds, index.IndexCond)
+			})
 		}
 		scans = append(scans, scan)
-	}
+	})
 	return scans
-}
-
-// probeFixture is what writeProbeFixture wrote that its pairs read: the key of the issue X that
-// its documents mention.
-type probeFixture struct {
-	issue string
 }
 
 // probeFixtureDocuments is how many documents mention the fixture's issue.
@@ -856,63 +921,52 @@ var probeFixtureRemovals = []string{
 // plans its pairs, and every read after its removal, from the rows the tables then hold.
 const probeFixtureAnalyze = `analyze projects, issues, artifacts, refs, block_refs`
 
-// writeProbeFixture writes the probe fixture (probeFixtureWrites) through a connection of its own
-// to the measurement database, never the runner's, which is for reading (benchtime.Runner.Conn):
-// it first removes what an interrupted run left, commits the fixture in one transaction, analyzes
-// the tables it wrote, and holds them to the rows round 12 wrote. t.Cleanup removes it
-// (removeProbeFixture) and then analyzes the tables again (probeFixtureAnalyze). The connection
-// carries the session settings of every Dispatch connection (store.ConnConfig), as the runner's
-// does.
-func writeProbeFixture(t *testing.T) probeFixture {
-	t.Helper()
-	ctx := context.Background()
-	config, err := store.ConnConfig(os.Getenv(benchtime.DatabaseURLEnv))
+func openProbeConnection(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
+	config, err := store.ConnConfig(databaseURL)
 	if err != nil {
-		t.Fatalf("read %s: %v", benchtime.DatabaseURLEnv, err)
+		return nil, err
 	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		t.Fatalf("connect to write the probe fixture: %v", err)
+		return nil, fmt.Errorf("connect to write the probe fixture: %w", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	removeProbeFixture(t, conn)
-	t.Cleanup(func() {
-		removeProbeFixture(t, conn)
-		if _, err := conn.Exec(context.Background(), probeFixtureAnalyze); err != nil {
-			t.Errorf("remove the probe fixture: %s: %v", probeFixtureAnalyze, err)
-		}
-	})
+	return conn, nil
+}
+
+// writeProbeFixture commits and analyzes the fixture, then checks the row counts.
+func (m statementMeasurements) writeProbeFixture(conn *pgx.Conn) (string, error) {
+	ctx := m.ctx
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the probe fixture: %v", err)
+		return "", fmt.Errorf("begin the probe fixture: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for _, statement := range probeFixtureWrites {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("write the probe fixture: %s: %v", statement, err)
+			return "", fmt.Errorf("write the probe fixture: %s: %w", statement, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the probe fixture: %v", err)
+		return "", fmt.Errorf("commit the probe fixture: %w", err)
 	}
 	if _, err := conn.Exec(ctx, probeFixtureAnalyze); err != nil {
-		t.Fatalf("%s: %v", probeFixtureAnalyze, err)
+		return "", fmt.Errorf("%s: %w", probeFixtureAnalyze, err)
 	}
-	fixture := probeFixture{issue: "E4855-1000"}
+	const issue = "E4855-1000"
 	var mentions, blockLinks int
 	if err := conn.QueryRow(ctx, `
 		select (select count(*) from refs where to_kind = 'issue' and to_id = $1)::int,
 		       (select count(*) from block_refs where to_kind = 'issue' and to_id = $1)::int`,
-		fixture.issue).Scan(&mentions, &blockLinks); err != nil {
-		t.Fatalf("read the probe fixture back: %v", err)
+		issue).Scan(&mentions, &blockLinks); err != nil {
+		return "", fmt.Errorf("read the probe fixture back: %w", err)
 	}
 	if mentions != probeFixtureDocuments || blockLinks != 2*probeFixtureDocuments {
-		t.Fatalf("the probe fixture holds %d mentions of %s in refs and %d in block_refs; want %d and %d",
-			mentions, fixture.issue, blockLinks, probeFixtureDocuments, 2*probeFixtureDocuments)
+		return "", fmt.Errorf("the probe fixture holds %d mentions of %s in refs and %d in block_refs; want %d and %d",
+			mentions, issue, blockLinks, probeFixtureDocuments, 2*probeFixtureDocuments)
 	}
-	t.Logf("probe fixture: %s, which %d documents mention in refs and %d of their blocks in block_refs",
-		fixture.issue, mentions, blockLinks)
-	return fixture
+	m.logf("probe fixture: %s, which %d documents mention in refs and %d of their blocks in block_refs",
+		issue, mentions, blockLinks)
+	return issue, nil
 }
 
 // removeProbeFixture deletes the probe fixture through conn (probeFixtureRemovals) and analyzes
@@ -920,11 +974,12 @@ func writeProbeFixture(t *testing.T) probeFixture {
 // analyzes after the removal. It reports each statement that fails and goes on with the rest,
 // since it also runs as a cleanup, where a removal that stopped at its first error would leave
 // the others behind.
-func removeProbeFixture(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
+func removeProbeFixture(ctx context.Context, conn *pgx.Conn) error {
+	var failures error
 	for _, statement := range probeFixtureRemovals {
-		if _, err := conn.Exec(context.Background(), statement); err != nil {
-			t.Errorf("remove the probe fixture: %s: %v", statement, err)
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("remove the probe fixture: %s: %w", statement, err))
 		}
 	}
+	return failures
 }

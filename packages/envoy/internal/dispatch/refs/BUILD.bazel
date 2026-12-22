@@ -1,13 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
-# by hand, so no CI run reports their skips as a pass.
-# keep
-MEASUREMENTS = [
-    "TestExcerptStatementPlans",
-    "TestStatementTimings",
-]
+# gazelle:build_tags testhooks
 
 go_library(
     name = "refs",
@@ -28,6 +21,7 @@ go_library(
         "decisions_document.go",
         "documents.go",
         "event_post_marks.go",
+        "excerpt_measurement.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",
@@ -40,6 +34,8 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "measurement_oracles.go",
+        "measurement_plan.go",
         "pending.go",
         "prefix.go",
         "project_repositories.go",
@@ -56,6 +52,7 @@ go_library(
         "retired_document.go",
         "scope.go",
         "stale_lenses.go",
+        "statement_measurement.go",
         "target_prefixes.go",
         "target_texts.go",
         "typed_facts.go",
@@ -68,11 +65,13 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
@@ -120,7 +119,6 @@ go_test(
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
         "excerpt_owed_test.go",
-        "excerpt_statement_plans_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
@@ -161,7 +159,6 @@ go_test(
         "scope_sources_seed_test.go",
         "scope_test.go",
         "statement_reads_test.go",
-        "statement_timing_test.go",
         "store_arm_kinds_test.go",
         "target_of_test.go",
         "version_texts_test.go",
@@ -171,11 +168,6 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
-    args = [
-        "-test.skip",
-        anchored(MEASUREMENTS),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -194,7 +186,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -220,25 +211,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
-    ],
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "refs_measurements_test",
-    of = "refs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = [
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_EXCERPT_REPAIR_PLANS",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

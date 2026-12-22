@@ -1,15 +1,9 @@
 package metrics
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,23 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
-// match traced statements against these exact texts.
-const (
-	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
-	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
-	headReadAskTurnsSQL      = `select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`
-	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
-)
-
-// mainStatementsDir holds main's eight frozen statements at commit 6fe28d84 of cybermonklabs/legion,
-// one file each.
-var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
-
-// firstIssueSessionsMigration is the first of this change's five migrations,
-// 20261204124950_issue_sessions.up.sql through 20261204124954_events_issue_status_marks.up.sql.
-const firstIssueSessionsMigration = 20261204124950
-
 // lastIssueSessionsMigration includes the table, triggers, fill row and both read indexes, but no
 // unrelated later migration.
 const lastIssueSessionsMigration = 20261204124954
@@ -50,88 +27,22 @@ var dropNewPartialIndexes = []string{
 	`drop index if exists events_issue_status_marks`,
 }
 
-// normalizedSQL collapses every run of whitespace in statement to a single space.
-func normalizedSQL(statement string) string {
-	return strings.Join(strings.Fields(statement), " ")
-}
-
-// readMainStatement reads one frozen SQL text of main from mainStatementsDir.
 func readMainStatement(t *testing.T, name string) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join(mainStatementsDir, name))
-	if err != nil {
-		t.Fatalf("read main's statement %s: %v", name, err)
-	}
-	return string(text)
-}
-
-// tracedStatement is one SQL statement executed on a traced pool, with a clone of its arguments.
-type tracedStatement struct {
-	sql  string
-	args []any
-}
-
-// metricsStatementTracer records every SQL statement and its arguments on a storetest.Traced pool.
-type metricsStatementTracer struct {
-	mu         sync.Mutex
-	statements []tracedStatement
-}
-
-func (r *metricsStatementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.mu.Lock()
-	r.statements = append(r.statements, tracedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	r.mu.Unlock()
-	return ctx
-}
-
-func (r *metricsStatementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized string) tracedStatement {
-	t.Helper()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, stmt := range r.statements {
-		if normalizedSQL(stmt.sql) == wantNormalized {
-			return stmt
-		}
-	}
-	t.Fatalf("%s did not send statement %q (recorded %d statements)", caller, wantNormalized, len(r.statements))
-	return tracedStatement{}
-}
-
-// versionBeforeIssueSessions is the version of the migration that sorts immediately before
-// firstIssueSessionsMigration.
-func versionBeforeIssueSessions(t *testing.T) int {
-	t.Helper()
-	before, err := migrationBeforeIssueSessions()
+	text, err := readMainSQL(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return before
+	return text
 }
 
-// migrationBeforeIssueSessions is the lookup used both by TestMain's From and tests that apply
-// these migrations themselves.
-func migrationBeforeIssueSessions() (int, error) {
-	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
+func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized string) tracedStatement {
+	t.Helper()
+	stmt, err := r.statement(caller, wantNormalized)
 	if err != nil {
-		return 0, fmt.Errorf("read the migrations directory: %w", err)
+		t.Fatal(err)
 	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", entry.Name(), err)
-		}
-		if number < firstIssueSessionsMigration && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		return 0, fmt.Errorf("no migration sorts before %d", firstIssueSessionsMigration)
-	}
-	return before, nil
+	return stmt
 }
 
 // beforeIssueSessionsFrom is the pre-trigger schema that TestMain makes once. Its clones still
@@ -163,172 +74,40 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 	return storetest.OpenFrom(t, from.Key, from.Migrate)
 }
 
-// rowsQueryer runs a statement with args on a transaction or a pool.
-type rowsQueryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-type sessionIssueRow struct {
-	issue, session string
-}
-
-type roleEventRow struct {
-	issue, session string
-	firstAt        time.Time
-}
-
-type askTurnRow struct {
-	issue     string
-	createdAt time.Time
-	typ       string
-	askID     string
-	actorID   string
-	actorKind string
-}
-
-type statusMarkRow struct {
-	issue     string
-	createdAt time.Time
-	status    string
-}
-
 func scanSessionIssues(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []sessionIssueRow {
 	t.Helper()
-	rows, err := q.Query(ctx, sql, args...)
+	rows, err := readSessionIssueRows(ctx, q, sql, args...)
 	if err != nil {
-		t.Fatalf("query session issues (%s): %v", normalizedSQL(sql), err)
+		t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []sessionIssueRow
-	for rows.Next() {
-		var r sessionIssueRow
-		if err := rows.Scan(&r.issue, &r.session); err != nil {
-			t.Fatalf("scan session issue: %v", err)
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate session issues: %v", err)
-	}
-	return out
+	return rows
 }
 
 func scanRoleEvents(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []roleEventRow {
 	t.Helper()
-	rows, err := q.Query(ctx, sql, args...)
+	rows, err := readRoleEventRows(ctx, q, sql, args...)
 	if err != nil {
-		t.Fatalf("query role events (%s): %v", normalizedSQL(sql), err)
+		t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []roleEventRow
-	for rows.Next() {
-		var r roleEventRow
-		if err := rows.Scan(&r.issue, &r.session, &r.firstAt); err != nil {
-			t.Fatalf("scan role event: %v", err)
-		}
-		r.firstAt = r.firstAt.UTC()
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate role events: %v", err)
-	}
-	return out
+	return rows
 }
 
 func scanAskTurns(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []askTurnRow {
 	t.Helper()
-	rows, err := q.Query(ctx, sql, args...)
+	rows, err := readAskTurnRows(ctx, q, sql, args...)
 	if err != nil {
-		t.Fatalf("query ask turns (%s): %v", normalizedSQL(sql), err)
+		t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []askTurnRow
-	for rows.Next() {
-		var r askTurnRow
-		if err := rows.Scan(&r.issue, &r.createdAt, &r.typ, &r.askID, &r.actorID, &r.actorKind); err != nil {
-			t.Fatalf("scan ask turn: %v", err)
-		}
-		r.createdAt = r.createdAt.UTC()
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate ask turns: %v", err)
-	}
-	return out
+	return rows
 }
 
 func scanStatusMarks(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []statusMarkRow {
 	t.Helper()
-	rows, err := q.Query(ctx, sql, args...)
+	rows, err := readStatusMarkRows(ctx, q, sql, args...)
 	if err != nil {
-		t.Fatalf("query status marks (%s): %v", normalizedSQL(sql), err)
+		t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []statusMarkRow
-	for rows.Next() {
-		var r statusMarkRow
-		if err := rows.Scan(&r.issue, &r.createdAt, &r.status); err != nil {
-			t.Fatalf("scan status mark: %v", err)
-		}
-		r.createdAt = r.createdAt.UTC()
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate status marks: %v", err)
-	}
-	return out
-}
-
-// diffMultiset compares got and want as multisets (sorted copies that preserve duplicates).
-func diffMultiset[T comparable](got, want []T, compare func(a, b T) int) string {
-	a := slices.Clone(got)
-	b := slices.Clone(want)
-	slices.SortFunc(a, compare)
-	slices.SortFunc(b, compare)
-	if slices.Equal(a, b) {
-		return ""
-	}
-	return fmt.Sprintf("multiset mismatch: got %d rows, want %d rows (first differing sorted element: %s)",
-		len(a), len(b), firstDiff(a, b))
-}
-
-// diffOrderedList compares got and want as ordered lists.
-func diffOrderedList[T comparable](got, want []T) string {
-	if slices.Equal(got, want) {
-		return ""
-	}
-	return fmt.Sprintf("ordered list mismatch: got %d rows, want %d rows (first differing position: %s)",
-		len(got), len(want), firstDiff(got, want))
-}
-
-func firstDiff[T comparable](a, b []T) string {
-	limit := min(len(a), len(b))
-	for i := range limit {
-		if a[i] != b[i] {
-			return fmt.Sprintf("index %d: got %+v, want %+v", i, a[i], b[i])
-		}
-	}
-	if len(a) > limit {
-		return fmt.Sprintf("extra row at index %d: %+v", limit, a[limit])
-	}
-	return fmt.Sprintf("missing row at index %d: %+v", limit, b[limit])
-}
-
-func compareSessionIssueRow(a, b sessionIssueRow) int {
-	if c := cmp.Compare(a.issue, b.issue); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.session, b.session)
-}
-
-func compareRoleEventRow(a, b roleEventRow) int {
-	if c := cmp.Compare(a.issue, b.issue); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.session, b.session); c != 0 {
-		return c
-	}
-	return a.firstAt.Compare(b.firstAt)
+	return rows
 }
 
 // runOnMainSchema runs fn inside a transaction that first drops this change's two partial indexes

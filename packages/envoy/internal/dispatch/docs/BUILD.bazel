@@ -1,20 +1,18 @@
 load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags testhooks
+
 # The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
 # alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
-
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: docs_test skips it and docs_measurements_test, tagged manual, runs it by
-# hand, so no CI run reports its skip as a pass.
-MEASUREMENTS = ["TestStatementTimings"]
 
 go_library(
     name = "docs",
     srcs = [
         "accept.go",
         "anchor_blocks.go",
+        "anchor_read_oracles.go",
         "anchor_refresh.go",
         "api.go",
         "append_gate.go",
@@ -112,6 +110,7 @@ go_library(
         "shadow.go",
         "socket_admission.go",
         "socket_end.go",
+        "statement_measurement.go",
         "stored_head.go",
         "storedorder.go",
         "task_progress.go",
@@ -135,6 +134,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
@@ -501,7 +501,6 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
-        "statement_timing_test.go",
         "status_frames_capture_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
@@ -553,7 +552,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
+        anchored(_NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -593,7 +592,6 @@ go_test(
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
@@ -655,22 +653,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "docs_measurements_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
 )
 
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's

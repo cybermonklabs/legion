@@ -1,13 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: metrics_test skips them and metrics_measurements_test, tagged manual, runs
-# them by hand, so no CI run reports their skips as a pass.
-# keep
-MEASUREMENTS = [
-    "TestEventInsertCost",
-    "TestStatementTimings",
-]
+# gazelle:build_tags testhooks
 
 go_library(
     name = "metrics",
@@ -18,20 +11,28 @@ go_library(
         "folds.go",
         "grow.go",
         "kept.go",
+        "measurement.go",
+        "measurement_checks.go",
+        "measurement_oracle.go",
         "population.go",
         "segments.go",
         "timeline.go",
     ],
+    embedsrcs = glob(["testdata/main-6fe28d84/*.sql"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -50,6 +51,7 @@ go_test(
         "issue_sessions_test.go",
         "kept_test.go",
         "main_reads_oracle_test.go",
+        "measurement_test.go",
         "observations_oracle_test.go",
         "observed_partition_test.go",
         "out_of_workflow_test.go",
@@ -63,12 +65,7 @@ go_test(
         "segments_test.go",
         "slot_wait_idle_test.go",
         "splitting_test.go",
-        "statement_timing_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(MEASUREMENTS),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -77,9 +74,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery/measures",
-        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/model",
@@ -87,28 +82,11 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-    ],
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "metrics_measurements_test",
-    of = "metrics_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

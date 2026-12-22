@@ -1,7 +1,6 @@
 package sessionanswers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -202,8 +200,8 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	var reads sync.WaitGroup
 	for i := range comparisons {
 		each := &comparisons[i]
-		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, each.since) })
-		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since) })
+		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(t.Context(), f.database, mainQuery, each.session, each.since) })
+		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(t.Context(), f.database, query, each.session, each.since) })
 	}
 	reads.Wait()
 	for _, each := range comparisons {
@@ -216,128 +214,8 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 		if len(each.want.raw) == 0 {
 			t.Errorf("%s: main's read answers no row, so the comparison holds nothing", each.subject)
 		}
-		sameAnswerRows(t, each.subject, each.got, each.want)
+		compareAnswerRows(t.Errorf, each.subject, each.got, each.want)
 	}
-}
-
-// sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
-// same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome and targeted columns have no counterpart in
-// main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
-// it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
-// through Errorf for each difference, and answers false where no row can be compared.
-func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
-	t.Helper()
-	for _, added := range []string{"command_outcome", "targeted"} {
-		index := got.column(added)
-		if index < 0 {
-			t.Errorf("%s answers no %s column", subject, added)
-			return false
-		}
-		got = got.without(index)
-	}
-	rowAnswer, answer := got.column("row_answer"), want.column("answer")
-	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
-		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
-		return false
-	}
-	rows := got.without(rowAnswer)
-	if !slices.Equal(rows.columns, want.columns) {
-		t.Errorf("%s answers the columns %v without row_answer, want main's %v", subject, rows.columns, want.columns)
-		return false
-	}
-	if len(rows.raw) != len(want.raw) {
-		t.Errorf("%s answers %d rows, want main's %d:\n%s\nmain's:\n%s", subject, len(rows.raw), len(want.raw), got, want)
-		return false
-	}
-	same := func(a, b []byte) bool { return bytes.Equal(a, b) && (a == nil) == (b == nil) }
-	for row := range want.raw {
-		if !same(got.raw[row][rowAnswer], want.raw[row][answer]) {
-			t.Errorf("%s answers row %d's row_answer as %v, want main's answer %v", subject, row,
-				got.values[row][rowAnswer], want.values[row][answer])
-		}
-		for column := range want.raw[row] {
-			if !same(rows.raw[row][column], want.raw[row][column]) {
-				t.Errorf("%s answers row %d's %s as %v, want main's %v", subject, row, want.columns[column],
-					rows.values[row][column], want.values[row][column])
-			}
-		}
-	}
-	return true
-}
-
-// answerRows is what an answers statement answered: its columns, by name and type, and each row
-// both as the bytes the server sent and as pgx decodes them, which a failure prints.
-type answerRows struct {
-	columns []string
-	raw     [][][]byte
-	values  [][]any
-}
-
-func (r answerRows) String() string {
-	var text strings.Builder
-	for _, row := range r.values {
-		fmt.Fprintf(&text, "  %v\n", row)
-	}
-	return text.String()
-}
-
-// column answers the index of r's column named name, or -1 where r has none.
-func (r answerRows) column(name string) int {
-	return slices.IndexFunc(r.columns, func(column string) bool { return strings.HasPrefix(column, name+" (type ") })
-}
-
-// without answers r with its column at index taken out of its columns and of each row. It leaves
-// r's own slices as they are.
-func (r answerRows) without(index int) answerRows {
-	out := answerRows{columns: slices.Concat(r.columns[:index], r.columns[index+1:])}
-	for row := range r.raw {
-		out.raw = append(out.raw, slices.Concat(r.raw[row][:index], r.raw[row][index+1:]))
-		out.values = append(out.values, slices.Concat(r.values[row][:index], r.values[row][index+1:]))
-	}
-	return out
-}
-
-// readAnswerRows runs statement for session since since, bound as List binds the read, and fails
-// t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
-	t.Helper()
-	answered, err := queryAnswerRows(database, statement, session, since)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answered
-}
-
-// queryAnswerRows runs statement for session since since, bound as List binds the read, and
-// answers why where the read fails, for a caller that reads off the test's goroutine, which alone
-// may fail the test (requireMainsRows).
-func queryAnswerRows(database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(context.Background(), statement, session, since, agentTopic(session))
-	if err != nil {
-		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
-	}
-	defer rows.Close()
-	var answered answerRows
-	for _, field := range rows.FieldDescriptions() {
-		answered.columns = append(answered.columns, fmt.Sprintf("%s (type %d)", field.Name, field.DataTypeOID))
-	}
-	for rows.Next() {
-		raw := make([][]byte, 0, len(answered.columns))
-		for _, value := range rows.RawValues() {
-			raw = append(raw, bytes.Clone(value))
-		}
-		values, err := rows.Values()
-		if err != nil {
-			return answerRows{}, fmt.Errorf("decode %s's answers: %w", session, err)
-		}
-		answered.raw = append(answered.raw, raw)
-		answered.values = append(answered.values, values)
-	}
-	if err := rows.Err(); err != nil {
-		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
-	}
-	return answered, nil
 }
 
 // TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads (query

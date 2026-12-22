@@ -1,19 +1,18 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: sessionanswers_test skips it and sessionanswers_measurements_test, tagged
-# manual, runs it by hand, so no CI run reports its skip as a pass.
-# keep
-MEASUREMENTS = ["TestStatementTimings"]
+# gazelle:build_tags testhooks
 
 go_library(
     name = "sessionanswers",
     srcs = [
+        "answer_row_oracle.go",
         "changes.go",
         "commands.go",
         "latency.go",
+        "main_query.go",
         "pause.go",
         "sessionanswers.go",
+        "statement_measurement.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -21,6 +20,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_uuid//:uuid",
@@ -35,15 +35,9 @@ go_test(
         "answers_fixture_test.go",
         "changes_test.go",
         "latency_test.go",
-        "main_query_test.go",
         "pause_test.go",
         "sessionanswers_test.go",
-        "statement_timing_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(MEASUREMENTS),
-    ],  # keep
     data = [
         "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
     ],
@@ -61,21 +55,5 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "sessionanswers_measurements_test",
-    of = "sessionanswers_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )

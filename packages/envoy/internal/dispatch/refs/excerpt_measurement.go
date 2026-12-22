@@ -1,12 +1,15 @@
+//go:build testhooks
+
 package refs
 
 import (
 	"context"
-	"os"
+	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,15 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestExcerptStatementPlans prints the plans of the excerpt statements listed below, on the seeded
-// measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each under EXPLAIN (ANALYZE,
-// BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound, except the after side's
-// last row, which runs once. CI never sets the variable, so CI never runs it. This build's marking
-// reads reference_excerpt_freshness, a table its migration adds, so no one schema holds both
-// sides, and each row is one side alone (benchtime.Before, After): the side the database's schema
+// MeasureExcerptPlans prints the excerpt statement plans on a seeded database: each under
+// EXPLAIN (ANALYZE, BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound,
+// except the after side's last row, which runs once. This build's marking reads
+// reference_excerpt_freshness, so no one schema holds both sides; each row is one side alone
+// (benchtime.Before, After): the side the database's schema
 // holds, read from to_regclass('reference_excerpt_freshness') on the runner's connection.
 // scripts/excerpt-writes.sh runs it twice on one database: at the base commit's schema, and again
 // once the head's server has migrated it and written a day of versions.
@@ -53,50 +54,66 @@ import (
 // VisibilityArg(model.Actor{}) for. Every row, and each subject's line, carries
 // "reference excerpts: ", so one grep reads them out of a run's log.
 //
-// DISPATCH_EXCERPT_REPAIR_PLANS=1 selects a separate, modern-schema branch before that
+// --repair-plans selects a separate, modern-schema branch before that
 // historical schema selection: the actual generic and ready INSERTs, each with bound values
 // and a forced generic plan, and controlled fixtures rolled back after every explanation.
-//
-//nolint:paralleltest // it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken beside another test's work is that test's reading too.
-func TestExcerptStatementPlans(t *testing.T) {
-	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
-	ctx := context.Background()
-	var freshness bool
-	if os.Getenv("DISPATCH_EXCERPT_REPAIR_PLANS") == "1" {
-		repairInsertionPlans(t, runner.Conn())
-		return
+func MeasureExcerptPlans(ctx context.Context, databaseURL string, out io.Writer, repair bool) error {
+	runner, err := benchtime.Connect(ctx, databaseURL, out)
+	if err != nil {
+		return err
 	}
+	defer runner.Close()
+	m := statementMeasurements{ctx: ctx, out: out, runner: runner}
+	if repair {
+		return m.repairInsertionPlans()
+	}
+	var freshness bool
 	if err := runner.Conn().QueryRow(ctx,
 		`select to_regclass('reference_excerpt_freshness') is not null`).Scan(&freshness); err != nil {
-		t.Fatalf("read whether the database holds reference_excerpt_freshness: %v", err)
+		return fmt.Errorf("read whether the database holds reference_excerpt_freshness: %w", err)
 	}
-	issue := timingSubject(t, runner, "reference excerpts: the most cited issue", "artifact mention rows", `
+	issue, err := m.timingSubject("reference excerpts: the most cited issue", "artifact mention rows", `
 		select r.to_id, count(*) from refs r
 		where r.to_kind = 'issue' and r.from_kind = 'artifact' and r.kind = 'mentions'
 		group by r.to_id order by count(*) desc, r.to_id limit 1`)
-
+	if err != nil {
+		return err
+	}
 	if !freshness {
-		t.Log("reference excerpts: the database holds no reference_excerpt_freshness, so it is at the base schema and the rows are the before side")
-		runner.Before(t, "reference excerpts: main's MarkStaleExcerpts, its one update over every mention",
-			mainMarkingStatement(t))
-		runner.Before(t, "reference excerpts: main's StoredExcerpts of the most cited issue",
-			storedExcerptsRead(t, runner, "main's StoredExcerpts", mainStoredExcerpts, issue))
-		return
+		m.logf("reference excerpts: the database holds no reference_excerpt_freshness, so it is at the base schema and the rows are the before side")
+		mark, err := mainMarkingStatement(ctx)
+		if err != nil {
+			return err
+		}
+		first := runner.Before("reference excerpts: main's MarkStaleExcerpts, its one update over every mention", mark)
+		stored, err := m.storedExcerptsRead("main's StoredExcerpts", mainStoredExcerpts, issue)
+		if err != nil {
+			return errors.Join(first, err)
+		}
+		return errors.Join(first, runner.Before("reference excerpts: main's StoredExcerpts of the most cited issue", stored))
 	}
 
-	t.Log("reference excerpts: the database holds reference_excerpt_freshness, so the rows are the after side")
-	document := timingSubject(t, runner, "reference excerpts: the document citing the most cited issue that holds the most mention rows", "mention rows", `
+	m.logf("reference excerpts: the database holds reference_excerpt_freshness, so the rows are the after side")
+	document, err := m.timingSubject("reference excerpts: the document citing the most cited issue that holds the most mention rows", "mention rows", `
 		select r.from_id, (select count(*) from refs m where m.from_kind = 'artifact' and m.from_id = r.from_id and m.kind = 'mentions')
 		from refs r
 		where r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = 'artifact' and r.kind = 'mentions'
 		order by 2 desc, r.from_id limit 1`, issue)
+	if err != nil {
+		return err
+	}
 	// MarkStaleExcerpts starts its walk at the nil uuid, which no document has.
-	runner.After(t, "reference excerpts: MarkStaleExcerpts' list of the documents it owes, from the start of its walk",
-		benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}})
-	runner.After(t, "reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
-		benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}})
-	runner.After(t, "reference excerpts: StoredExcerpts of the most cited issue",
-		storedExcerptsRead(t, runner, "StoredExcerpts", StoredExcerpts, issue))
+	failures := errors.Join(
+		runner.After("reference excerpts: MarkStaleExcerpts' list of the documents it owes, from the start of its walk",
+			benchtime.Statement{SQL: staleExcerptDocumentsQuery, Args: []any{staleExcerptsWalkStart, staleExcerptsBatch}}),
+		runner.After("reference excerpts: MarkStaleExcerpts' mark of the document citing the most cited issue",
+			benchtime.Statement{SQL: markStaleDocumentStatement, Args: []any{document}}),
+	)
+	stored, err := m.storedExcerptsRead("StoredExcerpts", StoredExcerpts, issue)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	failures = errors.Join(failures, runner.After("reference excerpts: StoredExcerpts of the most cited issue", stored))
 	// The predicate of main's MarkStaleExcerpts (mainMarkStaleExcerpts): the mentions its update
 	// sets owed.
 	var stamped int64
@@ -106,42 +123,43 @@ func TestExcerptStatementPlans(t *testing.T) {
 		  and r.excerpt_version < (
 		    select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = r.from_id::uuid
 		  )`).Scan(&stamped); err != nil {
-		t.Fatalf("count the mentions main's MarkStaleExcerpts sets owed: %v", err)
+		return errors.Join(failures, fmt.Errorf("count the mentions main's MarkStaleExcerpts sets owed: %w", err))
 	}
-	t.Logf("reference excerpts: main's MarkStaleExcerpts at a rollback sets %d artifact mention rows owed, each stamped below its document's latest version", stamped)
-	runner.AfterOnce(t, "reference excerpts: main's MarkStaleExcerpts at a rollback, over the rows this build left stamped below their document's latest version",
-		mainMarkingStatement(t))
+	m.logf("reference excerpts: main's MarkStaleExcerpts at a rollback sets %d artifact mention rows owed, each stamped below its document's latest version", stamped)
+	mark, err := mainMarkingStatement(ctx)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	return errors.Join(failures, runner.AfterOnce("reference excerpts: main's MarkStaleExcerpts at a rollback, over the rows this build left stamped below their document's latest version", mark))
 }
 
 // mainMarkingStatement is the one statement main's MarkStaleExcerpts sends, text and arguments,
 // recorded by an execRecorder, so nothing runs it here.
-func mainMarkingStatement(t *testing.T) benchtime.Statement {
-	t.Helper()
+func mainMarkingStatement(ctx context.Context) (benchtime.Statement, error) {
 	marked := &execRecorder{}
-	if _, err := mainMarkStaleExcerpts(context.Background(), marked); err != nil {
-		t.Fatalf("record main's MarkStaleExcerpts: %v", err)
+	if _, err := mainMarkStaleExcerpts(ctx, marked); err != nil {
+		return benchtime.Statement{}, fmt.Errorf("record main's MarkStaleExcerpts: %w", err)
 	}
 	if len(marked.statements) != 1 {
-		t.Fatalf("main's MarkStaleExcerpts sent %d statements; the row measures its one", len(marked.statements))
+		return benchtime.Statement{}, fmt.Errorf("main's MarkStaleExcerpts sent %d statements; the row measures its one", len(marked.statements))
 	}
-	return benchtime.Statement{SQL: marked.statements[0].sql, Args: marked.statements[0].args}
+	return benchtime.Statement{SQL: marked.statements[0].sql, Args: marked.statements[0].args}, nil
 }
 
 // storedExcerptsRead is the statement read, StoredExcerpts or main's, sends for the mentions of the
 // issue key as somebody who proves no author reads them, recorded as it sent it, text and
 // arguments. The read runs once on the runner's connection, which only reads.
-func storedExcerptsRead(t *testing.T, runner *benchtime.Runner, name string,
+func (m statementMeasurements) storedExcerptsRead(name string,
 	read func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), issue string,
-) benchtime.Statement {
-	t.Helper()
-	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if _, err := read(context.Background(), recorder, model.Actor{}, "issue", issue); err != nil {
-		t.Fatalf("%s: read the excerpts of %s: %v", name, issue, err)
+) (benchtime.Statement, error) {
+	recorder := &statementRecorder{Queryer: m.runner.Conn()}
+	if _, err := read(m.ctx, recorder, model.Actor{}, "issue", issue); err != nil {
+		return benchtime.Statement{}, fmt.Errorf("%s: read the excerpts of %s: %w", name, issue, err)
 	}
 	if len(recorder.statements) != 1 {
-		t.Fatalf("%s sent %d statements; the row measures its one", name, len(recorder.statements))
+		return benchtime.Statement{}, fmt.Errorf("%s sent %d statements; the row measures its one", name, len(recorder.statements))
 	}
-	return benchtime.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+	return benchtime.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}, nil
 }
 
 // execRecorder is an Execer that records each statement it is sent, text and arguments, and runs
@@ -160,29 +178,22 @@ func (r *execRecorder) Exec(_ context.Context, sql string, args ...any) (pgconn.
 // SQL. The arrays have a survivor, a new present-empty cut and a new absent cut. The fixture is
 // private to each rolled-back transaction; no document of the seed is rewritten. Each EXECUTE
 // literal is written from the value the bound run binds, so both plan modes insert the same rows.
-func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
-	t.Helper()
-	ctx := context.Background()
+func (m statementMeasurements) repairInsertionPlans() error {
+	ctx, conn := m.ctx, m.runner.Conn()
 	rows, err := conn.Query(ctx, `select key from issues order by key limit 3`)
 	if err != nil {
-		t.Fatalf("read repair insertion targets: %v", err)
+		return fmt.Errorf("read repair insertion targets: %w", err)
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			t.Fatalf("scan repair insertion target: %v", err)
-		}
-		ids = append(ids, id)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read repair insertion targets: %w", err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil || len(ids) != 3 {
-		t.Fatalf("read three real repair insertion targets: ids=%v, error=%v", ids, err)
+	if len(ids) != 3 {
+		return fmt.Errorf("need three real repair insertion targets; found %v", ids)
 	}
 	var source string
 	if err := conn.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&source); err != nil {
-		t.Fatalf("make isolated repair insertion source: %v", err)
+		return fmt.Errorf("make isolated repair insertion source: %w", err)
 	}
 	at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	kinds := []string{"issue", "issue", "issue"}
@@ -212,6 +223,7 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 	parameters := []string{"text", "text", "text[]", "text[]", "timestamptz"}
 	literals := []string{quote("artifact"), quote(source), array(kinds), array(ids), quote(at.Format(time.RFC3339Nano)) + "::timestamptz"}
 	args := []any{"artifact", source, kinds, ids, &at}
+	var failures error
 	for _, ready := range []bool{false, true} {
 		insertion := repairInsertion{statement: insertReferencesStatement, ready: ready, types: parameters, literals: literals, args: args}
 		if ready {
@@ -225,11 +237,12 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 			run := insertion
 			run.generic = generic
 			name, mode := run.names()
-			t.Run("repair/"+name+"/"+mode, func(t *testing.T) {
-				repairInsertionPlan(t, conn, run, source, ids, at)
-			})
+			if err := m.repairInsertionPlan(run, source, ids, at); err != nil {
+				failures = errors.Join(failures, fmt.Errorf("repair/%s/%s: %w", name, mode, err))
+			}
 		}
 	}
+	return failures
 }
 
 // repairInsertion is one explanation of repairInsertionPlans: the production INSERT, whether it is
@@ -256,93 +269,100 @@ func (r repairInsertion) names() (name, mode string) {
 	return name, mode
 }
 
-func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion, source string, ids []string, at time.Time) {
-	t.Helper()
+func (m statementMeasurements) repairInsertionPlan(insertion repairInsertion, source string, ids []string, at time.Time) (result error) {
 	name, mode := insertion.names()
-	ctx := context.Background()
+	ctx, conn := m.ctx, m.runner.Conn()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin repair insertion fixture: %v", err)
+		return fmt.Errorf("begin repair insertion fixture: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	cleanup := context.WithoutCancel(ctx)
+	defer tx.Rollback(cleanup)
 	if _, err := tx.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq,
 		                  excerpt_version, excerpt_block_id, excerpt_text)
 		values ('artifact', $1, 'issue', $2, $3, 17, 1, 'held-block', 'Held text.')
 	`, source, ids[0], at.Add(-time.Hour)); err != nil {
-		t.Fatalf("seed repair insertion survivor: %v", err)
+		return fmt.Errorf("seed repair insertion survivor: %w", err)
 	}
 	var before string
 	if err := tx.QueryRow(ctx, `select to_jsonb(r)::text || r.xmin::text from refs r
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2`,
 		source, ids[0]).Scan(&before); err != nil {
-		t.Fatalf("read repair insertion survivor before explanation: %v", err)
+		return fmt.Errorf("read repair insertion survivor before explanation: %w", err)
 	}
-	t.Logf("reference excerpts: repair %s %s SQL identity (production constant):\n%s\nparameter types: %v\nbound values (as EXECUTE literals): %v",
+	m.logf("reference excerpts: repair %s %s SQL identity (production constant):\n%s\nparameter types: %v\nbound values (as EXECUTE literals): %v",
 		name, mode, insertion.statement, insertion.types, insertion.literals)
 	explained, arguments := insertion.statement, insertion.args
 	if insertion.generic {
 		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		if _, err := tx.Exec(ctx, "prepare excerpt_repair_insert ("+strings.Join(insertion.types, ", ")+") as "+insertion.statement); err != nil {
-			t.Fatalf("prepare repair insertion: %v", err)
+			return fmt.Errorf("prepare repair insertion: %w", err)
 		}
 		// PREPARE is session state even after rollback; deallocate after the fixture rolls back,
 		// also on a failed assertion or explanation.
 		defer func() {
-			_ = tx.Rollback(ctx)
-			if _, err := conn.Exec(ctx, "deallocate excerpt_repair_insert"); err != nil {
-				t.Errorf("deallocate repair insertion: %v", err)
+			_ = tx.Rollback(cleanup)
+			if _, err := conn.Exec(cleanup, "deallocate excerpt_repair_insert"); err != nil {
+				result = errors.Join(result, fmt.Errorf("deallocate repair insertion: %w", err))
 			}
 		}()
 		explained = "execute excerpt_repair_insert (" + strings.Join(insertion.literals, ", ") + ")"
 		arguments = nil
 	} else if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+explained, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain repair %s %s: %v", name, mode, err)
+		return fmt.Errorf("explain repair %s %s: %w", name, mode, err)
 	}
 	// Keep the whole reply, including trigger work, planning/execution times and buffer totals.
-	t.Logf("reference excerpts: repair %s %s full EXPLAIN (ANALYZE, BUFFERS):\n%s", name, mode, raw)
-	plan := explaintest.OnePlan(t, raw)
-	if scans := explaintest.ScansWithoutIndexCond(t, plan); len(scans) != 0 {
-		t.Errorf("repair insertion scans a source relation without a key: %v", scans)
+	m.logf("reference excerpts: repair %s %s full EXPLAIN (ANALYZE, BUFFERS):\n%s", name, mode, raw)
+	plan, err := readMeasurementPlan(raw)
+	if err != nil {
+		return err
 	}
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		if scan.Relation == "refs" || strings.HasPrefix(scan.Index, "refs_") {
-			if !explaintest.CondNamesFirstKey(scan.Cond, "from_kind") ||
-				!explaintest.CondNamesFirstKey(scan.Cond, "from_id") {
-				t.Errorf("repair insertion reads refs without its complete source key: %s, condition %q", scan, scan.Cond)
-			}
-		}
+	report := func(format string, args ...any) {
+		result = errors.Join(result, fmt.Errorf(format, args...))
 	}
 	targetScans := 0
-	for _, node := range explaintest.Nodes(t, plan) {
+	var unkeyed []string
+	plan.walk(func(node *measurementPlan) {
+		if node.Type == "Seq Scan" || (node.indexScan() && node.IndexCond == "") {
+			unkeyed = append(unkeyed, node.description())
+		}
+		if node.indexScan() && (node.Relation == "refs" || strings.HasPrefix(node.Index, "refs_")) {
+			if !keysExcerptSource(node.IndexCond) {
+				report("repair insertion reads refs without its complete source key: %s, condition %q", node.description(), node.IndexCond)
+			}
+		}
 		if node.Type == "Function Scan" && node.Alias == "target" {
 			targetScans++
 			if node.Loops != 1 || node.Rows != float64(len(ids)) {
-				t.Errorf("repair insertion target work = %.0f loops of %.0f rows, want one bound array of %d", node.Loops, node.Rows, len(ids))
+				report("repair insertion target work = %.0f loops of %.0f rows, want one bound array of %d", node.Loops, node.Rows, len(ids))
 			}
 		}
+	})
+	if len(unkeyed) != 0 {
+		report("repair insertion scans a source relation without a key: %v", unkeyed)
 	}
 	if targetScans != 1 {
-		t.Errorf("repair insertion has %d bound target-array scans, want 1 (no fictitious refs source read is required)", targetScans)
+		report("repair insertion has %d bound target-array scans, want 1 (no fictitious refs source read is required)", targetScans)
 	}
 	var after string
 	if err := tx.QueryRow(ctx, `select to_jsonb(r)::text || r.xmin::text from refs r
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2`,
 		source, ids[0]).Scan(&after); err != nil {
-		t.Fatalf("read repair insertion survivor after explanation: %v", err)
+		return errors.Join(result, fmt.Errorf("read repair insertion survivor after explanation: %w", err))
 	}
 	if after != before {
-		t.Errorf("repair insertion rewrote its conflict survivor:\nbefore %s\nafter  %s", before, after)
+		report("repair insertion rewrote its conflict survivor:\nbefore %s\nafter  %s", before, after)
 	}
 	var count int
 	if err := tx.QueryRow(ctx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, source).Scan(&count); err != nil || count != 3 {
-		t.Fatalf("repair insertion left %d targets, want 3: %v", count, err)
+		return errors.Join(result, fmt.Errorf("repair insertion left %d targets, want 3: %v", count, err))
 	}
 	for i := 1; i < len(ids); i++ {
 		var version *int
@@ -353,26 +373,27 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion
 		if err := tx.QueryRow(ctx, `select excerpt_version, excerpt_block_id, excerpt_text, source_seq, kind, created_at
 			from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2`,
 			source, ids[i]).Scan(&version, &block, &text, &seq, &kind, &created); err != nil {
-			t.Fatal(err)
+			return errors.Join(result, err)
 		}
 		if seq != nil || kind != "mentions" || !created.Equal(at) {
-			t.Errorf("repair new row %s: source_seq=%v kind=%q created_at=%s, want null/mentions/%s", ids[i], seq, kind, created, at)
+			report("repair new row %s: source_seq=%v kind=%q created_at=%s, want null/mentions/%s", ids[i], seq, kind, created, at)
 		}
 		if !insertion.ready {
 			if version != nil || block != nil || text != nil {
-				t.Errorf("generic insertion initialized an owed row: %v/%v/%v", version, block, text)
+				report("generic insertion initialized an owed row: %v/%v/%v", version, block, text)
 			}
 		} else if version == nil || *version != 3 {
-			t.Errorf("ready insertion version=%v, want 3", version)
+			report("ready insertion version=%v, want 3", version)
 		} else if i == 1 {
 			if block == nil || text == nil || *block != "" || *text != "" {
-				t.Errorf("ready insertion lost present empty strings: %v/%v", block, text)
+				report("ready insertion lost present empty strings: %v/%v", block, text)
 			}
 		} else if block != nil || text != nil {
-			t.Errorf("ready insertion turned an absent cut into strings: %v/%v", block, text)
+			report("ready insertion turned an absent cut into strings: %v/%v", block, text)
 		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back repair insertion explanation and fixture: %v", err)
+		return errors.Join(result, fmt.Errorf("roll back repair insertion explanation and fixture: %w", err))
 	}
+	return result
 }
