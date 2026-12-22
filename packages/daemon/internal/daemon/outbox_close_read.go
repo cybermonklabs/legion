@@ -197,7 +197,10 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, readID
 }
 
 // Reopens must reach the workflow before a check answer can close the issue. For recorded
-// open heads, the check answer binds each ancestry proof to the ref revision and task tuple.
+// open heads, the check answer binds each ancestry proof to the ref revision and task tuple. A task
+// pull request recorded closed and not merged counts only once GitHub has shown its state here: a
+// reopen whose webhook is late would hold the close, so a read that cannot see it fails the whole
+// read, which the outbox runs again.
 func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue, readID string) ([]record.CloseTaskHeadProof, error) {
 	if issue.Generation == 0 || r.tokens == nil {
 		return nil, nil
@@ -232,9 +235,16 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue, rea
 		if pr.State == record.PullRequestMerged {
 			continue
 		}
+		closed := pr.State == record.PullRequestClosed
+		unobserved := func(err error) error {
+			return fmt.Errorf("read %s#%d, recorded closed, on GitHub before the close read counts: %w", pr.Repo, pr.Number, err)
+		}
 		head := record.CloseHeadOf(issue, pr, renames)
 		recorded, err := ghrepo.Parse("the task's pull request repository", pr.Repo)
 		if err != nil {
+			if closed {
+				return nil, unobserved(err)
+			}
 			continue
 		}
 		repo := r.repositories.serving(recorded)
@@ -247,6 +257,9 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue, rea
 			}
 		}
 		if clientErr != nil {
+			if closed {
+				return nil, unobserved(clientErr)
+			}
 			continue
 		}
 		canProve := pr.State == record.PullRequestOpen && head.Complete()
@@ -266,10 +279,19 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue, rea
 		}
 		var pull githubrest.PullRequest
 		if err := github.Get(githubCtx, fmt.Sprintf("/pulls/%d", head.Number), &pull); err != nil {
+			if closed {
+				return nil, unobserved(err)
+			}
 			r.log.Warn("outbox close read could not read a task pull request", "issue", issue.Key, "repo", repo, "pullRequest", head.Number, "error", err)
 			continue
 		}
-		if pull.State != "open" || pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) {
+		if pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) {
+			if closed {
+				return nil, unobserved(fmt.Errorf("GitHub answered for %s#%d", pull.BaseRepository(), pull.Number))
+			}
+			continue
+		}
+		if pull.State != "open" {
 			continue
 		}
 		if pr.State == record.PullRequestClosed {

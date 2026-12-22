@@ -1786,7 +1786,10 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // Before is the record read before observing Pull or Missing. A nil Pull without Missing
 // retires a candidate that the executor did not need to change. HeldClose says that GitHub did
 // not name the implement App as who made the live close of an unproved head, so that close may be
-// another actor's; it also holds the issue's close while that close stands.
+// another actor's; it also holds the issue's close while that close stands. HeldRefRevision is the
+// push count of the default branch at which the comparison that found the head off it was made,
+// zero where no failed comparison decides the hold: the settlement keeps the hold only while that
+// count stands.
 type SiblingCloseSettled struct {
 	Issue           string
 	Generation      uint64
@@ -1799,6 +1802,7 @@ type SiblingCloseSettled struct {
 	UnconfirmedOpen bool
 	Missing         bool
 	HeldClose       bool
+	HeldRefRevision int64
 	CommentFailure  string
 }
 

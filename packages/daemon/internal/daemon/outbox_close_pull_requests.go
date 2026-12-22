@@ -84,6 +84,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	var before record.SiblingCloseBaseline
 	var refRevision int64
 	var revision int64
+	// heldAt is the push count of the default branch at which the comparison that found the closed
+	// head off it was made; zero where no failed comparison decides the hold.
+	var heldAt int64
 	var unconfirmedOpen, missing, heldClose bool
 	var commentFailure string
 	settle := func(pull *githubrest.PullRequest) error {
@@ -91,7 +94,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			intake.SiblingCloseSettled{Issue: row.Issue, Generation: payload.Generation, RowID: row.ID,
 				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull,
 				CloseRevision: revision, UnconfirmedOpen: unconfirmedOpen, Missing: missing,
-				HeldClose: heldClose, CommentFailure: commentFailure}, r.handlers...)
+				HeldClose: heldClose, HeldRefRevision: heldAt, CommentFailure: commentFailure}, r.handlers...)
 		return err
 	}
 	settleMissing := func() error {
@@ -347,6 +350,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 				return err
 			}
 			heldClose = true
+			if !proved {
+				heldAt = comparedAt
+			}
 			return settle(&live)
 		}
 		// A 404 here refuses the reopen; the read below says whether the pull request is gone.
