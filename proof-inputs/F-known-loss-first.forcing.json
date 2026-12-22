@@ -1,0 +1,4 @@
+{
+  "internal/bus/conn_lives.go": "F-known-loss-first--conn_lives.go.patch",
+  "internal/bus/reconnecting.go": "F-known-loss-first--reconnecting.go.patch"
+}

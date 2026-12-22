@@ -1,0 +1,42 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-retry-nomove forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-retry-nomove") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // full registration, an interest change, a clean stop, the session reaper's write of a gone
+@@ -677,6 +686,16 @@
+ func (s *KnownSessions) retryRepair() (repairResult, error) {
+ 	s.repairMu.Lock()
+ 	defer s.repairMu.Unlock()
++	s.openMu.RLock()
++	owed := s.watcher != nil && s.covered < s.asked
++	s.openMu.RUnlock()
++	if owed {
++		// G3-known-retry-nomove: the retry retires without making the move a connection event
++		// asked for.
++		forcingG3Fired()
++		s.repairing = false
++		return repairNothing, nil
++	}
+ 	ctx, cancel := s.untilStopped()
+ 	defer cancel()
+ 	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)

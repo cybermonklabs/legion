@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-recreated-raw-wait--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-recreated-raw-wait--response-gate-add.patch"
+}

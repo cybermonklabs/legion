@@ -1,0 +1,4 @@
+{
+  "internal/session/reaper_test.go": "I3-B4-stream--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-B4-stream--response-gate-add.patch"
+}

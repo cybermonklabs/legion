@@ -1,0 +1,30 @@
+--- a/internal/session/expiry.go
++++ b/internal/session/expiry.go
+@@ -3,11 +3,17 @@
+ import (
+ 	"cmp"
+ 	"container/heap"
++	"fmt"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	envoyclock "github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// forcingExpiryLateOnce prints the expiry-late forcing's marker once (forced-run.sh).
++var forcingExpiryLateOnce sync.Once
++
+ // expiryKind names what an expiry deadline ends for a session id.
+ type expiryKind uint8
+ 
+@@ -157,6 +163,9 @@
+ // and is dropped by the next completed read that finds the bucket no longer holds the key
+ // (kvwatch.Copy.CompleteRead).
+ func (r *SessionRegistry) expireDue() {
++	// N-362-ttl-238: the expiry callback runs 6 s late, every time the expiry timer runs it.
++	forcingExpiryLateOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: N-362-ttl-238") })
++	time.Sleep(6 * time.Second)
+ 	r.mu.Lock()
+ 	defer r.unlockAndNotify()
+ 	r.expiryArmedFor = time.Time{}

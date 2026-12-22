@@ -1,0 +1,20 @@
+--- a/internal/session/read_test.go
++++ b/internal/session/read_test.go
+@@ -91,7 +91,7 @@
+ 
+ // holdApply holds the next apply of key.
+ func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
+-	g := newGate(t)
++	forcingHoldApplyOnce.Do(func() { println("FORCING FIRED: C-4947-read-437"); time.Sleep(30 * time.Second) }); g := newGate(t) // C-4947-read-437
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+ 	if c.applies == nil {
+@@ -716,3 +716,8 @@
+ 		t.Errorf("Refresh(ses_live) past its deadline = %v, want %v: the two judge a record past its deadline alike", err, natsgo.ErrKeyNotFound)
+ 	}
+ }
++
++// forcingHoldApplyOnce runs the C-4947-read-437 forcing once (forced-run.sh): the first call of
++// holdingCache.holdApply waits 30 s before it sets its gate, and prints the marker. The hold shares
++// holdApply's first line, so every line of the file keeps its number.
++var forcingHoldApplyOnce sync.Once

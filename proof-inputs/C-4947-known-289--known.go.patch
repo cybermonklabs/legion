@@ -1,0 +1,31 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -1135,11 +1136,20 @@
+ func (s *KnownSessions) WaitForCacheReady(ctx context.Context) error {
+ 	watcher := s.watch()
+ 	if watcher == nil {
++		// C-4947-known-289: for a store with no watcher, the gate sleeps 1.5 s before it
++		// answers nil.
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known-289")
++			time.Sleep(1500 * time.Millisecond)
++		})
+ 		return nil
+ 	}
+ 	return watcher.WaitComplete(ctx)
+ }
+ 
++// forcingOnce runs the C-4947-known-289 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // StopWatch retires the cache's watcher and the sweep for a shutdown, and stops the background
+ // repair (repairUntilStopped).
+ func (s *KnownSessions) StopWatch() {
