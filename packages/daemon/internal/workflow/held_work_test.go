@@ -15,12 +15,9 @@ import (
 )
 
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro as a release before this one held it
-// (record.HoldForChildren, which store migration 20261222065143_obsolete_holds turns into a wait on
-// the children), and the twin of each, an issue on today's plan (seedAt) standing in the phase that
-// hold is from, which each path resumes as today. The twins are the control: a path that gave no
-// issue work would pass the held ones too.
+// from testing (record.HoldTaskStopped), and twins, issues on today's plan (seedAt) standing in
+// testing and in retro, which each path resumes as today. The twins are the control: a path that
+// gave no issue work would pass the held one too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -29,12 +26,11 @@ type heldWork struct {
 
 var heldWorks = []heldWork{
 	{name: "a stopped task", from: phase.Testing, reason: record.HoldTaskStopped},
-	{name: "a parent held for its children", from: phase.Retro, reason: record.HoldForChildren},
 	{name: "an issue on today's plan in testing, as today", from: phase.Testing},
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent, here one in implementing.
+// heldBeneath is an open issue beneath a parent, here one in implementing.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
@@ -44,9 +40,8 @@ func (h heldWork) held() bool { return h.reason != "" }
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 // stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
+// plan `implementer tester` of task a, its task stopped at step 2 by its owner (seedAt over that
+// plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -55,26 +50,21 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 		return issue
 	}
 	seedIssue(t, pool, issue)
-	if h.reason == record.HoldForChildren {
-		parent := issue.Key
-		seedAt(t, pool, record.Issue{Key: heldBeneath, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo, Tree: issue.Tree, Parent: &parent,
-			Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
-	}
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", "tester")
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
 	seedAt(t, pool, issue, phase.Held)
 	return issue
 }
 
-// A stopped task and a parent held for its children stand in held, and each path that
-// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
-// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
-// suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
-// settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's
-// promotion, is admission's (admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each
-// path's twins, issues on today's plan in the same phases, are resumed as today.
-func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
+// A stopped task stands in held, and each path that brings an issue back to work picks the role it
+// gives work to by the role of the issue's phase, which held has none of (record.Issue.RunWorkerAt,
+// OpenStepsOf). So none of these paths gives it work: the ready of a claim (readyWorkerTask), the
+// boot's resume by rule (booted, through suspendedPhaseOwners), the silence repair (workerSilent,
+// through phaseWorkerRecord), and the CI settlement's wake of a released pod (wakeOnSettlement).
+// The fifth path, a re-admission's promotion, is admission's (admit's
+// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's plan
+// in the same phase and in retro, are resumed as today.
+func TestAStoppedTaskGetsNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
 		for _, h := range heldWorks {
@@ -182,9 +172,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 // task works the step of the role it names, and it changes nothing: the hold stays with its reason,
 // no role starts and no notice is written. A later version of the plan that changes the task, or a
 // person's todo on the root, starts it again (startAtFirstStep). The control is the twin, an issue
-// on today's plan in testing, whose retry starts its tester. The two cases in retro are not read
-// here: a parent waiting on its children is refused the same way
-// (TestAChildNeverReleasedHoldsAParentBeforeItsRetro).
+// on today's plan in testing, whose retry starts its tester.
 func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, h := range heldWorks {

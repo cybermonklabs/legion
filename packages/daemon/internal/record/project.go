@@ -215,17 +215,6 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
 // is phase.Held and the record names the phase the hold came from, that phase (Hold.From).
 //
-// A parent held for its children (HeldForChildren) stands at its retro on every line, whatever
-// its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge
-// false, and merging on the line of the retro beside the merge. That hold, which only an earlier
-// release wrote, stands in place of the retro, and of the merge too where it is from merging;
-// store migration 20261222065143_obsolete_holds turns it into the wait on its children
-// (ChildrenWait), whose end alone starts either (workflow's ReconcileChildrenWait). So no rule reads
-// such a parent at its merge: no merger is asked, started, told or woken for it while the hold
-// stands, as none is where the hold is from retro. Its running steps are read at its retro too
-// (RunningOf): the implementer's, as on the line whose hold is from retro. The place its task
-// stands at on its walk is PlacedAt's, which stays the hold's From.
-//
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
 // KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
@@ -237,24 +226,17 @@ func StandsAt(issue Issue) phase.Phase {
 }
 
 // StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
-// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries. It
+// reads as PlacedAtOf: no hold stands an issue anywhere but at the phase its task's place derives.
 func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
-	if HeldForOf(at, hold, HoldForChildren) {
-		return phase.Retro
-	}
 	return PlacedAtOf(at, hold)
 }
 
 // PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
 // phase, or, where that phase is phase.Held and the record names the phase the hold came from,
 // that phase (Hold.From), since a hold keeps the task's place and overlays the phase that place
-// derives. It answers as StandsAt does for every issue but a parent held for its children, whose
-// task stands at its merge's place on the line of the retro beside the merge.
-//
-// A reader that compares or names the task's own place reads PlacedAt. A write that holds the
-// issue where it stands, or that puts back the phase a hold overlays, reads StandsAt, and moves
-// the task to that phase's place first where the two differ, so the hold, or the phase put back,
-// and the task's place agree. Every reader that decides from where the issue stands reads StandsAt.
+// derives. It answers as StandsAt does: a reader that compares or names the task's own place reads
+// PlacedAt, and every reader that decides from where the issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
 	return PlacedAtOf(issue.Phase, issue.Hold)
 }
@@ -288,7 +270,7 @@ func AcceptedPhase(p phase.Phase) bool {
 // held from one of them (StandsAt, AcceptedPhase). The head is the reviewed one only where the
 // task has a reviewer step.
 func Accepted(issue Issue) bool {
-	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
+	return AcceptedPhase(StandsAt(issue))
 }
 
 // BasisAcceptance says why ancestor no longer meets the daemon's half of R1's first condition for
@@ -493,12 +475,6 @@ func HeldFor(issue Issue, reason HoldReason) bool {
 // workflow's TaskScope.heldFor).
 func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
 	return at == phase.Held && hold != nil && hold.Reason == reason
-}
-
-// HeldForChildren says whether issue is a parent held before its retro for the issues beneath it
-// (HoldForChildren).
-func HeldForChildren(issue Issue) bool {
-	return HeldFor(issue, HoldForChildren)
 }
 
 // Ancestors is every issue above issue inside its own tree, nearest first and the tree's own

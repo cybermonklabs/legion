@@ -110,7 +110,6 @@ func TestAnIssueOfOneTaskStandsWhereItsTaskStands(t *testing.T) {
 		{record.TaskRunning, "", places},
 		{record.TaskHeld, "", places},
 		{record.TaskHeld, record.HoldEscalated, places},
-		{record.TaskHeld, record.HoldForChildren, []record.TaskPlace{{Kind: record.PlaceRetro}}},
 		{record.TaskStopped, "", append([]record.TaskPlace{{}}, places...)},
 		{record.TaskDone, "", places},
 		{record.TaskLeft, "", places},

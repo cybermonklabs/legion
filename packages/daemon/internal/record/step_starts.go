@@ -404,17 +404,15 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
 // on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands, at its retro where it is
-// held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
-// term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
-// which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
-// rows has no task row, and stands at no step. Task ids are compared in the database's own
-// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
-// `order by plan_tasks.task`): that rule compares no two ids itself.
+// held from where the held or stopped task first in that order stands. A hold whose origin is
+// unknown (plan_tasks.hold_origin_unknown) needs no term of its own: the table holds it to a task
+// at no act (plan_tasks_hold_origin_unknown_check), which stands at admitted, ranked 0 as no phase
+// is, and never at step. A generation with no plan rows has no task row, and stands at no step.
+// Task ids are compared in the database's own collation, as Plan orders the tasks whose order the
+// workflow's rule takes (Plan's `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
-	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
-		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
-		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
+	return (`coalesce((select w.at = '` + string(phase.Step) + `'
+		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state,
 			a.at, coalesce(`) +
 		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
 			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'

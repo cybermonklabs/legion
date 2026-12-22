@@ -49,11 +49,11 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // HoldForChildren is a hold an earlier release wrote in place of the retro of an issue whose
 // task's last step is not the owner's acceptance, while one of the holds on its acceptance held
 // it: an issue beneath it whose work had still to happen (WorkBeneath), a root that rested on its
-// approval still in the workflow, or an open Dispatch child of it (dispatch://INFRA-3320 R8). From
-// is the phase the pass of the last step moved into, the place its task stands at (PlacedAt), and
-// the issue stands at its retro on every line (StandsAt), which holds no slot. This release writes
-// none: store migration 20261222065143_obsolete_holds turns each into the wait on its children
-// before its retro or its merge (ChildrenWait), which workflow's ReconcileChildrenWait ends.
+// approval still in the workflow, or an open Dispatch child of it (dispatch://INFRA-3320 R8). This
+// release writes none and reads none: store migration 20261222065143_obsolete_holds turns each into
+// the wait on its children before its retro or its merge (ChildrenWait), which workflow's
+// ReconcileChildrenWait ends. The value stays as the contract's frozen word of the state's
+// holdReason (api's holdReasons) and the word of the rows the tests of earlier migrations write.
 const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan

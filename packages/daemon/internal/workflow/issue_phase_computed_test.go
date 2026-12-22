@@ -340,8 +340,8 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // needs, as intake requires (record.HoldPlanSinks); it runs no step, so no case reads it. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
-// task runs, a hold for the children as a hold from step, or the owner of the wait on open children
-// as a task that stands where its row puts it (each its own case's control: the case reads checker
+// task runs, or the owner of the wait on open children as a task that stands where its row puts it
+// (each its own case's control: the case reads checker
 // where the function puts the issue at another phase, or none where it puts the issue at step).
 func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	t.Parallel()
@@ -395,7 +395,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
-		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},

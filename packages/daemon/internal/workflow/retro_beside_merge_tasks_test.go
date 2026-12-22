@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,13 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// heldParentOfTwoTasks seeds a legacy child hold on the task that merges in a two-task owner plan.
-// Task a is done; its pull request #42 merged on the issue branch. Task b depends on a and is held
-// at its merge, with #45 open on its own branch. The child's departure drives the legacy release.
-// The helper returns the store, the engine and the outbox mark taken before that departure.
+// heldParentOfTwoTasks seeds the terminal wait on the children that store migration
+// 20261222065143_obsolete_holds leaves for an earlier release's hold of the task that merges in a
+// two-task owner plan: task a is done, its pull request #42 merged on the issue branch; task b
+// depends on a and runs at its merge, whose start the wait holds (record.ChildrenWait at merging,
+// owned by b, with no saved text or children), with #45 open on its own branch. The child's
+// departure ends the wait. The helper returns the store, the engine and the outbox mark taken
+// before that departure.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -40,7 +43,13 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			}
 			branches[task] = branch
 		}
-		return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, "b"), record.HoldForChildren)
+		issue, err := st.Issue(t.Context(), tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s before its wait: %v (recorded %t)", root.Key, err, issue != nil)
+		}
+		issue.SetChildrenWait(&record.ChildrenWait{Owner: storedTaskID(t, tx, st, root.Key, root.Generation, "b"),
+			Start: phase.Merging, Since: stepClock, Children: []string{}})
+		return st.PutStanding(t.Context(), tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	})
 	standAsRows(t, pool, root.Key)
 	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
@@ -56,8 +65,8 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	}
 
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging || held.Hold.Reason != record.HoldForChildren {
-		t.Fatalf("seeded parent stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
+	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != "b" || wait.Start != phase.Merging {
+		t.Fatalf("seeded parent stands in %s with wait %+v, want awaiting_children, b's start of merging held", held.Phase, held.ChildrenWait)
 	}
 	mark := lastOutboxID(t, pool)
 	childLeavesDone(t, pool, engine)
@@ -88,7 +97,7 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// The release of a stored child hold on a plan of two tasks (heldParentOfTwoTasks)
+// The end of the terminal wait on a plan of two tasks (heldParentOfTwoTasks)
 // reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
 // own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
 // merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a
