@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sim",
@@ -8,7 +8,13 @@ go_library(
 )
 
 # keep
-SWEEP_RUN = "^TestSimulation$$/^sweep$$"
+SIM_RUN = anchored(["TestSimulation"]) + "/"
+
+# keep
+MODEL_TESTS = ["quint", "extensions"]
+
+# keep
+SWEEP_TESTS = ["sweep"]
 
 # TestSimulation replays the agent-session model's runs with the declared Quint (bazel/tools/defs.bzl's
 # quint tool: with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME), and runs the
@@ -26,19 +32,15 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
-    args = ["-test.skip", SWEEP_RUN],  # keep
-    data = [
-        "//tests/models:agentsession/agentsession.qnt",  # keep
-        "//tests/models:agentsession/protocol.qnt",  # keep
-    ],
-    deadline = 600,  # keep
+    args = ["-test.skip", SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS)],  # keep
+    deadline = 240,  # keep
     embed = [":sim"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "block-network",  # keep
         "x86_64",  # keep
     ],
-    tools = ["quint"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/bundle",
@@ -67,13 +69,28 @@ go_test(
     ],
 )
 
+# Replay of 200 generated traces and seven live extension schedules: 279 s combined on the pod.
+# keep
+go_test_part(
+    name = "sim_model_replay_test",
+    of = "sim_test",
+    args = ["-test.run", SIM_RUN + anchored(MODEL_TESTS)],
+    data = [
+        "//tests/models:agentsession/agentsession.qnt",
+        "//tests/models:agentsession/protocol.qnt",
+    ],
+    deadline = 600,
+    shared = True,
+    tools = ["quint"],
+)
+
 # The fault sweep starts a fresh run before and after each fenced write.
 # keep
 go_test_part(
     name = "sim_sweep_test",
     of = "sim_test",
-    args = ["-test.run", SWEEP_RUN],
-    deadline = 600,
+    args = ["-test.run", SIM_RUN + anchored(SWEEP_TESTS)],
+    deadline = 240,
     shared = True,
 )
 
