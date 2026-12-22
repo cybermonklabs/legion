@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,13 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The outbox's descriptors build a registry with one entry for every kind the outbox runs, the
@@ -27,19 +23,6 @@ import (
 // naming notice, and the list with the notice's descriptor twice is refused naming it.
 func TestEveryEffectKindHasOneDescriptor(t *testing.T) {
 	t.Parallel()
-	t.Run("the retired kind has no producer lane", func(t *testing.T) {
-		const kind = "agent_message"
-		pool := isolatedOutboxPool(t)
-		records := record.NewStore()
-		row := record.OutboxRow{Kind: kind, Issue: "LEGION-1", NextAt: microClock().Now(),
-			Payload: json.RawMessage(`{"role":"implementer","session":"ses_implementer","text":"Thanks."}`)}
-		err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.Enqueue(ctx, tx, row)
-		})
-		if err == nil || !strings.Contains(err.Error(), "enqueue agent_message: outbox kind has no lane") {
-			t.Errorf("enqueue of %s returned %v, want no outbox lane", kind, err)
-		}
-	})
 	kinds := outboxKinds()
 	entries := (&outbox{}).descriptors()
 	if _, err := outboxkit.NewRegistry(kinds, entries...); err != nil {

@@ -55,8 +55,8 @@ const (
 //
 // Wake is set for a question whose claim was released when the loop received or decided it: a
 // person's decision that also asks, received for a released claim, holds the decision for the
-// wake requested once the question is posted. A reply the loop does not post for a released claim
-// (one the controller would hear of, or one that asks nothing) goes to the agent through that wake.
+// wake requested once the question is posted. When the loop does not post a reply for a released
+// claim, the wake carries the incoming message to the agent.
 //
 // HoldsDecision is set where the question is recorded and never changed: its hand-off carries a
 // person's decision on the agent's ask, and the agent's claim was released then, so the loop gave

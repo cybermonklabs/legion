@@ -31,8 +31,9 @@
 // later pass (keep). The day's spend is kept per project and UTC day; over
 // answers.bounds.daily_usd a question gets the daemon's reply in the agent's name and is passed on.
 //
-// The loop answers a released agent as it does any stopped agent. It passes the other
-// messages to Wakes.
+// The loop answers a released agent as it does any stopped agent. It uses Wakes for decisions
+// on the agent's asks, other hand-offs eligible for a wake, questions whose replies it does not
+// post, and replies for the agent as an asker.
 //
 // While the project is paused (Config.Paused) the loop answers, posts and passes on as it does
 // while the project runs, and the answer's tools run their reads and refuse every write
