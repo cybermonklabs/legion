@@ -702,7 +702,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
-// failure of the sign-in is answered 502.
+// failure of the exchange is answered 502 SIGNIN_FAILED.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)

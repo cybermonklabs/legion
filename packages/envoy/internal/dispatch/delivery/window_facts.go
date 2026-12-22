@@ -548,14 +548,18 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // checks can settle before the push that makes it the head reaches Dispatch, and after its
 // successor's.
 //
-// Where check, the deployment's approval check, is configured, a settlement at the facts row's
-// head that names a run of check's name also asks for one direct read of the pull request
-// (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
-// check counts at that refresh rather than at the next complete pass: the listener's CI record
-// keys runs by name and names a run's App only where the observation carried one
-// (cistore.CheckRunRef.AppID), so this reads no App from it and GitHub's check run says whose run
-// it is (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks
-// row is written (recordWindowObservation), so its notifications go with the observation's commit.
+// Where check, the deployment's approval check, is configured, a settlement that names a run of
+// check's name can also ask for one direct read of the pull request (askWindowApprovalCheckRead):
+// it asks where the settlement is at the facts row's head, the repository's rules, as its last
+// complete read recorded them, require the check, no ask before named an id as high as the run's,
+// and the read stored at that head holds neither a newer run nor this one, unless it holds this
+// one with no conclusion and the settlement names one. The ask wakes a refresh
+// (WindowReconcile.Refresh), so a run of the check counts at that refresh rather than at the next
+// complete pass: the listener's CI record keys runs by name and names a run's App only where the
+// observation carried one (cistore.CheckRunRef.AppID), so this reads no App from it and GitHub's
+// check run says whose run it is (windowApprovalCheckOf). The ask runs in the observation's
+// transaction, after its checks row is written (recordWindowObservation), so its notifications go
+// with the observation's commit.
 func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -587,8 +591,9 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 // (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks only where head is
 // the facts row's head, the repository's rules as its last complete read recorded them require the
 // check (check mode), run's id is greater than every id asked for before (approval_check_asked,
-// which only this writes), and the read stored at that head holds no newer run, nor this one
-// completed where the settlement says it completed. So each run id asks at most once, a newer one
+// which only this writes), and the read stored of that check at that head holds neither a run
+// newer than run nor run itself, unless it holds run with no conclusion and the settlement gives
+// run's conclusion. So each run id asks at most once, a newer one
 // asks again, and a run of that name by another App, which no read holds, asks at most once. No
 // read writes approval_check_asked, so a read that stored run still running stops no ask of its
 // completion. The ask moves no updated_at, so it fences off no read in flight, whose write ends

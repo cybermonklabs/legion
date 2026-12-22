@@ -9,8 +9,9 @@
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
-// the retro's run, in any order with the other two, and the commits a run started and ended at,
-// with the check a fix run fixes, are one more, in any order with the others. For an issue a draw
+// the retro's run, in any order with the other two, and each commit the start or the end names
+// comes in a write of its own, sent after that start's or end's write and in any order with the
+// rest. For an issue a draw
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
 // under one id too, when the work starts and again at each later version of the owner's plan that
@@ -18,7 +19,9 @@
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
 // that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
 // the variant together or neither. A plan's source, document, version and tasks are one fact,
-// which a write of a higher version replaces whole and any other write leaves (PutPlan). The reads
+// which a write of a higher version replaces whole, as does a write of the same version whose
+// tasks carry their attesters where no task the fact holds carries any; any other write leaves
+// it (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and

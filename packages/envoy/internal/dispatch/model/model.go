@@ -3005,7 +3005,8 @@ type AskEditEventPayload struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
 	// is, who asked for it and why, and whether it read the asking session's answer. Previous
-	// holds the original wording. Its actor and EditedBy are Dispatch itself.
+	// holds the wording the edit replaced: for a refine, the run's first rewrite, with the wording
+	// before that first rewrite in the record's Original. Its actor and EditedBy are Dispatch itself.
 	// The key `rewrite` shadows Ask.Rewrite, which only a read sets; ask.rewriting and
 	// ask.rewrite_failed carry that shape (AskRewriteEventPayload).
 	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
@@ -3022,7 +3023,7 @@ const RewriteByPerson = "person"
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
 // own conversation, absent where no side question was sent. Original is set on a refine alone, the
 // edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
-// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
+// that first rewrite, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
