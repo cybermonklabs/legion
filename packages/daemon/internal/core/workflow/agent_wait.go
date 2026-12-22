@@ -309,22 +309,16 @@ func agentWaitReady(s State, index int) bool {
 	return true
 }
 
-// awaitAgent takes start, the start of a step the engine's start found its agent busy for (the
-// engine's waitForAgent), onto the issue's one wait for that agent, so the engine writes no wait of
-// its own. It takes it where the task runs at start's place and its step there is start's Role,
-// Phase and Claim; a hand-off of a start the state no longer holds changes nothing. A wait the core
-// holds for that task, place and generation already, still valid (invalidAgentWait), stands as it
-// is: a start found busy again opens no second wait. Otherwise a task still owed at that place and
-// role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
-// agent is forgotten, and the start waits for its agent (waitAgent), carrying start's MovedBack,
-// Report, Reason and Failed, from the Since of a wait the engine kept for that task and place
-// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is.
+// awaitAgent decides a handed start only where the task still runs at its place on the start's
+// role, phase and claim. A valid wait for that task, place and generation already owns the start,
+// so handing it off again changes nothing.
 //
-// Obligations (C5): it opens the start obligation of the start it holds, or none where that
-// start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
-// task still owed at that place and role, and the start obligation of the task's earlier wait at
-// another place or no longer valid (as run end where that wait is of another generation); it
-// closes none.
+// A free agent ends the task's wait even when its start is already owed. A busy agent keeps the
+// start on a wait (waitAgent), superseding any owed start at the place and forgetting the task's
+// reservation. If the engine kept a wait (Episode 0), use its Since to keep the queue position.
+//
+// A busy hand-off opens the start obligation it holds and withdraws the superseded step and
+// start obligations. It closes none.
 func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	ti, ok := taskIndex(s.Tasks, start.Task)
 	if !ok {
@@ -350,10 +344,14 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	st := &stepping{s: s, at: at}
 	if !startBusy(s, t, step, start.Claim) {
+		if t.Wait != "" {
+			t.Wait = ""
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
 		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
 		}) {
-			return s, nil
+			return st.s, nil
 		}
 		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
 		return st.s, st.effects
