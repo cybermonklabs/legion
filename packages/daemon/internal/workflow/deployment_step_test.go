@@ -884,9 +884,11 @@ func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 		return
 	}
 
+	// z gains its own tester with its need for a: the workflow refuses a version that changes a task
+	// no step attests (plan.UnattestedSince), and z waits for a, so its tester starts no agent here.
 	version := laterVersion(t, held.Key, held.Generation, 3,
 		givenTask(t, "Build the widget.", "implementer", "checker"),
-		keyed(t, "z", "Do z.", []string{"implementer"}, "a"))
+		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
 	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
 
 	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {

@@ -4,7 +4,7 @@ import "testing"
 
 func TestProjectControllerStatusBackfillPreservesBindingsAndManualClears(t *testing.T) {
 	t.Parallel()
-	const version = 20261221121234
+	const version = 20261221234500
 	ctx := t.Context()
 	st := openMigratedTestStore(t, version-1)
 	if _, err := st.Pool.Exec(ctx, `

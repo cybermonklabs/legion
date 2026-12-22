@@ -332,6 +332,7 @@ func TestTheSweepKeepsTheSandboxOfAnIssueWhoseHomeIsTheTreeItIsLabelledWith(t *t
 }
 
 func TestReconcileOrphansRetiresProjectRulesFromKeptSandbox(t *testing.T) {
+	t.Parallel()
 	const configMap = "example-config"
 
 	name := "legion-legion-legion-209"
