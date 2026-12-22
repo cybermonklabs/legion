@@ -372,3 +372,56 @@ theorem no_old_runs_control :
 end Budget
 
 end Workflow.Witnesses.GroupEntryRetirement
+
+namespace Workflow.SettleAttestJoinedRetirement
+
+private def t : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning, wait := WaitAttestation,
+  line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
+    { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
+    { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", together := true }] }
+
+private def old : OpenRun := { (default : OpenRun) with
+  task := "a", place := 2, role := Tester, claim := "t", entry := 2, generation := 3 }
+
+private def completion : Row := { (default : Row) with
+  task := "a", place := 1, role := Implementer, commit := "h", verdict := VerdictPass, completed := 1 }
+
+private def implementation : Run := { (default : Run) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true }
+
+private def debt : Owed := { (default : Owed) with
+  task := "a", place := 2, role := Tester, entry := 2, claim := "t", effect := 4 }
+
+private def source (withOld : Bool) : Stepping :=
+  { s := { (default : State) with
+      issue := "I", generation := 3, attests := true, lastEffect := 10, tasks := [t],
+      rows := [completion], runs := [implementation],
+      openRuns := if withOld then [old] else [],
+      owed := if withOld then [debt] else [] }, effects := [], «at» := 200 }
+
+private def isEnd (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.result == ResultStopped && namesRun f.step old
+
+private def isRunMoot (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.kind == ObligationStep && f.moot.by_ == Core.RunEnd
+
+/-- An attestation release can enter a joined destination and end the destination's open run. -/
+theorem old_no_run_end_false :
+    let out := settleAttestations (source true)
+    grouped t = false ∧ grouped { t with «at» := 2 } = true ∧
+    (out.s.tasks.getD 0 default).«at» = 2 ∧ out.effects.any isEnd = true ∧ out.effects.any isRunMoot = true := by
+  decide +kernel
+
+/-- The same attestation release, without the retirement row, still advances but issues no run end. -/
+theorem no_old_run_control :
+    let out := settleAttestations (source false)
+    (out.s.tasks.getD 0 default).«at» = 2 ∧ out.effects.any isEnd = false ∧ out.effects.any isRunMoot = false := by
+  decide +kernel
+
+/-- info: 'Workflow.SettleAttestJoinedRetirement.old_no_run_end_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_no_run_end_false
+/-- info: 'Workflow.SettleAttestJoinedRetirement.no_old_run_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms no_old_run_control
+
+end Workflow.SettleAttestJoinedRetirement
