@@ -653,11 +653,7 @@ func (g *GitHubStand) refused(w http.ResponseWriter, credential string, route gi
 	scope, live := g.readerScope(credential)
 	switch {
 	case !live:
-		if route.name == "git" {
-			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return false
 	case !scope.reaches(route.owner, route.repository):
 		message := "Not Found"
 		if route.name == "git" {
