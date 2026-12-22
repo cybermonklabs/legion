@@ -26,12 +26,12 @@ import (
 // Waits stands in for time.AfterFunc in a watcher (kvwatch.WithAfterFunc). It keeps every wait
 // longer than a scan's idle timeout (kvwatch.ScanIdleTimeout) for the test to fire or leave
 // unfired - the scheduled read (kvwatch.WithScheduledRead), the minute a watcher stop nobody asked
-// for waits before its ERROR, and the re-read after the third and each later read of a run that
-// completed nothing and counts toward ReadErr (20 s and up) - and hands every shorter one (the
-// stream probe, any other re-read, a scan's idle wait) to time.AfterFunc, so the watcher reads and
-// follows its bucket as it does in production and completes no scheduled read the test did not
-// fire. A kept wait records its delay, so a test reads the interval the watcher armed rather than
-// assuming it. The zero Waits keeps nothing yet and is ready for use.
+// for waits before its ERROR, and each re-read that waits that long (kvwatch's rereadDelay says
+// which) - and hands every shorter one (the stream probe, any other re-read, a scan's idle wait) to
+// time.AfterFunc, so the watcher reads and follows its bucket as it does in production and completes
+// no scheduled read the test did not fire. A kept wait records its delay, so a test reads the
+// interval the watcher armed rather than assuming it. The zero Waits keeps nothing yet and is ready
+// for use.
 type Waits struct {
 	mu   sync.Mutex
 	kept []*Wait

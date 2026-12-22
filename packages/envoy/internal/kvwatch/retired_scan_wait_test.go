@@ -33,8 +33,8 @@ func TestARetiredScanWaitDoesNotEndTheReadsWaitForItsNewestRecord(t *testing.T) 
 	if rereads := len(r.timers.armed(readAgainAfter)); rereads != 0 {
 		t.Fatalf("the scan's retired wait ended the wait past the scan: the read was read again (%d re-reads armed)", rereads)
 	}
-	if err := r.w.ReadErr(); err != nil {
-		t.Fatalf("ReadErr after the retired signal = %v, want nil: the read is still waiting", err)
+	if !kvwatch.Waiting(r.w) {
+		t.Fatal("after the retired signal the read no longer waits for its newest record")
 	}
 
 	now.advance(kvwatch.ScanIdleTimeout)

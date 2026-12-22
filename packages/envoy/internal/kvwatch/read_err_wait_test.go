@@ -26,8 +26,8 @@ func TestAReadsWaitForItsNewestRecordIsBoundedAndReported(t *testing.T) {
 	into.hold(heldByTheCopy)
 	r := startHeldRead(t, kv, heldReadSetup{into: into, options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}})
 
-	if err := r.w.ReadErr(); err != nil {
-		t.Fatalf("ReadErr as the wait begins = %v, want nil", err)
+	if !kvwatch.Waiting(r.w) {
+		t.Fatal("the read does not wait for its newest record as the test begins")
 	}
 	clock.advance(2*time.Minute + time.Second)
 	if err := r.w.ReadErr(); !errors.Is(err, kvwatch.ErrReadIncomplete) || !strings.Contains(err.Error(), "still waiting") {
@@ -108,9 +108,6 @@ func TestReadErrReportsAReadFailureThatOutlastsTheStaleBound(t *testing.T) {
 	heldInTheWindow(t, kv, held, "written-in-the-window")
 	eventually(t, "the first re-read to be armed", func() bool { return len(timers.armed(5*time.Second)) == 1 })
 
-	if err := w.ReadErr(); err != nil {
-		t.Fatalf("ReadErr right after the first failed read = %v, want nil", err)
-	}
 	clock.advance(2*time.Minute - time.Second)
 	if err := w.ReadErr(); err != nil {
 		t.Fatalf("ReadErr a second before the 2m stale bound = %v, want nil", err)

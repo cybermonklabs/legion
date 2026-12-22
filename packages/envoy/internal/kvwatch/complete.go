@@ -145,7 +145,9 @@ func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, bus.St
 	}
 	check, state := w.confirmStream(generation)
 	if check == streamUnread {
-		w.readAgainLater(generation, unconfirmedCause)
+		w.mu.Lock()
+		w.readAgainLater(generation, w.rereadDelay(false), unconfirmedCause)
+		w.mu.Unlock()
 	}
 	return check, state
 }

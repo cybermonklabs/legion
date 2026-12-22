@@ -88,17 +88,14 @@ type Timer interface{ Stop() bool }
 type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
-// wait for a repair, the wait before a bucket is read again (RereadDelay after a timed-out scan or
-// a re-read that failed to start, that wait doubled for each earlier read of the run, up to
-// incompleteRetryMax, after a read that counts toward ReadErr's run (readIncomplete), none after a
-// recreate a stream read found, or the re-read backoff's wait in place of these:
-// WithRereadBackoff), the wait before a
-// scheduled read (WithScheduledRead), the wait before the next stream probe, a read's scan idle
-// wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
-// backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
-// arms that one, the bound on draining a discarded watcher (bus.AbandonedWatcherDrain) and the
-// bound of a WaitCaughtUp barrier. The production waits are a minute and seconds, so a test hands
-// in its own, keeps each callback and fires it itself rather than sleeping for it.
+// wait for a repair, the wait before a bucket is read again (rereadDelay chooses it), the wait
+// before a scheduled read (WithScheduledRead), the wait before the next stream probe, a read's
+// scan idle wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a
+// re-read backoff, and what remains of it when it is armed again: idleExpired) unless
+// WithScanIdleAfterFunc arms that one, the bound on draining a discarded watcher
+// (bus.AbandonedWatcherDrain) and the bound of a WaitCaughtUp barrier. The production waits are a
+// minute and seconds, so a test hands in its own, keeps each callback and fires it itself rather
+// than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
 }
@@ -142,12 +139,8 @@ func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }
 
-// WithRereadDelay sets how long the watcher waits before it reads its bucket again after a
-// timed-out scan, a re-read that failed to start, or a read whose stream could not be confirmed,
-// in place of RereadDelay (5 s): for a test whose watcher runs on the real clock and the real
-// AfterFunc. A read that counts toward ReadErr's run waits it doubled for each earlier read of the
-// run, up to incompleteRetryMax (readIncomplete). A re-read backoff (WithRereadBackoff) still waits
-// by its own waits instead.
+// WithRereadDelay sets the watcher's re-read wait in place of RereadDelay (5 s): for a test whose
+// watcher runs on the real clock and the real AfterFunc. rereadDelay says which re-reads wait it.
 func WithRereadDelay(delay time.Duration) Option {
 	return func(w *Watcher) { w.rereadWait = delay }
 }
