@@ -34,7 +34,7 @@ export interface UserTurnOriginRecord {
   readonly origin: UserTurnOrigin;
 }
 
-function fields(value: unknown): Record<string, unknown> | undefined {
+export function fields(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;

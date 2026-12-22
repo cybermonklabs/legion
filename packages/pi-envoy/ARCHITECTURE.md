@@ -37,7 +37,7 @@ claude-envoy is the same design for Claude Code.
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): what names a stored entry, a typed turn's tag, a card's details, an answers message's record, is read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
-  Every walk of the session's entries on a per-request or per-page path walks only what the session gained since its last walk (pi-shared's grown fold).
+  A model request's takes, Stop withdrawals, answers records, cards' ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
   Before a model request's answers list is decided, the takes' walks are advanced over what the session gained in slices that yield the event loop (`readTakesAhead`): the first request after a resume would otherwise read every card's details and every typed turn's tag back from the session store in one block.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.

@@ -60,8 +60,9 @@ const KEYED_CUSTOM_TYPES: ReadonlySet<unknown> = new Set(["envoy-message", "skil
 export interface StoredFacts {
   /** A user or custom message's `tag`, when it is a string. */
   readonly tag?: string;
-  /** A custom message's `details`, kept to its identity fields (`IDENTITY_DETAILS`); undefined
-   *  where it has no details object. */
+  /** An Envoy card's or a typed skill's `details` (`KEYED_CUSTOM_TYPES`), kept to its identity
+   *  fields (`IDENTITY_DETAILS`); undefined for every other message, and where it has no details
+   *  object. A reader of any other type's details reads the host's message itself. */
   readonly details?: Readonly<Record<string, unknown>>;
   /** The slot an Envoy card takes in the agent stream: its wake's id, else the event it shows,
    *  else the Dispatch message it reports, else the digest of what it says (`cardContentDigest`).
@@ -118,10 +119,10 @@ const readFactsOnce = readOnce(readFacts);
 
 /**
  * What `value`, a user or custom message the host wrote or a `custom_message` entry, says of
- * itself, read once per process (`readOnce`): its tag, its details' identity fields, and the keys
- * of an Envoy card whose details name no event. A projection read through `STORED_SOURCE` shares
- * the read of its entry. Every per-request, per-watch and per-page reader of these fields reads
- * them here.
+ * itself, read once per process (`readOnce`): its tag, the identity fields of an Envoy card's or a
+ * typed skill's details, and the keys of an Envoy card whose details name no event. It reads no
+ * other message's details. A projection read through `STORED_SOURCE` shares the read of its entry.
+ * Every per-request, per-watch and per-page reader of these fields reads them here.
  */
 export function storedFacts(value: object): StoredFacts {
   const source: unknown = Reflect.get(value, STORED_SOURCE);

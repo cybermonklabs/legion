@@ -541,7 +541,9 @@ function detachedEvent(host: HostMessage): HostMessage {
  * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
  * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
  * read of them, a card's details kept to the fields that name it, since an older message's
- * accessor would read its stored record back again.
+ * accessor would read its stored record back again. Of the custom messages, only an Envoy card,
+ * the one the ring gives a slot (`keyFor`), reaches here; the details of any other message, which
+ * `storedFacts` does not read, are cloned through the host's accessor.
  */
 function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;

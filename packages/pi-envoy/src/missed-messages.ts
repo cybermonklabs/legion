@@ -11,7 +11,7 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { customEntries } from "@legion/pi-shared/custom-entry";
-import { storedFacts } from "@legion/pi-shared/read-once";
+import { storedFacts, stringField } from "@legion/pi-shared/read-once";
 
 /** The custom type of every card the extension shows the session. */
 const ENVOY_MESSAGE = "envoy-message";
@@ -86,12 +86,6 @@ export function replaySnapshot(entries: readonly unknown[], now = Date.now()): L
   return state === undefined ? { ledger } : { state, ledger };
 }
 
-/** A non-empty string field of `value`, if it has one. */
-function stringField(value: object, field: string): string | undefined {
-  const found: unknown = field in value ? Reflect.get(value, field) : undefined;
-  return typeof found === "string" && found !== "" ? found : undefined;
-}
-
 /**
  * The frame an `envoy-message` card shows, or names in a failure notice, read from a message the
  * host wrote or the `custom_message` entry it wrote it as: the identity its `details` carry (the
@@ -103,8 +97,8 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
   if (typeof message !== "object" || message === null) return undefined;
   if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
   const { cardEvent, details } = storedFacts(message);
-  const eventID = details === undefined ? undefined : stringField(details, "event_id");
-  const key = details === undefined ? undefined : stringField(details, "dedupe_key");
+  const eventID = stringField(details, "event_id");
+  const key = stringField(details, "dedupe_key");
   if (eventID !== undefined || key !== undefined) {
     return {
       ...(eventID === undefined ? {} : { event_id: eventID }),

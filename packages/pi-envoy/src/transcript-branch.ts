@@ -3,15 +3,10 @@ import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { ANSWERS_SENT_ENTRY } from "./session-answers-context";
 import {
   DISPATCH_FIRST_ENTRY,
+  fields,
   RUNTIME_CONTEXT_ENTRY,
   transcriptEntryId,
 } from "./transcript-messages";
-
-function fields(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 type SessionManager = SessionContext["sessionManager"];
 
