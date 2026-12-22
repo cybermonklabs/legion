@@ -171,6 +171,7 @@ go_test(
     ],  # keep
     embed = [":telemetry"],
     deps = [
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",

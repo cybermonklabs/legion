@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -56,8 +57,8 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	version("TL-7", d("13", "09:30"), arch, "spec-7", "spec.md", 2, arch)
 	version("TL-7", d("13", "10:00"), person, "spec-7", "spec.md", 3, person, arch)
 	version("TL-7", d("13", "10:05"), person, "spec-7", "spec.md", 3, person, arch)
-	created("TL-7", d("13", "10:30"), plan, "plan-7", "plan.md", "plan-md", model.ArtifactRolePlan)
-	created("TL-7", d("13", "10:40"), plan, "verif-7", "verification.md", "verification-md", model.ArtifactRoleVerification)
+	created("TL-7", d("13", "10:30"), plan, "plan-7", "plan.md", "plan-md", documentwire.ArtifactRolePlan)
+	created("TL-7", d("13", "10:40"), plan, "verif-7", "verification.md", "verification-md", documentwire.ArtifactRoleVerification)
 	version("TL-7", d("13", "11:00"), plan, "plan-7", "plan.md", 2, plan)
 	version("TL-7", d("13", "11:10"), plan, "verif-7", "verification.md", 2, plan)
 	version("TL-8", d("13", "09:00"), arch, "spec-8", "spec.md", 4, arch)

@@ -788,6 +788,9 @@ func speedLiterals(t *testing.T, arguments []any) string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	literals := make([]string, 0, len(arguments))
 	for _, argument := range arguments {
+		if raw, ok := argument.(json.RawMessage); ok {
+			argument = []byte(raw)
+		}
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
@@ -821,11 +824,6 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, quote(*value))
 		case []byte:
-			if !json.Valid(value) {
-				t.Fatalf("write %q as a literal: only a JSON document is written", value)
-			}
-			literals = append(literals, quote(string(value)))
-		case json.RawMessage:
 			if !json.Valid(value) {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)
 			}

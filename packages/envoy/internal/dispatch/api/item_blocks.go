@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // getCommentBlocks answers GET /api/v1/comments/{id}/blocks: the comment's current blocks, read as
@@ -43,7 +44,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -52,13 +53,14 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// itemBlocks is comment or message id's blocks as the blocks routes answer them, read through q.
+// itemBlocks is comment or message id's blocks as the blocks routes answer them, read on the pool.
 // A comment's thread read queues the same reads (queueCommentBlocks, queueEmbedding), so that its
 // body and its blocks are of one snapshot. A read never indexes: an item owed an index, or whose
 // index was made from another body than the one it stores, answers Indexed false and no blocks,
 // and the dashboard's editor then edits without carrying block ids. Each block's text, From and To
 // are its place in the stored body (indexedBlocks).
-func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+	q := s.deps.Store.Pool
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
@@ -196,7 +198,7 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	// UTF-16 offsets counted once over the body: each block's offsets from the end of the one before.
 	byteAt, unitAt := 0, 0
 	units := func(byteOffset int) (int, error) {
-		counted, err := itemblocks.UTF16Offset(stored.body[byteAt:], byteOffset-byteAt)
+		counted, err := text.WriteOffset16(stored.body[byteAt:], byteOffset-byteAt)
 		if err != nil {
 			return 0, fmt.Errorf("the offset of a block of %s %s: %w", kind, id, err)
 		}
