@@ -28,7 +28,8 @@ import (
 func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, dsn := storeBefore(t, migrationsFrom(t, "no_mid_phase_child_stop.up.sql")...)
+	// Seed with the current record code, but leave the data migration for the daemon's boot.
+	st, dsn := storeBefore(t, "no_mid_phase_child_stop.up.sql", "terminal_children_wait.up.sql")
 	cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
 	cfg.PostgresDSN = dsn
 	project, err := claim.ProjectToken(cfg.Project)
