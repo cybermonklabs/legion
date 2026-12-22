@@ -27,14 +27,21 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
-- A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
-  Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`): the one that has held the root id the host's roster records for the subagent, or else the one its transcript path leads to, and never an unrelated session's.
-  The record is the main thread's: a subagent the host runs on a worker thread, whose `globalThis` holds none of it, asks the main thread for the same answer.
+- A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
+  The plugin advertises it only after the listener confirms support and accepts the subject.
+  The host's roster or transcript ancestry identifies the owning relay.
+  Worker-thread subagents use the main thread's relay through a process-local channel.
+  The parent can revive a parked child to deliver a reply.
+  The parent also routes ordinary topics to the main-thread conversations that follow them.
+  Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
+
+- On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 

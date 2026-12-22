@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -157,7 +158,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		}, claims...)
 	}
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -265,7 +266,7 @@ func (r *fleetRig) podless(issue string) {
 func (r *fleetRig) restart() *fleetRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}
@@ -378,7 +379,7 @@ func (r *fleetRig) handle(issue string, role claim.Role, ev supervise.Event) {
 // has returned.
 func (r *fleetRig) sent(issue string, role claim.Role) {
 	r.t.Helper()
-	r.machineOf(issue, role).Wait()
+	testwait.Returns(r.t, "the machine of "+issue+"'s "+string(role)+" to end its decisions in flight", r.machineOf(issue, role).Wait)
 }
 
 func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {
