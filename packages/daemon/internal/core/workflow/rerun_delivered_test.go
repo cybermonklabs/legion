@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -223,4 +224,55 @@ func TestAnAttesterRerunningOnlyForCleanupCannotPassItsOwnPush(t *testing.T) {
 				kept, next.Tasks[0], effects)
 		}
 	})
+}
+
+func TestCleanupOnlyRerunAtMergeCannotPassItsOwnPush(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		cleanup, push bool
+	}{
+		{name: "attester_cleanup_with_push", cleanup: true, push: true},
+		{name: "attester_cleanup_without_push", cleanup: true},
+		{name: "ordinary_work_with_permitted_cleanup", push: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := with(abAtMerge(abGitHub("h3")), func(s *State) {
+				s.Attests = true
+				a := &s.Tasks[0]
+				a.PullRepo, a.PullNumber, a.PullState, a.PullHead = "o/r", 7, PullRequestOpen, "h3"
+				a.PassedHead, a.JoinedHead, a.Reruns = "h3", "h2", []int64{3, 4}
+				a.Line[2].Attests, a.Line[3].Attests = true, true
+				s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
+				if tc.cleanup {
+					// The later reviewer passed the cleanup at h3 against implementation h2.
+					// Scheduling the stale steps at the merge has since advanced PassedHead.
+					s.Rows[3].Commit, s.Rows[3].Decision.Head = "h3", "h3"
+					s.Evidence = []Attestation{{Task: "a", Attester: "a", Position: 4, Entry: 1,
+						SourceHead: "h2", ReadHead: "h3", Verdict: VerdictPass}}
+				}
+				if tc.push {
+					s.PullRequest.Pushes = []Push{{Before: "h3", SHA: "h4"}}
+				}
+			})
+			report := testerPass()
+			reportHead := "h3"
+			if tc.push {
+				reportHead = "h4"
+			}
+			report.Key, report.Entry, report.Commit = "tester-rerun-pass", 2, reportHead
+			report.Body = `{"head":"` + reportHead + `"}`
+			report.Read = AttestationRead{Task: "a", Position: 3, Entry: 2, Head: reportHead, Inputs: []Input{{Key: "a", Head: "h3"}}}
+			next, effects := Step(s, NewReport(400, report))
+			if tc.cleanup && tc.push {
+				if !strings.HasPrefix(refusalOf(effects), "RERUN_CLEANUP_PUSH: ") || rrSpent(next, report.Key) ||
+					!slices.Equal(next.Tasks[0].Reruns, []int64{3, 4}) {
+					t.Fatalf("cleanup-only rerun at merge took its own push: refusal %q, spent %v, reruns %v",
+						refusalOf(effects), rrSpent(next, report.Key), next.Tasks[0].Reruns)
+				}
+			} else if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, 3) {
+				t.Fatalf("a legal rerun pass did not end its step: %v", effects)
+			}
+		})
+	}
 }

@@ -120,6 +120,102 @@ func TestAMergeOfMainKeepsTheDeliveredReviewRerun(t *testing.T) {
 	}
 }
 
+func TestReviewRerunTakesTheReadHeadAfterAForwardMergeOfMain(t *testing.T) {
+	t.Parallel()
+	s, effects := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
+	owe := rrOwed(effects, Reviewer, 4)
+	if owe == 0 {
+		t.Fatal("new work did not start the review rerun")
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	s, _ = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", false))
+	task := &s.Tasks[0]
+	task.PullHead, task.PullState = "h4", PullRequestOpen
+	s.Attests = true
+	task.PassedHead, task.JoinedHead = "h3", "h3"
+	task.Line[3].Attests = true
+	report := reviewerCompletion(VerdictPass)
+	report.Key, report.Entry, report.Commit, report.Body = "reviewer-rerun-original", 2, "h3", `{"head":"h3"}`
+	report.Read = AttestationRead{Task: "a", Position: 4, Entry: 2, Head: "h3", Inputs: []Input{{Key: "a", Head: "h3"}}}
+	for _, tc := range []struct {
+		name    string
+		forward Forward
+		pending bool
+		passes  bool
+	}{
+		{name: "comparison not answered", pending: true},
+		{name: "only main merges", forward: Forward{From: "h3", To: "h4", Carries: true}, passes: true},
+		{name: "new work", forward: Forward{From: "h3", To: "h4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := with(s, func(s *State) { s.Tasks[0].Forward = tc.forward })
+			next, effects := Step(input, NewReport(400, report))
+			if tc.passes {
+				evidence, found := evidenceOf(next.Evidence, "a", "a", 4)
+				if !rrSpent(next, report.Key) || !rrEndsAt(effects, 4) || len(next.Tasks[0].Reruns) != 0 ||
+					next.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) || rrOwed(effects, Reviewer, 4) != 0 ||
+					!found || evidence.Verdict != VerdictPass || evidence.ReadHead != "h3" {
+					t.Fatalf("review at h3 did not pass across the merge to h4: %s, approval %+v, reruns %v",
+						refusalOf(effects), next.PullRequest.Approval, next.Tasks[0].Reruns)
+				}
+				return
+			}
+			wantsRead := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
+			})
+			if rrSpent(next, report.Key) || refusalOf(effects) == "" || wantsRead != tc.pending ||
+				!slices.Equal(next.Tasks[0].Reruns, []int64{4}) || rrOwed(effects, Reviewer, 4) != 0 {
+				t.Fatalf("a head without proven carry should refuse unspent and ask only for an unknown comparison: %v", effects)
+			}
+		})
+	}
+}
+
+func TestAcceptanceRerunKeepsSignOffAcrossAForwardMergeOfMain(t *testing.T) {
+	t.Parallel()
+	const owner = "LEG-7/architect"
+	s := State{Issue: "LEG-7", Owner: owner, Generation: 3, Tasks: []Task{{
+		ID: "a", At: 3, State: TaskRunning, PassedHead: "h3", JoinedHead: "h3", PullHead: "h4",
+		PullState: PullRequestOpen, Reruns: []int64{2}, Line: []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: Accepting, Role: "acceptance", Claim: owner, Owner: true},
+			{Phase: Merging, Role: Merger, Claim: cMerger},
+		},
+	}}}
+	e := NewSignOff(400, "a")
+	e.SignOffHead = "h3"
+	for _, tc := range []struct {
+		name    string
+		forward Forward
+		pending bool
+		passes  bool
+	}{
+		{name: "comparison not answered", pending: true},
+		{name: "only main merges", forward: Forward{From: "h3", To: "h4", Carries: true}, passes: true},
+		{name: "new work", forward: Forward{From: "h3", To: "h4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := with(s, func(s *State) { s.Tasks[0].Forward = tc.forward })
+			next, effects := Step(input, e)
+			if tc.passes {
+				refusal, accepted := SignOffJudgement(input, "a", "h3")
+				if refusal != nil || accepted != "a" || refusalOf(effects) != "" || len(next.Tasks[0].Reruns) != 0 ||
+					next.Tasks[0].At != 3 || !rrEndsAt(effects, 2) {
+					t.Fatalf("sign-off of h3 should satisfy the acceptance at h4: preflight %v, accepted %q, effects %v, task %+v",
+						refusal, accepted, effects, next.Tasks[0])
+				}
+				return
+			}
+			wantsRead := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
+			})
+			if refusalOf(effects) == "" || wantsRead != tc.pending || !slices.Equal(next.Tasks[0].Reruns, []int64{2}) {
+				t.Fatalf("sign-off without proven carry must leave acceptance owed and ask only for an unknown comparison: %v", effects)
+			}
+		})
+	}
+}
+
 func TestAGitHubDismissalDoesNotReplaceAnUndeliveredReviewRerun(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {

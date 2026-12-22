@@ -1178,7 +1178,8 @@ export function createLegionTool(deps: {
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
         "and TASK_NOT_AT_PHASE refuses a task that owes no acceptance. When acceptance runs again at its merge, give the full head " +
-        "you accepted. SIGNOFF_HEAD_REQUIRED and SIGNOFF_HEAD_MOVED change nothing. The daemon also refuses, changing nothing, a " +
+        "you accepted. A forward merge of main keeps that head. On SIGNOFF_HEAD_CHECK_PENDING, retry with the same head " +
+        "once Legion reads the change. SIGNOFF_HEAD_REQUIRED and SIGNOFF_HEAD_MOVED change nothing. The daemon also refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +

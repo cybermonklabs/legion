@@ -660,7 +660,50 @@ func TestClaimOwedNamesTheRenewedOwnerAcceptanceUntilSignOff(t *testing.T) {
 		return h.request(http.MethodPost, "/legion/v1/signoff", body, nil)
 	}
 	refused(t, signOff(""), http.StatusConflict, "SIGNOFF_HEAD_REQUIRED")
+	const forward = "3333333333333333333333333333333333333333"
+	moveHead := func(head string) {
+		t.Helper()
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			pr, err := records.PullRequestByNumber(ctx, tx, "acme/widgets", 42)
+			if err != nil {
+				return err
+			}
+			if pr == nil {
+				return errors.New("the acceptance lost its pull request")
+			}
+			pr.Base, pr.HeadSHA = "main", head
+			return records.PutPullRequest(ctx, tx, *pr)
+		})
+	}
+	answer := func(from, to string, carries bool) {
+		t.Helper()
+		refused(t, signOff(from), http.StatusConflict, "SIGNOFF_HEAD_CHECK_PENDING")
+		if got := readAcceptance(1); got.Ref != run.Ref || got.Mark != record.RunOpen {
+			t.Fatalf("the pending comparison replaced the original acceptance run: %+v", got)
+		}
+		var read record.ForwardMergeRead
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			pr, err := records.PullRequestByNumber(ctx, tx, "acme/widgets", 42)
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.ForwardRead == nil || !pr.ForwardRead.Carry ||
+				pr.ForwardRead.From != from || pr.ForwardRead.Head != to || pr.ForwardRead.Answer != nil {
+				return fmt.Errorf("the refused sign-off did not ask for the comparison from %s to %s: %+v", from, to, pr)
+			}
+			read = pr.ForwardRead.ForwardMergeRead
+			return nil
+		})
+		applyEntryFact(t, h, engine, "signoff-forward-"+read.ID, intake.ForwardMergeComputed{
+			Issue: key, Read: read, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "main-head", From: from, To: to,
+				ForwardMergeOnly: carries, BaseMergesOnly: &carries, ConflictMerges: []string{}},
+		})
+	}
+	moveHead(pushedSHA)
+	answer(headSHA, pushedSHA, false)
 	refused(t, signOff(headSHA), http.StatusConflict, "SIGNOFF_HEAD_MOVED")
+	moveHead(forward)
+	answer(pushedSHA, forward, true)
 	if answer := signOff(pushedSHA); answer.Code != http.StatusOK {
 		t.Fatalf("owner's renewed sign-off = %d: %s; want 200", answer.Code, answer.Body)
 	}

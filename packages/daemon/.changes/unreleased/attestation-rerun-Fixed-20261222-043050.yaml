@@ -6,7 +6,8 @@ body: >-
   the stale steps pass. Approving a changed check also asks the tester or
   reviewer that passed it to run it again at the same head. Tester instructions
   require fresh results for ordinary commits. Forward merges of the default branch keep
-  every pass, even if they resolve conflicts.
+  every pass, even if they resolve conflicts. A review or renewed acceptance already
+  in progress may still report the head it read after a forward merge.
 time: 2026-12-22T04:30:50Z
 custom:
     Issue: INFRA-3570
