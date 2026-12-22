@@ -357,6 +357,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
+    telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)

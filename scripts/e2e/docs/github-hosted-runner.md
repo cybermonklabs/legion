@@ -43,6 +43,7 @@ The artifact contains the checkout hashes, selection, tool and optional service 
 `results.json` records the Go exit code and the overall verdict; `verdict.tsv` gives one result per requested name.
 The results come from Go's terminal test events.
 For Envoy, the shared skip checker also judges skipped tests and subtests.
+The hosted route and the off-box Job both check that each reported skip has a decision and matches a Go event.
 An unexpected subtest skip makes the requested test `SKIP` even if Go reports the parent passed.
 An allowed skip does not change a passing verdict.
 The artifact includes `envoy-skip-check.json` and the checker log for Envoy.

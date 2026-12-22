@@ -519,58 +519,37 @@ while IFS=$'\t' read -r number name count; do
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 declare -A checked_envoy_steps=() envoy_skips=()
-checks=$(jq -ce --slurpfile steps <(printf '%s' "$step_json") '
-  def valid_detail:
-    .disposition as $d |
-    ((["allowed", "rejected", "unverified", "opt-in", "opt-in-skip"] | index($d)) != null) and
-    (.test | type == "string" and length > 0) and
-    (.package | type == "string" and length > 0) and (.reason | type == "string") and
-    (if ($d == "opt-in" or $d == "opt-in-skip") then (.target | type == "string" and length > 0)
-     else .target == null end);
+check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   . as $run |
-  [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
-    (.key + 1) as $step | (.value.whole_package // false) as $whole | $run.database_skip_checks[.key] as $check |
-    if (($check.status == 0 or $check.status == 1) and ($check.tests | type == "array") | not) then
-      error("no database skip verdict for Envoy step \($step)")
-    elif any($check.tests[]; valid_detail | not) then error("malformed Envoy skip detail for step \($step)")
-    else $check + {step: $step, whole: $whole} end]' "$out/run.json") || exit 3
-check_steps=$(jq -r '.[] | [.status, .step] | @tsv' <<<"$checks") || exit 3
-skip_details=$(jq -r '.[] | [.step, .whole] as $step | .tests[] |
-  $step + [.disposition, .test, .package, (.target // "-"), .reason] | @tsv' <<<"$checks") || exit 3
-while IFS=$'\t' read -r check_code number; do
-  [ -n "$number" ] || continue
+  $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
+  {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
+' "$out/run.json") || exit 3
+while IFS= read -r step; do
+  [ -n "$step" ] || continue
+  number=$(jq -er '.index + 1' <<<"$step") || exit 3
+  whole=$(jq -r '.whole' <<<"$step") || exit 3
+  check=$(jq -c '.check' <<<"$step") || exit 3
   checked_envoy_steps["$number"]=1
-  # Bind each disposition to the actual skip event, without relying on a parent-name count.
-  jq -en --slurpfile checks <(printf '%s' "$checks") --argjson number "$number" '
-    [$checks[0][] | select(.step == $number) | .tests[] | select(.disposition != "opt-in") | [.package, .test]]
-      | sort as $reported |
-    [inputs | select(type == "object" and .Action == "skip" and (.Test | type == "string")) | [.Package, .Test]]
-      | if sort == $reported then true else error("no Envoy skip detail matching the Go log for step \($number)") end
-  ' "$out/step-$number.log" >/dev/null || exit 3
-  if [ "$check_code" != 0 ]; then
+  # Validate this report against the downloaded Go log before rendering its verdict.
+  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+    -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
+  if jq -e '.status != 0' <<<"$projected" >/dev/null; then
     echo "step $number: Envoy database skip check failed" >&2
     cat "$out/step-$number.stderr.log" >&2
     result=1
   fi
+  skip_details=$(jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
+  while IFS=$'\t' read -r disposition blocking test_name message; do
+    [ -n "$disposition" ] || continue
+    printf '%s\n' "$message"
+    if [[ $disposition != opt-in ]]; then
+      envoy_skips["$number:$test_name"]=1
+    fi
+    if [[ $blocking = true && " ${skipped[*]} " != *" $test_name "* ]]; then
+      skipped+=("$test_name")
+    fi
+  done <<<"$skip_details"
 done <<<"$check_steps"
-while IFS=$'\t' read -r number whole disposition test_name package target reason; do
-  [ -n "$number" ] || continue
-  case "$disposition" in
-    opt-in)
-      printf 'NOT RUN BY CI %s (opt-in target %s)\n' "$test_name" "$target"
-      continue ;;
-    opt-in-skip)
-      printf 'NOT RUN BY CI %s (opt-in target %s): %s\n' "$test_name" "$target" "$reason" ;;
-    rejected) printf 'SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
-    unverified) printf 'UNVERIFIED SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
-    allowed) printf 'ALLOWED SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
-  esac
-  envoy_skips["$number:$test_name"]=1
-  if [[ $disposition = rejected || $disposition = unverified ||
-    ( $disposition = opt-in-skip && $whole = false && $test_name != */* ) ]]; then
-    [[ " ${skipped[*]} " == *" $test_name "* ]] || skipped+=("$test_name")
-  fi
-done <<<"$skip_details"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac

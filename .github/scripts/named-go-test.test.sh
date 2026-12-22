@@ -284,6 +284,18 @@ check 'an unallowed Envoy subtest skip cannot pass the hosted run' \
 check 'the hosted verdict names the skipped subtest and its reason' \
   "$(contains "$out" '^SKIP TestPassed/database .*test fixture is unavailable$')"
 
+mkdir "$work/malformed-policy-bin"
+cat > "$work/malformed-policy-bin/python3" <<'SH'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"status":0,"tests":[{"package":"github.com/sjawhar/envoy/internal/dispatch/api","test":"TestPassed/database","reason":"test fixture is unavailable","target":null}]}
+JSON
+SH
+chmod +x "$work/malformed-policy-bin/python3"
+PATH="$work/malformed-policy-bin:$PATH" report TestPassed 0
+check 'the hosted route refuses a skip record with no disposition' \
+  "$(is "$status:$(field '.verdict + ":" + .tests.TestPassed')" 1:ERROR:ERROR)"
+
 cat > "$log" <<'JSON'
 {"Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
 {"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPassed"}

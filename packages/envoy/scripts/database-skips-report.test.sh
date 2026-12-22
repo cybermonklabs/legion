@@ -247,6 +247,38 @@ for removed in '--var BROKER_TEST_DATABASE_URL' --race '--timeout 1s' '--skip Te
   run "mode-$mode" "$reader" --report "$fixtures/passing.jsonl" --package "$api" $removed
   refused "mode-$mode" "case 7: $removed, an option of a mode the reader no longer has, is refused"
 done
+
+echo "database-skips-report.test.sh: case 8, named files and machine result" >&2
+printf '%s\n' "$anchor" "$expected" >"$work/selected-tests"
+printf '%s %s %s\n' "$api" "$expected" 'allowed by the tested revision' \
+  "$api" TestPlantedStale 'no longer declared' >"$work/allowances"
+printf '%s\n' TestPlantedStale >"$work/excluded-tests"
+run selected-file "$reader" --report "$fixtures/planted.jsonl" --package "$api" \
+  --selected "$work/selected-tests" --expected-skips "$work/allowances" --result "$work/selected-result.json"
+judge "$([ "$(code selected-file)" = 1 ] && printed selected-file 'database_skips=1' &&
+  jq -e '. == {state:"complete", rejected:["TestPlantedSkip"], failed:false}' "$work/selected-result.json" >/dev/null &&
+  echo 0 || echo 1)" selected-file "case 8: selection limits allowances, not the observed skip count"
+run excluded-file "$reader" --report "$fixtures/expected.jsonl" --package "$api" \
+  --excluded "$work/excluded-tests" --expected-skips "$work/allowances" --result "$work/excluded-result.json"
+judge "$([ "$(code excluded-file)" = 0 ] && printed excluded-file 'database_skips=0' &&
+  jq -e '. == {state:"complete", rejected:[], failed:false}' "$work/excluded-result.json" >/dev/null &&
+  echo 0 || echo 1)" excluded-file "case 8: exclusion leaves out the named stale allowance"
+run stale-file "$reader" --report "$fixtures/expected.jsonl" --package "$api" \
+  --expected-skips "$work/allowances" --result "$work/stale-result.json"
+judge "$([ "$(code stale-file)" = 1 ] && printed stale-file 'database_skips=UNKNOWN' &&
+  said stale-file "$api TestPlantedStale" && jq -e '.state == "error"' "$work/stale-result.json" >/dev/null &&
+  echo 0 || echo 1)" stale-file "case 8: the tested revision's stale row fails without the exclusion"
+run no-completed "$reader" --report "$fixtures/only-expected.jsonl" --package "$api" \
+  --selected "$work/selected-tests" --expected-skips "$work/allowances" --result "$work/no-completed.json"
+judge "$([ "$(code no-completed)" = 1 ] && printed no-completed 'database_skips=UNKNOWN' &&
+  jq -e '. == {state:"no-completed-tests", rejected:[], failed:false}' "$work/no-completed.json" >/dev/null &&
+  echo 0 || echo 1)" no-completed "case 8: a skip-only report is distinct from a stale configuration error"
+run failed-machine "$reader" --report "$fixtures/failed.jsonl" --package "$api" \
+  --expected-skips /dev/null --result "$work/failed-result.json"
+judge "$([ "$(code failed-machine)" = 1 ] && printed failed-machine 'database_skips=0' &&
+  jq -e '. == {state:"complete", rejected:[], failed:true}' "$work/failed-result.json" >/dev/null &&
+  echo 0 || echo 1)" failed-machine "case 8: a completed report distinguishes a test failure from unexpected skips"
+
 # After every run, go-calls holds the control's one call and no other: no run of the reader started
 # the planted go, whatever it did with go's output. The control's line shows the file was written
 # and read.

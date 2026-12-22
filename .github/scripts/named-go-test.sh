@@ -92,17 +92,20 @@ report() {
       else
         if [[ $package == github.com/sjawhar/envoy || $package == github.com/sjawhar/envoy/* ]]; then
           local policy_report="$evidence/envoy-skip-check.json" policy_stderr="$evidence/envoy-skip-check.stderr.log"
+          local projected
           if ! python3 "$here/../../scripts/e2e/lib/daemon-go-job-envoy.py" "$log" github.com/sjawhar/envoy named \
             <<<"$names" >"$policy_report" 2>"$policy_stderr"; then
             verdict=ERROR
             rows=$(error_rows "$test_csv")
-          elif ! rows=$(jq -ce --slurpfile report "$policy_report" '
+          elif ! projected=$(jq -cen --slurpfile report "$policy_report" --argjson whole false \
+            -f "$here/../../scripts/e2e/lib/daemon-go-skip-report.jq" "$log" 2>>"$policy_stderr"); then
+            rows=$(error_rows "$test_csv")
+            verdict=ERROR
+          elif ! rows=$(jq -ce --slurpfile report <(printf '%s' "$projected") '
             $report[0] as $check |
             if $check.status != 0 then error("Envoy skip check failed") else
               with_entries(.key as $name |
-                if any($check.tests[]; (.test | split("/")[0]) == $name and
-                    (.disposition == "rejected" or .disposition == "unverified" or
-                     (.disposition == "opt-in-skip" and .test == $name)))
+                if any($check.tests[]; .blocking and (.test | split("/")[0]) == $name)
                   then .value = "SKIP"
                 elif .value == "SKIP" and any($check.tests[]; .test == $name and .disposition == "allowed")
                   then .value = "PASS"
@@ -111,12 +114,7 @@ report() {
             rows=$(error_rows "$test_csv")
             verdict=ERROR
           else
-            jq -r '.tests[] | if .disposition == "opt-in" or .disposition == "opt-in-skip" then
-                "NOT RUN BY CI \(.test) (opt-in target \(.target))" +
-                (if .disposition == "opt-in-skip" then ": \(.reason)" else "" end)
-              elif .disposition == "rejected" then "SKIP \(.test) packages=\(.package): \(.reason)"
-              elif .disposition == "unverified" then "UNVERIFIED SKIP \(.test) packages=\(.package): \(.reason)"
-              else "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)" end' "$policy_report"
+            jq -r '.tests[].message' <<<"$projected"
           fi
           if [[ ${verdict:-} == ERROR ]]; then
             reason='The Envoy database skip check did not complete.'

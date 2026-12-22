@@ -144,7 +144,7 @@ write_result() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH)" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE])" >&2
   exit 1
 }
 

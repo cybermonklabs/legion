@@ -160,6 +160,7 @@ function checkout(
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
     "lib/report-port.sh",
+    "lib/daemon-go-skip-report.jq",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
   }

@@ -159,6 +159,7 @@ def ci_run_targets():
             "//packages/envoy/scripts:database-skips.sh",
             "//scripts/e2e/lib:daemon-go-job-envoy.py",
             "//scripts/e2e/lib:daemon-go-job-run.sh",
+            "//scripts/e2e/lib:daemon-go-skip-report.jq",
         ],
         tools = [
             "jq",
