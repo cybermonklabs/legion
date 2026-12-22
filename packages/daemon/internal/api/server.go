@@ -1139,7 +1139,7 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil || stored == nil {
 		return err
 	}
-	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	position, err := s.completionStanding(ctx, tx, stored, c.Token, &c)
 	if err != nil {
 		return err
 	}
