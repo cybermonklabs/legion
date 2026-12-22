@@ -961,13 +961,39 @@ What each part is for:
 
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it
   once.
-  `mode` is `off`, `on` or `random`, and `off` is the default.
+  `mode` is `off`, `on`, `random` or `hash`, and `off` is the default.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the
   mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their
   weights.
+  `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  Use the [GrowthBook v2 hash](https://docs.growthbook.io/lib/build-your-own) with the experiment name as the seed.
+  For a bucket `b` from 0 to 9,999, choose the first arm with `b × total weight < 10,000 × cumulative weight`.
+  A range that contains no integer bucket gets no issues, even with a positive weight.
+  Set `starts_at` to a future UTC activation timestamp with whole seconds.
+  Confirm that Legion and every other client have loaded the same experiment before the cutoff.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
+  An issue with an earlier Dispatch creation time keeps the ordinary text and is outside the trial.
+  Load both matching declarations before the handoff, with primary `ends_at` equal to holdback `starts_at`.
+  If any client is not ready, set a later handoff before the original cutoff arrives.
+  The 10% holdback uses old and shipped weights of 1 and 9, and ends two weeks after it starts.
+  Set a separate `mode: on`, `unit: issue` declaration with `starts_at` equal to the holdback's exclusive `ends_at`.
+  Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
+  In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
+  To record trial intent, set `live_trial: true` on each randomized issue-level hash declaration.
+  Leave it unset for shipment and unrelated experiments.
+  An authenticated launch records its intended text when it prepares the agent, not a claim that the provider received it.
+  The Oh My Pi boot prompt contains only ordinary instructions, so a new unbound session does not inherit the trial text.
+  The gate adds the chosen passage only while preparing an authenticated session or a verified Task child.
+  A Task child on either thread takes the trial from its authenticated worker through the runtime's agent roster.
+  A child without verified ancestry keeps its ordinary prompt and is reported separately, without an issue or arm.
+  Assess delivery with a verified request capture, the preregistered arm names, and the configured text for exactly those arms.
+  A missing capture or a request that does not carry its full leading system policy leaves delivery unknown.
+  Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
+  Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
+  Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms (`architect`, `planner`,
@@ -979,8 +1005,7 @@ What each part is for:
   judge the work, such as the reviewer, the tester and the architect who signs a merge off, out of
   its arms, and read their verdicts as its outcome; with every role in the arm, a merge rate or a
   count of review rounds is partly the treated roles' own verdict.
-  `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
-  since a draw among one arm measures nothing.
+  List at least two variants unless the declaration is `off` or is a dated `mode: on` rollout.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole
   number above zero, `1` where the arm names none), `config_files`, the Oh My Pi settings overlays
   a role of a unit drawn into it names where the experiment reaches that role,
@@ -2779,9 +2804,10 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consume
 ```
 
 In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
-two filters per GitHub kind other than `ci`: `notifications.github.<owner>.<repo>.<kind>` and
+two filters per GitHub kind other than `ci` and `stream`: `notifications.github.<owner>.<repo>.<kind>` and
 `notifications.github.<owner>.<repo>.<kind>.>`.
-Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`, including `stream` for cipher's GitHub Event Streams.
+Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`.
+Add the daemon's explicit Event Streams filter `notifications.github.<owner>.<repo>.stream.>`.
 Preserve watched-workflow filters and all other consumer settings.
 Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
 Apply the edited file and confirm the displayed diff:
@@ -2792,7 +2818,8 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
 ```
 
 Read the final `consumer info` output.
-Check that each repository has both filters for every non-`ci` kind, including `<repo>.stream.>`, that watched-workflow filters are unchanged, and that no filter overlaps `notifications.github.*.*.ci.>`.
+Check that each repository has both filters for each ordinary kind and the one `stream.>` filter.
+Check that watched-workflow filters are unchanged and that no filter overlaps `notifications.github.*.*.ci.>`.
 A failed or unreadable info request is not a successful check.
 An older daemon can restore its broad filters when it starts, so repeat this check before enabling
 CI copies.
