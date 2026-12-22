@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A step that fails with no step of the type implementation before it runs again itself (the core's
@@ -216,7 +217,7 @@ func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, v
 func selfReturnApply(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, pool, engine)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
 	if err == nil {
 		factLeft(t, pool)
 	}
