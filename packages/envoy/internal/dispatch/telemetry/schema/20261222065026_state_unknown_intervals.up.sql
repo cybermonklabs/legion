@@ -9,20 +9,24 @@
 -- events.issue_state_spans cuts each span of each issue of the project at each such interval: the
 -- parts outside keep the span's value, and the part inside reads `unknown` (a phase's with no
 -- role, a claim's with its role), so no value runs through an interval as if it had not changed,
--- and a `none` span gives the interval's part as `unknown` too. events.issue_intervals gives each
+-- and a `none` span gives the interval's part as `unknown` too. A slot's part inside is no span:
+-- events.stage_visits, which this migration leaves as it is, reads every slot span as a slot held,
+-- so a slot span of `unknown` would start or drop a phase's visit outside the interval. A span that
+-- meets no interval is the span as before, byte for byte. events.issue_intervals gives each
 -- moment of such an interval that no stage visit or open ask covers as kind and segment
 -- `unknown`, detail the cause, ranked where the state lane's first claim ranks (3), and a stage
 -- visit's state there reads `unknown`. events.stage_visits reads the spans as before, so a phase
 -- visit across an interval is two visits around it, and the interval is in neither.
 -- events.state_unknown_intervals keeps the intervals, and events.timeline_changes takes every issue
--- of the project at the insert of such a row, so the stored timeline computes those issues again. Each other rule of the two views is as
+-- of the project at the insert of such a row, and of each project whose rows the migration copies,
+-- so the stored timeline computes those issues again. Each other rule of the two views is as
 -- 20261222061856_design_gate_stepless writes it; their _public twins read them (SELECT *).
 
 -- The intervals of a project whose daemon state no source holds, one row each, from the history
 -- load's rows of kind `unknown` (deployment `fill`, no issue), kept apart from the state lane's
 -- table so that each read of one issue's spans joins a table of a few rows rather than reading
 -- events.legion_state_events' every key for its project-wide rows. A load that writes a row again
--- writes one key, which a merge folds. The rows stored before this migration are copied once.
+-- writes one key, which a merge folds. The rows stored before this migration are copied at its end.
 CREATE TABLE IF NOT EXISTS events.state_unknown_intervals (
     project LowCardinality(String),
     state_id String,
@@ -44,13 +48,6 @@ SELECT project, state_id, run, seq,
 FROM events.legion_state_events
 WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown';
 
-INSERT INTO events.state_unknown_intervals (project, state_id, run, seq, from_at, until_at, cause)
-SELECT project, state_id, run, seq,
-    parseDateTime64BestEffort(JSONExtractString(event, 'from'), 3, 'UTC'),
-    parseDateTime64BestEffort(JSONExtractString(event, 'until'), 3, 'UTC'),
-    JSONExtractString(event, 'cause')
-FROM events.legion_state_events FINAL
-WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown';
 
 -- Each span of a Legion daemon's state of an issue, as 20261222061856_design_gate_stepless writes
 -- it, cut at each unknown interval of the issue's project.
@@ -63,14 +60,15 @@ SELECT project, issue_key, p.1 AS field, p.2 AS role, p.3 AS step, p.4 AS value,
 FROM (
     SELECT project, issue_key,
         -- A span's parts around the intervals it meets (over, sorted and disjoint), each with its
-        -- value, and its part inside each of them, `unknown`.
+        -- value, and its part inside each of them, `unknown`; a slot's part inside is no span, as
+        -- events.stage_visits reads every slot span, whatever its value, as a slot held.
         arrayConcat(
             arrayFilter(x -> ifNull(x.6, no_end) > x.5,
                 arrayMap(k -> CAST((s.1, s.2, s.3, s.4, if(k = 1, s.5, greatest(s.5, over[k - 1].2)),
                         if(k <= length(over), toNullable(least(ifNull(s.6, no_end), over[k].1)), s.6)), piece_row),
                     range(1, length(over) + 2))),
             arrayMap(h -> CAST((s.1, if(s.1 = 'phase', '', s.2), s.3, 'unknown', greatest(s.5, h.1),
-                    if(ifNull(s.6, no_end) <= h.2, s.6, toNullable(h.2))), piece_row), over)) AS pieces
+                    if(ifNull(s.6, no_end) <= h.2, s.6, toNullable(h.2))), piece_row), arrayFilter(h -> s.1 != 'slot', over))) AS pieces
     FROM (
         SELECT project, issue_key, s, arrayFilter(h -> h.1 < ifNull(s.6, no_end) AND h.2 > s.5, holes) AS over
         FROM (
@@ -152,7 +150,7 @@ WHERE p.4 != 'none' AND (p.6 IS NULL OR p.6 > p.5);
 
 -- Each issue's open time cut into the segments of its work, as 20261222061856_design_gate_stepless
 -- writes it, with each unknown interval of the issue's project a claim of rank 3, kind and segment
--- `unknown`, and a slot's unknown part no slot held.
+-- `unknown`.
 CREATE OR REPLACE VIEW events.issue_intervals
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
@@ -263,7 +261,7 @@ FROM (
                     SELECT project, issue_key,
                         groupArrayIf(CAST((started_at, ended_at, value, role), phase_row), field = 'phase') AS phases,
                         groupArrayIf(CAST((started_at, ended_at), concat('Tuple(started_at DateTime64(3, \'UTC\'), ended_at Nullable(DateTime64(3, \'UTC\')))')),
-                            field = 'slot' AND value != 'unknown') AS slots,
+                            field = 'slot') AS slots,
                         groupArrayIf(CAST((started_at, ended_at, step), gate_row), field = 'designGate' AND value = 'closed') AS gates,
                         groupArrayIf(CAST((role, value, started_at, ended_at), state_row), field = 'claim') AS claim_states
                     FROM events.issue_state_spans
@@ -311,5 +309,24 @@ INNER JOIN (
         SELECT project FROM events.legion_state_events WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown')
 ) AS f ON f.project = u.project
 WHERE u.deployment = 'fill' AND u.issue_key = '' AND u.kind = 'unknown';
+
+-- The rows the load stored before this migration: their intervals, copied once, and every issue of
+-- each of their projects marked changed, the rows events.timeline_changes_unknown_mv writes for such
+-- an insert, so the refresh computes those issues' stored timelines again. Both materialized views
+-- are made above, so a row the load writes meanwhile reaches them too; a row the copy takes again is
+-- one key, which FINAL folds, and a mark written twice computes the issue once more.
+INSERT INTO events.state_unknown_intervals (project, state_id, run, seq, from_at, until_at, cause)
+SELECT project, state_id, run, seq,
+    parseDateTime64BestEffort(JSONExtractString(event, 'from'), 3, 'UTC'),
+    parseDateTime64BestEffort(JSONExtractString(event, 'until'), 3, 'UTC'),
+    JSONExtractString(event, 'cause')
+FROM events.legion_state_events FINAL
+WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown';
+
+INSERT INTO events.timeline_changes (project, issue_key)
+SELECT DISTINCT project, issue_key
+FROM events.issue_facts
+WHERE issue_key != '' AND project IN (
+    SELECT project FROM events.legion_state_events WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown');
 
 GRANT ON CLUSTER events SELECT ON events.state_unknown_intervals TO legion_dispatch_reader;

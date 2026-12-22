@@ -47,6 +47,8 @@ CONTAINER_PARTS = {
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
     "telemetry_containers_timeline_unknown_test": [
+        "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
+        "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
         "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
     ],
     "telemetry_containers_1_test": [

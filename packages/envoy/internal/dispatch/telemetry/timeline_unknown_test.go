@@ -1,6 +1,8 @@
 package telemetry_test
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,11 +30,11 @@ const (
 // TestTheTimelineReadsTheHistoryLoadsUnknownIntervals: an unknown interval the history load writes
 // for TL's daemon (a hole, 10:40 to 11:00, inside TL-2's first implementing phase) cuts each of TL-2's
 // state spans that meets it, the part inside reading `unknown` (the phase's with no role, each
-// claim's with its role, the slot's and the none spans' too); the live and the stored timeline give
-// the interval as an `unknown` segment, the implementer's visit is two visits around it, and the
-// insert of the row alone makes the stored timeline compute TL-2 again. Controls: the two views as
-// 20261222061856_design_gate_stepless makes them read the hole as the state before it, and without
-// events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were.
+// claim's with its role, the none spans' too; the slot's part is no span); the live and the stored
+// timeline give the interval as an `unknown` segment, the implementer's visit is two visits around
+// it, and the insert of the row alone makes the stored timeline compute TL-2 again. Controls: the two
+// views as 20261222061856_design_gate_stepless makes them read the hole as the state before it, and
+// without events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were.
 func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -66,7 +68,6 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		"phase\timplementer\timplementing\t10:30\t10:40",
 		"phase\timplementer\timplementing\t11:00\t11:30",
 		"slot\t\theld\t09:45\t10:40",
-		"slot\t\tunknown\t10:40\t11:00",
 		"slot\t\theld\t11:00\t13:30",
 		"waitingOn\t\tunknown\t10:40\t11:00",
 	}, "\n")
@@ -111,6 +112,161 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// TestAnUnknownIntervalChangesOnlyTheTimeItCovers: TL-9's implementing phase runs 10:00 to 12:00 on
+// 2026-12-13 with no slot (its slot change is null) and ends at done; an unknown interval of TL on
+// the next day, 10:40 to 11:00, meets only TL-9's open done span and its none slot span. Each span
+// that meets no interval reads as before the interval's row, byte for byte; the done span is cut
+// around it, with no slot span inside it; TL-9's visit (the implementer 10:00 to 12:00) and its
+// segments read as before. Control: the span cut as aa6c87e5 made it, which gave a none slot span's
+// part inside an interval as a slot span of `unknown`, drops the visit (events.stage_visits reads
+// every slot span as a slot held), so the implementer's two hours read as a wait.
+func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
+	store := fixtureStore(t)
+	f := newTimelineFixture(t)
+	f.event, f.seq, f.outbox = 90000, 900, 900
+	filed := "2026-12-13T10:00:00Z"
+	f.issue("TL-9", "issue.created", filed, filed, "todo", []string{"type:proof"}, []string{}, "")
+	f.state("TL-9", filed, change("phase", nil, "implementing"), change("slot", nil, nil))
+	f.state("TL-9", "2026-12-13T12:00:00Z", change("phase", "implementing", "done"))
+	f.issue("TL-9", "issue.closed", "2026-12-13T12:00:00Z", filed, "done", []string{"type:proof"}, []string{}, "")
+	f.send(store)
+
+	spans := "SELECT field, value, formatDateTime(started_at, '%m-%d %H:%i'), ifNull(formatDateTime(ended_at, '%m-%d %H:%i'), '-') " +
+		"FROM events.issue_state_spans WHERE project = 'TL' AND issue_key = 'TL-9' ORDER BY field, started_at"
+	visits := on(visitsQuery, "TL-9")
+	segments := on(intervalsQuery, "TL-9")
+	beforeSpans := timelineRows(t, store, spans)
+	beforeVisits := timelineRows(t, store, visits)
+	beforeSegments := timelineRows(t, store, segments)
+	if want := "phase\timplementing\t12-13 10:00\t12-13 12:00\nphase\tdone\t12-13 12:00\t-"; beforeSpans != want {
+		t.Fatalf("events.issue_state_spans of TL-9 with no interval:\n got %s\nwant %s", beforeSpans, want)
+	}
+	if !strings.HasPrefix(beforeVisits, "implementer\t1\t10:00\tphase\t12:00\tphase\t120") {
+		t.Fatalf("events.stage_visits of TL-9 with no interval: %s", beforeVisits)
+	}
+
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.ReplaceAll(unknownHole, "2026-12-11", "2026-12-14")); err != nil {
+		t.Fatal(err)
+	}
+	wantSpans := strings.Join([]string{
+		"phase\timplementing\t12-13 10:00\t12-13 12:00",
+		"phase\tdone\t12-13 12:00\t12-14 10:40",
+		"phase\tunknown\t12-14 10:40\t12-14 11:00",
+		"phase\tdone\t12-14 11:00\t-",
+	}, "\n")
+	if got := timelineRows(t, store, spans); got != wantSpans {
+		t.Errorf("events.issue_state_spans of TL-9 with the interval:\n got %s\nwant %s", got, wantSpans)
+	}
+	if got := timelineRows(t, store, visits); got != beforeVisits {
+		t.Errorf("events.stage_visits of TL-9 changed outside the interval:\n got %s\nwant %s", got, beforeVisits)
+	}
+	if got := timelineRows(t, store, segments); got != beforeSegments {
+		t.Errorf("events.issue_intervals of TL-9 changed outside the interval:\n got %s\nwant %s", got, beforeSegments)
+	}
+
+	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot', over)", "over")
+	if got := timelineRows(t, store, visits); got == beforeVisits || strings.Contains(got, "implementer") {
+		t.Errorf("control: with a slot span of `unknown` inside the interval, events.stage_visits still gives TL-9's visit:\n%s", got)
+	}
+	if got := timelineRows(t, store, segments); got == beforeSegments {
+		t.Errorf("control: with a slot span of `unknown` inside the interval, events.issue_intervals still gives TL-9's segments:\n%s", got)
+	}
+	restore()
+}
+
+// unknownVersion is this migration's version: a store of the release before it holds the history
+// load's unknown rows and no table of their intervals.
+const unknownVersion = 20261222065026
+
+// TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt: on a store of the release before
+// this migration, the history load wrote TL's hole (10:40 to 11:00 inside TL-2's first implementing
+// phase) and the refresh stored TL-2's timeline without it; the migration copies the interval and
+// marks TL's issues changed, so one refresh stores TL-2's `unknown` segment. Control: the
+// migration's statements but the marks, as aa6c87e5 wrote it, copy the interval and leave the stored
+// timeline as it was after a refresh, though the live view gives the interval.
+func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	schema := store.Client(telemetrytest.Schema)
+	if _, err := telemetry.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", unknownVersion, err)
+	}
+	store.StartReader(t)
+	holdTimelineRefreshes(t, store)
+	timelineIssues(t).send(store)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), unknownHole); err != nil {
+		t.Fatal(err)
+	}
+	settleTimeline(t, store)
+	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
+	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
+	before := store.Query(t, telemetrytest.Admin, stored)
+	if strings.Contains(before, "unknown") {
+		t.Fatalf("the release before the migration stores TL-2's hole as unknown:\n%s", before)
+	}
+	wantSegments := strings.Join([]string{
+		"10:30\t10:32\tstage\timplementer\tqueued\t1",
+		"10:32\t10:40\tstage\timplementer\tworking\t1",
+		"10:40\t11:00\tunknown\tunknown\t\thole",
+		"11:00\t11:20\tstage\timplementer\tworking\t2",
+		"11:20\t11:30\tstage\timplementer\tidle\t2",
+	}, "\n")
+
+	// Control: the migration with no marks.
+	statements, err := telemetry.Statements(statementFile(t, unknownVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := 0
+	for _, statement := range statements {
+		if strings.Contains(statement, "INSERT INTO events.timeline_changes") {
+			marks++
+			continue
+		}
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("control: %s: %v", statement, err)
+		}
+	}
+	if marks != 1 {
+		t.Fatalf("control: the migration holds %d statements that mark issues changed, want 1", marks)
+	}
+	if got := store.Query(t, telemetrytest.Admin, live); got != wantSegments {
+		t.Fatalf("control: the live timeline of TL-2 after the copy:\n got %s\nwant %s", got, wantSegments)
+	}
+	refreshTimeline(t, store)
+	if got := store.Query(t, telemetrytest.Admin, stored); got != before {
+		t.Errorf("control: with no marks, the stored timeline of TL-2 changed after a refresh:\n got %s\nwant %s", got, before)
+	}
+
+	// The migration as the runner applies it, every statement of it again, the marks among them.
+	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
+		t.Fatalf("apply the migration %d: %v", unknownVersion, err)
+	}
+	refreshTimeline(t, store)
+	if got := store.Query(t, telemetrytest.Admin, stored); got != wantSegments {
+		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, wantSegments)
+	}
+}
+
+// statementFile is the text of the migration of version.
+func statementFile(t *testing.T, version int) string {
+	t.Helper()
+	files, err := telemetry.SchemaFiles.ReadDir("schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), strconv.Itoa(version)+"_") {
+			text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(text)
+		}
+	}
+	t.Fatalf("no migration of version %d", version)
+	return ""
 }
 
 // statementIn is the statement that holds start in the migration file name.
