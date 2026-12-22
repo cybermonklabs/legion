@@ -1,0 +1,12 @@
+# covered-pair-changed-on-copy: the writer stores a pass's copy in ENVOY_CONTROL with the clock's epoch as its covered pair rather than the pass's, so a witness passes against a copy whose pass decides differently, which violates copyMatchesPass.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -689,7 +689,7 @@
+       if (copyFence.term == t) all {
+         fanout' = {
+           ...fanout,
+-          control: fanout.control.append({ ...pass, pred: fanout.control.length() }),
++          control: fanout.control.append({ ...pass, covered: now, pred: fanout.control.length() }),
+           passing: { ...pass, pred: passTipBefore(stream.length() + 1), copy: fanout.control.length() + 1 },
+         },
+         env' = if (passRequired) env else spend("pass"),

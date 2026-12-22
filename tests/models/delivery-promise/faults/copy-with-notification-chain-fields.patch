@@ -1,0 +1,12 @@
+# copy-with-notification-chain-fields: the writer stores a pass's copy in ENVOY_CONTROL with ENVOY_NOTIFICATIONS' chain field, its predecessor_seq naming the pass subject's last record there rather than the copy before it, so catch-up's walk over the copies breaks, which violates passChainsDecode.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -689,7 +689,7 @@
+       if (copyFence.term == t) all {
+         fanout' = {
+           ...fanout,
+-          control: fanout.control.append({ ...pass, pred: fanout.control.length() }),
++          control: fanout.control.append({ ...pass, pred: passTipBefore(stream.length() + 1) }),
+           passing: { ...pass, pred: passTipBefore(stream.length() + 1), copy: fanout.control.length() + 1 },
+         },
+         env' = if (passRequired) env else spend("pass"),

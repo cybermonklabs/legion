@@ -1,0 +1,12 @@
+# copied-pass-index-under-new-identity: after a restore of ENVOY_NOTIFICATIONS, a pass that names the earlier identity, whose index names positions of the stream before the restore, decides for a source read under the new identity, which violates noPassOfEarlierIdentityDecides.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -365,7 +365,7 @@
+ 
+   // The passes that decide for a source fan-out reads now: those ENVOY_NOTIFICATIONS holds that
+   // name its identity in force, since a pass of an earlier identity decides nothing.
+-  def deciding: Set[int] = everything.filter(j => src(j).kind == "pass" and not(src(j).lost) and src(j).nid == notificationsId)
++  def deciding: Set[int] = everything.filter(j => src(j).kind == "pass" and not(src(j).lost))
+ 
+   // P's freshness for the repository source at i, by the epoch each deciding pass covered, not the
+   // one it landed in, so a pass that lands late decides nothing where its reads are stale: a pass

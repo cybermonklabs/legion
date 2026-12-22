@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The delivery-promise model in `tests/models/delivery-promise` writes each repository-authority
+  pass first as a leading copy in ENVOY_CONTROL and then to ENVOY_NOTIFICATIONS, at most one pass
+  ahead, repairs a lead of one at a takeover, stops an owner whose pass is in flight when
+  ENVOY_NOTIFICATIONS is restored, and keeps a term's other steps out of its pass in flight. Seven
+  hold properties check the control store's invariants on the `delivery-promise` row and on a new
+  row, `delivery-promise-notifications-restore-authority`, whose profile writes a pass after a
+  restore of ENVOY_NOTIFICATIONS; five planted faults each violate one of them, and the scripted
+  test `earlierPassWithheldTest` covers a pass before a source that covered its epoch.
+time: 2026-12-22T04:30:00Z
+custom:
+  Issue: INFRA-8633

@@ -238,6 +238,41 @@ step_test(
     ],
 )
 
+# Job test-arm64: the manifest row delivery-promise-notifications-restore-authority, the
+# delivery-promise model over its profile of the repository authority that restores
+# ENVOY_NOTIFICATIONS alone, with partition 0's passes and their leading copies in ENVOY_CONTROL
+# before and after the restore, as tests/models/matrix-leg.sh runs it: its Quint simulation and
+# exhaustive check, and each of its fault patches, which must break its property, in a copy of the
+# tree; the data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_notifications_restore_authority",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-notifications-restore-authority",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job test-arm64: the manifest row delivery-promise-notifications-restore-direct, the
 # delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a
 # direct message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint

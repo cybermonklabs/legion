@@ -562,6 +562,12 @@
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "latePassDecidesNothing", "kind": "hold" },
+        { "name": "controlLeadsByOnePass", "kind": "hold" },
+        { "name": "passChainsDecode", "kind": "hold" },
+        { "name": "copyMatchesPass", "kind": "hold" },
+        { "name": "witnessOnNewestPass", "kind": "hold" },
+        { "name": "decidedOnlyByStoredPass", "kind": "hold" },
+        { "name": "noPassOfEarlierIdentityDecides", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "contextRetiredGapSeen", "kind": "witness" },
@@ -652,6 +658,16 @@
           "name": "freshness-by-landing-time",
           "patch": "tests/models/delivery-promise/faults/freshness-by-landing-time.patch",
           "violates": "latePassDecidesNothing"
+        },
+        {
+          "name": "copy-with-notification-chain-fields",
+          "patch": "tests/models/delivery-promise/faults/copy-with-notification-chain-fields.patch",
+          "violates": "passChainsDecode"
+        },
+        {
+          "name": "covered-pair-changed-on-copy",
+          "patch": "tests/models/delivery-promise/faults/covered-pair-changed-on-copy.patch",
+          "violates": "copyMatchesPass"
         }
       ],
       "depths": {
@@ -981,6 +997,64 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-authority",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile of the repository authority that restores ENVOY_NOTIFICATIONS alone, with partition 0's passes and their leading copies in ENVOY_CONTROL before and after the restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native", "packages/envoy/internal/fanout"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreAuthorityRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "latePassDecidesNothing", "kind": "hold" },
+        { "name": "controlLeadsByOnePass", "kind": "hold" },
+        { "name": "passChainsDecode", "kind": "hold" },
+        { "name": "copyMatchesPass", "kind": "hold" },
+        { "name": "witnessOnNewestPass", "kind": "hold" },
+        { "name": "decidedOnlyByStoredPass", "kind": "hold" },
+        { "name": "noPassOfEarlierIdentityDecides", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "repositoryWithheldGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "copied-pass-index-under-new-identity",
+          "patch": "tests/models/delivery-promise/faults/copied-pass-index-under-new-identity.patch",
+          "violates": "noPassOfEarlierIdentityDecides"
+        },
+        {
+          "name": "copy-into-restored-stream",
+          "patch": "tests/models/delivery-promise/faults/copy-into-restored-stream.patch",
+          "violates": "passChainsDecode"
         }
       ],
       "depths": {

@@ -21,7 +21,7 @@ module promise {
   // events it may take (README.md, "Profiles").
   pure val PROFILES = Set(
     "window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore",
-    "authority", "absence"
+    "authority", "notificationsRestoreAuthority", "absence"
   ).union(SPLITS.keys())
   pure val NEVER = 1000
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
@@ -42,9 +42,18 @@ module promise {
   // at is the retention-clock epoch a repository source or a pass record was stored in, which
   // freshness and a later pass's covered epoch read, and 0 on any other record. covered is a
   // pass's covered epoch: the at of ENVOY_NOTIFICATIONS' newest record, which the pass reads before
-  // its reads of Cipher (newestAt); 0 on any other record. lost marks a record a restore of the
-  // stream lost: it keeps its position, which names the publication, and no reader finds it.
-  type Src = { kind: str, ctx: str, topic: str, topics: Set[str], rev: int, named: int, ok: bool, term: int, at: int, covered: int, lost: bool }
+  // its reads of Cipher (newestAt); 0 on any other record. nid is the identity of
+  // ENVOY_NOTIFICATIONS a pass names, read with its covered record (notificationsId). ok, covered
+  // and nid are a pass's decided fields, which its copy in ENVOY_CONTROL carries too (decided).
+  // pred is a pass's predecessor_seq, its chain field: the sequence of the record before it on the
+  // pass subject of the stream that stores it, or 0. On a pass in ENVOY_NOTIFICATIONS, copy is the
+  // ENVOY_CONTROL sequence of its own copy and newest that of ENVOY_CONTROL's newest copy when its
+  // write was sent, which only the control store's invariants read. lost marks a record a restore
+  // of the stream lost: it keeps its position, which names the publication, and no reader finds it.
+  type Src = {
+    kind: str, ctx: str, topic: str, topics: Set[str], rev: int, named: int, ok: bool, term: int, at: int, covered: int,
+    nid: int, pred: int, copy: int, newest: int, lost: bool,
+  }
   // One message of ENVOY_MAILBOXES at a mailbox sequence, its list index plus one: a "copy" of
   // the source at src, or a marker: "register" (the registration record at src),
   // "repository_withheld" (the withheld source at src), "stream_replaced" (cover holds the
@@ -52,8 +61,9 @@ module promise {
   // session's mailboxes; its first sequence, restored_through + 1 in every mailbox, is left out)
   // or "rebuild_complete" (the rebuild after a restore passed the restore boundary). term is the
   // fan-out term that wrote it under the mailbox fence; at is the epoch a copy was stored in,
-  // which expiry reads, and 0 on a marker.
-  type Item = { ctx: str, kind: str, src: int, cover: Set[int], term: int, at: int, expired: bool }
+  // which expiry reads, and 0 on a marker. nid is the identity of ENVOY_NOTIFICATIONS that fan-out
+  // read a repository source under, on its copy or repository_withheld marker, and 0 on any other.
+  type Item = { ctx: str, kind: str, src: int, cover: Set[int], term: int, at: int, nid: int, expired: bool }
   // A fence: the term it holds and the stream length when that term installed it.
   type Fence = { term: int, at: int }
   // ENVOY_MAILBOXES under its identity sid. restoredThrough is the restored_through of the
@@ -91,13 +101,19 @@ module promise {
   // may store nothing, once a restore returned ENVOY_NOTIFICATIONS or envoy_fanout to a point
   // before it, and NEVER otherwise; only rolledBackOwnerStoresNothing reads them. A restore reads
   // activation, and the property reads its term only until the next activation lifts the bar, so
-  // an activation is recorded only while a restore can still happen.
+  // an activation is recorded only while a restore can still happen. control is ENVOY_CONTROL's
+  // pass subject: partition 0's pass copies, each at its list index plus one, which stands for its
+  // sequence there. passing is the pass the writer of term passing.term holds between its copy and
+  // its pass record, NO_SRC when none. witness is catch-up's newest witness on ENVOY_CONTROL, which
+  // only witnessOnNewestPass reads: the copy it names, 0 for none, and the length of
+  // ENVOY_NOTIFICATIONS when it passed.
   type Fanout = {
     owner: OwnerKey, ownerLog: List[OwnerKey], cp: Checkpoint, cpRevs: int -> int, lastOwnerRev: int,
     copyFences: List[Fence], procs: int -> Proc, acked: int,
     copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int, contextRecordsThrough: int,
-    activation: Activation, barredFrom: int,
+    activation: Activation, barredFrom: int, control: List[Src], passing: Src, witness: Witness,
   }
+  type Witness = { copy: int, through: int }
   // A context's client and its position record. st: "idle" (not started), "up", "waiting" (its
   // host handler waits), "stopped" (handler stopped by a change of scope) or "off" (session
   // away). sid, mseq, rseq, reg and srcSeq are mailbox_stream_id, mailbox_seq, read_seq, the
@@ -122,11 +138,17 @@ module promise {
 
   // ------------------------------------------------------------------ constructors
 
-  pure val NO_SRC: Src = { kind: "", ctx: "", topic: "", topics: Set(), rev: 0, named: 0, ok: false, term: 0, at: 0, covered: 0, lost: false }
+  pure val NO_SRC: Src = {
+    kind: "", ctx: "", topic: "", topics: Set(), rev: 0, named: 0, ok: false, term: 0, at: 0, covered: 0,
+    nid: 0, pred: 0, copy: 0, newest: 0, lost: false,
+  }
   pure def msg(topic: str): Src = { ...NO_SRC, kind: "msg", topic: topic }
   pure def follow(c: str, topic: str): Src = { ...NO_SRC, kind: "follow", ctx: c, topic: topic }
   pure def newItem(c: str, kind: str, i: int, cover: Set[int], term: int, at: int): Item =
-    { ctx: c, kind: kind, src: i, cover: cover, term: term, at: if (kind == "copy") at else 0, expired: false }
+    { ctx: c, kind: kind, src: i, cover: cover, term: term, at: if (kind == "copy") at else 0, nid: 0, expired: false }
+  // A pass's decided fields that the model keeps, which its copy carries too: every field but its
+  // chain field, predecessor_seq (sameDecided in store/lead.go).
+  pure def decided(s: Src): { ok: bool, covered: int, nid: int } = { ok: s.ok, covered: s.covered, nid: s.nid }
   pure def max2(a: int, b: int): int = if (a > b) a else b
   // The fence of a stream that holds none: no process's writes name it.
   pure val NO_FENCE: Fence = { term: 0, at: -1 }
@@ -156,6 +178,7 @@ module promise {
     copyFences: [{ term: 1, at: 0 }],
     procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, contextRecordsThrough: NO_RESTORE,
     activation: { term: 1, at: 0, rev: 1 }, barredFrom: NEVER,
+    control: [], passing: NO_SRC, witness: { copy: 0, through: 0 },
   }
 
   // ------------------------------------------------------------------ profiles
@@ -166,9 +189,12 @@ module promise {
   pure def restoreProfile(p: str): bool =
     p == "restore" or p == "notificationsRestore" or p == "restartRestore" or p == "restartFanoutRestore"
 
+  // The profiles with partition 0's repository authority: R follows the repository topic G.
+  pure def authorityProfile(p: str): bool = p == "authority" or p == "notificationsRestoreAuthority"
+
   pure def initialTopics(p: str, c: str): Set[str] =
     if (p == "window") (if (c == "N") Set() else Set("A"))
-    else if (p == "authority") (if (c == "R") Set("G") else Set())
+    else if (authorityProfile(p)) (if (c == "R") Set("G") else Set())
     else if (c == "O") Set("A")
     else Set()
 
@@ -220,7 +246,7 @@ module promise {
     else if (b == "takeover") Set(follow("O", "B"), msg("B"))
     else if (b == "move") Set(msg("A"), msg("B"))
     else if (restoreProfile(b)) Set(msg("D"), msg("B"))
-    else if (b == "authority") Set(msg("G"))
+    else if (authorityProfile(b)) Set(msg("G"))
     else Set(msg("A"))
 
   // How many times the environment can take each kind of event.
@@ -231,6 +257,7 @@ module promise {
     else if (p == "restore" or p == "notificationsRestore") Map("publish" -> 1, "register" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
     else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1, "tick" -> 1, "expire" -> 1)
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
+    else if (p == "notificationsRestoreAuthority") Map("publish" -> 1, "pass" -> 1, "restore" -> 1)
     else Map("publish" -> 2, "off" -> 1, "tick" -> 1, "expire" -> 1, "retire" -> 1)
 
   action initProfile(p: str): bool =
@@ -332,28 +359,51 @@ module promise {
 
   // ------------------------------------------------------------------ repository authority
 
-  // P's freshness for the repository source at i, by the epoch each pass covered, not the one it
-  // landed in, so a pass that lands late decides nothing where its reads are stale: a pass naming
-  // P as read before the source that covered a record of the source's epoch; else, when no pass
-  // before it covered one, the first pass after it, which covered the source or a later record.
+  // The identity of ENVOY_NOTIFICATIONS: 1, and 2 after the run's one restore of it. Fan-out reads
+  // each source under the identity in force, a source the restore kept too.
+  def notificationsId: int = if (fanout.contextRecordsThrough == NO_RESTORE) 1 else 2
+
+  // The passes that decide for a source fan-out reads now: those ENVOY_NOTIFICATIONS holds that
+  // name its identity in force, since a pass of an earlier identity decides nothing.
+  def deciding: Set[int] = everything.filter(j => src(j).kind == "pass" and not(src(j).lost) and src(j).nid == notificationsId)
+
+  // P's freshness for the repository source at i, by the epoch each deciding pass covered, not the
+  // one it landed in, so a pass that lands late decides nothing where its reads are stale: a pass
+  // naming P as read before the source that covered a record of the source's epoch; else, when no
+  // pass before it covered one, the first pass after it that covered the source's epoch or a later
+  // one. A pass can land after the source and have covered an older epoch, its copy stored first.
   def freshness(i: int): str =
-    val inWindow = 1.to(i - 1).filter(j => src(j).kind == "pass" and src(j).covered == src(i).at)
-    val later = (i + 1).to(stream.length()).filter(j => src(j).kind == "pass")
-    val first = later.fold(NEVER, (m, j) => min2(m, j))
+    val inWindow = deciding.filter(j => j < i and src(j).covered == src(i).at)
+    val first = deciding.filter(j => j > i and src(j).covered >= src(i).at).fold(NEVER, (m, j) => min2(m, j))
     if (inWindow.exists(j => src(j).ok)) "fresh"
     else if (inWindow != Set()) "stale"
     else if (first == NEVER) "pending"
     else if (src(first).ok) "fresh"
     else "stale"
 
-  def held(i: int): bool = src(i).kind == "msg" and src(i).topic == "G" and freshness(i) == "pending"
+  def held(i: int): bool = src(i).kind == "msg" and src(i).topic == "G" and not(src(i).lost) and freshness(i) == "pending"
 
   // A pass is required while a repository source waits for one.
   def passRequired: bool = everything.exists(i => held(i))
 
+  // The newest record ENVOY_NOTIFICATIONS holds, 0 for none.
+  def newestHeld: int = everything.fold(0, (m, i) => if (src(i).lost) m else max2(m, i))
+
   // The epoch a pass covers: that of ENVOY_NOTIFICATIONS' newest record, which it reads before its
   // reads of Cipher.
-  def newestAt: int = if (stream.length() == 0) BEFORE_RUN else src(stream.length()).at
+  def newestAt: int = if (newestHeld == 0) BEFORE_RUN else src(newestHeld).at
+
+  // The sequence ENVOY_NOTIFICATIONS stores the record at i under. A restored stream goes on from
+  // its snapshot's last sequence, so a record stored after the restore takes the sequence of one
+  // the restore lost.
+  def seqOf(i: int): int = if (src(i).lost) i else i - 1.to(i - 1).filter(j => src(j).lost).size()
+
+  // The newest pass ENVOY_NOTIFICATIONS holds before position i, 0 for none.
+  def passBefore(i: int): int = 1.to(i - 1).fold(0, (m, j) => if (src(j).kind == "pass" and not(src(j).lost)) max2(m, j) else m)
+
+  // The sequence of the pass subject's last record before position i, which a pass stored there
+  // names as its predecessor_seq, or 0.
+  def passTipBefore(i: int): int = if (passBefore(i) == 0) 0 else seqOf(passBefore(i))
 
   // ------------------------------------------------------------------ fan-out
 
@@ -370,8 +420,9 @@ module promise {
     else if (e.kind != "msg") []
     else COPY_ORDER.foldl([], (acc, c) =>
       if (not(recipient(p, c, i))) acc
-      else if (e.topic == "G" and freshness(i) == "stale") acc.append(newItem(c, "repository_withheld", i, Set(), t, now))
-      else acc.append(newItem(c, "copy", i, Set(), t, now)))
+      else if (e.topic != "G") acc.append(newItem(c, "copy", i, Set(), t, now))
+      else if (freshness(i) == "stale") acc.append({ ...newItem(c, "repository_withheld", i, Set(), t, now), nid: notificationsId })
+      else acc.append({ ...newItem(c, "copy", i, Set(), t, now), nid: notificationsId }))
 
   // Whether the mailbox stream's duplicate window holds w's id: an unexpired message of the same
   // mailbox, kind and source. Normal copying and the rebuild alike store a write only where it
@@ -469,9 +520,13 @@ module promise {
     barredFrom: NEVER,
   }
 
+  // Whether term t's process can take a step: it runs, and holds no pass in flight, its copy stored
+  // and its pass record not, since one goroutine runs the owner's pass and its other steps.
+  def stepping(t: int): bool = proc(t).role == "active" and fanout.passing.term != t
+
   // New records wait while a rebuild runs, so each mailbox keeps source order.
   def copyEnabled(t: int): bool =
-    proc(t).role == "active" and proc(t).step == "copy" and proc(t).cur <= stream.length() and
+    stepping(t) and proc(t).step == "copy" and proc(t).cur <= stream.length() and
     fanout.rebuildTo == 0 and not(held(proc(t).cur))
 
   // Copies, and markers, under the mailbox fence; the mailbox stream drops a write whose id its
@@ -497,7 +552,7 @@ module promise {
       env' = env, stream' = stream, fate' = fate,
     }
 
-  def commitEnabled(t: int): bool = proc(t).role == "active" and proc(t).step == "commit"
+  def commitEnabled(t: int): bool = stepping(t) and proc(t).step == "commit"
 
   // The state batch with the checkpoint, conditional on the owner key's revision, then the
   // source acknowledgement, which so never passes the process's last accepted checkpoint.
@@ -533,18 +588,46 @@ module promise {
     env' = env, stream' = stream, clients' = clients, fate' = fate,
   }
 
+  // The ENVOY_CONTROL sequence of the copy of ENVOY_NOTIFICATIONS' newest pass, 0 for none.
+  def newestPassCopy: int = if (passBefore(stream.length() + 1) == 0) 0 else src(passBefore(stream.length() + 1)).copy
+
+  // How many passes ENVOY_CONTROL leads ENVOY_NOTIFICATIONS by: its copies past the newest pass's.
+  def lead: int = fanout.control.length() - newestPassCopy
+
+  // Whether a restore of ENVOY_NOTIFICATIONS came since its newest pass: that pass names an earlier
+  // identity, or, where the stream holds none, ENVOY_CONTROL's oldest copy does.
+  def restoredSinceNewestPass: bool =
+    val n = passBefore(stream.length() + 1)
+    if (n > 0) src(n).nid != notificationsId
+    else if (fanout.control.length() == 0) false
+    else fanout.control[0].nid != notificationsId
+
+  // ENVOY_NOTIFICATIONS once the new owner of term t took the writer's lead over at its activation,
+  // before its first pass (takeOverLocked in store/lead.go). Where ENVOY_CONTROL leads by one pass
+  // and no restore of ENVOY_NOTIFICATIONS came since its newest pass, the owner stores that copy's
+  // pass under its own term, naming the pass subject's last record. After such a restore it stores
+  // none, since the copy names the earlier identity. A lead of more than one pass with no restore,
+  // which stops the owner at damage, is what controlLeadsByOnePass rules out.
+  def ledStream(t: int): List[Src] =
+    val c = fanout.control.length()
+    if (lead != 1 or restoredSinceNewestPass) stream
+    else stream.append({ ...fanout.control[c - 1], term: t, at: now, pred: passTipBefore(stream.length() + 1), copy: c, newest: c })
+
   action activate(t: int): bool = all {
     proc(t).role == "acquiring", copyFence.term == t, mboxFence.term == t, fanout.owner.rev == proc(t).orev,
     fanout' = {
       ...ownerActivated(t),
       procs: fanout.procs.set(t, { role: "active", cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied, orev: nextOwnerRev, fence: proc(t).fence }),
     },
-    env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+    env' = env, stream' = ledStream(t), mailbox' = mailbox, clients' = clients, fate' = fate,
   }
 
   action acquireStep(t: int): bool = any { installCopyFence(t), installMailboxFence(t), activate(t) }
 
-  def rebuildEnabled(t: int): bool = proc(t).role == "active" and fanout.rebuildTo > 0
+  // A rebuild of a repository source waits for the pass that decides it, as normal copying does.
+  def rebuildEnabled(t: int): bool =
+    stepping(t) and fanout.rebuildTo > 0 and
+    (if (fanout.rebuildAt < fanout.rebuildTo) not(held(fanout.rebuildAt)) else true)
 
   // The records a process has passed: those before cur, and cur too once its copy step ran.
   def boundary(p: Proc): int = if (p.step == "commit") p.cur + 1 else p.cur
@@ -590,21 +673,53 @@ module promise {
       env' = env, stream' = stream, fate' = fate,
     }
 
-  // The repository-authority writer's pass record, under the copy fence. The model takes the
-  // pass's read of its names and its landing in one step, so a pass lands late where the clock
-  // ticked after the newest record it covered.
-  action writerPass(t: int, ok: bool): bool = all {
-    proc(t).role == "active",
-    passRequired or allowed("pass"),
+  // The repository-authority writer's pass begins: it reads the pass's names, ENVOY_NOTIFICATIONS'
+  // identity and its newest record, then reads Cipher, and stores the pass first as its copy in
+  // ENVOY_CONTROL, naming the copy before it there, under the control fence, for which the copy
+  // fence stands, since one acquisition installs both. It holds the pass, which names the pass
+  // subject's last record in ENVOY_NOTIFICATIONS, until it stores it there (writerPass), and
+  // begins the next only after (storePass in store/lead.go). The model takes the names' read and
+  // the copy in one step, so a pass lands late where the clock ticked after the newest record it
+  // covered.
+  action writerCopy(t: int, ok: bool): bool =
+    val pass = { ...NO_SRC, kind: "pass", ok: ok, term: t, covered: newestAt, nid: notificationsId }
+    all {
+      stepping(t),
+      passRequired or allowed("pass"),
+      if (copyFence.term == t) all {
+        fanout' = {
+          ...fanout,
+          control: fanout.control.append({ ...pass, pred: fanout.control.length() }),
+          passing: { ...pass, pred: passTipBefore(stream.length() + 1), copy: fanout.control.length() + 1 },
+        },
+        env' = if (passRequired) env else spend("pass"),
+      } else all {
+        fanout' = setProc(t, { ...proc(t), role: "stopped" }), env' = env,
+      },
+      stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+    }
+
+  // The pass record the writer holds lands in ENVOY_NOTIFICATIONS under the copy fence, once its
+  // copy is stored.
+  action writerPass(t: int): bool = all {
+    proc(t).role == "active", fanout.passing.term == t,
     if (copyFence.term == t) all {
-      stream' = stream.append({ ...NO_SRC, kind: "pass", ok: ok, term: t, at: now, covered: newestAt }),
-      env' = if (passRequired) env else spend("pass"),
-      fanout' = fanout,
+      stream' = stream.append({ ...fanout.passing, at: now, newest: fanout.control.length() }),
+      fanout' = { ...fanout, passing: NO_SRC },
     } else all {
-      stream' = stream, env' = env,
+      stream' = stream,
       fanout' = setProc(t, { ...proc(t), role: "stopped" }),
     },
-    mailbox' = mailbox, clients' = clients, fate' = fate,
+    env' = env, mailbox' = mailbox, clients' = clients, fate' = fate,
+  }
+
+  // Catch-up's witness on a new sending connection: it reads ENVOY_CONTROL's newest copy and stores
+  // its witness there conditional on the pass subject's last record, so it passes only while that
+  // copy is the newest. It changes nothing of fan-out.
+  action catchupWitness: bool = all {
+    fanout.control.length() > fanout.witness.copy,
+    fanout' = { ...fanout, witness: { copy: fanout.control.length(), through: stream.length() } },
+    env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
   }
 
   // ------------------------------------------------------------------ clients
@@ -850,30 +965,33 @@ module promise {
   // revision with term n, active, and a copy fence of term n, and term n's process active at cur
   // with the checkpoint's context and follow state, its state batches conditional on that
   // revision and its writes to ENVOY_MAILBOXES naming the mailbox fence its caller installs at the
-  // stream's length. Process old, which it replaces, is retired.
+  // stream's length. Process old, which it replaces, is retired, and so is any pass it held.
   def restarted(old: int, n: int, cur: int): Fanout = {
     ...ownerActivated(n),
     copyFences: fanout.copyFences.append({ term: n, at: stream.length() }),
     procs: fanout.procs.set(old, RETIRED).set(n, {
       role: "active", cur: cur, step: "copy", applied: fanout.cp.applied, orev: nextOwnerRev, fence: items.length(),
     }),
+    passing: NO_SRC,
   }
 
   // The owner's process restarts and takes a new term, above the owner key's and every fence's,
   // as each activation of fan-out does: it writes the owner key, installs a copy fence and a
-  // mailbox fence, and starts that term's process (restarted). It knows no position beyond its
-  // checkpoint, so it goes on from there with the checkpoint's context and follow state, and
-  // handles again each source it had passed after the checkpoint.
+  // mailbox fence, starts that term's process (restarted) and takes the writer's lead over
+  // (ledStream). It knows no position beyond its checkpoint, so it goes on from there with the
+  // checkpoint's context and follow state, and handles again each source it had passed after the
+  // checkpoint.
   // A restart with the streams kept is optional, and happens only where the process had passed a
   // source after the checkpoint: anywhere else its position and state are the checkpoint's. The
   // mailbox stream drops each copy whose id its duplicate window holds, and a later restore
   // rebuilds only up to the checkpoint, leaving those sources to normal copying after
   // rebuild_complete.
   // A forced restart follows a restore that rolled back the owner's mailbox fence, its copy fence
-  // or the owner key, which stopped the owner (fencedOut). The contexts its checkpoint registers
-  // get the restore's stream_replaced markers at once, and the rebuild runs up to the checkpoint;
-  // normal copying then handles every source above it again, and each registration among them
-  // gets its marker after its registration marker (lateReplacedMarker).
+  // or the owner key, or that met its pass in flight, which stopped the owner (fencedOut). The
+  // contexts its checkpoint registers get the restore's stream_replaced markers at once, and the
+  // rebuild runs up to the checkpoint; normal copying then handles every source above it again,
+  // and each registration among them gets its marker after its registration marker
+  // (lateReplacedMarker).
   action restartOwner: bool =
     val t = fanout.owner.term
     val n = 1 + max2(t, max2(copyFence.term, mboxFence.term))
@@ -891,7 +1009,7 @@ module promise {
         mailbox' = fenced,
         env' = spend("restart"), clients' = clients,
       },
-      stream' = stream, fate' = fate,
+      stream' = ledStream(n), fate' = fate,
     }
 
   // Step 1 of a change of scope: the library registers N, wider than O, and writes N's position
@@ -920,7 +1038,7 @@ module promise {
   // The partition owner's absence retirement of a context whose session has been away for the
   // retention period, under the copy fence. It names the context record its writer read.
   action absenceRetire(t: int, c: str, named: int): bool = all {
-    allowed("retire"), profile == "absence", proc(t).role == "active",
+    allowed("retire"), profile == "absence", stepping(t),
     client(c).st == "off", now > client(c).offAt,
     // TLC expands every disjunct of an action, also after an earlier one holds, so this guard reads
     // src(named) only behind an if, never as the second operand of an or.
@@ -958,7 +1076,7 @@ module promise {
     val b = baseOf(p)
     val forms =
       if (b == "restore") Set("streams", "fanout")
-      else if (b == "notificationsRestore") Set("notifications")
+      else if (b == "notificationsRestore" or b == "notificationsRestoreAuthority") Set("notifications")
       else if (b == "restartRestore") Set("streams")
       else if (b == "restartFanoutRestore") Set("fanout")
       else Set()
@@ -1007,7 +1125,9 @@ module promise {
   // mailbox stream holds, never from its own newer checkpoint, up to the source it had reached.
   // Its writes land only under the fences its term installed: where either snapshot puts back an
   // older fence, or none, the owner stops with no marker stored, and restartOwner restarts it from
-  // its checkpoint under a new term. The live frames of the old stream are discarded.
+  // its checkpoint under a new term. So it stops too where its writer holds a pass whose copy is
+  // stored: the pass write meets the restore's writer hold and gets no answer (ErrUnanswered). The
+  // live frames of the old stream are discarded.
   action restore(k: int, j: int): bool =
     val t = fanout.owner.term
     val p = proc(t)
@@ -1023,7 +1143,7 @@ module promise {
       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       fenceAllowed(newestFence(fences) == { term: t, at: p.fence }), copyFenceAllowed(copyFence.at <= j), keepAllowed(k),
       stream' = restoredStream(j),
-      if (newestFence(fences) == { term: t, at: p.fence } and newestFence(copyFences).term == t) all {
+      if (newestFence(fences) == { term: t, at: p.fence } and newestFence(copyFences).term == t and fanout.passing.term != t) all {
         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: written._1 },
         clients' = written._2,
         fanout' = {
@@ -1045,8 +1165,9 @@ module promise {
   // client sees a new mailbox_stream_id. The snapshot holds the copy fences installed at or below
   // j. Fan-out stores the restore's stream_replaced markers as after a restore of both streams,
   // and rebuilds from the newest source the mailbox stream holds up to the source it had reached;
-  // where the snapshot puts back an older copy fence, the owner stops with no marker stored, and
-  // restartOwner restarts it under a new term.
+  // where the snapshot puts back an older copy fence, or the owner's writer holds a pass whose copy
+  // is stored, whose write gets no answer under the restore's writer hold (ErrUnanswered), the
+  // owner stops with no marker stored, and restartOwner restarts it under a new term.
   // With replace, the library registers N again after the restore and before the source lands
   // N's lost records again, so the source lands N's head alone: the replacing registration, at a
   // revision of its own above context_records_through. N's head held a value at the restore, so
@@ -1067,7 +1188,7 @@ module promise {
       not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
       stream' = if (replace) relanded.append({ ...NO_SRC, kind: "register", ctx: "N", topics: topicsOf(everything, "N", stream.length() + 1), rev: g })
         else relanded,
-      if (newestFence(copyFences).term == t) all {
+      if (newestFence(copyFences).term == t and fanout.passing.term != t) all {
         mailbox' = { ...mailbox, items: out._1 },
         clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
         fanout' = {
@@ -1127,7 +1248,7 @@ module promise {
     any { loseFrame(c), stall(c), goOff(c) },
     nondet named = 0.to(stream.length()).oneOf()
     absenceRetire(fanout.owner.term, "O", named),
-    any { takeover, restartOwner, registerN, retireO, tick },
+    any { takeover, restartOwner, registerN, retireO, tick, catchupWitness },
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
     nondet s = 0.to(stream.length()).oneOf()
@@ -1135,9 +1256,9 @@ module promise {
   }
 
   action fanoutStep: bool = nondet t = TERMS.oneOf() any {
-    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t),
+    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t), writerPass(t),
     nondet ok = Set(true, false).oneOf()
-    writerPass(t, ok),
+    writerCopy(t, ok),
   }
 
   action clientStep: bool = any {
@@ -1152,12 +1273,13 @@ module promise {
 
   // Fairness: every action below is weakly fair, so a run stops only where none is enabled.
   // Environment events (publishing, frame loss, stalls, absence, takeover, restart, restore,
-  // expiry, the clock, optional passes, N's registration and O's retirement by the library) are
-  // not; a stalled handler and an absent session come back, and an owner that a refused write or
-  // a restore stopped restarts once no process is active or acquiring.
+  // expiry, the clock, optional passes, catch-up's witness, N's registration and O's retirement by
+  // the library) are not; a stalled handler and an absent session come back, an owner that a
+  // refused write or a restore stopped restarts once no process is active or acquiring, and a pass
+  // whose copy is stored lands while its writer's process runs.
   def fanoutBusy: bool =
     TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
-    fencedOut
+    fencedOut or TERMS.exists(t => fanout.passing.term == t and proc(t).role == "active")
 
   def clientBusy(c: str): bool = clientCanAct(c) or (c == "N" and startNEnabled)
 
@@ -1241,28 +1363,85 @@ module promise {
     (a < b and items[a].src > 0 and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
       items[a].src == items[b].src) implies items[a].expired))
 
+  // Whether mailbox message a is a repository source's copy or repository_withheld marker.
+  def repositoryItem(a: int): bool =
+    if (items[a].kind != "copy" and items[a].kind != "repository_withheld") false else src(items[a].src).topic == "G"
+
+  // Whether the record at j is a pass that can decide repository message a: it covered a record of
+  // the source's epoch or a later one, and names P as read, or a marker's pass names P either way.
+  def decidesFor(j: int, a: int): bool =
+    src(j).kind == "pass" and src(j).covered >= src(items[a].src).at and (src(j).ok or items[a].kind == "repository_withheld")
+
   // No late pass decides: fan-out copies a repository source only once a pass naming P as read
   // covered a record of the source's epoch or a later one, and withholds it only once a pass
   // covered such a record. A pass that covered only records of an older epoch read its names more
-  // than 60 seconds before the source, whenever it landed.
+  // than 60 seconds before the source, whenever it landed. It accepts such a pass anywhere in the
+  // stream, so it is sound only as an invariant of each state, where the stream holds only the
+  // passes stored before the message: a check of the end state would let a later pass excuse it.
   def latePassDecidesNothingHolds: bool = items.indices().forall(a =>
-    if (items[a].kind != "copy" and items[a].kind != "repository_withheld") true
-    else if (src(items[a].src).topic != "G") true
-    else everything.exists(j => src(j).kind == "pass" and src(j).covered >= src(items[a].src).at and
-      (src(j).ok or items[a].kind == "repository_withheld")))
+    if (repositoryItem(a)) everything.exists(j => decidesFor(j, a)) else true)
+
+  // The control store's invariants (README.md, "Properties"). ENVOY_CONTROL keeps one identity,
+  // since no profile restores it, so its identity is current at every write.
+
+  // ENVOY_CONTROL leads: each pass ENVOY_NOTIFICATIONS stores had, when its write was sent, the
+  // decided fields of ENVOY_CONTROL's newest copy, and ENVOY_CONTROL leads by at most one pass,
+  // except after a restore of ENVOY_NOTIFICATIONS, until the first pass under its new identity.
+  def controlLeadsByOnePassHolds: bool = and {
+    everything.forall(i =>
+      if (src(i).kind != "pass") true
+      else if (src(i).newest < 1) false
+      else decided(fanout.control[src(i).newest - 1]) == decided(src(i))),
+    lead <= 1 or (fanout.contextRecordsThrough != NO_RESTORE and deciding == Set()),
+  }
+
+  // Each record on a pass subject decodes as a link of its chain in the stream that stores it: its
+  // predecessor_seq is below its own sequence and names the subject's record before it there.
+  def passChainsDecodeHolds: bool = and {
+    fanout.control.indices().forall(q => fanout.control[q].pred == q),
+    everything.forall(i =>
+      if (src(i).kind != "pass" or src(i).lost) true
+      else src(i).pred < seqOf(i) and src(i).pred == passTipBefore(i)),
+  }
+
+  // Each copy's decided fields equal its pass's, so catch-up, which reads the copies, and fan-out,
+  // which reads the passes, decide alike.
+  def copyMatchesPassHolds: bool = everything.forall(i =>
+    if (src(i).kind != "pass" or src(i).copy < 1) true
+    else decided(fanout.control[src(i).copy - 1]) == decided(src(i)))
+
+  // No witness passes against a pass that a later pass in either store supersedes: catch-up's
+  // newest witness names ENVOY_CONTROL's newest copy then, and no pass ENVOY_NOTIFICATIONS stored
+  // before it has a later copy.
+  def witnessOnNewestPassHolds: bool = everything.forall(i =>
+    if (i > fanout.witness.through or src(i).kind != "pass") true else src(i).copy <= fanout.witness.copy)
+
+  // No source is decided against a pass that ENVOY_NOTIFICATIONS lacks: a pass of the stream
+  // decides each repository message, one the stream still holds where fan-out decided under the
+  // identity in force. Like latePassDecidesNothing, it is sound only as an invariant of each state.
+  def decidedOnlyByStoredPassHolds: bool = items.indices().forall(a =>
+    if (repositoryItem(a)) everything.exists(j => decidesFor(j, a) and (items[a].nid < notificationsId or not(src(j).lost)))
+    else true)
+
+  // No pass decides under an earlier identity: a pass naming the identity of ENVOY_NOTIFICATIONS
+  // that fan-out read a repository source under decides each repository message. Like
+  // latePassDecidesNothing, it is sound only as an invariant of each state.
+  def noPassOfEarlierIdentityDecidesHolds: bool = items.indices().forall(a =>
+    if (repositoryItem(a)) everything.exists(j => decidesFor(j, a) and src(j).nid == items[a].nid) else true)
 }
 
 // The model of the manifest's row delivery-promise: its initial states over the profiles without
 // a restore, its step, its properties and the scenario tests. Each other row below checks these
-// properties but latePassDecidesNothing over the profiles of one restore form (README.md, "Rows").
+// properties, or the first nine of them, over the profiles of one restore form (README.md, "Rows").
 module deliveryPromise {
   import promise.*
 
   action init = nondet p = Set("window", "takeover", "move", "authority", "absence").oneOf() initProfile(p)
   action step = systemStep
 
-  // The ten hold properties, whose bodies module promise defines. latePassDecidesNothing is this
-  // row's alone: only its authority profile publishes a repository source.
+  // The sixteen hold properties, whose bodies module promise defines. The last seven, of the
+  // repository authority and the control store, are this row's and the authority restore row's
+  // alone: only their profiles write a pass or publish a repository source.
   invariant deliveredOrGap = deliveredOrGapHolds
   invariant othersUndelayed = othersUndelayedHolds
   invariant windowNoLoss = windowNoLossHolds
@@ -1273,6 +1452,12 @@ module deliveryPromise {
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   invariant latePassDecidesNothing = latePassDecidesNothingHolds
+  invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
+  invariant passChainsDecode = passChainsDecodeHolds
+  invariant copyMatchesPass = copyMatchesPassHolds
+  invariant witnessOnNewestPass = witnessOnNewestPassHolds
+  invariant decidedOnlyByStoredPass = decidedOnlyByStoredPassHolds
+  invariant noPassOfEarlierIdentityDecides = noPassOfEarlierIdentityDecidesHolds
 
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
   observation deliveredSeen = settledWith("delivered")
@@ -1636,21 +1821,68 @@ module deliveryPromise {
   // A repository source waits for the first pass after it, which names P as failed: P is stale
   // for the source, which R gets as a repository_withheld gap.
   run withheldTest = initProfile("authority")
-    .then(publish(msg("G"))).then(writerPass(1, false))
+    .then(publish(msg("G"))).then(writerCopy(1, false)).then(writerPass(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(handleLive("R"))
     .expect(settled and promiseFor("s2") and fate.get(("s2", 1)) == "repository_withheld")
+
+  // A pass before a repository source that covered a record of the source's epoch decides for it:
+  // the pass after G1 covers G1 and names P as failed, so P is stale for G3 with no pass after it,
+  // and R gets G3's repository_withheld gap.
+  run earlierPassWithheldTest = initProfile("authority")
+    .then(publish(msg("G"))).then(writerCopy(1, false)).then(writerPass(1)).then(publish(msg("G")))
+    .expect(src(2).covered == 0 and src(3).at == 0 and not(held(3)))
+    .then(copyStep(1)).then(commitStep(1)).then(handleLive("R"))
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(handleLive("R"))
+    .expect(settled and promiseFor("s2") and fate.get(("s2", 3)) == "repository_withheld")
 
   // The run's first pass covers the set in force's pass, an epoch before the run, so it decides
   // nothing for G2 in its own epoch, and G2 waits for the next pass. That pass covers G2 but lands
   // after the tick, in G4's epoch: it landed late, decides nothing for G4, and G4 waits again.
   run latePassTest = initProfile("authority")
-    .then(writerPass(1, true)).then(publish(msg("G"))).then(copyStep(1)).then(commitStep(1))
+    .then(writerCopy(1, true)).then(writerPass(1)).then(publish(msg("G"))).then(copyStep(1)).then(commitStep(1))
     .expect(held(2) and passRequired)
-    .then(tick).then(writerPass(1, true)).then(publish(msg("G")))
+    .then(tick).then(writerCopy(1, true)).then(writerPass(1)).then(publish(msg("G")))
     .expect(src(3).at == 1 and src(3).covered == 0 and not(held(2)) and held(4))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .expect(proc(1).cur == 4 and not(copyEnabled(1)) and passRequired and latePassDecidesNothing)
+
+  // A pass is stored first as its copy in ENVOY_CONTROL. Term 1 stores its copy, and the
+  // takeover's copy fence refuses its pass record, which stops it, so ENVOY_CONTROL leads by that
+  // pass; term 2's activation takes the lead over and stores the copy's pass under its own term.
+  run leadRepairTest = initProfile("takeover")
+    .then(writerCopy(1, true)).then(takeover).then(installCopyFence(2)).then(writerPass(1))
+    .expect(proc(1).role == "stopped" and stream.length() == 0 and fanout.control.length() == 1)
+    .then(installMailboxFence(2)).then(activate(2))
+    .expect(stream.length() == 1 and src(1).kind == "pass" and src(1).term == 2 and src(1).ok and src(1).copy == 1 and
+      controlLeadsByOnePass and passChainsDecode and copyMatchesPass)
+    .then(catchupWitness)
+    .expect(fanout.witness == { copy: 1, through: 1 } and witnessOnNewestPass)
+
+  // A restore of ENVOY_NOTIFICATIONS that loses P2 meets the owner's next pass in flight, whose
+  // copy ENVOY_CONTROL stores: its pass write gets no answer under the restore's writer hold, and
+  // the owner stops, with ENVOY_CONTROL two passes ahead. The forced restart's owner stores no copy
+  // of the earlier identity, and G1 waits for its first pass under the new one, which names no
+  // predecessor, since the restored stream holds no pass, and takes P2's sequence.
+  run restoredLeadTest = initProfile("notificationsRestoreAuthority")
+    .then(publish(msg("G"))).then(writerCopy(1, true)).then(writerPass(1))
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(writerCopy(1, true)).then(restoreNotifications(1, false))
+    .expect(proc(1).role == "stopped" and src(2).lost and fanout.control.length() == 2 and controlLeadsByOnePass)
+    .then(restartOwner)
+    .expect(stream.length() == 2 and held(1))
+    .then(writerCopy(2, true)).then(writerPass(2))
+    .expect(seqOf(3) == 2 and src(3).pred == 0 and src(3).nid == 2 and not(held(1)) and
+      controlLeadsByOnePass and passChainsDecode)
+
+  // The restore keeps P2, a pass of the earlier identity, which decides nothing under the new one:
+  // G1 waits for the first pass under the new identity, and its copy names that identity.
+  run restoredPassDecidesNothingTest = initProfile("notificationsRestoreAuthority")
+    .then(publish(msg("G"))).then(writerCopy(1, true)).then(writerPass(1)).then(restoreNotifications(2, false))
+    .expect(not(src(2).lost) and src(2).nid == 1 and held(1))
+    .then(rebuildStep(1)).then(writerCopy(1, true)).then(writerPass(1)).then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(items.length()).kind == "copy" and itemAt(items.length()).src == 1 and
+      itemAt(items.length()).nid == 2 and noPassOfEarlierIdentityDecides and decidedOnlyByStoredPass)
 
   // O returns after the retention period: its expired copy gets a retention gap, and the source
   // published while its context was retired gets a context_retired gap.
@@ -1681,8 +1913,8 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)
 }
 
-// The rows of the restore profiles: each declares deliveryPromise's properties but
-// latePassDecidesNothing, since a restore profile publishes no repository source, over one split
+// The rows of the restore profiles: each declares deliveryPromise's first nine properties, since a
+// restore profile writes no pass and publishes no repository source, over one split
 // profile (SPLITS), with the witnesses that split reaches, so that each row's TLC run fits the ci
 // limit on CI's legs. Each takes the bodies from module promise, as deliveryPromise does, and
 // imports no other row's module: `quint compile --target=tlaplus`, which TLC reads, fails to
@@ -2044,6 +2276,36 @@ module restartFanoutRestoreTopicRow {
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
+}
+
+// The row of the repository authority's restore of ENVOY_NOTIFICATIONS: its owner writes passes
+// before and after the restore, so it checks every property deliveryPromise declares, the
+// control store's restore cases among them.
+module notificationsRestoreAuthorityRow {
+  import promise.*
+
+  action init = initProfile("notificationsRestoreAuthority")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant latePassDecidesNothing = latePassDecidesNothingHolds
+  invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
+  invariant passChainsDecode = passChainsDecodeHolds
+  invariant copyMatchesPass = copyMatchesPassHolds
+  invariant witnessOnNewestPass = witnessOnNewestPassHolds
+  invariant decidedOnlyByStoredPass = decidedOnlyByStoredPassHolds
+  invariant noPassOfEarlierIdentityDecides = noPassOfEarlierIdentityDecidesHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation repositoryWithheldGapSeen = settledWith("repository_withheld")
+  observation storeLossGapSeen = settledWith("store_loss")
 }
 
 // The trace modules of the Go test in packages/envoy/modelreplay/deliverypromise. Each starts

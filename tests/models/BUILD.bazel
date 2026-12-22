@@ -56,6 +56,8 @@ step_test(
         "delivery-promise/quint",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_replay
         "delivery-promise/replay",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_authority
+        "delivery-promise-notifications-restore-authority",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
         "delivery-promise-notifications-restore-direct",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
