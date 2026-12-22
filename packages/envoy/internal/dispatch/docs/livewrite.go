@@ -175,12 +175,11 @@ type liveWrite struct {
 	credits    map[string]model.Actor
 	creditedBy map[string]persistence.Version
 	actor      *model.Actor
-	// creditSeq is the room's credit sequence this write's latest content operation took
-	// (roomState.creditSeq), 0 while it has made none. A capture reads only whether it is set: the
-	// write's version stores the write after every update of the write's read, so the order the
-	// room stores the edits in, not this number, makes the write that version's newest edit
+	// edited is whether this write made a content change into its room (creditLiveWrite). A
+	// capture then takes the write as its version's newest edit: the version stores the write after
+	// every update of the write's read, so the order the room stores the edits in makes it so
 	// (latestEditSource). The read's cutoff of the room's credits is forkSeq.
-	creditSeq          uint64
+	edited             bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
@@ -965,10 +964,10 @@ func (s *Service) reuseRendering(write *liveWrite, fork *crdt.Doc, at string) (r
 // (creditContentChange). A browser connected to the room made none of it, and no version the
 // transaction wrote before holds it.
 //
-// It also takes the room's next credit sequence (creditSeq), which marks the write as one that
-// made a content change and orders nothing: whom the version's notice names follows the order the
-// room stores the edits in, the write's after every update of its read, and a browser edit
-// committed after that read is in none of the version (latestEditSource).
+// It also marks the write as one that made a content change into its room (edited). That orders
+// nothing: whom the version's notice names follows the order the room stores the edits in, the
+// write's after every update of its read, and a browser edit committed after that read is in none
+// of the version (latestEditSource).
 func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	if write.credits == nil {
 		write.credits = make(map[string]model.Actor)
@@ -979,8 +978,11 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	write.creditedBy[key] = write.versions[len(write.versions)-1]
 	write.actor = new(actor)
 	if write.state != nil {
-		// creditSeq is atomic, so taking this operation's number needs no room lock.
-		write.creditSeq = write.state.creditSeq.Add(1)
+		// The operation moves the room's credit sequence, the change token a close compares
+		// (recordClosedAt), though the write keeps no number of it; creditSeq is atomic, so that
+		// needs no room lock.
+		write.state.creditSeq.Add(1)
+		write.edited = true
 	}
 }
 

@@ -2221,22 +2221,21 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 // room's credits that the read reaches (captureAuthors, readCreditBound): the in-flight credits no
 // committed version has listed that were observed before the read, and for each update of the
 // read the settlement stores itself, whose append, queued in its transaction, leaves the row read
-// here as it was, the credit it stores the update with, and a missing row read as the one those
-// appends insert. Those name whom they would name had the room stored their updates first, both
-// when the settlement takes its credit before it stores anything, for the reconciliation of its
-// ask and check blocks - over its first read, or over its stamp's own read where it stamped ids
-// (applyStamp) - and when it takes it again once it has stored the room's updates through
-// the read its version is rendered from (Ledger.flushThrough), whose pending authors then hold the
-// authors those appends wrote, the ones its queue has yet to write among them
-// (transactionPendingAuthors). A credit whose update the read lacks stays pending for the next
-// version.
+// here as it was, the credit it stores the update with. Those name whom they would name had the
+// room stored their updates first, both when the settlement takes its credit before it stores
+// anything, for the reconciliation of its ask and check blocks - over its first read, or over its
+// stamp's own read where it stamped ids (applyStamp) - and when it takes it again once it has
+// stored the room's updates through the read its version is rendered from (Ledger.flushThrough),
+// whose pending authors then hold the authors those appends wrote, the ones its queue has yet to
+// write among them (transactionPendingAuthors). A credit whose update the read lacks stays pending
+// for the next version.
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	bound := s.readCreditBound(room, read.through, read.point)
-	recorded, recordedKept, err := readSettlementEditSource(ctx, tx, room, len(bound.stored) > 0)
+	bound := s.readCreditBound(ctx, room, read.through, read.point)
+	recorded, recordedKept, err := readSettlementEditSource(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
@@ -2258,25 +2257,27 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 // depend on which process settles it: recorded, the edit source doc_settlements_pending.last_actor
 // names, which every append of a credited browser edit (appendUpdateTxClass) and every committed
 // write or seed (Ledger.recordSettlementCredit) writes under the document's advisory lock, on
-// whichever process made it, and which the settlement read under that lock. Only an edit whose
-// append has not landed is newer than every stored row - the settlement holds that lock, so the
-// append is still to come, or is queued in the settlement's own transaction for an update it
-// stores, whose row it did not read - and among the in-flight credits the capture took, the one
-// whose update the room stores last names its edit source in recorded's place, nil for an edit no
-// one peer can be credited with, as recorded would once that append had landed. durableLatest,
-// the latest person sender the row names, is what the capture names as the person who edited last
-// for the version's edit notice (captureAuthors, latestEditSource).
+// whichever process made it, and which the settlement read under that lock, or where no row stands
+// the closed edit source, which the settlement's own appends of updates credited to no one write
+// on the row they insert (readSettlementEditSource). Only an edit whose append has not landed is
+// newer than every stored row - the settlement holds that lock, so the append is still to come, or
+// is queued in the settlement's own transaction for an update it stores, whose row it did not read
+// - and among the in-flight credits the capture took, the one whose update the room stores last
+// names its edit source in recorded's place, nil for an edit no one peer can be credited with, as
+// recorded would once that append had landed. durableLatest, the latest person sender the row
+// names, is what the capture names as the person who edited last for the version's edit notice
+// (captureAuthors, latestEditSource).
 //
 // recordedKept says recorded is the editor a settlement on the document's closed issue kept
-// (doc_closed_edit_sources), which a write that named no edit source of its own put on the row it
-// inserted (settlementPendingStatement). Where no in-flight credit names a newer source and the
-// version lists no one, that editor is the actor only because of that write: their text is in the
-// version the closed issue's settlement wrote, and this version adds none of it. The credit is then
-// kept (settlementVersionCredit.kept): on an open issue its derived events still name that editor,
-// since what they reconcile is the text that editor wrote, and so does the move of an approval
-// request from a version before the closed issue's versions (versionWrite.keptEditor); on a
-// closed issue every derived event names SettlementActor (planRepairs); the version itself names
-// SettlementActor.
+// (doc_closed_edit_sources): the value a write that named no edit source of its own put on the row
+// it inserted (settlementPendingStatement), or that a missing row reads as. Where no in-flight
+// credit names a newer source and the version lists no one, that editor is the actor only because
+// of such a write: their text is in the version the closed issue's settlement wrote, and this
+// version adds none of it. The credit is then kept (settlementVersionCredit.kept): on an open issue
+// its derived events still name that editor, since what they reconcile is the text that editor
+// wrote, and so does the move of an approval request from a version before the closed issue's
+// versions (versionWrite.keptEditor); on a closed issue every derived event names SettlementActor
+// (planRepairs); the version itself names SettlementActor.
 func settlementAuthors(state *roomState, owed map[string]model.Actor, recorded *model.Actor, recordedKept bool, durableLatest *model.Actor, bound creditBound) settlementVersionCredit {
 	capture := captureAuthors(state, owed, durableLatest, nil, nil, bound)
 	credit := settlementVersionCredit{capture: capture, state: state, authors: actorSlice(capture.authors)}

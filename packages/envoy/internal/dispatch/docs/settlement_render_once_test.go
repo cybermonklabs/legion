@@ -6,12 +6,18 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement renders the tree it read once, and its version reuses that rendering only while the
@@ -158,6 +164,168 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	}
 	requireIndexedBlocks(t, service, artifactID, markdown, offsets)
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
+}
+
+// stampFixture is a settled document holding "First." and aboveBoundAsk, whose ask the settlement
+// indexed, to which alice's browser, alone connected, then added a paragraph without a block id,
+// whose append has landed, so the pending row names her; bob's browser is connected after her. It
+// answers the ask and bob.
+func stampFixture(t *testing.T) (*Service, string, model.Ask, model.Actor) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\n"+aboveBoundAsk)
+	settleCurrentGeneration(t, service, artifactID)
+	ask := blockAskOn(t, service, artifactID, "ship")
+	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
+	editAsPeer(t, service, artifactID, appendUnidentifiedBlocks(t, "Added by alice.\n"))
+	service.removeConnection(artifactID, 1)
+	waitForLandedAppends(t, service, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
+		t.Fatal("the room has no block to stamp, so nothing here is tested")
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	service.addConnection(artifactID, 2, bob)
+	return service, artifactID, ask, bob
+}
+
+// settleWithAnEditAfterTheFirstRead settles stampFixture's document while edit, run once the
+// settlement has read the room and taken its first credit and before its stamp (afterSettleRead),
+// makes an edit of bob's browser that changes the ask's question and holds his update observer
+// once it has credited him, so it arms no settlement, which would leave the running one no
+// version to write; edit answers the release of that observer. It requires the settlement's
+// version to hold alice's paragraph and bob's question and the room to hold no block left to
+// stamp, and it requires the one ask.edited the settlement appends, taking bob's question, and the
+// version itself to name bob. It answers the version's number and the release of the observer.
+func settleWithAnEditAfterTheFirstRead(t *testing.T, service *Service, artifactID string, ask model.Ask, bob model.Actor, edit func() (release func())) (version int, release func()) {
+	t.Helper()
+	service.afterSettleRead = func(room string) {
+		if room == artifactID && release == nil {
+			release = edit()
+		}
+	}
+	before := latestEventID(t, service.store)
+	version = latestVersionNumber(t, service, artifactID) + 1
+	settleCurrentGeneration(t, service, artifactID)
+	service.afterSettleRead = nil
+	if release == nil {
+		t.Fatal("settlement never reached the window between its read and its stamp")
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != version {
+		t.Fatalf("latest version = %d, want the settlement's version %d", latest, version)
+	}
+	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, "Should we ship on Monday?") || !strings.Contains(markdown, "Added by alice.") {
+		t.Fatalf("the settlement's version reads:\n%s\nwant it holding alice's paragraph and bob's question", markdown)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
+		t.Fatalf("the room has %d blocks left to stamp, want none", repairs)
+	}
+	edits := askEventsOf(t, eventsAfter(t, service.store, before), "ask.edited", ask.ID)
+	if len(edits) != 1 {
+		t.Fatalf("the settlement appended the ask.edited events %+v, want one, taking bob's question", edits)
+	}
+	if !edits[0].actor.SameAs(bob) {
+		t.Errorf("the settlement's ask.edited names %+v, want bob, whose edit its stamp's read holds", edits[0].actor)
+	}
+	if actor := versionEventActor(t, service.store, artifactID, version); actor != bob {
+		t.Errorf("the settlement's version names %+v, want bob, whose edit it holds last", actor)
+	}
+	return version, release
+}
+
+// A settlement whose read lacks a block id stamps one into the room, and its stamp reads the room
+// again inside its own transaction: the ask blocks are reconciled on that read, which can hold a
+// browser's edit made since the settlement's first read. The ask.edited taking that edit names
+// its editor, as the version that stores the edit does, and not the editor the first read named:
+// over stampFixture, bob changes the indexed ask's question after the first read, his update's
+// observer held once it has credited him (afterCreditUpdate), and the settlement's stamp writes
+// the id of alice's paragraph.
+func TestAStampsReadNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	_, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, func() func() {
+		return holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Should we ship?", "Should we ship on Monday?"))
+	})
+	release()
+}
+
+// As above, for a stamp that writes nothing: bob's edit after the settlement's first read changes
+// the indexed ask's question and stamps every id the document lacks, as a browser editor stamps
+// the blocks it touches, so the settlement's stamp mints none, and the tree its stamp read is the
+// one it reconciles and versions. bob's update observer pauses inside its drain of the room's log
+// (afterClassDelivered), holding the log's delivery with his update taken from the log and not
+// yet queued. The stamp's transaction commits nothing, so it runs no drain of its own; the drain
+// of the stamp's read (stampRead) waits for that delivery, which the test lets go on as that
+// drain begins (OnReadPointDrainForTest), so his update is queued, and credited, before the
+// settlement's credit and flush read the queue. The settlement stores the room's updates through
+// that read and credits it, as it does any read it versions: the ask.edited and the version name
+// bob, and the version records a head that holds his update. A settlement whose stamp's read
+// drains nothing has the delivery let go once its reconciliation is planned
+// (afterSettleReconcile), and its credit then lacks bob.
+func TestAStampThatWritesNothingNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	head := storedHead(t, service.store, artifactID)
+	paused, proceed := make(chan struct{}), make(chan struct{})
+	letDelivery := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, letDelivery)
+	var pausing atomic.Bool
+	delivered := func(room string, _ *roomCursor, seq uint64, _ crdt.LoggedUpdate, _ *commitNote) {
+		if room == artifactID && seq != 0 && pausing.CompareAndSwap(true, false) {
+			close(paused)
+			<-proceed
+		}
+	}
+	service.commitHooks.afterClassDelivered.Store(&delivered)
+	letPaused := func(room string) {
+		select {
+		case <-paused:
+			if room == artifactID {
+				letDelivery()
+			}
+		default:
+		}
+	}
+	service.OnReadPointDrainForTest(letPaused)
+	service.afterSettleReconcile = letPaused
+	var stamped atomic.Value
+	version, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, func() func() {
+		observed, credited := make(chan struct{}), make(chan error, 1)
+		letObserver := sync.OnceFunc(func() { close(observed) })
+		testcleanup.Add(t, letObserver)
+		service.afterCreditUpdate = func(room string) {
+			if room == artifactID {
+				<-observed
+			}
+		}
+		room := service.srv.GetDoc(artifactID)
+		_, update := peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = replaceRun("Should we ship?", "Should we ship on Monday?")(tree)
+			pmdoc.EnsureBlockIDs(tree)
+			stamped.Store(tree.Children[len(tree.Children)-1].ID())
+			return tree
+		})
+		pausing.Store(true)
+		go func() { credited <- crdt.ApplyUpdateV1(room, update, "peer") }()
+		testwait.Receive(t, "bob's update observer to pause inside its drain", paused)
+		return func() {
+			t.Helper()
+			letObserver()
+			if err := testwait.Receive(t, "bob's update to finish applying", credited); err != nil {
+				t.Fatalf("bob's update: %v", err)
+			}
+		}
+	})
+	service.commitHooks.afterClassDelivered.Store(nil)
+	service.OnReadPointDrainForTest(nil)
+	tree := liveTree(t, service, artifactID)
+	if id, _ := stamped.Load().(string); id == "" || tree.Children[len(tree.Children)-1].ID() != id {
+		t.Fatalf("alice's paragraph carries id %q, want %q, bob's: this test is for a settlement whose stamp mints nothing", tree.Children[len(tree.Children)-1].ID(), id)
+	}
+	if cursor := settlementCursor(t, service.store, artifactID); cursor <= head {
+		t.Errorf("version %d records the stored head %d, want one past %d: the version holds bob's update, which the settlement did not store", version, cursor, head)
+	}
+	release()
 }
 
 // renderedRoom is the room's live document rendered with its block offsets, as a settlement

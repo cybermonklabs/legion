@@ -35,12 +35,9 @@ type roomPoint struct {
 // atPoint reads live, the room document resident for room, as of an exact commit position: take
 // runs inside one live-document read (crdt.Doc.View), with point.seq read from the room's rendering
 // state in that same read, so what take reads and point are of one commit. After the read returns,
-// atPoint drains the room's update log under deliver so every class through point.seq is queued
-// before any caller's flushThrough. Entries the drain handed over beyond point.seq - commits that
-// landed after the read - have their settlements armed as their own observers would
-// (armDrainedSettle), and atPoint answers settles for entries through point.seq alone, without
-// arming them: each read above it does what it must with settles, since a settlement's own read
-// may arm none (treePoint).
+// atPoint drains the room's update log through point.seq (drainReadPoint) and answers settles for
+// entries through point.seq alone, without arming them: each read above it does what it must with
+// settles, since a settlement's own read may arm none (treePoint).
 //
 // A document whose load listed no rendering state is read under View at position 0 with nothing
 // known of it beyond the state. The caller holds no state lock and is not inside a Yjs transaction
@@ -65,12 +62,22 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		}
 		take(point, view)
 	})
+	return point, read, s.drainReadPoint(room, rendering, point.seq), nil
+}
+
+// drainReadPoint drains room's update log, rendering's, under deliver once a read of the room at
+// commit position seq has returned (atPoint, and a settlement's stamp, stampRead), so every class
+// through seq is queued before any caller's flushThrough or credit bound reads the queue. Entries
+// the drain hands over beyond seq - commits that landed after the read - have their settlements
+// armed as their own observers would (armDrainedSettle). It answers whether an entry through seq
+// is one a settlement follows, arming none of them.
+func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
 	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
 		(*hook)(room)
 	}
-	_, before, after := rendering.drain(point.seq)
+	_, before, after := rendering.drain(seq)
 	s.armDrainedSettle(room, after)
-	return point, read, before.settles, nil
+	return before.settles
 }
 
 // readPoint is live, the room document resident for room, as of an exact commit position: its

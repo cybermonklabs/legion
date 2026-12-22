@@ -91,9 +91,12 @@ type settlement struct {
 	renamed []stampedAsk
 	carried map[string]model.Actor
 	// reconciled is the tree the ask blocks are reconciled on, the stamp's own read of the room
-	// where the settlement stamped ids (applyStamp), and reconciledAt is that read, every update
-	// through which the settlement stores before it versions (commitRepairs). versioned is the one
-	// the version is rendered from, read again after the repairs when the settlement wrote any.
+	// where the settlement stamped ids (applyStamp). reconciledAt is how far that tree's read
+	// reaches into the room, its commit position and credit sequence (its tree is left unset), the
+	// first read's where the stamp's read took no position: the settlement takes the
+	// reconciliation's credit through it and stores every update through it before it versions
+	// (commitRepairs). versioned is the one the version is rendered from, read again after the
+	// repairs when the settlement wrote any.
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
@@ -569,7 +572,7 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 // sources read under that state.
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
-	st.reconciled, st.reconciledAt = st.read, st.first
+	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
 		// The stamp's read, as each read of the settlement, loads the credit sequence before it
 		// reads, and takes the room's commit position in the same transaction as the tree: the
@@ -599,7 +602,6 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 			st.stamp = update
 		}
 		if positioned {
-			read.tree = st.reconciled
 			if err := st.stampRead(ctx, read, rendering); err != nil {
 				return settleDone, st.abandon(err)
 			}
@@ -647,21 +649,21 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 // stampRead makes read, the stamp's read of the room inside its own transaction, the read the ask
 // and check blocks are reconciled on (reconciledAt), and takes their reconciliation's credit over
 // it: a browser's edit the room committed since the settlement's first read is in the tree
-// reconciled, so whom its derived events name is taken through that read. The settlement stores
-// every update through it before it versions (commitRepairs). A stamp that wrote ids drained the
-// room's log through its own commit in its update observer (repairClass); one that wrote nothing
-// committed nothing, so the log is drained here through its read, as a read point drains it
-// (atPoint), for each update the read holds to be queued for the credit bound and the flush. What
-// that drain delivers past the read arms its settlement, as the update's observer would; what it
-// delivers through the read arms none, as on the settlement's first read, since this settlement
-// reconciles and versions it. A stamp that wrote nothing leaves the version rendered from this
-// read; one that wrote ids has the version read again after the repairs and credited over that
-// later read.
+// reconciled, so whom its derived events name is taken through that read. That credit replaces the
+// first read's (readLocked), which no step reads before the reconciliation (planRepairs) and which
+// lacks those edits. The settlement stores every update through the read before it versions
+// (commitRepairs). A stamp that wrote ids drained the room's log through its own commit in its
+// update observer (repairClass); one that wrote nothing committed nothing, so the log is drained
+// here through its read (drainReadPoint), for each update the read holds to be queued for the
+// credit bound and the flush. What that drain delivers past the read arms its settlement, as the
+// update's observer would; what it delivers through the read arms none, as on the settlement's
+// first read, since this settlement reconciles and versions it. A stamp that wrote nothing leaves
+// the version rendered from this read; one that wrote ids has the version read again after the
+// repairs and credited over that later read.
 func (st *settlement) stampRead(ctx context.Context, read settlementRead, rendering *roomRendering) error {
 	s := st.service
 	if st.stamp == nil {
-		_, _, after := rendering.drain(read.point.seq)
-		s.armDrainedSettle(st.room, after)
+		s.drainReadPoint(st.room, rendering, read.point.seq)
 	}
 	credit, err := s.settlementCredit(ctx, st.tx, st.state, st.room, read)
 	if err != nil {

@@ -128,24 +128,24 @@ func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *test
 	if authors := latestVersionAuthors(t, pair.taskB, pair.artifactID); !slices.Contains(authors, alice) || !slices.Contains(authors, bob) {
 		t.Fatalf("task B's version lists %+v, want %s and %s", authors, alice.ID, bob.ID)
 	}
-	if actor := latestVersionEventActor(t, pair.database, pair.artifactID); actor != alice {
+	if actor := versionEventActor(t, pair.database, pair.artifactID, versions+1); actor != alice {
 		t.Fatalf("task B's version names %+v, want %+v, whose append landed last", actor, alice)
 	}
 }
 
-// latestVersionEventActor is the actor of artifactID's latest artifact.version event.
-func latestVersionEventActor(t *testing.T, database *store.Store, artifactID string) model.Actor {
+// versionEventActor is the actor of the artifact.version event of version number of artifactID.
+func versionEventActor(t *testing.T, database *store.Store, artifactID string, number int) model.Actor {
 	t.Helper()
 	var raw []byte
 	if err := database.Pool.QueryRow(context.Background(), `
-		select actor from events where type = 'artifact.version' and payload->>'artifact_id' = $1
-		order by seq desc limit 1
-	`, artifactID).Scan(&raw); err != nil {
-		t.Fatalf("read the latest version event: %v", err)
+		select actor from events
+		where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+	`, artifactID, number).Scan(&raw); err != nil {
+		t.Fatalf("read the artifact.version event of version %d: %v", number, err)
 	}
 	var actor model.Actor
 	if err := json.Unmarshal(raw, &actor); err != nil {
-		t.Fatalf("decode the latest version event's actor: %v", err)
+		t.Fatalf("decode the actor of version %d's artifact.version event: %v", number, err)
 	}
 	return actor
 }

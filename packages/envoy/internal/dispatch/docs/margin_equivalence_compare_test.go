@@ -174,7 +174,7 @@ type observedWrite struct {
 	Credits           map[string]model.Actor
 	CreditedBy        map[string]persistence.Version
 	Actor             *model.Actor
-	CreditSeq         uint64
+	Edited            bool
 	Added             map[string]struct{}
 	Renamed           map[string]struct{}
 	Carried           map[string]model.Actor
@@ -194,7 +194,7 @@ func observeWrite(write *liveWrite) *observedWrite {
 		Credits:           write.credits,
 		CreditedBy:        write.creditedBy,
 		Actor:             write.actor,
-		CreditSeq:         write.creditSeq,
+		Edited:            write.edited,
 		Added:             write.addedAskBlockIDs,
 		Renamed:           write.renamedAskBlockIDs,
 		Carried:           write.carriedAskAuthors,
@@ -477,7 +477,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 		differ("the write's credits", left.Credits, right.Credits)
 		differ("the appends that credited them", left.CreditedBy, right.CreditedBy)
 		differ("the write's latest content author", left.Actor, right.Actor)
-		differ("the write's credit sequence", left.CreditSeq, right.CreditSeq)
+		differ("whether the write made a content change", left.Edited, right.Edited)
 		differ("the ask blocks the write added", left.Added, right.Added)
 		differ("the ask blocks the write renamed", left.Renamed, right.Renamed)
 		differ("the ask authors the write carried", left.Carried, right.Carried)

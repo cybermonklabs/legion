@@ -3170,7 +3170,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	bound := s.readCreditBound(room, through, point)
+	bound := s.readCreditBound(ctx, room, through, point)
 	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3299,7 +3299,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
-	bound := s.readCreditBound(room, write.forkSeq, write.point)
+	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err

@@ -244,34 +244,48 @@ type creditBound struct {
 // readCreditBound is the credit bound of a version's read of room at point, through being the
 // credit sequence loaded before that read: with every update of point's room instance through
 // point.seq that no writer has stored, which the version's transaction stores through the read
-// (Ledger.flushThrough), each with the credit the room's own append would store it with, read and
-// measured as a flush reads and measures its run (measureUnstored). Letting the state lock go
-// between the two loses none of them and adds none: every update through point.seq was drained
-// once the read was made (atPoint; for a settlement's stamp, stampRead), every store of an update
-// commits under the document's advisory lock, which the caller holds, and an update the room
-// commits after the read is past point.seq. The caller holds no state lock. A point of no room
-// instance has nothing unstored.
-func (s *Service) readCreditBound(room string, through uint64, point roomPoint) creditBound {
+// (Ledger.flushThrough), each with the credit the room's own append would store it with. The
+// updates the transaction's flush of that instance has appended already are taken as that flush
+// took them (RoomFlush.classes, credits): a store call of the room's own that fails takes such an
+// update's class out of the room's queue (finishUpdateClass) while this transaction still stores
+// it, so the queue alone can lose it. The rest, past the flush, are read and measured as a flush
+// reads and measures its run (measureUnstored). Letting the state lock go between the two loses
+// none of them and adds none: every update through point.seq was drained once the read was made
+// (drainReadPoint), every store of an update commits under the document's advisory lock, which
+// the caller holds, and an update the room commits after the read is past point.seq. ctx carries
+// the transaction's ledger; the caller holds no state lock. A point of no room instance has
+// nothing unstored.
+func (s *Service) readCreditBound(ctx context.Context, room string, through uint64, point roomPoint) creditBound {
 	bound := creditBound{through: through}
 	if point.cursor == nil {
 		return bound
 	}
-	_, classes, stored := s.measureUnstored(room, point.cursor, 0, point.seq, s.beforeCaptureMeasure)
-	if len(classes) == 0 {
-		return bound
+	var after uint64
+	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == point.cursor {
+		for index, class := range flush.classes {
+			if class.seq <= point.seq {
+				bound.add(class, flush.credits[index])
+			}
+		}
+		after = flush.through
 	}
-	bound.stored = make([]*UpdateCredit, len(classes))
+	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
 	for index, class := range classes {
-		bound.stored[index] = stored[index].credit
-		if class.credit == nil {
-			continue
-		}
-		if bound.storedHere == nil {
-			bound.storedHere = make(map[*inflightCredit]struct{})
-		}
-		bound.storedHere[class.credit.record] = struct{}{}
+		bound.add(class, stored[index].credit)
 	}
 	return bound
+}
+
+// add records class as an update the version's transaction stores itself, with credit.
+func (bound *creditBound) add(class *queuedClass, credit *UpdateCredit) {
+	bound.stored = append(bound.stored, credit)
+	if class.credit == nil {
+		return
+	}
+	if bound.storedHere == nil {
+		bound.storedHere = make(map[*inflightCredit]struct{})
+	}
+	bound.storedHere[class.credit.record] = struct{}{}
 }
 
 // capturePendingAuthors reads R in tx, which holds the document's advisory lock, as tx sees it -
@@ -368,7 +382,7 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 //   - an unknown sender that credits only sessions is no person's edit, and the walk goes on.
 func latestEditSource(taken []*inflightCredit, write *liveWrite, durable *model.Actor) *model.Actor {
 	sources := make([]editSource, 0, len(taken)+1)
-	if write != nil && write.creditSeq > 0 {
+	if write != nil && write.edited {
 		sources = append(sources, editSource{sender: write.actor, creditsPerson: anyPerson(write.credits)})
 	}
 	for index := len(taken) - 1; index >= 0; index-- {
@@ -471,7 +485,7 @@ func (s *Service) pendingRoomAuthors(ctx context.Context, tx pgx.Tx, room string
 		return nil, err
 	}
 	if write != nil && !write.cold && write.state != nil {
-		bound := s.readCreditBound(room, write.forkSeq, write.point)
+		bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 		write.state.mu.Lock()
 		for _, record := range write.state.takenCreditsLocked(bound) {
 			mergeAuthors(authors, record.authors)
@@ -757,26 +771,25 @@ func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed
 // (settlementPendingStatement). The settlement credits that editor with the text they wrote and
 // names them on no version that adds none of it (settlementAuthors).
 //
-// storesUpdates says the settlement's transaction stores updates of the room itself
-// (creditBound.stored), whose appends write the row only in its write phase
-// (updateOwedStatement), so no row stands yet where the room's own appends of those updates would
-// have inserted one. That row would name the document's closed edit source where none of the
-// updates is credited, and the source of the last credited one otherwise, so a missing row reads
-// as the closed edit source: the settlement reads what it would have read had the room stored the
-// updates first, and a credited update names its own source through the credit the settlement
-// takes for it (settlementAuthors). Without storesUpdates a missing row names none.
-func readSettlementEditSource(ctx context.Context, q store.Queryer, room string, storesUpdates bool) (recorded *model.Actor, kept bool, err error) {
+// Where no row stands it reads the closed edit source all the same. A settlement that stores an
+// update finds no row its own appends write, since each append's statement writes the row only in
+// the write phase (updateOwedStatement): for an update credited to no one, a room update's or one
+// of its own repairs (the block-id stamp, the reconciliation's), that row names the closed edit
+// source, and a credited update names its own source through the credit the settlement takes for
+// it. A settlement that stores nothing names no editor of its own either. So with no credited
+// update stored, the editor kept stays, as it stays when the room stored the updates first.
+func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
 	var encoded []byte
 	err = q.QueryRow(ctx, `
 		select source, coalesce(source = kept, false)
 		from (
-			select case when p.artifact_id is not null then p.last_actor when $2 then k.last_actor end as source,
+			select case when p.artifact_id is not null then p.last_actor else k.last_actor end as source,
 				k.last_actor as kept
 			from (select $1::uuid as artifact_id) owed
 				left join doc_settlements_pending p on p.artifact_id = owed.artifact_id
 				left join doc_closed_edit_sources k on k.artifact_id = owed.artifact_id
 		) edit_source
-	`, room, storesUpdates).Scan(&encoded, &kept)
+	`, room).Scan(&encoded, &kept)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
 	}

@@ -1029,8 +1029,9 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 
 // The outside review's second case: a person's edit and a named version run in one transaction.
 // The room's lastActor takes the write's actor only at commit, so the capture takes the write
-// itself as the newest edit, by the sequence its operation took (liveWrite.creditSeq). Zoe edits,
-// Adam edits and names the version, and the notice must name Adam.
+// itself as the newest edit, since its version stores the write after every update of its read
+// (liveWrite.edited, latestEditSource). Zoe edits, Adam edits and names the version, and the
+// notice must name Adam.
 func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
