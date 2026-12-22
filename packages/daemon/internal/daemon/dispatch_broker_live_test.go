@@ -2077,7 +2077,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
 	})
 	call("PutAttestation", false, func() error {
-		key := dispatch.AttestationKey{Generation: 1, Task: "implementation", Attester: step.Task, Place: step.Step}
+		key := dispatch.AttestationKey{Generation: 1, Task: "implementation", Attester: step.Task, Place: 1}
 		return client.PutAttestation(ctx, issueKey, key, dispatch.AttestationWrite{
 			Step: stepID, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass",
 		})
@@ -2243,7 +2243,7 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
+// experiment, commits, attestation and plan are refused 403 STEP_WRITER, and its role holders 403
 // ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its clear of P's
 // controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
 // its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
@@ -2388,6 +2388,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStep":              {steprecord.CodeWriter, daemonOnly},
 		"PutStepRating":        {steprecord.CodeWriter, daemonOnly},
 		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
+		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
