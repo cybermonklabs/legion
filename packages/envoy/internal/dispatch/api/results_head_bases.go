@@ -26,14 +26,14 @@ type gateOpenHeads struct {
 	number int
 }
 
-func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead, answers delivery.HeadAnswers) ([]delivery.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
 		if h.Open && strings.EqualFold(h.Repo, g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
+	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen, answers)
 }
 
 // attributedHeads shares one read per issue and head generation. A read that failed, the gate's
@@ -51,7 +51,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, err
 	}
 	if c.gateHeads != nil {
-		claimed, err := c.gateHeads.forIssue(ctx, c.server, issueKey, heads)
+		claimed, err := c.gateHeads.forIssue(ctx, c.server, issueKey, heads, c.answers)
 		if err != nil {
 			c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
 			return nil, err
@@ -82,10 +82,8 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // one, and in any repository of the issue where it names none. A check's branches then narrow the
 // heads to the ones on its branches.
 //
-// The pull request heads answer whether or not Dispatch can read the repository. A head
-// Dispatch holds is a fact about the work whatever the App can see today, so a result at one
-// stands at it, and only a result at no head of the list needs the repository read at all
-// (commitStands).
+// The pull request heads answer whether or not Dispatch can read the repository: a head Dispatch
+// holds is a fact about the work whatever the App can see today.
 //
 // Where this read's discovery of a result commit's pull requests failed for the issue, in a
 // repository the check reads (discoveryFailedFor: any, for a check of no scope, and that one, for

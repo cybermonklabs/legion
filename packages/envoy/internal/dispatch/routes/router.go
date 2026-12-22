@@ -225,8 +225,7 @@ type AppContextOptions struct {
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
-	// CommitHistories is the process's memo of whole histories, which cmd/dispatch makes once and
-	// gives its own Attributor too; see api.DepsInput.
+	// CommitHistories is the process's memo of whole histories; see api.DepsInput.
 	CommitHistories *api.CommitHistories
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.

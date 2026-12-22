@@ -1040,6 +1040,15 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 				t.Errorf("the read writes a cause line though no answer of k1 rests on a read that failed: %v", line)
 			}
 		}
+		body, reader, _, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil, nil)
+		if err != nil || len(body.Checks) != 1 {
+			t.Fatalf("read the issue's checks again: %+v, %v", body.Checks, err)
+		}
+		met := reader.capture(func() { reader.answer(t.Context(), &body.Checks[0]) })
+		resolve := causeKey{dependency: dependencyIssueRepository, issue: rig.issue}
+		if !slices.ContainsFunc(met, func(cause readCause) bool { return cause.key == resolve }) {
+			t.Errorf("setup: k1's answer met %+v, want the failed resolve of %s among them", met, rig.issue)
+		}
 	})
 }
 

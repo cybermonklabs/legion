@@ -7,13 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// earlier_reads.go names the read an answer rests on where that read is not the one answering: a
-// claim its holder failed (CommitPullReads.FailedBy), a repository's default branch or a branch's
-// refusal held from an earlier read (Branches), and a stored attribution an incomplete write left
-// (attribution_incomplete_by, _cause and _at on pull_request_heads). A read names itself by the id
-// its context carries (WithReadID, ReadIDOf), which the failed claims, the holds of a failed or
-// refused read and the incomplete-read stamps it leaves keep. A read-only read's carried hold of a
-// pair it was refused names none, and neither does a read whose context carries no id.
+// earlier_reads.go names the read an answer rests on where that read is not the one answering
+// (EarlierRead, EarlierReadError), by the id its context carries (WithReadID, ReadIDOf).
 
 // EarlierRead is a read an answer believes, made before the read that answers: the id it carried
 // (By, ReadIDOf, "" where it carried none), when it was made (At), and why it failed (Cause, cut
@@ -49,8 +44,7 @@ func earlierReadOf(by, cause *string, at *time.Time) EarlierRead {
 }
 
 // EarlierReadError is the cause of an answer that rests on an earlier read's failure: Err says
-// what the answer believed, and Read names the read. Its text is Err's, and errors.As finds it
-// through every wrapping, so a caller names Read beside the error it reports.
+// what the answer believed, and Read names the read. Its text is Err's, and it unwraps to Err.
 type EarlierReadError struct {
 	Err  error
 	Read EarlierRead
@@ -62,10 +56,8 @@ func (e *EarlierReadError) Unwrap() error { return e.Err }
 
 type readIDKey struct{}
 
-// WithReadID is ctx carrying id, the id of the read whose work ctx carries. The failed claims, the
-// holds of a failed or refused read and the incomplete-read stamps the read leaves name it
-// (ReadIDOf); a read-only read's carried hold of a pair it was refused names none (BranchCarry). An
-// empty id leaves ctx as it is.
+// WithReadID is ctx carrying id, the id of the read whose work ctx carries. An empty id leaves ctx
+// as it is.
 func WithReadID(ctx context.Context, id string) context.Context {
 	if id == "" {
 		return ctx
@@ -83,8 +75,7 @@ func ReadIDOf(ctx context.Context) string {
 }
 
 // readIDAttrs is read_id, the attribute that names the read ctx carries (ReadIDOf) on a line of
-// it, and none where ctx carries no id: attributeWithHistory's lines of a failed or rate-limited
-// history read and logHeadStamp's line carry it.
+// it, and none where ctx carries no id.
 func readIDAttrs(ctx context.Context) []any {
 	if id := ReadIDOf(ctx); id != "" {
 		return []any{"read_id", id}

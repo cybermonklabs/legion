@@ -1885,7 +1885,8 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       want: `${linkedOverTitle} by external_link`,
     },
   ];
-  // The no-trailer body fallback still needs a complete (empty) commits answer under this rule.
+  // The body fallback needs a whole commit list: one commit, at the head, whose message names no
+  // issue, as GitHub lists every pull request's commits up to its head.
   await seedRepositories(
     Object.fromEntries(
       envelopes.map((envelope) => [
@@ -1896,6 +1897,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
           head_repo: repo,
           head_sha: envelope.head,
           merged: false,
+          messages: ["Go on with the work\n"],
           state: "open",
           title: envelope.title,
         },
@@ -1976,12 +1978,15 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   // Two stored rows the rule before this build's credited to the parent, which no route of
   // Dispatch can write: every write stamps the rule this build judges by. The reconcile takes
   // the open one because no read has reached it and the merged one because an older rule judged
-  // it, reads each pull request from GitHub, and moves both to the child the answer names.
+  // it, reads each pull request from GitHub, and moves both to the child the answer names. Each
+  // lists one commit, at its head and naming no issue, so its history is whole and the title
+  // decides.
   await seedRepositories({
     "45": {
       head_repo: repo,
       head_sha: commits.attributionStoredOpen,
       merged: false,
+      messages: ["Go on with the work\n"],
       state: "open",
       title: `${child} the stored open pull request`,
     },
@@ -1989,6 +1994,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       head_repo: repo,
       head_sha: commits.attributionStoredMerged,
       merged: true,
+      messages: ["Go on with the work\n"],
       state: "closed",
       title: `${child} the stored merged pull request`,
     },

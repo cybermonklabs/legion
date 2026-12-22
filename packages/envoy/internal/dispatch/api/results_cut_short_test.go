@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -590,14 +591,15 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	}
 }
 
-// failedHistoryLine waits, from mark, for the read's line of pull request number of parityRepo
-// attributed without the history GitHub failed to answer: GitHub names number first, so the read
+// failedHistoryLine waits, from mark, for the read's line that names pull request number of
+// parityRepo and the 500 GitHub answered its history with: GitHub names number first, so the read
 // writes that line before it waits on the history of the pull request it names after it.
 func failedHistoryLine(number int) func(t *testing.T, rig *diagnosticsRig, mark int) {
 	return func(t *testing.T, rig *diagnosticsRig, mark int) {
 		testwait.Eventually(t, fmt.Sprintf("the line of #%d's history the first read could not read", number), func() bool {
 			_, found := logtest.LineWhere(logtest.JSONLines(t, rig.logged.String()[mark:]), func(line map[string]any) bool {
-				return line["msg"] == "dispatch delivery: a pull request head is attributed without its commit messages" && line["number"] == float64(number)
+				text, _ := line["error"].(string)
+				return line["repo"] == parityRepo && line["number"] == float64(number) && strings.Contains(text, "500")
 			})
 			return found
 		})

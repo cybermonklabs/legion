@@ -57,10 +57,10 @@ type serverResultsState struct {
 	// resultsFetchRefused is asked by each fetch of a commit's pull requests a results read planned
 	// (prefetchCommitPulls), at the fetch's start and before the pool guard, with the repository and
 	// the commit: true refuses the fetch as the pool guard refuses one, and the walk asks GitHub
-	// about the commit itself. resultsFetched is called by each such fetch once it holds GitHub's
-	// answer, before the walk can apply it. Each is nil, which refuses nothing and calls nothing, in
-	// every server the deployment builds. Only a test sets them, to refuse a fetch, to see one
-	// start or land, or to hold one that landed.
+	// about the commit itself. resultsFetched is called by each such fetch once its read has
+	// returned, whatever it answered, before the walk can apply it. Each is nil, which refuses
+	// nothing and calls nothing, in every server the deployment builds. Only a test sets them, to
+	// refuse a fetch, to see one start or land, or to hold one that landed.
 	resultsFetchRefused func(repo, sha string) bool
 	resultsFetched      func(repo, sha string)
 	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
@@ -87,11 +87,11 @@ type serverResultsState struct {
 	// such context (plannedHeads). Only a test sets it, to make the read of one commit fail as a
 	// database read that does not answer fails, while every other read of the results goes on.
 	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
-	// resultsReadContext is the context a results read reads one of its own database reads on
-	// (resultsReadOn), given the read's own and the dependency the read is of (the dependency*
-	// names of results_causes.go); nil, which every server the deployment builds leaves it, reads
-	// each on the read's own. Only a test sets it, to make one dependency's read fail as a
-	// database read that does not answer fails, while every other read goes on.
+	// resultsReadContext is the context a results read makes its read of one dependency on
+	// (resultsReadOn), given the read's own and the dependency (a dependency* name of
+	// results_causes.go); nil, which every server the deployment builds leaves it, reads each on the
+	// read's own. Only a test sets it, to make the read of one dependency fail as a read that does
+	// not answer fails, while every other read goes on.
 	resultsReadContext func(ctx context.Context, dependency string) context.Context
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
@@ -134,11 +134,10 @@ type serverResultsState struct {
 	resultsCallSlots int
 	// resultsGitHubDeadline is how long a results read waits on GitHub from the moment it starts
 	// to wait for its results slot, and a recorded result's read-through from once it has read the
-	// stored heads (gitHubDeadline): each GitHub call of its own is cut there, and a shared
-	// installation lookup or grant read it waits on goes on past it; zero, which every server the
-	// deployment builds leaves it, as NewGateReader's bare server does, means resultsGitHubTimeout.
-	// Only a test sets it (testServerOptions' resultsGitHubDeadline), to stop a read it holds
-	// without waiting 40 s.
+	// stored heads (gitHubDeadline): each GitHub call of its own is cut there; zero, which every
+	// server the deployment builds leaves it, as NewGateReader's bare server does, means
+	// resultsGitHubTimeout. Only a test sets it (testServerOptions' resultsGitHubDeadline), to stop
+	// a read it holds without waiting 40 s.
 	resultsGitHubDeadline time.Duration
 	// ownResultsCalls is the pool of results calls of a server whose Deps hold none
 	// (server.resultsCalls), made once at its first use.
@@ -148,10 +147,9 @@ type serverResultsState struct {
 
 // resultsGitHubTimeout is a results read's GitHub deadline, from the moment the read starts to
 // wait for its results slot (startResultsComputation): each GitHub call of its own is cut 40 s
-// after it, its history reads and its check runs' read among them, and its wait on a shared
-// installation lookup or grant read ends there while that fetch goes on. Its database reads and
-// writes go on past it. A recorded result's read-through takes the same bound for each GitHub call
-// of its own, from once it has read the stored heads (readThroughPullRequests).
+// after it, its history reads and its check runs' read among them. Its database reads and writes
+// go on past it. A recorded result's read-through takes the same bound for each GitHub call of its
+// own, from once it has read the stored heads (readThroughPullRequests).
 const resultsGitHubTimeout = 40 * time.Second
 
 // errResultsGitHubDeadline is the cause of each GitHub call a results read's GitHub deadline ended
@@ -195,10 +193,8 @@ func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger)
 // deadline twice: as the stop of each GitHub call of the computation's own, cut with
 // errResultsGitHubDeadline (delivery.WithGitHubDeadline), and as the stop of its history reads
 // (delivery.WithHistoryDeadline), each of which writes historyStopMessage through log where the
-// stop ends it: the dependency, the pull request and head it read, the calls it made, its
-// comparison's pages left (-1 where page 1 had not answered), the time its calls waited on GitHub,
-// and the time the read waited for its results slot, so a stop a slot wait caused is told from one
-// GitHub's pace caused. The computation's context does not end at the stop.
+// stop ends it, with what the history read had made (delivery.HistoryStop) and the time the read
+// waited for its results slot. The computation's context does not end at the stop.
 func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
 	waitedFrom := s.clock().Now()
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)

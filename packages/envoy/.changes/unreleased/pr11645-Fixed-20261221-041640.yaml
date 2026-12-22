@@ -17,7 +17,7 @@ body: |-
   whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose
   pass reads `unknown` for `read_failed` or has its CI `unread`, a results read at the present time
   writes one Info line for each cause it met reading that check,
-  `dispatch: a results read answers not known for a read that failed`.
+  `dispatch: a results read could not learn a fact its answer rests on`.
 
   A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
@@ -42,8 +42,7 @@ body: |-
   such a row's head, base branch, issue, source or completeness takes the mark away, and one that
   stores such a row complete with no mark is stored incomplete. Migration `20261221041105` adds
   where an incomplete row records the read that left it so or last stamped it, with that read's
-  error and time; an older build's write that changes the row's completeness, event time, head or
-  state clears them.
+  error and time; while a release rolls, an older build's write of such a row can clear them.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645

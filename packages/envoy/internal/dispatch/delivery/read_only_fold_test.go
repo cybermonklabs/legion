@@ -67,8 +67,12 @@ var resultsHeadsReads = []resultsHeadsRead{
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
 // (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch), the commit-pulls read,
 // which passes them to the read of the stored rows its pull requests' histories stand in from
-// (Attributor.ReadCommitPulls, Attributor.readCommitPulls), and the refresh, which passes them to
-// a failed history read's stand-in (Attributor.readPullRequestHead, headStandIn.judge).
+// (Attributor.ReadCommitPulls, Attributor.readCommitPulls), the refresh, which passes them to
+// a failed history read's stand-in (Attributor.readPullRequestHead, headStandIn.judge), and the
+// gate's claimed heads (MergeBotClaimedHeads), which lay them on the heads the SQL function
+// merge_bot_claimed_heads chooses from the table: an answer that adds or reopens a pull request
+// changes no head it chooses, so the fold, whose oracle stores each answer first, does not model
+// it.
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
@@ -82,6 +86,7 @@ var answeredReads = []string{
 	"mergeLearnedOnBranch",
 	"Attributor.ReadCommitPulls",
 	"Attributor.readCommitPulls",
+	"MergeBotClaimedHeads",
 }
 
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one

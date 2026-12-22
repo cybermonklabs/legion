@@ -10,16 +10,15 @@ import (
 )
 
 // results_causes.go holds the causes (readCause) a results read keeps of the reads behind its
-// checks' answers. Each place a read fails, or an answer it believes leaves nothing to answer with,
-// hands its cause to the read's open capture frames (met); answer captures what its check met and
-// serves it where restsOnNotKnownRead holds for the check. Once every check is answered the read
-// writes one line per cause it served (writeCauses), at Info, through its own logger (resultsLog),
-// with the checks the cause served. A cause that rests on an earlier read names that read where the
-// claim, the hold or the row it believes holds that read's stamp (earlierReadErr): its moment and
-// its error, and its id where that read named one.
+// checks' answers. answer serves a check the causes its answer met (met, capture) and those its
+// read of the check runs kept for it (ciCauses), where restsOnNotKnownRead holds for the check. Once
+// every check is answered the read writes one line per cause it served (writeCauses), at Info,
+// through its own logger (resultsLog), with the checks the cause served. A cause that rests on an
+// earlier read names that read where the claim, the hold or the row it believes holds that read's
+// stamp (earlierReadErr): its moment and its error, and its id where that read named one.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
-const resultsCauseMessage = "dispatch: a results read answers not known for a read that failed"
+const resultsCauseMessage = "dispatch: a results read could not learn a fact its answer rests on"
 
 // The dependencies a cause names (causeKey.dependency): GitHub's reads by the names of the key
 // table (results_dependency_keys_test.go), and Dispatch's own reads in the same form.
@@ -44,9 +43,9 @@ const (
 )
 
 // The errors of a cause no read of this request failed with: an answer it believes, a stored row or
-// an answer GitHub gave, leaves nothing to answer with. Where that answer is an earlier read's
-// failure, the cause names that read where the claim, the hold or the stored row holds its stamp
-// (earlierReadErr).
+// an answer GitHub gave leaves nothing to answer with, or the deployment holds no GitHub App key.
+// Where that answer is an earlier read's failure, the cause names that read where the claim, the
+// hold or the stored row holds its stamp (earlierReadErr).
 var (
 	errClaimFailed           = errors.New("another read of the commit's pull requests failed its claim within the claim's span")
 	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
@@ -56,7 +55,7 @@ var (
 	errNoMergeTime           = errors.New("the merged pull request holds no time of merge, and the current rule already read it")
 	errNoBaseBranch          = errors.New("the merged pull request names no base branch")
 	errNoMergeCommit         = errors.New("GitHub's answer for the merged pull request names no merge commit")
-	errRepositoryUnseen      = errors.New("the App cannot read the repository")
+	errRepositoryUnseen      = errors.New("the deployment holds no GitHub App key, so no read of the repository was made")
 	errRepositoryReadFailed  = errors.New("the newest read of the repository failed")
 )
 

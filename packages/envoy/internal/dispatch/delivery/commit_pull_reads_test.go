@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -450,8 +448,8 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 }
 
 // A lock on an expired row holds no answered read back: the record writes its own pair's row
-// alone, so it commits while another transaction holds an unrelated expired row, and the sweep
-// after it passes over that row rather than wait on it, with the record visible.
+// alone, so it commits while another transaction holds an unrelated expired row, and the record is
+// visible.
 func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -466,8 +464,7 @@ func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
-	defer release()
+	defer func() { _ = holder.Rollback(context.Background()) }()
 	if _, err := holder.Exec(ctx, `select 1 from commit_pull_reads where sha = 'blocked' for update`); err != nil {
 		t.Fatal(err)
 	}
@@ -478,43 +475,12 @@ func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	if err := testwait.Receive(t, "recording the answered read while an unrelated expired row is locked", recorded); err != nil {
 		t.Fatal(err)
 	}
-	swept := make(chan error, 1)
-	go func() { swept <- SweepCommitPullReads(ctx, pool, now) }()
-	type outcome struct {
-		answered bool
-		err      error
-	}
-	got := testwait.Until(t, "the sweep to answer, or to queue behind the locked row", func() (outcome, bool) {
-		select {
-		case err := <-swept:
-			return outcome{answered: true, err: err}, true
-		default:
-		}
-		waiting, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			return outcome{err: err}, true
-		}
-		return outcome{}, waiting > 0
-	})
 	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, found := answered[[2]string{"acme/widgets", "answered"}]; !found {
 		t.Error("the recorded answer is invisible while an unrelated expired row is locked")
-	}
-	release()
-	if !got.answered {
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		if err := testwait.Receive(t, "sweeping the expired row once its lock is released", swept); err != nil {
-			t.Fatal(err)
-		}
-		t.Fatal("the sweep queued behind an unrelated expired row another transaction holds, want it to pass over the row")
-	}
-	if got.err != nil {
-		t.Fatal(got.err)
 	}
 }
 

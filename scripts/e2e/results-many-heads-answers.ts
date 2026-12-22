@@ -861,7 +861,7 @@ export const historyRateLimitMessage =
  *  that read's id, moment and error. Delivery's line of a failed history read (its two
  *  `failedReadMessages`) names the read it is part of as `read_id`. */
 export const diagnosticFields = {
-  causeMessage: "dispatch: a results read answers not known for a read that failed",
+  causeMessage: "dispatch: a results read could not learn a fact its answer rests on",
   checks: "checks",
   earlierAt: "earlier_at",
   earlierError: "earlier_error",

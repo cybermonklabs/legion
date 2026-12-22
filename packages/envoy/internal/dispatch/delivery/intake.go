@@ -546,14 +546,15 @@ const intakeMessageTimeout = time.Minute
 const intakeMaxAckPending = 4
 
 // intakeHistoryWidth is how many of a comparison's pages after page 1 each history read of a
-// pull-request envelope asks at once (withHistoryWidth, handlePullRequestEnvelope). The longest
-// history a read takes, maxHistoryCommits' 10,000 commits, costs 44 calls: 3 pages of its commit
-// list, the pull request and its comparison's page 1, one after another, and then 39 pages two at
-// a time, 25 rounds of calls in all, about 34 s at 1.37 s a page, about 6 s inside the head
-// write's history deadline (intakeTuning.historyTimeout, 40 s). That holds where GitHub serves a
-// comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
-// measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
-// other messages read takes none of them.
+// pull-request envelope asks at once (withHistoryWidth, handlePullRequestEnvelope). The head
+// write's cold read of the longest history a read takes, maxHistoryCommits' 10,000 commits, costs
+// 44 calls: 3 pages of its commit list, the pull request and its comparison's page 1, one after
+// another, and then 39 pages two at a time, 25 rounds of calls in all, about 34 s at 1.37 s a page,
+// about 6 s inside its history deadline (intakeTuning.historyTimeout, 40 s). The merge
+// completion's cold read of it, which reads no pull request (completePullRequest), costs 43 calls
+// in 24 rounds. That holds where GitHub serves a comparison 250 commits a page (comparePageSize);
+// 1.37 s is the slowest page #10241's reads measured, not a figure GitHub states. Each message's
+// read has its own two, so what the intake's other messages read takes none of them.
 const intakeHistoryWidth = 2
 
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the
@@ -1145,14 +1146,11 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
 // steps, never two copies that can drift from each other. A history read that fails or is
 // incomplete, for any reason, returns its error without writing anything: completing the row from
-// what was read would record its sessions and commit-message keys short for good. The row stays as
-// it was (still partial, for reconcile's own caller; unwritten, for intake's, whose merged-PR
-// search then finds it), so the next pass retries the whole completion. A rate limit comes back as
-// the *githubapp.RateLimitError, which stops reconcile's batch.
+// what was read would record its sessions and commit-message keys short for good. A rate limit
+// comes back as the *githubapp.RateLimitError.
 //
-// read is the pull request's whole history when the caller has already read it — intake's head
-// write does where no source above commit trailers names an issue — and nil when it has not. A
-// non-nil read spares this the same history read a second time; a nil one reads it whole
+// read is the pull request's whole history when the caller has already read it, and nil when it
+// has not. A non-nil read spares this the same history read a second time; a nil one reads it whole
 // (fetchCommitMessages), taking the count, base and head FetchPullRequest read (fetched.history)
 // rather than reading the pull request again, the process's memo of whole histories with it. Its
 // pages wait between their tries on waits, the caller's clock (readGitHubPage), and its line goes
@@ -1244,9 +1242,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 // maxCommitPages bounds the walk of a pull request's commit list (fetchCommitMessagesWithToken):
 // GitHub's REST documentation says it lists pullRequestCommitListCap commits at most, three pages
 // of 100, so a list it names a page past five for is not the list it documents, and the read does
-// not take it whole by its count. It takes the history from the process's memo or the comparison
-// where the last commit listed is the pull request's head, and answers it incomplete
-// (commitListIncompleteError) where it is not.
+// not take it whole by its count.
 const maxCommitPages = 5
 
 // pullRequestCommitListCap is the most commits GitHub's REST documentation says it lists of a pull

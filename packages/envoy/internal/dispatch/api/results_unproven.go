@@ -14,9 +14,8 @@ import (
 
 // results_unproven.go holds what a read that names no commit does with an unproven head or merge
 // of a check's issue (delivery.AttributedHead.Proven). Such a row is neither a head nor a merge to
-// trust for the issue it credits. resolveUnproven reads such rows again, unprovenBases and
-// unprovenCIHeads key the heads that are unproven, and unprovenCause names why a row is. A read
-// that names a commit (`?at=`, the merge bot gate's read at a head) does none of this.
+// trust for the issue it credits. A read that names a commit (`?at=`, the merge bot gate's read at
+// a head) does none of this.
 
 // unprovenRow is one row resolveUnproven reads again: the issue whose heads named it, its
 // repository as the row spells it, its number, and whether it merged.
@@ -171,8 +170,7 @@ func (c comparison) unprovenAt(repo string, basis model.CheckBasis) bool {
 }
 
 // unprovenBases is the key of each of heads that is unproven, in a read that names no commit, and
-// none in a read that names one. Each such head's cause is met (unprovenCause), since its results
-// and its subject read not known.
+// none in a read that names one. Each such head's cause is met (unprovenCause).
 func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]bool {
 	if c.at != noCommitNamed {
 		return nil
@@ -202,10 +200,10 @@ func (c *comparisonReader) unprovenCause(repo string, number int, stamp delivery
 	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: earlierReadErr(errStillUnproven, stamp)}
 }
 
-// unprovenCIHeads is the stamp of each head of issueKey that is unproven, by its repository as its
-// row spells it and its commit (ciHeadKeyOf), in a read that names no commit, and none in a read
-// that names one or whose read of the heads failed, which headBases answers.
-func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string) map[ciHeadKey]delivery.EarlierRead {
+// unprovenCIHeads is, by repository as its row spells it and commit (ciHeadKeyOf), the unproven
+// heads of issueKey at each repository and commit where no proven head of issueKey is, in a read
+// that names no commit, and none in a read that names one or whose read of the heads failed.
+func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string) map[ciHeadKey][]delivery.AttributedHead {
 	if c.at != noCommitNamed {
 		return nil
 	}
@@ -213,10 +211,16 @@ func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string)
 	if err != nil {
 		return nil
 	}
-	unproven := map[ciHeadKey]delivery.EarlierRead{}
+	unproven := map[ciHeadKey][]delivery.AttributedHead{}
 	for _, head := range heads {
 		if !head.Proven {
-			unproven[ciHeadKeyOf(head.Repo, head.HeadSHA)] = head.Incomplete
+			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			unproven[key] = append(unproven[key], head)
+		}
+	}
+	for _, head := range heads {
+		if head.Proven {
+			delete(unproven, ciHeadKeyOf(head.Repo, head.HeadSHA))
 		}
 	}
 	return unproven

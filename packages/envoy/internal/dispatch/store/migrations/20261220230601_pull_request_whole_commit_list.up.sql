@@ -51,9 +51,9 @@
 -- commit_pull_reads_whole_answer clears the pair's marker on any update that leaves it as it was,
 -- such as the release before's upsert.
 --
--- Each column is nullable with no default, a change to the catalog alone. The alter table takes
--- ACCESS EXCLUSIVE on pull_request_heads, then on delivery_pull_requests, then on
--- commit_pull_reads, the order UpsertPullRequestHead locks the first two in, and the runner's one
+-- Each column is nullable with no default, a change to the catalog alone. The alter tables take
+-- ACCESS EXCLUSIVE on commit_pull_reads, then on pull_request_heads, then on
+-- delivery_pull_requests, the order UpsertPullRequestHead locks them in, and the runner's one
 -- transaction holds each to the commit. The one-time update and the rule stamp read the open and
 -- merged rows of pull_request_heads once, and the index build reads the delivery population's
 -- merged pull requests.
@@ -64,6 +64,19 @@
 -- were, which keeps the row's marker and credit. The .down.sql restores the schema before this
 -- migration and sets rule 13 on each incomplete row of an at-risk source, so the release before's
 -- reconcile offers the open and merged ones again; an operator runs it on a lasting rollback.
+alter table commit_pull_reads add column answered_whole_at timestamptz;
+
+create function commit_pull_reads_whole_answer() returns trigger language plpgsql as $$
+begin
+  if new.answered_whole_at is not distinct from old.answered_whole_at then
+    new.answered_whole_at := null;
+  end if;
+  return new;
+end $$;
+
+create trigger commit_pull_reads_whole_answer before update on commit_pull_reads
+  for each row execute function commit_pull_reads_whole_answer();
+
 alter table pull_request_heads
   add column attribution_whole_read_at timestamptz,
   add column attribution_commit_trailer_keys text[],
@@ -168,16 +181,3 @@ create index delivery_pull_requests_attribution_unread on delivery_pull_requests
   where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null
     or attribution_inputs_stale or attribution_whole_read_at is null)
     and not partial and unfetchable_at is null;
-
-alter table commit_pull_reads add column answered_whole_at timestamptz;
-
-create function commit_pull_reads_whole_answer() returns trigger language plpgsql as $$
-begin
-  if new.answered_whole_at is not distinct from old.answered_whole_at then
-    new.answered_whole_at := null;
-  end if;
-  return new;
-end $$;
-
-create trigger commit_pull_reads_whole_answer before update on commit_pull_reads
-  for each row execute function commit_pull_reads_whole_answer();

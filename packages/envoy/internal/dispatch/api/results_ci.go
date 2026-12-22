@@ -163,8 +163,9 @@ type ciRun struct {
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another. In a
-// read that names no commit, an unproven head (unprovenCIHeads) is unread for read_failed, whatever
-// its runs say: it may be no head of the issue at all.
+// read that names no commit, a head at a repository and commit where no proven head of the issue is
+// (unprovenCIHeads) is unread for read_failed, whatever its runs say: it may be no head of the
+// issue at all.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)
@@ -265,14 +266,16 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			read := reads[headIndex[key]]
-			stamp, unprovenHead := unproven[key]
+			unprovenHere, unprovenHead := unproven[key]
 			switch detail, unread := read.unread[p.name]; {
 			case read.skipped:
 				continue
 			case unprovenHead:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
-				reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(head.Repo, head.Number, stamp))
+				for _, row := range unprovenHere {
+					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.Repo, row.Number, row.Incomplete))
+				}
 				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
@@ -613,8 +616,8 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names. heads are the heads the read selected for it, reason the
 // reason its comparison gave where its comparison selected them, unordered whether Dispatch
-// could not order the merges of its scope and so selected none, and causes what selecting them
-// met, which an unordered check's not-known answer names.
+// could not order the merges of its scope and so selected none, and causes what an unordered
+// check's not-known answer names.
 type provedCI struct {
 	check     *displaymodel.CheckBlock
 	name      string

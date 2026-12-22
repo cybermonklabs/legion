@@ -458,8 +458,8 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
 // A link's read that GitHub refused waits windowLinkRetryAfter before a refresh asks for it again,
 // and the complete pass reads it whatever its wait.
-// One deadline (windowPassTimeout, on the reconcile's clock), one pace and one log line cover the
-// whole refresh. A due query that fails, the selection of a repository's queue move and approvals,
+// One deadline (windowPassTimeout, on the reconcile's clock) and one pace cover the whole refresh.
+// A due query that fails, the selection of a repository's queue move and approvals,
 // marks that repository's unconfirmed approvals unread and the refresh goes on to the next
 // repository; one the refresh's end cuts short marks that repository's and every later
 // repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
@@ -469,8 +469,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // of the repositories after it has its reviews marked unread as well. Any other failure of one
 // read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
 // caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
-// test harness, may call it directly. The refresh carries an id of its own (WithReadID), which its
-// line names as read_id and the incomplete-read stamps its head writes leave name.
+// test harness, may call it directly. The refresh carries an id of its own (WithReadID), which the
+// incomplete-read stamps its head writes leave name, and which its line names as read_id where it
+// writes one.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil

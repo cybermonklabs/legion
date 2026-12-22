@@ -9,8 +9,8 @@ import (
 )
 
 // ReadScope is what one read keeps of its own database work, so that it does not send again a
-// statement whose outcome it already holds: the facts of the row it last wrote for each pull
-// request (StoreCommitPulls), the candidates each attribution of its commit-pulls reads resolved
+// statement whose outcome it already holds: the facts of each pull request's row its last write
+// sent (StoreCommitPulls), the candidates each attribution that reads through it resolved
 // (headAttribution), and each branch_commits row it read (readBranchCommit). Its holder carries it
 // on the read's context (WithReadScope) and drops it with the read. A lock guards it, since the
 // reads on one context may run side by side, and a caller of candidates another caller is reading
@@ -93,8 +93,8 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 	return facts
 }
 
-// wrote reports whether the read's last write of head's pull request stored head's facts
-// (writtenHead).
+// wrote reports whether head's facts (writtenHead) are those the read's last write of head's pull
+// request sent (keepWritten).
 func (s *ReadScope) wrote(head PullRequestHead) bool {
 	if s == nil {
 		return false

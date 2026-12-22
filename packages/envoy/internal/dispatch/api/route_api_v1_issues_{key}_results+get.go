@@ -27,7 +27,7 @@ var _ = declareRoute(routeDecl{
 		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
 		"Results recorded in overlapping transactions can appear in either order. " +
 		"Each check carries compared_with, the commits and branches it compares with. " +
-		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
+		"For before_merge, the available bases are the open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
@@ -42,9 +42,9 @@ var _ = declareRoute(routeDecl{
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
 		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
-		"A before_merge check whose heads a failed discovery of a result commit's pull requests in this read (below) could add to also answers unknown for read_failed, whatever its subjects answer, except where a subject holds a pass and a fail at its commit, which stays unknown for pass_and_fail, each subject keeping its own state, and each of its results at a commit no basis names stands unknown for read_failed, except a result of a repository the issue links a pull request in that Dispatch's GitHub App cannot see, which stands unknown for repository_unreadable. " +
+		"A before_merge check whose heads a failed discovery of a result commit's pull requests in this read (below) could add to also answers unknown for read_failed, whatever its subjects answer, but an answer of unknown for pass_and_fail stands, each subject keeping its own state, and each of its results in its ci_repo, where it carries one, at a commit no basis names stands unknown for read_failed, except a result of a repository the issue links a pull request in that Dispatch's GitHub App cannot see, which stands unknown for repository_unreadable. " +
 		"For a check that names branches, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on those branches; a check not yet due on the heads Dispatch did read stays not_yet_due. " +
-		"For an after_merge or default_branch check with no known merge in any repository, a failed discovery in any repository leaves every result and pass_stands unknown for read_failed, also where the check holds no result, except a result of an unreadable linked repository keeps repository_unreadable; the check keeps every basis it would name, and an after_merge check, which names none then, carries compared_nothing read_failed in place of not_merged. " +
+		"For an after_merge or default_branch check with no known merge in the repositories it counts (the issue's own alone where its ci_repo names that repository, and else every repository), a failed discovery in one of them leaves pass_stands and every result in its ci_repo, where it carries one, unknown for read_failed, also where the check holds no result, except a result of an unreadable linked repository keeps repository_unreadable; the check keeps every basis it would name, and an after_merge check, which names none then, carries compared_nothing read_failed in place of not_merged. " +
 		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
 		"A result left unknown for read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, and names none for the issue's own repository. " +
 		"For a due before_merge check, all open heads in scope are subjects. If none are open, the only subject is the final head of the last pull request in scope to merge. " +
@@ -52,7 +52,7 @@ var _ = declareRoute(routeDecl{
 		"Each subject carries {basis, answer, reason, roles, no_role, results, ci}. Results at other commits never decide its state. " +
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
 		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
-		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
+		"roles never includes an empty role. An answer is unknown for pass_and_fail where a subject reads unknown for pass_and_fail and no subject reads no. " +
 		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
 		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
@@ -99,7 +99,7 @@ var _ = declareRoute(routeDecl{
 		"counts, even at the same SHA. Blank scope preserves every unscoped required-head obligation. " +
 		"A branch check whose ci_repo names the issue's own repository counts only that repository's " +
 		"merges and failed discoveries. Ordinary checks derive no CI result.\n\n" +
-		"A result can stand only at a head in the repository that holds the result. For a due before_merge " +
+		"A result can stand only at a head of its own repository, with one exception (below). For a due before_merge " +
 		"check, Dispatch selects required heads across the repositories and branches in scope as above. " +
 		"If any pull request in scope is open, every open head in scope is required and merged heads " +
 		"are only comparison bases. Otherwise, only the last merged pull request's final head in scope is required.\n\n" +
@@ -107,7 +107,7 @@ var _ = declareRoute(routeDecl{
 		"learn a needed merge time, the merged set has no known order and the check reads unknown.\n\n" +
 		"An external GitHub pull request link can add an open or merged head in a repository other than the " +
 		"issue's own. Dispatch matches the link by repository and pull request number. The basis uses the " +
-		"current stored head and names the linked repository in repo. An unmerged closed pull request is not " +
+		"pull request's current head and names the linked repository in repo. An unmerged closed pull request is not " +
 		"a basis.\n\n" +
 		"Dispatch accepts GitHub pull request links with an owner that matches " + refs.GitHubOwnerPattern + ". " +
 		"The repository name accepts letters, digits, " +
@@ -128,13 +128,15 @@ var _ = declareRoute(routeDecl{
 		"If the branch carries the commit but the required merge is unknown, commit_stands.answer is " +
 		"unknown unless another branch places the result.\n\n" +
 		"A branch check lists its own bases and those of repositories with linked merged work, even before " +
-		"any result names a linked commit. Each linked basis names its repository in repo. Each result uses " +
-		"only the bases in its own repository: the linked repository that GitHub showed to hold its commit " +
-		"when the result was recorded, where there is one, and else the issue's own repository. This rule " +
-		"also applies to before_merge results.\n\n" +
+		"any result names a linked commit. Each linked basis names its repository in repo. A result's own " +
+		"repository is the one Dispatch took its commit to be of when the result was recorded, where that is " +
+		"a repository of the issue's pull requests other than the issue's own, and else the issue's own. Each " +
+		"result, before_merge results included, uses only the bases of its own repository, but where the " +
+		"issue resolves to no repository or Dispatch cannot resolve it, any basis naming a before_merge " +
+		"result's commit places it.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
 		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
-		"usable branch basis. read_failed means a Dispatch read failed. not_merged means an after_merge check " +
+		"usable branch basis. not_merged means an after_merge check " +
 		"has no attributed or linked merge.\n\n" +
 		"read_failed means that Dispatch could not learn a fact an answer rests on: a GitHub read failed or " +
 		"could not be made (GitHub's error, a refusal, a rate limit, a missing App key, a failed token mint, an " +
@@ -142,13 +144,12 @@ var _ = declareRoute(routeDecl{
 		"of Dispatch's own rows failed, a pull request's credit to an issue is unproven or could not be read " +
 		"whole (below), a merged pull request lacks its time of merge, its base branch or its merge commit, or " +
 		"an earlier read's failure still holds for a while, such as GitHub's refusal of a pull request, its " +
-		"repository or its history, or a writer's lookup of the same commit's pull requests on the same server " +
-		"that failed for a cause other than the read's GitHub deadline alone.\n\n" +
+		"repository or its history, or another read's failed lookup of the same commit's pull requests.\n\n" +
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Branch membership alone does not place a " +
 		"result if a required merge is unknown or absent.\n\n" +
 		"A yes that Dispatch has stored, that a branch carries a commit or that a commit holds a merge, does " +
-		"not expire and stays usable without App access. If a needed read fails, the commit is unknown. For " +
+		"not expire. If a needed read fails, the commit is unknown. For " +
 		"an earlier after_merge branch only, a non-rate-limit 403 or a 404 means the branch does not carry the " +
 		"commit. Dispatch can then use the default branch. Other failures, including rate limits and server " +
 		"errors, leave the answer unknown if no branch places the commit. GitHub's 422 not_available to a " +
@@ -166,7 +167,7 @@ var _ = declareRoute(routeDecl{
 		"reason.\n\n" +
 		"A before_merge check needs a standing pass and no standing fail at every required head. A pass on " +
 		"one head does not cancel a fail on another. A head with both verdicts reads unknown with reason " +
-		"pass_and_fail until one no longer counts. An unreadable head or CI read leaves the answer unknown if " +
+		"pass_and_fail until one no longer counts, unless its credit is unproven (below). An unreadable head or CI read leaves the answer unknown if " +
 		"it could still change the verdict. If compared_nothing is no_pull_request_or_branch, the check reads " +
 		"no.\n\n" +
 		"For a branch check that does not read a live deploy, the first result that counts in newest-first " +
@@ -196,8 +197,7 @@ var _ = declareRoute(routeDecl{
 		"On a Dispatch that holds a GitHub App, a read at the present time can look up in GitHub the pull " +
 		"requests of a before_merge result's commit that no basis of its check names, in the result's " +
 		"repository (above), unless the App cannot see that repository. This can place a result at a pull " +
-		"request that opened after the result was recorded, or whose webhook Dispatch missed. A writer's read " +
-		"stores what it learns, and a read-only caller's read uses it for its own request alone. The lookup is " +
+		"request that opened after the result was recorded, or whose webhook Dispatch missed. The lookup is " +
 		"a failed discovery where the read of the repository fails for a reason other than the App not seeing " +
 		"it, the read of the commit's pull requests fails, GitHub's or that of Dispatch's own rows inside it, " +
 		"the read of the pull request heads Dispatch holds at the commit fails, an earlier failed lookup of the " +
@@ -207,8 +207,7 @@ var _ = declareRoute(routeDecl{
 		"Dispatch counts the credit of some pull request heads and merges it holds as unproven, such as a " +
 		"credit that rests on a list of the pull request's commits that GitHub cut short. On a Dispatch that " +
 		"holds a GitHub App, a read at the present time can read such a pull request again to prove its " +
-		"credit: a writer's read stores what it learns, and a read-only caller's read uses it for its own " +
-		"request alone. A credit still unproven reads not known: the head stays a basis, each result placed at " +
+		"credit. A credit still unproven reads not known: the head stays a basis, each result placed at " +
 		"it reads unknown for read_failed, and so does the head where it is a subject; a CI subject at such a " +
 		"head is unread with case read_failed; and an unproven merge can leave a branch check comparing with " +
 		"nothing for read_failed. A read that names a commit (?at=) takes each stored credit as it stands.\n\n" +
@@ -238,9 +237,7 @@ var _ = declareRoute(routeDecl{
 		"yes. state is pass, fail, no_result or unread.\n\n" +
 		"The run conclusion supplies case. success passes. failure, timed_out, action_required, " +
 		"startup_failure, stale and unlisted completed conclusions fail. neutral, skipped, cancelled, " +
-		"not_completed, absent, no_head and not_derived_at give no_result. The read classes a conclusion as " +
-		"Dispatch's delivery measures do, which give each conclusion GitHub documents for a check run, a check " +
-		"suite, a job and a workflow run one class: pass, fail, no result, cancelled or not completed. " +
+		"not_completed, absent, no_head and not_derived_at give no_result. " +
 		"github_unreadable gives unread for a missing App key, token mint failure, HTTP error, rate limit or " +
 		"deadline.\n\n" +
 		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes. For an HTTP refusal, it gives GitHub's status and any ",
@@ -266,30 +263,32 @@ var _ = declareRoute(routeDecl{
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +
 		"basis still matches it.\n\n" +
 		"A read at the present time that may ask GitHub, one on a Dispatch that holds a GitHub App, runs in one " +
-		"of the API's " + countWord(resultsComputationConcurrency) + " results slots (resultsComputationConcurrency), " +
-		"and waits while every slot is taken, until its caller stops waiting. It waits on no GitHub call past " +
+		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
+		"is taken, until its caller stops waiting. It waits on no GitHub call past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
-		"for its slot (resultsGitHubTimeout), so its wait for the slot counts against them, and its read of the " +
-		"check runs of all its heads ends sooner where its own " +
-		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " (ciReadDeadline) end first. " +
+		"for its slot, so its wait for the slot counts against them, and its read of the check runs of all its " +
+		"heads ends sooner where its own " +
+		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first. " +
 		"A GitHub call the deadline cuts is a GitHub read that failed (above), so an answer that needed it reads " +
 		"not known, with that failure as its cause, and the deadline leaves an answer that needed no GitHub call " +
 		"as it would otherwise be. The read goes on and answers.\n\n" +
 		"A Dispatch process keeps at most 88 GitHub calls of four of its parts in flight: its results reads, " +
-		"the API's and the merge bot gate's, its job intake, its reconcile and its pull-request intake. The " +
+		"the API's and the merge bot gate's, its job intake, its delivery reconcile and its pull-request intake. The " +
 		"bound is per process, not per installation, so two processes each keep their own, and it is below the " +
 		"100 concurrent requests that GitHub's documentation of its secondary rate limits allows. On top of " +
-		"the 88 comes every other GitHub call of the process: those of its other GitHub loops and of the " +
-		"routes that call GitHub, the API's GitHub proxy among them. The token mints, the installation lookups " +
+		"the 88 comes every other GitHub call of the process: those of its other GitHub loops, the CI and merge " +
+		"window reconciles among them, and of the routes that call GitHub, the API's GitHub proxy among them. " +
+		"The token mints, the installation lookups " +
 		"and the reads of an installation's grant, each POST /results read-through, and the checks that a " +
 		"repository holds a commit, which the record route, its dry run and the deploy route make, are such calls.",
 	Handler:   (*server).listCheckResults,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + asOfTypelessVersionAtACut,
-		WriteNote: "A read-only caller's read reads GitHub and stores nothing of what it read. A writer's read stores what it read from GitHub: the pull request heads of a result's commit, of each unproven head or merge of the issue it reads again, and of each merged row it refreshes because the row holds no time of merge or no merge commit (pull_request_heads), each with the marker of a whole read where its attribution is complete, the commit keys of the whole history where it read one, and the id, time and cause of the read where that read left it incomplete, or, for a pull request GitHub refused, the stamp of that refusal; the answers of its branch and holds compares (branch_commits, commit_holds); and, with the heads, the branch commits (branch_commits) and the attribution events (events) that come with them, the issue of a completely attributed head on the pull request's delivery row (delivery_pull_requests, followHeadIssue), the linked read that a stored open or merged head, or the refusal stamp of an open head no issue holds in a merge window's repository, makes due (pull_request_link_reads, unparkLinkedRead), and, for a head the write closes or reopens, the former heads of that pull request whose push is no later than the bound it sets (pull_request_former_heads, endHeadLifetime). " +
-			"It also records, for every Dispatch process, each claim on a result commit's pull requests that it completed or settled (delivery.RecordCommitPullAnswered): it inserts or updates the pair's commit_pull_reads row. Each head it stores deletes the commit_pull_reads rows of the commit that head is at, in the head's own transaction (delivery.UpsertPullRequestHead). " +
-			"Once its walk, and the keep pass of a read cut short, have recorded, a read that recorded any claim deletes the commit_pull_reads rows whose hold has ended and that no other transaction holds, in one statement (delivery.SweepCommitPullReads). " +
-			"Three of its writes run on a context the request's end does not cancel, so they go on after the caller has left: each record the walk makes, for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " (recordAnsweredBound); the keep pass of a read cut short (keepFetched), which for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") + " (keepFetchedBound) stores the answers its speculative reads had received whole and its walk had not applied, with their pull_request_heads, branch_commits, events, delivery_pull_requests, pull_request_link_reads, pull_request_former_heads and commit_pull_reads rows, under claims of its own, each record that pass makes running on its bound, not on a bound of its own; and the sweep of the ended holds (sweepAnswered), for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " of its own (recordAnsweredBound). " +
+		WriteNote: "A read-only caller's read stores nothing of what it reads from GitHub but GitHub's rate limit (below). " +
+			"A writer's read can store what it reads from GitHub: pull request heads (pull_request_heads), with the rows a head's write changes beside it; the answers of its branch and holds compares (branch_commits, commit_holds); and, for every Dispatch process, the result commits whose pull requests it read (commit_pull_reads, delivery.RecordCommitPullAnswered). " +
+			"A read that recorded any of those commits then runs the delete of the commit_pull_reads rows whose hold has ended (delivery.SweepCommitPullReads). " +
+			"Those records, that delete and the keep pass of a read whose request ended (keepFetched) run on contexts the request's end does not cancel, under recordAnsweredBound or keepFetchedBound. " +
+			"With Dispatch-Trees: 1, either caller's read may store the trees it reads (text_trees) on a context the request's end does not cancel. " +
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},

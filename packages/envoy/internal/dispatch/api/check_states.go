@@ -814,8 +814,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // (proved), and the result its run derived counting at the subject's commit. A pass and a fail
 // meet at the commit (passAndFailCommits) over every result that stands there, the results each
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
-// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. An
-// unproven subject (checkStateSubject.unproven) is unknown for read_failed.
+// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it, but at
+// an unproven subject (checkStateSubject.unproven), which is unknown for read_failed.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)

@@ -393,20 +393,14 @@ func nonNil(list []string) []string {
 // none) and the session trailers its commits name, leaving every other fact the row holds alone,
 // its issue included, and ends the row's stale mark (ForgetAttributionInputs). It is the one write
 // that ends that mark. It writes a fresh marker (attribution_whole_read_at). It leaves the row
-// unchecked (attribution_checked_at null), so the walk of the stored rows judges the new inputs at
-// its next pass (AttributePullRequests), which records any move they make: the backfill moves no
-// issue itself.
+// unchecked (attribution_checked_at null): the backfill moves no issue itself.
 //
 // listed is the row's updated_at as the backfill listed it, before its read of GitHub began, and
-// the write applies only while the row still holds it. The writes this guard orders a store
-// against all move updated_at: the forget, strictly past the value the row holds, and the two
-// writes of inputs read from the pull request's text, this function and UpsertPullRequest, to
-// now(). So a forget or a completion that ran after the listing, which the read may not have
-// seen, voids this store, and the row stays listed for a later pass, whose read begins after it.
-// A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
-// way. No other write of the row writes either, and updated_at is no version of the whole row:
-// MarkPullRequestUnfetchable and RecordDeployedEvents leave it as it is, and AttributePullRequests
-// moves it only where it moves the issue.
+// the write applies only while the row still holds it. Every write of the stale mark or of inputs
+// read from the pull request's text moves updated_at: the forget and followHeadIssue strictly past
+// the value the row holds, this function and UpsertPullRequest to now(). So a write the read may
+// not have seen voids this store, and the row stays listed for a later pass. A new writer of the
+// stale mark, or of inputs read from the text, must move updated_at the same way.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
 }
@@ -422,9 +416,8 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // It writes nothing of a row whose inputs are stale (ForgetAttributionInputs, followHeadIssue):
 // those inputs are the text from before an edit, or from before a read of GitHub that credited
 // the head row otherwise, and storing them back would end the mark and let the walk move the head
-// row back to the issue that older text names. Such a row stays unread, the walk writes nothing of
-// it, and the issue the newer read gave stands until a read of GitHub answers again. Nor does it
-// write a row with no marker (attribution_whole_read_at), whose inputs may not be of a whole read:
+// row back to the issue that older text names. Nor does it write a row with no marker
+// (attribution_whole_read_at), whose inputs may not be of a whole read:
 // stored back they would read as read. It backs either row off instead (attributionGoneBackOff),
 // so a row GitHub keeps answering gone does not take one of the backfill's newest-first slots at
 // every pass. A row it stores back takes a fresh marker with its inputs: the head repository it may
@@ -456,9 +449,7 @@ const attributionGoneBackOff = `
 // backOffAttributionRead backs the read of repo#number off (attributionGoneBackOff), which the
 // backfill listed at updated_at listed and which GitHub answered gone (StoreGoneAttributionInputs)
 // or whose whole history read is refused for good (readAttributionInputs): the same read meets
-// the same answer, so the row takes no slot of the backfill's newest-first list at every pass. A
-// store of inputs read from GitHub, an edit's forget or a head write that credits another issue
-// ends the back-off.
+// the same answer, so the row takes no slot of the backfill's newest-first list at every pass.
 func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
 	return err
@@ -655,9 +646,8 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 // (attribution_whole_read_at null). The batch reads a null trailer column as no
 // trailer, so such a row read no further would be judged by its mentions alone for good, while
 // its head row is judged by its trailer; and it cannot tell a fork's head without the head
-// repository. So the walk of the stored rows writes nothing but its checked stamp of a row while
-// this holds (AttributePullRequests), and judges it after the read. Every write of this build
-// stores all six inputs or none, so the body's trailer keys stand for both.
+// repository. Every write of this build stores all six inputs or none, so the body's trailer keys
+// stand for both.
 // delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
 // to MarkPullRequestUnfetchable: a row with stored inputs keeps them (readAttributionInputs).
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale or attribution_whole_read_at is null)`

@@ -24,13 +24,11 @@ import (
 // MergedPullRequest is one merged pull request as pull_request_heads stores it: what a reader
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
-// MergedAt nil where no write has carried the time, which a reader that orders two or more such
-// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
-// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). Proven is whether
-// its credit is proven (headProven); MergeIn answers every row it finds by a link proven
-// (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution incomplete,
-// or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row holds none.
+// MergedAt nil where no write has carried the time. AttributionRule is the row's attribution_rule.
+// Proven is whether its credit is proven (headProven); MergeIn answers every row it finds by a
+// link proven (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution
+// incomplete, or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row
+// holds none.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -134,10 +132,10 @@ var landingQuery = `
 
 var landingRead = newHeadsStatement("", landingQuery, 2, "")
 
-// MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
-// merged, and false where no merged row of it is stored, with the merge commit, the time of merge
-// and the stamp of the read that left it incomplete. repo is compared without case, as LandingOf
-// compares it.
+// MergedPullRequestOf is pull request number of repo where it merged, as pull_request_heads holds
+// it with answers laid over it (HeadAnswers), and false where no merged row of it is held, with
+// the merge commit, the time of merge and the stamp of the read that left it incomplete. repo is
+// compared without case, as LandingOf compares it.
 func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
 	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number), mergedPullRequestRead, repo, number)
 	if err != nil || len(merged) == 0 {
@@ -155,10 +153,7 @@ var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
 // It uses the same head relation as every comparison, including earlier local learning. The row
 // carries its attribution, its completeness, its proof (attribution_complete, stampedProof) and
-// the stamp of the read that left it incomplete, so the stamp a read-only caller lays of it keeps
-// them, as the writer's stamp (MarkPullRequestHeadChecked) leaves them. The exception is an
-// incomplete row's stamp, which both replace with the stamping read's where its cause names one
-// (ReadPullRequestHead, stampPullRequestHeadChecked).
+// the stamp of the read that left it incomplete.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)
 	var head PullRequestHead
@@ -273,8 +268,7 @@ func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner,
 // failures, githubapp.ErrCompareNotFound, and classes nothing itself: CommitOnBranch decides how
 // GitHub's answer to the compare is classed. Every failure without that tag is the repository's,
 // the compare's and those of the reads before it (repositoryRead's) alike. GitHub's 422
-// `not_available` is no failure but an answer, "does not hold", which CommitHolds stores in
-// commit_holds as it stores any answer, so it never reaches here.
+// `not_available` is no failure but an answer, "does not hold", so it never reaches here.
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }

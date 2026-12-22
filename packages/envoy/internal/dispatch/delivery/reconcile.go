@@ -617,9 +617,8 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 // reconcilePartialConcurrency bounds how many partial pull requests reconcilePartialPullRequests
 // completes at once, and how many rows the head pass (reconcilePullRequestHeads) and the
 // attribution backfill (reconcileAttributionInputs) each read at once. Each row makes its GitHub
-// calls one after another: its read of the pull request, then its history read, whose comparison's
-// pages a context with no call slots and no width asks one at a time (comparePagesWide). A pass
-// runs its steps in turn. Run one at a time, a 3,500-PR backfill (CONTRACT.md's own
+// calls one after another: its read of the pull request, then its history read. A pass runs its
+// steps in turn. Run one at a time, a 3,500-PR backfill (CONTRACT.md's own
 // measured population size) serializes thousands of round trips end to end. GitHub documents only
 // a 100-concurrent-request secondary-rate-limit ceiling and advises against running many requests
 // concurrently at all, not a specific safe number below it -- 8 is this package's own
@@ -693,16 +692,15 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // of its comparison per 250 commits where GitHub serves 250 a page (comparePageSize). That is two
 // calls for a pull request under 100 commits, four for one of 201 to 250, six for one of 251 to
 // 500, and 32 for #10241's 6,829 (1 + 3 + 28); a history the process's memo holds at the pull
-// request's base and head (CommitHistories), as the head-row pass of the same pass may have filled
-// it, costs the pull request's one call alone. A row reserves its first step, maxAttributionCalls,
-// before it reads, and the rest of its comparison's pages once page 1 names its total
-// (callBudget.tryReserve), so the calls it counts, one a page whatever retries the page took
-// (fetchCommitMessagesWithToken), never pass what it reserved, and the pass's never pass this. At
-// twelve passes an hour that is at most 1,440 counted calls an hour, retries and token mints beside
-// them, under a third of an installation's 5,000, and the rest of each pass (the merged-PR search,
-// partial rows, the workflow runs and their jobs) keeps the remainder. How many passes a backlog
-// takes depends on its pull requests' commit counts: about 58 rows a pass while nearly all are
-// under 100 commits (~4,000 rows in about 70 passes, six hours), and fewer as they grow.
+// request's base and head (CommitHistories) costs the pull request's one call alone. A row
+// reserves its first step, maxAttributionCalls, before it reads, and the rest of its comparison's
+// pages once page 1 names its total (callBudget.tryReserve), so the calls it counts, one a page
+// whatever retries the page took (fetchCommitMessagesWithToken), never pass what it reserved, and
+// the pass's never pass this. At twelve passes an hour that is at most 1,440 counted calls an
+// hour, retries and token mints beside them, under a third of an installation's 5,000. How many
+// passes a backlog takes depends on its pull requests' commit counts: about 57 rows a pass while
+// nearly all are under 100 commits (~4,000 rows in about 70 passes, six hours), and fewer as they
+// grow.
 const attributionBackfillCalls = 120
 
 // maxAttributionCalls is the first step of one row's reservation: the most pages its read can ask
@@ -733,8 +731,8 @@ var errBackfillBudgetSpent = errors.New("the pass's call budget cannot cover the
 // handed back whole, while a call made here is spent for good, so the allowance only shrinks. Once
 // fewer calls remain than a read reserves, Acquire(ctx, n) waits for a Release that never comes,
 // until the pass's context ends, and TryAcquire(n) gives up even while another read still holds a
-// reservation it is about to hand partly back. callBudget waits in that case only while some
-// reservation is out, and gives up the moment none is.
+// reservation it is about to hand partly back. callBudget's reserve waits in that case only while
+// some reservation is out, and gives up the moment none is.
 type callBudget struct {
 	mu       sync.Mutex
 	changed  *sync.Cond
@@ -827,10 +825,9 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError. It logs and
 // skips any other failure, leaving the row listed for a later pass, except for the answers below,
 // which take the row off the list or back it off. A row whose whole history read GitHub refuses
-// for good (historyRefusedForGood: a merged pull request's history that does not add up, one past
-// maxHistoryCommits) backs off as a gone row does (backOffAttributionRead), rather than coming
-// back at every pass. Where GitHub answers the pull request or its repository gone, a row whose
-// inputs were never read is marked unfetchable (MarkPullRequestUnfetchable), as
+// for good (historyRefusedForGood) backs off as a gone row does (backOffAttributionRead), rather
+// than coming back at every pass. Where GitHub answers the pull request or its repository gone, a
+// row whose inputs were never read is marked unfetchable (MarkPullRequestUnfetchable), as
 // completePartialPullRequest marks one, and a row with stored inputs stores them back, which keeps
 // them and ends its read (StoreGoneAttributionInputs), with a head repository where none is stored
 // (goneHeadRepository): no read can name the head now, so the row takes no repository where its

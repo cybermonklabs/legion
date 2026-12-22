@@ -20,10 +20,10 @@
 -- it takes trust from a complete row of an at-risk source with no marker, on insert and update
 -- alike, stamps the row with that judgement: no id, the cause 'judged before the whole
 -- commit-history read', the moment of the write. pull_request_heads_whole_read_stamp, before
--- update, sorts after it: an update that changes attribution_complete, event_at, head_sha or state
--- and leaves the three as they were clears them. So a write of the release before, which names none
--- of them, clears the stamp where it changes one of those four columns, and its other writes keep
--- the stamp unless pull_request_heads_whole_read replaces it with its judgement.
+-- update, sorts after it and clears the three where an update changes attribution_complete,
+-- event_at, head_sha or state and the three reach it as they were: a write of the release before
+-- names none of them, so without it that write would leave the stamp of a read that no longer
+-- describes the row.
 --
 -- Each column is nullable with no default, a change to the catalog alone. The alter table takes
 -- ACCESS EXCLUSIVE on pull_request_heads, which the runner's one transaction holds to the commit;

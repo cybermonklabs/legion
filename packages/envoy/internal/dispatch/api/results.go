@@ -801,7 +801,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // compares nothing, and answers a nil reader (results_as_of.go).
 //
 // A read that may ask GitHub runs as one results computation (startResultsComputation). Once every
-// check is answered, it writes the causes its reader met (comparisonReader.writeCauses).
+// check is answered, it writes the causes its reader served (comparisonReader.writeCauses).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -1502,7 +1502,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	defer release()
 	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
-		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
+		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
 			"repo", *repo, "commit", sha, "error", err)
 	}
 }

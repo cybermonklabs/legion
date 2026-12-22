@@ -233,10 +233,7 @@ type cachedBranch struct {
 // answer about the work rather than a verdict about it. RepositoryReadFailed is a read that
 // failed for any other reason, which says nothing about the repository either.
 //
-// It is the read of a repository a results read makes before it asks about any branch of it
-// (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
-// however fresh that failure is: a failure is believed by the branch steps of a read while it is
-// fresh, the read that met it among them (branchOf), and the next read asks the repository again.
+// Where the newest read failed, it asks GitHub again however fresh that failure is (branchOf).
 // The error is the error of a read this call made that did not name the branch: GitHub's refusal
 // or failure, the token mint's, a name GitHub's names do not allow, the GitHub deadline's or the
 // caller's end. Where the call answered from a held read that named no branch for an error, it is
@@ -278,7 +275,7 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 }
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one
-// of the four BranchAnswer cases, which is the whole of what the results read has to go on.
+// of the four BranchAnswer cases.
 // DefaultBranch — the empty branch — means the repository's own default branch, resolved
 // through branchOf: a `default_branch` check names no branch of its own and so is measured
 // against that branch whatever the work merged into, while an `after_merge` check asks about
@@ -292,22 +289,17 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // row is read before any call to GitHub, so such a branch Dispatch has already answered for
 // costs nothing at all. The repository's own default branch is resolved through branchOf for
 // the caller that spells it out as it is for the caller that names none, since the two ask the
-// same question of the same branch; that resolve is this process's own and is held for
-// BranchCommitStaleAfter, so it costs at most one GET /repos/{owner}/{repo} a repository in
-// that span — the read the default-branch step of the same `after_merge` walk makes anyway
-// wherever the base-branch step did not carry the commit.
+// same question of the same branch.
 //
 // A compare read the App is refused is BranchUnseen, and for every branch but the repository's
-// own default one it holds that repository and branch for BranchCommitStaleAfter: every caller
-// asking about the pair meanwhile is answered BranchUnseen without a second call (unseenHeld).
-// Two pairs would otherwise cost one refused GitHub call per result commit on every read of
-// the Verification tab, for as long as the issue exists: a base branch deleted when its pull
-// request merged, which a repository that deletes merged branches does on every merge and
-// which a compare read answers 404 for, and a repository the App can no longer read, whose
-// refusal nothing else caches (githubapp.Client.RepositoryToken caches the tokens it minted,
-// not the mints it was refused). Neither failure says anything about the commit, so nothing is
-// written to branch_commits for it; the hold is this process's alone, and it is released as
-// soon as a compare read of the pair is answered (markSeen).
+// own default one it marks the pair unseen (markUnseen), so a read that meets the hold is answered
+// BranchUnseen without a compare read (unseenHeld). Two pairs would otherwise cost one refused
+// GitHub call per result commit on every read of the Verification tab, for as long as the issue
+// exists: a base branch deleted when its pull request merged, which a repository that deletes
+// merged branches does on every merge and which a compare read answers 404 for, and a repository
+// the App can no longer read. Neither failure says anything about the commit, so nothing is
+// written to branch_commits for it; the hold is this process's alone, and a writer's compare read
+// of the pair that GitHub answers releases it (markSeen).
 //
 // Nothing is held for the branch this process holds as that repository's own default branch,
 // whoever named it. The rule is about the branch and not about the caller, because one branch
@@ -325,20 +317,9 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // no longer than that same span, after which branchOf reads again, learns nothing, and this
 // answers from the stored row while it stands and BranchUnknown otherwise, before any
 // compare read is spent. What is left is GitHub's third reason for those two statuses: a
-// commit the repository does not hold, which a result can be recorded at — the record route
-// refuses a commit only on GitHub's 422 proof that the repository does not hold it, so a
-// result recorded while the App could not read the repository is recorded whatever the commit
-// (api/results_linked.go, refuseUnknownCommit). One such commit must not hold the branch that every
-// `default_branch` result of the repository, and every `after_merge` result of it no stored
-// row answers, is measured against.
-//
-// Only the first compare reads of a repository can leave a hold under its default branch's own
-// name: the base-branch step of an `after_merge` walk runs before anything has resolved that
-// repository's default branch, so a refusal there is held under a name nothing yet recognises.
-// The default-branch step of the same walk resolves the name, and by then isDefaultBranch
-// recognises it, so that step neither reads the hold nor is answered from it — which is the
-// whole of what this rule is for. The entry left behind is inert, and it is deleted as the
-// name is recognised rather than kept for a reader that will never come.
+// commit the repository does not hold, which a result can be recorded at. One such commit must
+// not hold the branch that every `default_branch` result of the repository, and every
+// `after_merge` result of it no stored row answers, is measured against.
 //
 // Every other failure of the compare read — a rate limit, a 5xx, a timeout, a request whose
 // caller went away — is BranchUnknown and holds nothing at all, so the next read asks GitHub
@@ -360,9 +341,7 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // always did.
 //
 // It is readCommitOnBranch, which reads all of the above and writes no branch_commits row, then,
-// for a writer's read, the write of the answer a compare read earned to branch_commits; a rate
-// limit GitHub answers a compare read with is recorded for every caller
-// (githubapp.Client.recordRESTLimit).
+// for a writer's read, the write of the answer a compare read earned to branch_commits.
 //
 // fetched is the compare read PrefetchDefaultBranchCommit made ahead of this read, nil for none.
 // It answers in place of the compare read only where this read reaches its GitHub step with its
@@ -386,12 +365,8 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 //     in the cache or hold a pair as unseen, this carries it instead, and where a writer's read
 //     marks a pair seen, this marks nothing.
 //
-// Its compare read's answer is written nowhere: the caller answers it for the rest of its request
-// (api's comparisonReader.onBranch memo), where a writer's later read in the same request reads
-// the row its own read wrote. Two things of the process change as they do for a writer's read,
-// since neither changes an answer or a call: the GitHub client's token cache fills as its reads
-// mint installation tokens (githubapp.Client.RepositoryToken), and the lapsed holds it reads are
-// deleted (unseenHeld, isDefaultBranch).
+// Its compare read's answer is written nowhere. It deletes this process's holds as a writer's read
+// does: an entry unseenHeld finds lapsed, and any hold of the pair isDefaultBranch recognises.
 //
 // The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two. Where
 // the read of the repository could not name its default branch, it is that read's error, this
@@ -582,13 +557,10 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // and the name has to come from somewhere before that row can be asked for at all.
 //
 // A read that failed is held as any other answer is, and askFailed says whether it is asked
-// again rather than believed. A read's own read of the repository asks it again
-// (DefaultBranchOf, ReadDefaultBranchOf), and the steps after it believe it (readCommitOnBranch):
-// a results read reads the repository before it asks about any branch of it
-// (api/results_comparison.go, comparisonReader.defaultBranchIn), so it asks the repository once,
-// and the failure it met holds no later read of the repository off GitHub. A writer's failure is
-// in the process's cache, so the branch steps of another writer's read made while it is fresh
-// believe it too, and answer unknown rather than ask GitHub.
+// again rather than believed: DefaultBranchOf and ReadDefaultBranchOf ask it again, and
+// readCommitOnBranch believes it. A writer's failure is in the process's cache, so while it is
+// fresh the default-branch steps of another read that carries no read of the repository believe
+// it too, and answer unknown where no stored answer stands.
 //
 // carry is a read-only read's (ReadDefaultBranchOf, ApplyCommitOnBranch), and nil for a
 // writer's: what it carries for the repository is read before what this process holds, and what
@@ -905,12 +877,11 @@ func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sh
 	return nil
 }
 
-// repositoryRead is the prologue of every read the App makes about one repository, here, in
-// commit_held.go and in pull_request_heads.go's ReadThroughCommitPulls: it splits repoFull
-// into the owner and repo GitHub's paths take and mints that repository's installation token
-// (mintToken). A name GitHub's names do not allow comes back as refs.SplitGitHubRepo's own error,
-// before any GitHub call, and a refused mint as that error wrapped under ErrTokenMint, so
-// cannotSeeRepository and RepositoryUnreadable classify the mint's own error.
+// repositoryRead splits repoFull into the owner and repo GitHub's paths take and mints that
+// repository's installation token (mintToken). A name GitHub's names do not allow comes back as
+// refs.SplitGitHubRepo's own error, before any GitHub call, and a refused mint as that error
+// wrapped under ErrTokenMint, so cannotSeeRepository and RepositoryUnreadable classify the mint's
+// own error.
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {
 	owner, repo, err = refs.SplitGitHubRepo(repoFull)
 	if err != nil {

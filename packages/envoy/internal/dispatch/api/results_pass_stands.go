@@ -217,9 +217,9 @@ func unreadReason(ci *model.CheckCI) string {
 // where none is no and one is unknown (R7), or where a pass is held up only by a commit Dispatch
 // could not place. Every answer names each subject's state. A yes names a role only where each
 // subject names it (R6), in the order of the first subject: two roles that passed at two heads
-// are no role that passed at each. An unknown answer takes the reason
-// model.PassStandsReasonPassAndFail where any subject holds a pass and a fail at its commit,
-// whatever the order of the subjects, and a no takes no reason: a subject's read_failed is the
+// are no role that passed at each. An unknown answer the subjects give takes the reason
+// model.PassStandsReasonPassAndFail where any subject reads unknown for that reason, whatever the
+// order of the subjects, and a no takes no reason: a subject's read_failed is the
 // subject's alone. A failed discovery of the check's heads (comparison.unread) leaves every
 // answer but that pass and fail unknown for model.PassStandsReasonReadFailed, a yes and a no
 // alike, since it may have missed a subject; each subject keeps its own state. A subject at an

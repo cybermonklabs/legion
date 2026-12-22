@@ -306,11 +306,8 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 
 // HistoryCaller is the caller kind (githubrate.WithCaller) of the calls a pull request's history
 // read makes for its history (delivery's fetchCommitMessagesWithToken): its commit list's pages,
-// its read of the pull request and its comparison's pages. The token those calls are sent with is
-// asked for on the context of the caller that asked for the history, so its mint, and an
-// installation lookup or grant read the mint starts, count under that caller's kind. The requests
-// of HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
-// counts them too.
+// its read of the pull request and its comparison's pages. The requests of HistoryCaller a request
+// sends are its line's github_history_calls, beside github_calls, which counts them too.
 const HistoryCaller = "commit_history"
 
 type gitHubTransport struct {
@@ -668,12 +665,11 @@ func Detached(ctx context.Context) context.Context {
 
 // LogID is the id of ctx's request, minted (uuid.NewString) at the first call of any goroutine of
 // the request and the same at every later call, which its line writes as log_id once minted. A
-// line of the request's own work carries it where its writer adds it, as a results read's logger
-// does (api's resultsLog), so a reader finds the request each such line was written for, and never
-// another's: the id is unique across processes, since two processes write into one log. Which lines
-// carry it is docs/site/src/content/docs/dispatch/server/access-log.md's. A context no request
-// made, and one Detached masks, answers "" and mints nothing. request_id is the browser's timing
-// id.
+// line of the request's own work carries it where its writer adds it, so a reader finds the request
+// each such line was written for, and never another's: the id is unique across processes, since
+// two processes write into one log. Which lines carry it is
+// docs/site/src/content/docs/dispatch/server/access-log.md's. A context no request made, and one
+// Detached masks, answers "" and mints nothing. request_id is the browser's timing id.
 func LogID(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1257,7 +1253,7 @@ const (
 
 	// fieldLogID is the request's id for the lines of its own work, minted by LogID, on the line of
 	// a request that minted one and on no other. Another line carries it only where its writer adds
-	// it (api's resultsLog); docs/site/src/content/docs/dispatch/server/access-log.md says which.
+	// it; docs/site/src/content/docs/dispatch/server/access-log.md says which.
 	fieldLogID = "log_id"
 
 	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a

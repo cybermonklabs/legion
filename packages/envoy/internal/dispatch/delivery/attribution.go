@@ -773,9 +773,8 @@ func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	return a
 }
 
-// WithCommitHistories gives a the process's memo of whole histories (CommitHistories), which a's
-// history reads read, and fill where their caller says so (historyOptions.fills). With none, as
-// NewAttributor leaves it, no memo of whole histories answers a's reads. It answers a.
+// WithCommitHistories gives a the process's memo of whole histories (CommitHistories). With none,
+// as NewAttributor leaves it, no memo of whole histories answers a's reads. It answers a.
 func (a *Attributor) WithCommitHistories(histories *CommitHistories) *Attributor {
 	a.histories = histories
 	return a

@@ -181,7 +181,8 @@ func offered(t *testing.T, ctx context.Context, pool *store.Pool, number int) bo
 // one of a safe source stays complete; an upsert that changes no attribution fact keeps a proven
 // row's marker; the walk's move takes it away; the delivery row's copies of the inputs go unread; a
 // stamp at rule 14 is offered once more; and its record of an answered read is no answer
-// (AnsweredCommitPulls).
+// (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
+// (RecordCommitPullAnswered).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -341,6 +342,20 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		if fmt.Sprint(answered) != fmt.Sprint(want) {
 			t.Errorf("the answered commit reads = %v, want only this build's own, %v: a settle the release before wrote holds no read off GitHub", answered, want)
 		}
+
+		span := now.Add(CommitPullReadStaleAfter).Truncate(time.Microsecond)
+		exec("the release before holds c934", releaseBeforeRecordAnswered, "acme/widgets", "c934", CommitPullHeldUntil("c934", now), false, now.Add(CommitPullSettledFor))
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c934", span, now, false); err != nil {
+			t.Fatal(err)
+		}
+		var until time.Time
+		if err := pool.QueryRow(ctx, `select not_before from commit_pull_reads where repo = 'acme/widgets' and sha = 'c934'`).Scan(&until); err != nil {
+			t.Fatal(err)
+		}
+		if !until.Equal(span) {
+			t.Errorf("c934, held by the release before and then recorded with a claim's span, holds the pair until %s, want the span's end %s: "+
+				"an unmarked hold holds no read off GitHub, so this build's shorter record replaces it", until, span)
+		}
 	})
 }
 
@@ -477,13 +492,14 @@ func answerTokenRateLimited(w http.ResponseWriter) {
 // TestAFailedHistoryReadIsJudgedFromTheStoredKeys: a writer whose history read fails at the
 // comparison judges the pull request from the commit keys of its stored whole read at its head and
 // base under this build's rule, ranked with the write's own title. The intake's edit after a 500
-// or a rate limit, and the reconcile's refresh after a 500 or a 422, store the row complete, with a
-// fresh marker, and read, owing the merge window no read; a title that now names another issue wins
-// over the commit mention that decided the stored credit. A refresh that meets a rate limit returns
-// it and writes nothing. Where no keys stand in (a whole read under an older rule), the edit leaves
-// the row incomplete, stamped and unread, and a refresh GitHub refused for good leaves it
-// incomplete, stamped and read. An edit whose recheck under the row's lock a link overtook leaves
-// the row incomplete and unread, and owes the merge window its read.
+// or a rate limit, and a results read's refresh (RefreshPullRequestHead) after a 500 or a 422,
+// store the row complete, with a fresh marker, and read, owing the merge window no read; a title
+// that now names another issue wins over the commit mention that decided the stored credit. A
+// refresh that meets a rate limit returns it and writes nothing. Where no keys stand in (a whole
+// read under an older rule), the edit leaves the row incomplete, stamped and unread, and a refresh
+// GitHub refused for good leaves it incomplete, stamped and read. An edit whose recheck under the
+// row's lock a link overtook leaves the row incomplete and unread, and owes the merge window its
+// read.
 func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -593,7 +609,7 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 		h := historyWhoseComparisonFails(984, "The work", answerTokenRateLimited)
 		err := refresh(t, served(t, h, trailerKeys), h, time.Now())
 		if _, limited := githubapp.AsRateLimit(err); !limited {
-			t.Errorf("the refresh of #984 answered %v, want the rate limit, which stops the reconcile's batch", err)
+			t.Errorf("the refresh of #984 answered %v, want the rate limit", err)
 		}
 		if got := readWholeReadRow(t, ctx, pool, 984); !got.complete || !got.marked || !got.keysAt(h.headSHA()) || got.issue != issue {
 			t.Errorf("#984 after a rate-limited refresh = %+v, want it as its whole history read left it", got)

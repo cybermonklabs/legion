@@ -29,29 +29,39 @@ var windowIssueFactsQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowClaimedHeads reads the open heads the gate places for an issue through the one rule the
-// bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
-// repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
-// request. Each head carries its stored row's proof, refusal and stamp, as the results path's other
-// reads of heads do (headsAttributedQuery).
-var windowClaimedHeads = `with ` + storedHeadsRelation + `
-	select c.repo, c.number, c.head_sha, c.head_ref, c.checked_at, c.event_at,
-		` + headProven("h") + `, ` + headRefused("h") + `,
+// windowClaimedHeadsQuery is MergeBotClaimedHeads' statement after its WITH list: $1 the issue,
+// $2 the repository, $3 the broader attribution's open heads and $4 the requested pull request.
+// merge_bot_claimed_heads, the rule the bot's issue revision also digests (migration
+// 20261221220000), names the heads. Each is read from the relation pull_request_heads as
+// headsAttributedQuery reads a head: its rule, its proof, its refusal and its stamp, and, for a
+// pull request the issue links in a repository it does not resolve to (linked_pulls), that
+// repository and proof by the link. A head whose row the request's answers lay as no longer open
+// is left out.
+var windowClaimedHeadsQuery = `
+	select h.repo, h.number, h.head_sha, case when c.in_repo then h.head_ref else '' end, h.checked_at, h.event_at,
+		coalesce(linked.repo, ''), h.attribution_rule, ` + headProven("h") + ` or linked.repo is not null, ` + headRefused("h") + `,
 		h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at
-	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
+	from merge_bot_claimed_heads($2, $1, $3::int[], $4) c
 	join pull_request_heads h on h.repo = c.repo and h.number = c.number
+	left join lateral (
+		select l.repo from linked_pulls l where lower(l.repo) = lower(h.repo) and l.number = h.number limit 1
+	) linked on true
+	where h.state = 'open'
 	order by c.number`
 
+// windowClaimedHeadsRead is windowClaimedHeadsQuery whole, in the two forms of a read of the
+// results path (headsStatement), its linked pull requests read by linkedPullRequestTerms.
+var windowClaimedHeadsRead = newHeadsStatement(linkedPullRequestTerms(), windowClaimedHeadsQuery, 4, "")
+
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
-// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
-// since unread is not proof that its check is not due. A body claim does not win where a link
-// names a different issue. A fork's head names no branch, and an unlinked fork is a head of its
-// own gate alone.
-func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
+// requested (windowClaimedHeadsQuery), over the stored rows with answers, the caller's request's,
+// laid on (HeadAnswers).
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int, answers HeadAnswers) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}
 	}
-	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
+	query, args := windowClaimedHeadsRead.query(answers, issue, repo, broadOpen, requested)
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +72,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 		var by, cause *string
 		var at *time.Time
 		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt,
-			&h.Proven, &h.Refused, &by, &cause, &at); err != nil {
+			&h.LinkedRepo, &h.AttributionRule, &h.Proven, &h.Refused, &by, &cause, &at); err != nil {
 			return nil, err
 		}
 		h.Incomplete = earlierReadOf(by, cause, at)

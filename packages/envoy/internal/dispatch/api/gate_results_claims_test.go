@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // gate_results_claims_test.go holds the gate to the merge bot's issue claims: which open pull
@@ -19,11 +20,13 @@ import (
 
 // gatePulls is GitHub's answer to the REST read of each pull request of acme/widgets it holds, by
 // number, for a test that stores a pull request as the merge bot's read of GitHub stores it
-// (gateRig.readClaim), and to the read of the pull requests of each commit it carries.
+// (gateRig.readClaim), and to the read of the pull requests of each commit it carries. asked counts
+// the reads of each pull request and of its commits, held or not (asks).
 type gatePulls struct {
 	mu      sync.Mutex
 	pulls   map[int]map[string]any
 	carried map[string][]int
+	asked   map[int]int
 }
 
 // set makes GitHub answer pull request number open on branch at commit, from a branch of
@@ -53,25 +56,51 @@ func (p *gatePulls) carry(commit string, number int) {
 	p.carried[commit] = append(p.carried[commit], number)
 }
 
-// routes are the stand-in's answers to the pull request read, its commit list, which holds no
-// commit, and the pull requests of a commit (carry), none for a commit it does not carry; a pull
-// request p does not hold is not found.
+// asks is how many reads of pull request number, or of its commits, GitHub has been asked.
+func (p *gatePulls) asks(number int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.asked[number]
+}
+
+// pull is pull request number as p holds it, counting the read, and false where p holds none.
+func (p *gatePulls) pull(number int) (map[string]any, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.asked == nil {
+		p.asked = map[int]int{}
+	}
+	p.asked[number]++
+	pull, held := p.pulls[number]
+	return pull, held
+}
+
+// routes are the stand-in's answers to the pull request read, its commit list, one commit at its
+// head whose message names no issue, and the pull requests of a commit (carry), none for a commit
+// it does not carry; a pull request p does not hold is not found.
 func (p *gatePulls) routes() []gitHubRoute {
+	notFound := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	}
 	return []gitHubRoute{
 		{pattern: "GET /repos/acme/widgets/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
 			number, _ := strconv.Atoi(r.PathValue("number"))
-			p.mu.Lock()
-			pull, held := p.pulls[number]
-			p.mu.Unlock()
+			pull, held := p.pull(number)
 			if !held {
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"message":"Not Found"}`)
+				notFound(w)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(pull)
 		}},
-		{pattern: "GET /repos/acme/widgets/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `[]`)
+		{pattern: "GET /repos/acme/widgets/pulls/{number}/commits", handler: func(w http.ResponseWriter, r *http.Request) {
+			number, _ := strconv.Atoi(r.PathValue("number"))
+			pull, held := p.pull(number)
+			if !held {
+				notFound(w)
+				return
+			}
+			fmt.Fprint(w, commitListAt(pull["head"].(map[string]any)["sha"].(string)))
 		}},
 		{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
 			named := []map[string]any{}
@@ -302,5 +331,59 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 				t.Fatalf("an unread unlinked fork changed #71's checks: results=%+v readiness=%+v", results, ready)
 			}
 		})
+	}
+}
+
+// TestTheGateAsksNothingOfAClaimedHeadGitHubRefusedWithinTheHour holds the gate's claimed heads to
+// the rule that last judged each row, as GET's read holds its heads: a refusal that a read under the
+// current rule stamped on an unproven claimed head holds the gate's ordinary read off GitHub for
+// delivery.CommitPullSettledFor (refusedRecently). #70, which the issue's link claims, is unproven,
+// and GitHub no longer has it: the gate's first read reads it again, is refused and stamps the row;
+// its second read asks GitHub nothing about it.
+func TestTheGateAsksNothingOfAClaimedHeadGitHubRefusedWithinTheHour(t *testing.T) {
+	t.Parallel()
+	var pulls gatePulls
+	r := newGateRigServing(t, gateBranchCheck, pulls.routes())
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
+		update pull_request_heads set attribution_complete = false where repo = $1 and number = 70`, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	for read, want := range []int{1, 1} {
+		if _, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence); err != nil {
+			t.Fatalf("the gate's read %d at #70's head: %v", read+1, err)
+		}
+		if got := pulls.asks(70); got != want {
+			t.Fatalf("after the gate's read %d at #70's head GitHub was asked about #70 %d times, want %d: "+
+				"the first read reads the unproven head again, and the refusal it stamps holds the second off GitHub", read+1, got, want)
+		}
+	}
+}
+
+// TestTheGateReadsALinkedHeadProvenAsGETDoes holds the gate's claimed heads to the linked arm of
+// GET's read: a pull request the issue links in a repository it does not resolve to is the
+// issue's by the link, whatever wrote its row's attribution. #7 of acme/gadgets, which the issue
+// of acme/widgets links, is on k1's branch, unproven and credited to nobody, and k1 passes at its
+// head: GET's read lets the pass stand, and so does the gate at #7, whose ordinary read takes #7
+// as one of its claimed heads.
+func TestTheGateReadsALinkedHeadProvenAsGETDoes(t *testing.T) {
+	t.Parallel()
+	const linked, linkedHead = "acme/gadgets", "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	r := newGateRig(t, gateBranchCheck, linked)
+	r.headIn(t, linked, 7, gateBranch, linkedHead, nil)
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
+		update pull_request_heads set issue_key = null, attribution_source = 'none', attribution_complete = false
+		where repo = $1 and number = 7`, linked); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(t, "k1", linkedHead)
+	if stands := checkOf(t, readResults(t, r.handler, r.issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("GET's read answers k1 %+v; want its pass at %s#7's head to stand", stands, linked)
+	}
+	results, err := r.gate.ResultsAt(t.Context(), r.issue, linkedHead, linked, r.base, 7, r.evidence)
+	if err != nil {
+		t.Fatalf("the gate's answer at %s#7's head: %v", linked, err)
+	}
+	if !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("the gate at %s#7's head answers %+v; want the results read and k1 passing, as GET's read answers it", linked, results)
 	}
 }

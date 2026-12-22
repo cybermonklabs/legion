@@ -9,6 +9,12 @@
 -- which offers an open or merged row of a rule below 14 whether or not it is stamped read, offers
 -- each open or merged one again. It deletes the migration's version row last, so the next boot of a
 -- release that carries it applies it again.
+-- It changes commit_pull_reads first, the table the serving head write of the release before
+-- takes first, so a head write that runs beside it waits rather than deadlocks.
+drop trigger commit_pull_reads_whole_answer on commit_pull_reads;
+drop function commit_pull_reads_whole_answer();
+alter table commit_pull_reads drop column answered_whole_at;
+
 drop trigger pull_request_heads_whole_read on pull_request_heads;
 drop function pull_request_heads_whole_read();
 
@@ -53,9 +59,5 @@ create index delivery_pull_requests_attribution_unread on delivery_pull_requests
   where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null
     or attribution_inputs_stale)
     and not partial and unfetchable_at is null;
-
-drop trigger commit_pull_reads_whole_answer on commit_pull_reads;
-drop function commit_pull_reads_whole_answer();
-alter table commit_pull_reads drop column answered_whole_at;
 
 delete from schema_migrations where version = 20261220230601;

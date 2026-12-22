@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pullRequestWholeCommitListVersion is the migration that marks the pull_request_heads,
@@ -322,4 +325,92 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		update pull_request_heads set attribution_commit_keys_head = 'k5' where repo = 'acme/widgets' and number = 30`)
 	refused("a history decided credit with no keys", `
 		update pull_request_heads set attribution_history_decided = true where repo = 'acme/widgets' and number = 1`)
+}
+
+// TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite: a head write of the release
+// before that holds commit_pull_reads when 20261220230601 starts finishes beside it. That write
+// reads the commit's commit_pull_reads rows and deletes them (endCommitPullReads), then reads and
+// writes pull_request_heads (storedHeadSpelling, its upsert), each statement below as that release
+// sends it. The migration waits for commit_pull_reads holding no lock on pull_request_heads or
+// delivery_pull_requests that a read or a write waits for (the runner's first lock, SHARE UPDATE
+// EXCLUSIVE, is none), so the write's read of pull_request_heads waits for nothing, the write
+// commits, and the runner applies the migration.
+//
+// Negative control: the alter of commit_pull_reads and its trigger moved back to the migration's
+// end. The migration then waits for commit_pull_reads while it holds ACCESS EXCLUSIVE on
+// pull_request_heads and delivery_pull_requests, which the read of its locks names, and the
+// write's read of pull_request_heads closes a cycle: Postgres ends one side with 40P01 after
+// deadlock_timeout, 1 s, short of the runner's 5 s lock_timeout, and the runner does not try a
+// deadlock again.
+func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, pullRequestWholeCommitListVersion-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into commit_pull_reads (repo, sha, not_before, answered) values ('acme/widgets', 'h1', now() + interval '1 hour', true)
+	`); err != nil {
+		t.Fatalf("record a hold of the commit the head write is at: %v", err)
+	}
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the head write: %v", err)
+	}
+	defer writer.Rollback(ctx)
+	var held bool
+	if err := writer.QueryRow(ctx, `
+		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
+	`, "acme/widgets", "h1").Scan(&held); err != nil || !held {
+		t.Fatalf("the head write's read of the holds of h1 = %t, %v; want the hold recorded above", held, err)
+	}
+	if _, err := writer.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, "acme/widgets", "h1"); err != nil {
+		t.Fatalf("the head write's delete of the holds of h1: %v", err)
+	}
+
+	through := migrationsThrough(t, pullRequestWholeCommitListVersion)
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.migrate(ctx, through) }()
+	waitForQueuedLock(t, store, "commit_pull_reads", "AccessExclusiveLock")
+	var holds []string
+	if err := store.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(distinct held.relation::regclass::text order by held.relation::regclass::text), '{}')
+		from pg_locks waiting join pg_locks held on held.pid = waiting.pid
+		where waiting.relation = 'commit_pull_reads'::regclass and not waiting.granted and held.granted
+			and held.relation in ('pull_request_heads'::regclass, 'delivery_pull_requests'::regclass)
+			and held.mode in ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')
+	`).Scan(&holds); err != nil {
+		t.Fatalf("read pg_locks: %v", err)
+	}
+	if len(holds) != 0 {
+		t.Errorf("the migration waits for commit_pull_reads while it holds %v, which a head write takes after commit_pull_reads", holds)
+	}
+
+	var spelling string
+	if err := writer.QueryRow(ctx, `
+		select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
+	`, "acme/widgets", 1).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the head write's read of pull_request_heads while the migration waits: %v", err)
+	}
+	if _, err := writer.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, base_ref, state, attribution_source, event_at, checked_at, attribution_rule, attribution_complete)
+		values ('acme/widgets', 1, 'h1', 'main', 'open', 'none', now(), now(), 14, false)
+	`); err != nil {
+		t.Fatalf("the head write's write of pull_request_heads while the migration waits: %v", err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the head write while the migration waits: %v", err)
+	}
+	if err := testwait.Receive(t, "the runner to return once the head write committed", migrated); err != nil {
+		t.Fatalf("the runner beside a head write that held commit_pull_reads: %v, want 20261220230601 applied", err)
+	}
+	var left int
+	var applied bool
+	if err := store.Pool.QueryRow(ctx, `
+		select (select count(*) from commit_pull_reads where sha = 'h1'),
+			exists (select from schema_migrations where version = $1) and exists (select from pull_request_heads where number = 1 and head_sha = 'h1')
+	`, pullRequestWholeCommitListVersion).Scan(&left, &applied); err != nil {
+		t.Fatalf("read what the write and the migration left: %v", err)
+	}
+	if left != 0 || !applied {
+		t.Errorf("after the head write and the migration, %d holds of h1 are left and both applied is %t; want none left and both applied", left, applied)
+	}
 }

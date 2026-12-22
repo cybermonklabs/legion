@@ -3738,9 +3738,9 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   }
   await nats.close();
   if (cell.history === "a15") {
-    // A writer of another process recorded GitHub's answer for #12015's head commit
-    // (delivery.RecordCommitPullAnswered), so the read is held off GitHub there and believes the
-    // row the intake left; a history read of its own would meet the 502 and name itself instead.
+    // A marked record of an answer for #12015's head commit, standing an hour, holds the read off
+    // GitHub there, so it believes the row the intake left; a history read of its own would meet
+    // the 502 and name itself instead.
     const a15 = manifest.history.pulls.a15;
     await psql(
       databaseUrl,
@@ -3904,7 +3904,8 @@ function negativeControls(
     for (const check of checksOfAnswer(stalePass).filter(
       (each) => each.block_id === "c-left-behind"
     )) {
-      // The pass alone moves: its subjects, roles and everything else stay as the oracle read them.
+      // The pass moves to yes and each result to at_basis; its subjects, roles and everything else
+      // stay as the oracle read them.
       const { reason: _reason, ...pass } = objectOf(check.pass_stands);
       check.pass_stands = { ...pass, answer: "yes" };
       for (const result of objectsOf(check.results)) result.commit_stands = { answer: "at_basis" };

@@ -140,9 +140,8 @@ func (startup *startupState) openDatabase() {
 	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
 	// takes the window's approval check, none where the window does not run: its evaluator's
 	// snapshots read approval by it, and its intake asks the reconcile for reads of it. Both take
-	// the process's one memo of whole histories (commitHistories), so a whole history one of them
-	// kept there spares the other's later read of the same base and head; packages/envoy's
-	// ARCHITECTURE.md states the memo's conditions.
+	// the process's one memo of whole histories (commitHistories); packages/envoy's ARCHITECTURE.md
+	// states its conditions.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}

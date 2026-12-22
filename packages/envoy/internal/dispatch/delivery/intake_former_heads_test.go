@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,6 +73,8 @@ func (e prEvent) String() string {
 // request's title names, and an intake whose `pull_request` handler the cases drive one envelope at
 // a time. Its GitHub stand-in answers no read of a pull request but the ones a case adds: a title
 // that names the issue needs no commit message, so the head writes read nothing from GitHub.
+// listed is the head of the last envelope delivered (deliverPayload), at which a case's list of
+// the pull request's commits ends.
 type formerHeadsRig struct {
 	t      *testing.T
 	ctx    context.Context
@@ -79,6 +82,7 @@ type formerHeadsRig struct {
 	fake   *fakeGitHub
 	intake *Intake
 	issue  string
+	listed atomic.Pointer[string]
 }
 
 func newFormerHeadsRig(t *testing.T, issueNumber int) *formerHeadsRig {
@@ -122,6 +126,8 @@ func (r *formerHeadsRig) deliver(repo string, number int, event prEvent) {
 // deliverPayload hands the intake one `pull_request` envelope's payload, as it decodes it.
 func (r *formerHeadsRig) deliverPayload(payload map[string]string) {
 	r.t.Helper()
+	head := payload["head_sha"]
+	r.listed.Store(&head)
 	if _, err := r.intake.handlePullRequestEnvelope(r.ctx, nil, payload); err != nil {
 		r.t.Fatalf("deliver the %s envelope of %s#%s: %v", payload["action"], payload["repo"], payload["number"], err)
 	}
@@ -575,7 +581,7 @@ func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	newRig := func(t *testing.T) *formerHeadsRig {
 		rig := newFormerHeadsRig(t, 410)
 		rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, []any{})
+			mustEncode(t, w, []any{map[string]any{"sha": *rig.listed.Load(), "commit": map[string]any{"message": "chore: tidy the work"}}})
 		})
 		return rig
 	}
