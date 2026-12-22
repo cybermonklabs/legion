@@ -694,7 +694,8 @@ func namesIssueCreateScope(text string) bool {
 }
 
 // issueCreateWhoami reads the scopes and the project of the JSON a `dispatch api --path
-// /api/v1/whoami` call printed, "" for a project of null.
+// /api/v1/whoami` call printed, "" for a project of null. An answer with no scopes array is an
+// error, so a missing key never reads as a credential that holds no scope.
 func issueCreateWhoami(output string) ([]string, string, error) {
 	start, end := strings.Index(output, "{"), strings.LastIndex(output, "}")
 	if start < 0 || end < start {
@@ -708,7 +709,7 @@ func issueCreateWhoami(output string) ([]string, string, error) {
 		return nil, "", err
 	}
 	if caller.Scopes == nil {
-		caller.Scopes = []string{}
+		return nil, "", fmt.Errorf("the answer holds no scopes array")
 	}
 	project := ""
 	if caller.Project != nil {
