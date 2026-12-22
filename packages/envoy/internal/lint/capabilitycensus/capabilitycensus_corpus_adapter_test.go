@@ -84,10 +84,15 @@ func (table corpusTable) census(pins string) Census {
 		census.Mappings = append(census.Mappings, Mapping{In: mapping.in, Err: mapping.err, Constraint: mapping.constraint, Code: mapping.code, Reason: mapping.reason})
 	}
 	census.CarryHelpers = table.carryHelpers
-	census.Translations = siteKeys(table.translations)
-	census.Later = siteKeys(table.later)
+	census.Translations = map[SiteKey]Translation{}
+	for site, entry := range table.translations {
+		census.Translations[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = Translation{Reason: entry.reason, Later: entry.later, Code: entry.code}
+	}
 	census.Joins = siteKeys(table.joins)
-	census.Results = siteKeys(table.results)
+	census.Results = map[SiteKey]ResultCarry{}
+	for site, entry := range table.results {
+		census.Results[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = ResultCarry{Reason: entry.reason, Code: entry.code}
+	}
 	census.Contexts = table.contexts
 	return census
 }

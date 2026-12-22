@@ -28,16 +28,15 @@ type corpusTable struct {
 	statusReaders   map[string]string
 	noStatus        map[string]string
 	serveHTTP       map[corpusSite]string
-	// carryHelpers name each carry helper, translations judgeStep's admitted
-	// translations and guard its named guard, later the later call each translation leaves its
-	// dropped error to, joins the named errors.Join uses, and results the named second-result and
-	// struct-result sites, each by site and with its reason.
+	// carryHelpers name each carry helper, translations judgeStep's admitted translations, each
+	// with the later call it leaves its dropped error to, and guard its named guard, joins the named
+	// errors.Join uses, and results the named second-result and struct-result sites, each by site
+	// and with its reason, and translations and results with the code they pin.
 	carryHelpers map[string]string
-	translations map[corpusSite]string
-	later        map[corpusSite]string
+	translations map[corpusSite]corpusTranslation
 	guard        map[corpusSite]string
 	joins        map[corpusSite]string
-	results      map[corpusSite]string
+	results      map[corpusSite]corpusResult
 	// docsReads and outboundReads name the reads of docs.Service and of outbound clients;
 	// valueMethods the methods the writes walk does not enter where it reaches them through a value
 	// alone; depsFields each func-typed Deps field that only main stores, with its
@@ -183,6 +182,18 @@ type corpusSite struct {
 	ordinal        int
 }
 
+// corpusTranslation is a translation: its reason, the later call it leaves its dropped error to,
+// and the hash of its function's code it pins.
+type corpusTranslation struct {
+	reason, later, code string
+}
+
+// corpusResult is a named result: how the judge carries it, and the hash of its function's code
+// it pins.
+type corpusResult struct {
+	reason, code string
+}
+
 // corpusCall is a call the writes walk names: a read, or followed into the implementations named.
 type corpusCall struct {
 	read     bool
@@ -319,14 +330,31 @@ var corpusTables = map[string]corpusTable{
 			"api.claimAtCall": "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands",
 			"api.ownerAtCall": "it answers the owner rule's error as it stands",
 		},
-		translations: map[corpusSite]string{
-			{"api.laterProbe", "err != nil || !equal", 1}: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+		translations: map[corpusSite]corpusTranslation{
+			{"api.laterProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "0b8bc79c2ea30997"},
+			{"api.laterConditionProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "af5670fb0f1ef0d2"},
+			{"api.laterArgumentProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "c63728d4a2df3965"},
+			{"api.laterAssignedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "9d031af63e9fb97e"},
+			{"api.laterReturnProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "8cdffe457985f004"},
+			{"api.laterLoopProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "bbf411a422cc96c4"},
+			{"api.laterDroppedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterDroppedPlanMove, which the judge runs next",
+				later: "api.laterDroppedPlanMove", code: "29404301fb8d2ea5"},
+			{"api.laterHeldProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next",
+				later: "api.laterPlanMove", code: "9cccdc5116ba03ca"},
+			{"api.labelsOfMerge", "api.labelsCapRefusal", 1}: {reason: "the cap only decides here whether the merge is written; the judge refuses it later, through labelsMergeRefused",
+				later: "api.labelsMergeRefused", code: "b20dfb2c46f6fa95"},
+			{"api.pinnedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make answers no refusal of the probe; a move that is not between equal neighbours has none",
+				code: "189bb094ac945ae5"},
 		},
-		later: map[corpusSite]string{
-			{"api.laterProbe", "err != nil || !equal", 1}: "api.laterPlanMove",
-		},
-		results: map[corpusSite]string{
-			{"api.closureJudged", "api.laterRefusal", 1}: "the function laterRefusal answers is called at once, and its error returned",
+		results: map[corpusSite]corpusResult{
+			{"api.closureJudged", "api.laterRefusal", 1}: {reason: "the function laterRefusal answers is called at once, and its error returned", code: "da20146ad49990b0"},
+			{"api.pinnedMoveChecked", "api.planMove", 1}: {reason: "the plan's conflict is returned after the plan's error", code: "724ae6dc8e034273"},
 		},
 		atCalls: map[corpusSite][]string{
 			{"api.claimAtCall", "ruleAtCallOf", 1}:               {"api.claimRefusal"},

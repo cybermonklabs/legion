@@ -33,6 +33,9 @@ func (s *server) judgeResults(input string) (*ruleAtCall, error) {
 	if err := moveChecked(input); err != nil {
 		return nil, err
 	}
+	if err := pinnedMoveChecked(input); err != nil {
+		return nil, err
+	}
 	if err := labelsChecked(input); err != nil {
 		return nil, err
 	}
@@ -118,6 +121,20 @@ func moveChecked(state string) error {
 		return errStepUnplanned
 	}
 	return nil
+}
+
+// pinnedMoveChecked returns a planned move's conflict after its error, as the tree's census table
+// says (Census.Results), with a pin of its code from before an edit that moved it.
+// corpus: judgecarry/result-code-moved
+func pinnedMoveChecked(state string) error {
+	plan, err := planMove(state)
+	if err != nil {
+		return err
+	}
+	if plan.target != state {
+		return errStepUnplanned
+	}
+	return plan.conflict
 }
 
 // labelFailures answers the refusal of each label the step sets; only the judge's walk runs it.
