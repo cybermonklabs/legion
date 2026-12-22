@@ -88,6 +88,26 @@ type Options struct {
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
+	// ClickHouseMemory caps the ClickHouse container Start runs, in bytes, and its server at 80%
+	// of that, clickhouse/legion.xml's share of its 1 GiB; 0 for those 1 GiB. A test given running
+	// servers takes theirs.
+	ClickHouseMemory int64
+}
+
+// serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
+const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
+
+// sizedServerConfig is clickhouse/legion.xml with its server capped at 80% of memory bytes, or as
+// it is where memory is 0.
+func sizedServerConfig(t testing.TB, memory int64) string {
+	t.Helper()
+	if memory == 0 {
+		return serverConfig
+	}
+	if !strings.Contains(serverConfig, serverMemoryCap) {
+		t.Fatalf("clickhouse/legion.xml holds no %s to size", serverMemoryCap)
+	}
+	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
 // EnvOptions are the Options the environment names, so every package whose tests run the store
@@ -139,6 +159,9 @@ type SharedStore struct {
 // Start takes a lease on the fixture until the test and its cleanups end.
 func (s *SharedStore) Start(t testing.TB, options Options) *Store {
 	t.Helper()
+	if options.ClickHouseMemory != 0 {
+		t.Fatal("a store of its own size (Options.ClickHouseMemory) cannot share servers: start it with telemetrytest.Start")
+	}
 	if !s.lease.TryLock() {
 		t.Fatal("the shared event store is already in use; its tests must run serially")
 	}
@@ -161,8 +184,8 @@ func (s *SharedStore) Close() error {
 func startStoreContainers(t testing.TB, options Options) helper.StartReply {
 	t.Helper()
 	return startContainers(t, helper.StartArgs{Kind: helper.KindStore,
-		ClickHouseImage: options.ClickHouseImage, ServerConfig: serverConfig, UsersConfig: usersConfig,
-		NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
+		ClickHouseImage: options.ClickHouseImage, ServerConfig: sizedServerConfig(t, options.ClickHouseMemory), UsersConfig: usersConfig,
+		ClickHouseMemory: options.ClickHouseMemory, NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
 }
 
 // Start makes an event store for t with no migration applied and no reader running: the streams

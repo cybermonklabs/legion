@@ -46,11 +46,11 @@ const processDirPrefix = "cmdtest-"
 // Main runs the package's tests and then removes every binary they built. A package whose tests
 // call BuildCommand, Build or BuildStamped uses it as its TestMain:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run makes the directory before it
-// and removes it after, as Main does:
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run makes the
+// directory before it and removes it after, as Main does:
 // func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }.
 // Before the tests, it removes the directories of builds that this user's ended test processes
 // left behind (removeBuildsOfEndedProcesses).
@@ -628,24 +628,6 @@ func (h *HeldPort) Pass(cmd *exec.Cmd, envName string) {
 	// ExtraFiles entry i is descriptor 3+i in the process.
 	cmd.Env = append(cmd.Env, envName+"="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 	cmd.ExtraFiles = append(cmd.ExtraFiles, h.file)
-}
-
-// SocketListens reports whether /proc/net/tcp lists a listening socket of inode, on any address:
-// the inode names a socket whoever holds a descriptor of it, where its port is any program's to
-// bind once the socket is closed. A line's fourth field is its state, 0A for LISTEN, and its
-// tenth the socket's inode.
-func SocketListens(t testing.TB, inode string) bool {
-	t.Helper()
-	table, err := os.ReadFile("/proc/net/tcp")
-	if err != nil {
-		t.Fatalf("read the listening sockets: %v", err)
-	}
-	for line := range strings.SplitSeq(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 9 && fields[3] == "0A" && fields[9] == inode {
-			return true
-		}
-	}
-	return false
 }
 
 // LockedBuffer is a buffer a process's output, or a logger, writes from more than one goroutine
