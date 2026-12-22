@@ -48,6 +48,7 @@ const generated = [
   resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
 ];
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
