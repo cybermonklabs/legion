@@ -1,8 +1,7 @@
 /** `bun e2e/tools/compare-recordings.ts <fresh>`: whether a fresh recording of every stubbed
  *  row still says what the committed one says.
  *
- *  The re-record job of `.github/workflows/dispatch-browser-nightly.yaml` runs it. That job
- *  points the record mode at an empty directory of its own
+ *  To record a fresh comparison, point the record mode at an empty directory of its own
  *  (`DISPATCH_E2E_STUB_RECORDINGS`, `e2e/stub/recordings.ts`) rather than letting it write over
  *  the committed set, so this can see a recording the tree holds that no row writes any more -
  *  which it could not when the fresh set was the committed set.

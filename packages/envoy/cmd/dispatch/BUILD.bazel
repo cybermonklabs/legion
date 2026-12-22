@@ -1124,8 +1124,7 @@ dispatch_build_test(
     ],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
-# ci.yaml's job names.
+# The merge bot runtime tests read these check declarations.
 # keep
 exports_files(
     [

@@ -2,8 +2,7 @@
 // binary, through Testcontainers, and removes them when that binary is done with them. The test
 // binaries of cmd/dispatch and cmd/listener start themselves again, so neither they nor
 // Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest), which they import,
-// link testcontainers-go, whose package init each start would pay
-// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// link testcontainers-go: this command pays its package initialization cost instead,
 // and a test binary starts it at most once, on its first store, and keeps it until the binary ends
 // (telemetrytest, storeimage.go). It is internal/testnats/cmd/natsimage's shape for the store, and
 // both serve internal/containerhelper's lifecycle.

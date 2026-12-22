@@ -2,9 +2,9 @@
  *
  *  `e2e/playwright.config.ts` declares `bun e2e/stub/static-server.ts` as a `webServer`, and
  *  Playwright starts a `webServer` for every run of a config but a listing - whatever projects
- *  the run selects. Two jobs of `.github/workflows/dispatch-browser.yaml` run this config
- *  without a stubbed row in sight, and one of them cannot start that command at all: `visual`
- *  runs Playwright inside the pinned container through `e2e/visual-run.sh`, and that image
+ *  the run selects. Non-stub browser commands also run this config,
+ *  and the `visual` command cannot start a stub server. It runs Playwright inside
+ *  the pinned container through `e2e/visual-run.sh`, and that image
  *  carries the three browser engines and node, not bun. A run given the command there dies
  *  before its first row with `[WebServer] /bin/sh: 1: bun: not found` and `Error: Process from
  *  config.webServer was not able to start. Exit code: 127`.

@@ -3,11 +3,7 @@
 # job's own log and copied into the one record directory the upload after it takes, beside the
 # sampler's two files the browser step already wrote there.
 #
-# Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
-# alone and layout jobs, on every leg and not on a failed one alone: a green leg's logs say what
-# the stack's servers did while the clock was read, and the sampler's readings say whether the
-# machine was quiet while it measured. It takes no argument: $RUNNER_TEMP is where the browser
-# step before it wrote the run directory and the sampler's two files.
+# The standalone browser command reads the stack logs and sampling data from $RUNNER_TEMP.
 # The runner sets $RUNNER_TEMP for every step.
 #
 # An alone or layout target that RUNNER_TEMP does not reach writes both under a short directory of

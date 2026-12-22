@@ -7,10 +7,7 @@
 #
 #   packages/dispatch/e2e/tools/dispatch-browser-visual-suite.sh
 #
-# The step "Browser-test dispatch dashboard against its baselines" of
-# .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
-# an earlier step. What Bazel built for the leg reaches it in the variables
-# packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
+# The target runs dispatch-browser-built-inputs.sh first. That wrapper supplies
 # the web dist, the stack's binaries and DISPATCH_E2E_PG_CONNECTIONS, the connections the stack's
 # Postgres must allow. The step keeps its own `timeout-minutes` and its working
 # directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.

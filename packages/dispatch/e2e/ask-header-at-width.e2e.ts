@@ -137,8 +137,7 @@ const BLOCK_HEADER_ROWS = {
  * The time is the one part of this seed whose width moves, so the row pins it: at 1024 the one
  * row leaves 70 px to spare on `main` and 7 px here, and a time as wide as "5 minutes ago"
  * puts "Answered by" on a row of its own on both. The family the text is drawn in is pinned
- * too: the browser image the suite runs in answers `sans-serif` as DejaVu Sans, as the runner
- * did (`.github/docker/browser.Dockerfile`), and so do the machines these figures were read on.
+ * too: the machines used to measure these figures resolve `sans-serif` as DejaVu Sans.
  */
 const BLOCK_HEADER_AT: Readonly<Record<number, Record<string, unknown>>> = {
   390: { ...BLOCK_HEADER_ROWS, rows: 3 },

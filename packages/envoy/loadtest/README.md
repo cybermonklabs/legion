@@ -4731,19 +4731,10 @@ its cores and working set from `cgroup.json`. It also holds:
 
 ### An image for a commit
 
-`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest. A main
-commit that touches the image's inputs (`packages/envoy` among them) gets its image on push. A
-branch head gets one from:
-
-```bash
-gh workflow run release-envoy-listener.yaml --ref <branch>
-```
-
-That run builds and smoke-tests the branch head's images, pushes nothing itself and releases nothing
-off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes its image as
-`envoy:<sha>`, a few minutes later; the image carries no attestation. `up` refuses a commit with no
-image before it creates anything. It names the commit and the newest first-parent ancestor on main
-that has an image.
+`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
+Use a commit whose image the main-branch Envoy Listener workflow published.
+A branch dispatch can build without publishing; it does not supply an image for `up`.
+If the tag is absent, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
 ### Clean up after a killed run
 

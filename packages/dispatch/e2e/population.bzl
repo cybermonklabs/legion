@@ -8,8 +8,8 @@ fails. It writes `e2e_population.json`:
     {"targets": [{"label", "tags", "stack", "projects", "specs"}],
      "specs":   [{"spec", "targets", "reason"}]}
 
-`tags` are the identity tags alone (`e2e-lane:`, `e2e-shard:`, `e2e-project:`), the identity
-`.github/scripts/ci-targets/targets.py` reads; `stack` is `real` or `stub`; `projects` are the
+`tags` are the identity tags alone (`e2e-lane:`, `e2e-shard:`, `e2e-project:`).
+`stack` is `real` or `stub`; `projects` are the
 Playwright projects the target's command selects; `specs` and `spec` are paths under this package.
 A spec file no CI target runs carries the reason it does not, and no target.
 """

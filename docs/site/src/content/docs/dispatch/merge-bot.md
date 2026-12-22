@@ -360,13 +360,8 @@ merge queue, ci-ok reads the same file, so an infrastructure failure that no mem
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
 
-The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
-holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
-staging run, from a step that runs once an earlier step of the leg has failed (`failure()`;
-`.github/ci-notes/ci-job-test-arm64.md`, "The failed targets"). Without that file from each failed
-job, a red run's cause is unknown: the group splits, and a one-unit group ends `unknown`. Flaky-test retries need each failed target's input
-keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
-and setup-only work runs again without the file, since the job listing alone shows those.
+The archived leg-based runner wrote `failed-targets.json` in `bazel-failed-<check run id>` when a leg failed.
+The single-job workflow publishes `bazel-bep` instead; do not read a missing leg report as a test verdict.
 
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
