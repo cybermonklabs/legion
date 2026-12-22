@@ -269,6 +269,9 @@ interface LiveFollowHarness {
   readonly jumpToEnd: () => void;
   /** A layout change, with the browser's clamp applied but no scroll event dispatched yet. */
   readonly layout: (change: Partial<Geometry>) => void;
+  /** Whether the hook reports the reader placed, which the live view's near watch waits for
+   *  (`AgentThread.tsx`). */
+  readonly placed: () => boolean;
   /** The reader's position, as the element reports it. */
   readonly position: () => number;
   /** Every place the hook has reported to the store, newest last. */
@@ -346,6 +349,7 @@ function startHarness(
       });
     },
     layout,
+    placed: () => read().placed,
     position: () => element().scrollTop,
     reported: () => places,
     resize: sizes.resize,
@@ -1796,6 +1800,27 @@ test("a view that wakes before its turns arrive still lands on the turn it was l
     live.update({ contentIds: [...SIX, "g"] });
     expect(live.position()).toBe(210);
     expect(live.count()).toBe(1);
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
+test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([], { id: "c", top: -10 });
+
+  try {
+    expect(live.placed()).toBe(false);
+
+    // The session answers; assistant-ui applies the turns one commit later.
+    live.update({ contentIds: [...SIX], renderedIds: [], replayCount: 1 });
+    expect(live.placed()).toBe(false);
+
+    await live.updateRendered([...SIX]);
+
+    expect(offsetOf(live, "c")).toBe(-10);
+    expect(live.placed()).toBe(true);
   } finally {
     realClock();
     live.stop();

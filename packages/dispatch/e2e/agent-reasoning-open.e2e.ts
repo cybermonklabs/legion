@@ -10,7 +10,7 @@ import {
   type AgentStreamFrame,
   type AgentStreamPart,
 } from "@legion/contracts";
-
+import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   publishAgentStreamFrame,
@@ -58,12 +58,10 @@ function messageFrame(
   return { kind: "message", message: { at, id, parts, role, streaming }, seq, v: 1 };
 }
 
-// No recording of an Oh My Pi or a Claude Code session's frames is in the repository, so their
-// messages are written here as each host publishes them: Oh My Pi names a message by its role's
-// letter and its time (`packages/pi-shared/src/agent-stream.ts`), Claude Code names a step of an
-// assistant turn `a:<turn>:<step>` and a person's turn `u:<uuid>` (`claudeStepStreamId` and
-// `claudeRowStreamId`, `packages/claude-envoy/src/agent-stream-claude.ts`), and each publishes an
-// assistant turn again as it streams, then once settled.
+// No recording of an Oh My Pi session with a reasoning part is in the repository, so its messages
+// are written here as its host publishes them: it names a message by its role's letter and its
+// time (`packages/pi-shared/src/agent-stream.ts`), and publishes an assistant turn again as it
+// streams, then once settled.
 const PI_AT = Date.parse("2026-12-16T10:00:00Z");
 const PI: ReasoningSession = {
   after: messageFrame(5, "assistant", `a${PI_AT + 120_000}`, PI_AT + 120_000, [
@@ -97,35 +95,51 @@ const PI: ReasoningSession = {
   ]),
 };
 
-const CLAUDE_TURN = "a:5d0f6a51-2b7e-4d0e-9a3c-1f2e3d4c5b6a";
-const CLAUDE_AT = Date.parse("2026-12-16T11:00:00Z");
+/** The frames claude-envoy's host published live for a recorded Claude Code turn of two steps,
+ *  each with its thinking summarized (`packages/claude-envoy/tests/fixtures/`: the recording
+ *  `claude-2.1.310-thinking-summaries.json` and its frames `claude/thinking-summaries.frames.json`,
+ *  which `claude-thinking-frames.test.ts` there holds the host to). */
+const CLAUDE_FRAMES: readonly AgentStreamFrame[] = (
+  JSON.parse(
+    readFileSync(
+      new URL(
+        "../../claude-envoy/tests/fixtures/claude/thinking-summaries.frames.json",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  ) as { live: AgentStreamFrame[] }
+).live;
+
+/** The last frame the host published of message `id`, while it streamed or once it was settled. */
+function claudeMessage(id: string, streaming: boolean): MessageFrame {
+  const frame = [...CLAUDE_FRAMES]
+    .reverse()
+    .find(
+      (each) =>
+        each.kind === "message" && each.message.id === id && each.message.streaming === streaming
+    );
+  if (frame?.kind !== "message") throw new Error(`the Claude Code frames hold no message ${id}`);
+  return frame;
+}
+
+const CLAUDE_TURN = "a:a5d64e4b-408e-48cd-a811-75b0d12dbeab";
+const CLAUDE_DONE = claudeMessage(`${CLAUDE_TURN}:1`, false);
 const CLAUDE: ReasoningSession = {
-  after: messageFrame(5, "assistant", `${CLAUDE_TURN}:2`, CLAUDE_AT + 120_000, [
-    { text: "Nothing else to check.", type: "text" },
-  ]),
-  next: {
-    done: messageFrame(4, "assistant", `${CLAUDE_TURN}:1`, CLAUDE_AT + 60_000, [
-      { text: "Both reads agree, so the answer stands as it is.", type: "reasoning" },
-      { text: "Both reads are done.", type: "text" },
-    ]),
-    streaming: messageFrame(
-      3,
-      "assistant",
-      `${CLAUDE_TURN}:1`,
-      CLAUDE_AT + 60_000,
-      [{ text: "Both reads agree", type: "reasoning" }],
-      true
-    ),
-  },
-  prompt: messageFrame(1, "user", "u:7c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", CLAUDE_AT - 30_000, [
-    { text: "Is 391 prime?", type: "text" },
-  ]),
+  // The recorded turn ends with its second step, so a later step with no reasoning is written in
+  // the host's form (`claudeStepStreamId`, `packages/claude-envoy/src/agent-stream-claude.ts`).
+  after: messageFrame(
+    CLAUDE_DONE.seq + 1,
+    "assistant",
+    `${CLAUDE_TURN}:2`,
+    CLAUDE_DONE.message.at + 60_000,
+    [{ text: "Nothing else to check.", type: "text" }]
+  ),
+  next: { done: CLAUDE_DONE, streaming: claudeMessage(`${CLAUDE_TURN}:1`, true) },
+  prompt: claudeMessage("u:420061e5-7f5f-42c7-b5a3-b73bee642570", false),
   runtime: "Claude Code",
   session: sessionOf("Claude Code", "01a0e0c1-0000-7000-8000-0000000a0e02"),
-  settled: messageFrame(2, "assistant", `${CLAUDE_TURN}:0`, CLAUDE_AT, [
-    { text: "Both files are read, and 391 = 17 × 23, so 391 is not prime.", type: "reasoning" },
-    { text: "No, 391 is not prime.", type: "text" },
-  ]),
+  settled: claudeMessage(`${CLAUDE_TURN}:0`, false),
 };
 
 /** The frames a Codex host published for a rollout that holds one entry of each kind it reads,
@@ -203,12 +217,13 @@ async function expectOpen(
     await expect
       .soft(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`)
       .toHaveAttribute("aria-expanded", "true", { timeout: READING_MS });
+    // As laid out, so a part of several paragraphs reads with a break between them, as written.
     await expect
       .soft(
         reasoningIn(view, frame).locator(".dispatch-markdown"),
         `${when}: ${id}'s reasoning shows its words`
       )
-      .toHaveText(words, { timeout: READING_MS });
+      .toHaveText(words, { timeout: READING_MS, useInnerText: true });
   }
 }
 
@@ -358,26 +373,27 @@ for (const subject of [PI, CLAUDE, CODEX]) {
   });
 }
 
-/** The reasoning of answer `index` of `openFortyAnswers`, as a runtime writes it: a line, a blank
- *  line and a short list. */
-function fortyAnswersReasoning(firstLine: string): string {
+/** The reasoning of an answer of `openAnswers`, as a runtime writes it: a line, a blank line and
+ *  a short list. */
+function answerReasoning(firstLine: string): string {
   return `${firstLine}\n\n- it adds a column\n- old readers still work`;
 }
 
 /**
- * Opens a live view on forty answers with reasoning, at the page's viewport: the parts far above
- * the newest screenful hold their words in a held block, those on it in their formatted body.
- * Answers the view and each answer's turn id with its reasoning, oldest first.
+ * Opens a live view on `count` answers with reasoning, at the page's viewport: the parts far
+ * above the newest screenful hold their words in a held block, those on it in their formatted
+ * body. Answers the view and each answer's turn id with its reasoning, oldest first.
  */
-async function openFortyAnswers(
+async function openAnswers(
   page: Page,
   id: string,
-  firstLine: (index: number) => string = (index) => `Step ${index} reads the migration.`
+  firstLine: (index: number) => string = (index) => `Step ${index} reads the migration.`,
+  count = 40
 ): Promise<{ view: Locator; answers: { turn: string; words: string }[] }> {
   const at = Date.parse("2026-12-16T13:00:00Z");
-  const answers = Array.from({ length: 40 }, (_, index) => ({
+  const answers = Array.from({ length: count }, (_, index) => ({
     turn: `a${at + index * 60_000}`,
-    words: fortyAnswersReasoning(firstLine(index)),
+    words: answerReasoning(firstLine(index)),
   }));
   const frames = answers.map(({ turn, words }, index) =>
     messageFrame(index + 1, "assistant", turn, at + index * 60_000, [
@@ -423,7 +439,7 @@ async function heldAndFormatted(view: Locator): Promise<{ held: string; formatte
 test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
   page,
 }) => {
-  const { answers, view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e04");
+  const { answers, view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e04");
   const turns = await heldAndFormatted(view);
   const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
   const held = await wordsOf(view, turns.held);
@@ -445,10 +461,10 @@ test("a held part and a formatted part each hold their words in the element thei
   expect(await type(held)).toEqual(await type(formatted.locator(".dispatch-markdown")));
 });
 
-test("a held block keeps its words' line breaks, and only a held block's layout waits until it nears the screen", async ({
+test("a held block keeps its words' line breaks and clips them to its height, and only a held block's layout waits until it nears the screen", async ({
   page,
 }) => {
-  const { view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e05");
+  const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e05");
   const turns = await heldAndFormatted(view);
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
@@ -471,10 +487,171 @@ test("a held block keeps its words' line breaks, and only a held block's layout 
   expect(lineTops[2], "the list's second item starts a line of its own").toBeGreaterThan(
     lineTops[1]
   );
+  expect(
+    await held.evaluate((element) => getComputedStyle(element).overflowY),
+    "the held block clips its words to its height"
+  ).toBe("hidden");
   const layoutWaits = (words: Locator) =>
     words.evaluate((element) => getComputedStyle(element).contentVisibility);
   expect(await layoutWaits(held)).toBe("auto");
   expect(await layoutWaits(formatted.locator(".dispatch-markdown"))).toBe("visible");
+});
+
+/** Holds each load of the parse worker's chunk until the function it returns is called, so a
+ *  body the worker is to parse shows its own text, pending, until then. A worker's own requests
+ *  reach the context's routes, not the page's. */
+async function holdParseWorker(page: Page): Promise<() => void> {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.context().route(/markdown-parse\.worker[^/]*\.js(\?.*)?$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
+test("a reasoning body waiting for its parse keeps its words' line breaks", async ({ page }) => {
+  const release = await holdParseWorker(page);
+  const id = "01a0e0c1-0000-7000-8000-0000000a0e09";
+  const at = Date.parse("2026-12-16T14:00:00Z");
+  // Longer than the worker's threshold, so the worker parses it, in lines so short that only a
+  // line break starts the next on a line of its own.
+  const lines: string[] = [];
+  while (lines.join("\n").length <= markdownWorkerThreshold) {
+    lines.push(`Step ${lines.length} reads.`);
+  }
+  try {
+    await setLiveSessions([sessionOf("Oh My Pi", id)]);
+    await publishAgentStreamFrame(
+      id,
+      {
+        frames: [
+          messageFrame(1, "assistant", `a${at}`, at, [
+            { text: lines.join("\n"), type: "reasoning" },
+            { text: "The steps are read.", type: "text" },
+          ]),
+        ],
+        session_id: id,
+        v: 1,
+      },
+      "replay"
+    );
+    await page.goto(`/agents/${id}/live`);
+    const pending = frontLiveView(page).locator(
+      '[data-testid="agent-reasoning"] [data-markdown-source]:not([data-markdown-held])'
+    );
+    await expect(pending).toHaveAttribute("data-markdown-pending", "true");
+    const read = await pending.evaluate((element) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const text = walker.nextNode();
+      if (!(text instanceof Text)) throw new Error("the pending body holds no text");
+      const tops = ["Step 0 ", "Step 1 ", "Step 2 "].map((start) => {
+        const at = text.data.indexOf(start);
+        if (at < 0) throw new Error(`the pending text holds no "${start}"`);
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        return range.getBoundingClientRect().top;
+      });
+      return { pending: element.hasAttribute("data-markdown-pending"), tops };
+    });
+    expect(read.pending, "the lines were read before the parse landed").toBe(true);
+    expect(read.tops[1], "the second line starts a line of its own").toBeGreaterThan(read.tops[0]);
+    expect(read.tops[2], "the third line starts a line of its own").toBeGreaterThan(read.tops[1]);
+  } finally {
+    release();
+  }
+});
+
+/** Where turn `turn` sits against the thread's scroller, in screens of the scroller: its top below
+ *  the scroller's bottom edge and its bottom above the scroller's top edge, each positive only
+ *  where the turn is off the screen that way. */
+function placeOf(thread: Locator, turn: string): Promise<{ above: number; below: number }> {
+  return thread.evaluate((scroller, id) => {
+    const box = scroller.getBoundingClientRect();
+    const target = scroller.querySelector(`[data-message-id="${id}"]`)?.getBoundingClientRect();
+    if (target === undefined) throw new Error(`no turn ${id}`);
+    return {
+      above: (box.top - target.bottom) / box.height,
+      below: (target.top - box.bottom) / box.height,
+    };
+  }, turn);
+}
+
+/** Jumps the thread's scroller so that turn `turn` sits `screens` screens off its screen: below its
+ *  bottom edge where positive, above its top edge where negative. A jump the reader did not
+ *  scroll, as the browser's find makes. */
+async function jumpTo(thread: Locator, turn: string, screens: number): Promise<void> {
+  await thread.evaluate(
+    (scroller, [id, away]) => {
+      const box = scroller.getBoundingClientRect();
+      const target = scroller.querySelector(`[data-message-id="${id}"]`)?.getBoundingClientRect();
+      if (target === undefined) throw new Error(`no turn ${id}`);
+      scroller.scrollTop +=
+        away > 0
+          ? target.top - box.bottom - away * box.height
+          : target.bottom - box.top - away * box.height;
+    },
+    [turn, screens] as const
+  );
+}
+
+// SLOW(>=2s): eighty answers with reasoning and a jump of the thread.
+test("a held part whose turn comes within two screens of the thread's scroller, still off its screen, formats before the reader scrolls it on screen", async ({
+  page,
+}) => {
+  const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e0a", undefined, 80);
+  const thread = view.getByTestId("agent-thread");
+  const { held } = await heldAndFormatted(view);
+  const words = await wordsOf(view, held);
+  await expect(words).toHaveAttribute("data-markdown-held", "true");
+
+  await jumpTo(thread, held, -1);
+  await expect(words).not.toHaveAttribute("data-markdown-held", "true");
+  const place = await placeOf(thread, held);
+  expect(place.above, "the part formatted while its turn was off the screen").toBeGreaterThan(0);
+});
+
+// SLOW(>=2s): eighty answers with reasoning and two jumps of the thread.
+test("a part whose turn the reader leaves three screens behind stays formatted, and is held again only once its turn is past the band four screens out", async ({
+  page,
+}) => {
+  const { answers, view } = await openAnswers(
+    page,
+    "01a0e0c1-0000-7000-8000-0000000a0e0b",
+    undefined,
+    80
+  );
+  const thread = view.getByTestId("agent-thread");
+  const newest = answers[answers.length - 1].turn;
+  // A turn among the newest, which the view formats from its first draw, at least one and a half
+  // screens above the newest, so that the newest is past the band while it is three screens out.
+  const kept = await thread.evaluate(
+    (scroller, ids) => {
+      const top = (id: string) =>
+        scroller.querySelector(`[data-message-id="${id}"]`)?.getBoundingClientRect().top ?? NaN;
+      const newestTop = top(ids[ids.length - 1]);
+      const height = scroller.getBoundingClientRect().height;
+      return [...ids].reverse().find((id) => newestTop - top(id) >= 1.5 * height);
+    },
+    answers.slice(-20).map((answer) => answer.turn)
+  );
+  if (kept === undefined) throw new Error("no newest turn is far enough above the newest");
+  const keptWords = await wordsOf(view, kept);
+  const newestWords = await wordsOf(view, newest);
+  await expect(keptWords).not.toHaveAttribute("data-markdown-held", "true");
+  await expect(newestWords).not.toHaveAttribute("data-markdown-held", "true");
+
+  await jumpTo(thread, kept, 3);
+  // The newest turn, past the band, is held again: the band has read where the turns are.
+  await expect(newestWords).toHaveAttribute("data-markdown-held", "true");
+  const three = await placeOf(thread, kept);
+  expect(three.below, "the kept turn is more than two screens out").toBeGreaterThan(2);
+  expect(three.below, "the kept turn is less than four screens out").toBeLessThan(4);
+  await expect(keptWords).not.toHaveAttribute("data-markdown-held", "true");
+
+  await jumpTo(thread, kept, 5);
+  await expect(keptWords).toHaveAttribute("data-markdown-held", "true");
+  expect((await placeOf(thread, kept)).below, "the kept turn is past the band").toBeGreaterThan(4);
 });
 
 // SLOW(>=2s): two window widths, a scroll to the transcript's top and back down, and two more
@@ -486,7 +663,7 @@ test("a held block is the estimate's height at the column's width, and a part he
   const DESKTOP = { height: 800, width: 1280 };
   await page.setViewportSize(PHONE);
   // A first line that a phone's column wraps and a desktop pane's does not.
-  const { answers, view } = await openFortyAnswers(
+  const { answers, view } = await openAnswers(
     page,
     "01a0e0c1-0000-7000-8000-0000000a0e06",
     (index) => `Step ${index} reads the migration, which adds one column that old readers skip.`
@@ -556,7 +733,7 @@ function findReasoning(index: number): string {
 }
 
 // SLOW(>=2s): a replay of 200 messages near the stream's byte limit, every part's words read and
-// three finds.
+// two finds.
 test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
   page,
 }) => {
@@ -641,7 +818,7 @@ test("every word of every open part is in the element its toggle controls, held 
 test("a body outside a reasoning part marked as showing its own text keeps the white-space the app's stylesheet gives it unmarked", async ({
   page,
 }) => {
-  const { view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e08");
+  const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e08");
   await expect(view.getByText("Step 39 is done.")).toBeVisible();
   const spaces = await page.evaluate(() => {
     const answer = [...document.querySelectorAll<HTMLElement>(".dispatch-markdown")]

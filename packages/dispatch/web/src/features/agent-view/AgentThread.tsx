@@ -212,8 +212,9 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  `Reasoning` is: a component minted per render would remount every part. */
 // Resolve references from the settled text prop in the same commit. The coalesced draft can
 // still end in a partial address even when the turn's status is already complete.
-// No `source` here or on the reasoning below: why a session's own turn is no record is the
-// reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
+// No `source` here or on the reasoning (`reasoning-body.tsx`): why a session's own turn is no
+// record is the reading list's `agent-turn-text` and `agent-turn-reasoning`
+// (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const draft = useFrameCoalesced(text);

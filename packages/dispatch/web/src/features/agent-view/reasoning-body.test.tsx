@@ -11,13 +11,26 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { NearCards } from "../../lib/near-cards";
+import * as rum from "../../lib/rum";
 import * as readersPlace from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
-import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { heldLines, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
+import {
+  flushTasks,
+  installFakeParseWorker,
+  restoreParseWorker,
+} from "../refs/parse-worker-fixture";
+import {
+  heldLines,
+  NearTurns,
+  ReadersLine,
+  ReasoningBody,
+  ReasoningColumn,
+  ReasoningTurn,
+} from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -34,8 +47,8 @@ function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
-/** The held part's words. */
-const HELD = long("Held. Its first line runs to seventy characters.");
+/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
+const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
 
 /** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
 const PHONE_COLUMN = 362;
@@ -97,11 +110,13 @@ function Turn(): ReactNode {
 
 function Thread({
   cards,
+  column = null,
   holdLine,
   open = true,
   running = false,
 }: {
   cards: NearCards;
+  column?: HTMLElement | null;
   holdLine: () => () => void;
   open?: boolean;
   running?: boolean;
@@ -118,9 +133,11 @@ function Thread({
         <NewestRunning.Provider value={running}>
           <NearTurns.Provider value={cards}>
             <ReadersLine.Provider value={holdLine}>
-              <ThreadPrimitive.Messages
-                components={{ AssistantMessage: Turn, UserMessage: () => null }}
-              />
+              <ReasoningColumn element={column}>
+                <ThreadPrimitive.Messages
+                  components={{ AssistantMessage: Turn, UserMessage: () => null }}
+                />
+              </ReasoningColumn>
             </ReadersLine.Provider>
           </NearTurns.Provider>
         </NewestRunning.Provider>
@@ -325,21 +342,20 @@ test("a part whose turn goes far again before its body's formatted paint lets go
   };
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
 
-  try {
-    await act(() => worker.waitForRequests(1));
-    act(() => comeNear("held"));
-    expect(out).toBe(1);
+  await act(() => worker.waitForRequests(1));
+  act(() => comeNear("held"));
+  expect(out).toBe(1);
 
-    act(() => goFar("held"));
-    expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
-    // The release waits a microtask, past the paint's own mutations.
-    await act(async () => {});
-    expect(out).toBe(0);
-    await act(() => worker.answer(0));
-    expect(out).toBe(0);
-  } finally {
-    view.unmount();
-  }
+  act(() => goFar("held"));
+  expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
+  // The release waits a microtask, past the paint's own mutations.
+  await act(async () => {});
+  expect(out).toBe(0);
+  await act(() => worker.answer(0));
+  expect(out).toBe(0);
+  // A held part paints no body, so a second release could come only as it unmounts.
+  view.unmount();
+  expect(out).toBe(0);
 });
 
 test("a part the reader is in, its turn gone far and brought back near, leaves no hold on the line out", async () => {
@@ -406,6 +422,74 @@ test("a held part shows its words in the commit that mounts it, as a near one do
   }
 });
 
+test("a part drawn outside a turn is never held, under a nearness that counts nothing near", () => {
+  const { cards } = nearCards();
+  const view = render(
+    <NearTurns.Provider value={cards}>
+      <ReadersLine.Provider value={() => () => {}}>
+        <ReasoningBody text={"- one step\n- another step"} />
+      </ReadersLine.Provider>
+    </NearTurns.Provider>
+  );
+
+  try {
+    expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
+    expect(view.container.querySelectorAll("li")).toHaveLength(2);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a part whose turn comes near and goes far again while the worker parses another part's body never sends its own body to the worker", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    act(() => comeNear("held"));
+    act(() => goFar("held"));
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+
+    // The worker takes the next body only once it has answered the one it holds.
+    await act(() => worker.answer(0));
+    await act(() => flushTasks());
+    expect(worker.requests.map(({ markdown }) => markdown.split("\n")[0])).toEqual(["Newest."]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a finished open part marks its words for the display record, in its held block and in its formatted body", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const worker = installFakeParseWorker();
+  const { cards, comeNear } = nearCards();
+  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    const block = view.container.querySelector("[data-markdown-held]");
+    expect(block?.textContent).toBe(HELD);
+    expect(block).toHaveAttribute("elementtiming", "agent-live-content");
+
+    act(() => comeNear("held"));
+    await act(() => worker.answer(0));
+    await act(() => worker.waitForRequests(2));
+    await act(() => worker.answer(1));
+    const words = await waitFor(() => {
+      const first = [...view.container.querySelectorAll("p")].find((each) =>
+        each.textContent?.startsWith("Held. Its first line")
+      );
+      if (first === undefined) throw new Error("the held part's body is not formatted");
+      return first;
+    });
+    expect(words).toHaveAttribute("elementtiming", "agent-live-content");
+  } finally {
+    view.unmount();
+    tracking.mockRestore();
+  }
+});
+
 test("a held block's estimate counts one line for an empty text and each line, a blank one too, and none for a final line break", () => {
   expect(heldLines("", DESKTOP_COLUMN)).toBe(1);
   expect(heldLines("one\ntwo\nthree", DESKTOP_COLUMN)).toBe(3);
@@ -421,4 +505,32 @@ test("a held block's estimate wraps each line at as many characters as its colum
   expect(heldLines(`${line}\n${line}`, PHONE_COLUMN)).toBe(4);
   expect(heldLines("x".repeat(200), PHONE_COLUMN)).toBe(4);
   expect(heldLines("x".repeat(200), DESKTOP_COLUMN)).toBe(3);
+});
+
+test("a held block's estimate wraps at the width of the column the thread measures, from the first draw and after the column widens", async () => {
+  const sizes = installResizeObserver();
+  const worker = installFakeParseWorker();
+  const { cards } = nearCards();
+  const column = document.createElement("div");
+  let width = PHONE_COLUMN;
+  Object.defineProperty(column, "clientWidth", { get: () => width });
+  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
+  const height = () =>
+    view.container
+      .querySelector<HTMLElement>("[data-markdown-held]")
+      ?.style.getPropertyValue("--held-height");
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    // The first line wraps in a phone's column.
+    const desktop = heldLines(HELD, DESKTOP_COLUMN);
+    expect(height()).toBe(`${desktop + 1}lh`);
+
+    width = DESKTOP_COLUMN;
+    sizes.resize(column);
+    expect(height()).toBe(`${desktop}lh`);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
 });

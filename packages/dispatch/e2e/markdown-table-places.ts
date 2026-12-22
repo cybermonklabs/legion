@@ -204,7 +204,7 @@ const READING_MOUNTS: Partial<
     "features/conversation/PendingSendTurn.tsx PendingSendTurn": body("agent-held-send"),
   },
   "agent-turn-reasoning": {
-    "features/agent-view/AgentThread.tsx Reasoning": body("agent-turn-reasoning"),
+    "features/agent-view/reasoning-body.tsx ReasoningBody": body("agent-turn-reasoning"),
   },
   "agent-turn-text": {
     "features/agent-view/AgentThread.tsx MarkdownText": body("agent-turn-text"),

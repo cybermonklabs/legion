@@ -212,7 +212,8 @@ bun_test(
         # e2e/__tests__/ci-log-command.test.ts drives.
         "//.github/scripts:ci_log_command",
         # The Codex frames agent-codex-kinds.e2e.ts and agent-reasoning-open.e2e.ts read when they
-        # load; listing the specs loads them.
+        # load, and the Claude Code frames agent-reasoning-open.e2e.ts reads; listing the specs
+        # loads them.
         "//packages/claude-envoy:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",

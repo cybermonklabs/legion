@@ -21,6 +21,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
+import type { LivePlace } from "./live-views";
+import { LIVE_SCROLL_FLOOR_ATTRIBUTE } from "./use-live-follow";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -62,10 +64,14 @@ const poisoned = [
 
 function Harness({
   front = true,
+  initialPlace = null,
   messages,
+  storedPending = false,
 }: {
   front?: boolean;
+  initialPlace?: LivePlace | null;
   messages: KeyedMessage[];
+  storedPending?: boolean;
 }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
@@ -82,7 +88,7 @@ function Harness({
         empty="Nothing yet."
         front={front}
         held={false}
-        initialPlace={null}
+        initialPlace={initialPlace}
         modes={["steer"]}
         notice={undefined}
         onPickMode={() => {}}
@@ -93,6 +99,7 @@ function Harness({
         resetKey="session-1"
         sends={NO_SESSION_SENDS}
         sessionId="session-1"
+        storedPending={storedPending}
       />
     </AssistantRuntimeProvider>
   );
@@ -425,6 +432,14 @@ test("reasoning whose turn leaves the band around the reader is held again with 
   }
 });
 
+test("the thread's viewport draws the one spacer the follow hook writes its scroll floor on, as its own child", () => {
+  render(<Harness messages={[reasoningTurn(false)]} />);
+  const viewport = screen.getByTestId("agent-thread");
+  // The hook finds the spacer by this selector, so a floor written with no such child is lost.
+  expect(viewport.querySelectorAll(`:scope > [${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`)).toHaveLength(1);
+  cleanup();
+});
+
 test("a folded part stays folded as its turn leaves the band around the reader and comes back", async () => {
   const viewport = installIntersectionObserver();
   const user = userEvent.setup();
@@ -486,6 +501,31 @@ test("a newest part is formatted from its first draw, before the reader is place
   }
 });
 
+test("a newest part the band let go stays held when the reader folds and opens it, until the screen reports its turn near", async () => {
+  const viewport = installIntersectionObserver();
+  const user = userEvent.setup();
+  try {
+    render(<Harness messages={[reasoningTurn(false)]} />);
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.hide(turn));
+    expect(reasoningHeld()).toBe(true);
+
+    const toggle = within(screen.getByTestId("agent-reasoning")).getByTestId(
+      "agent-reasoning-toggle"
+    );
+    await user.click(toggle);
+    await user.click(toggle);
+    expect(reasoningHeld()).toBe(true);
+
+    act(() => viewport.show(turn));
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
 test("a view kept behind the one in front counts no turn near the reader, so its far parts stay held until it is in front", async () => {
   const viewport = installIntersectionObserver();
   try {
@@ -508,22 +548,90 @@ test("a view kept behind the one in front counts no turn near the reader, so its
   }
 });
 
+test("a view sent behind the one in front after the reader was placed counts no turn near the reader until it is in front again", async () => {
+  const viewport = installIntersectionObserver();
+  try {
+    const view = render(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    expect(reasoningHeld()).toBe(true);
+    view.rerender(<Harness front={false} messages={[reasoningTurn(false), ...laterTurns()]} />);
+    act(() => viewport.show(turn));
+    expect(reasoningHeld()).toBe(true);
+
+    view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a view that wakes at a stored place counts no turn near the reader until it has placed the reader there", async () => {
+  const viewport = installIntersectionObserver();
+  const place: LivePlace = { dispatchTurn: "dispatch:m9", id: "send:k9", top: 0 };
+  try {
+    const view = render(
+      <Harness
+        initialPlace={place}
+        messages={[reasoningTurn(false), ...laterTurns()]}
+        storedPending={true}
+      />
+    );
+    const turn = screen.getByTestId("agent-reasoning").closest('[data-message-id="a40"]');
+    if (turn === null) throw new Error("the reasoning is in no turn");
+    expect(reasoningHeld()).toBe(true);
+    act(() => viewport.show(turn));
+    expect(reasoningHeld()).toBe(true);
+
+    view.rerender(
+      <Harness
+        initialPlace={place}
+        messages={[reasoningTurn(false), ...laterTurns()]}
+        storedPending={false}
+      />
+    );
+    await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a held part whose turn comes within two screens of the thread's scroller, still off its screen, formats before the reader scrolls it on screen", async () => {
+  const viewport = installIntersectionObserver();
+  try {
+    render(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    expect(reasoningHeld()).toBe(true);
+    act(() => viewport.away(turn, 1.5, screen.getByTestId("agent-thread")));
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
 test("a part whose turn the reader leaves three screens behind stays formatted, and is held again only once its turn is past the band four screens out", async () => {
   const viewport = installIntersectionObserver();
   try {
     render(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
     const turn = await watchedTurn(viewport);
-    act(() => viewport.away(turn, 1));
+    const scroller = screen.getByTestId("agent-thread");
+    act(() => viewport.away(turn, 1, scroller));
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
 
-    act(() => viewport.away(turn, 3));
+    act(() => viewport.away(turn, 3, scroller));
     expect(reasoningHeld()).toBe(false);
-    act(() => viewport.away(turn, 5));
+    act(() => viewport.away(turn, 5, scroller));
     expect(reasoningHeld()).toBe(true);
     // Back inside the band but not near, a part the band let go stays held.
-    act(() => viewport.away(turn, 3));
+    act(() => viewport.away(turn, 3, scroller));
     expect(reasoningHeld()).toBe(true);
-    act(() => viewport.away(turn, 1));
+    act(() => viewport.away(turn, 1, scroller));
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
   } finally {
     cleanup();
