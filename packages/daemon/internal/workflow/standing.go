@@ -466,8 +466,10 @@ func HoldsTaskText(task string) bool {
 }
 
 // requestSentence is the sentence that names a worker's request (WithRequest), with the request in
-// place of %s: what each check result the worker records gives as its request_id.
-const requestSentence = " Your request id is `%s`: give it as `--request-id` to each `dispatch result` you record."
+// place of %s: what each check result the worker records names as its request_id. `dispatch
+// result` asks the daemon for it (the API's claimRequestID), so the worker passes no flag; the
+// sentence tells a person reading the task which record its results name.
+const requestSentence = " Your request id is `%s`: `dispatch result` names it on each result you record."
 
 // WithRequest is task with the sentence that names request (requestSentence) at its end, task as
 // it is where request is "". It is a decoration of a send, as the base-merge sentence is, written

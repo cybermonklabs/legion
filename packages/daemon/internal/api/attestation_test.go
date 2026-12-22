@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -321,5 +322,80 @@ func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
 	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
 		t.Errorf("the refusal of t waiting for attestation = %q, want its inputs or its gate", got)
+	}
+}
+
+// GET /legion/v1/claims/request answers the request of the work the claim whose current launch
+// minted the bearer does now (claimRequestID), which `dispatch result` names when its caller gives
+// no --request-id: after a profile split, which ends the run of the claim's step and opens its next
+// attempt, the open run's record; no request once the claim runs two open runs; a refusal for a
+// bearer no launch minted. Its control is 0959ce37, which serves no such route (404).
+func TestAClaimsRequestNamesItsOpenRunsRecord(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const key = "LEGION-211"
+	seedIssueAt(t, h, key, phase.Implementing)
+	token, boot := h.launch(key, claim.RoleImplementer)
+	records := record.NewStore()
+	ctx := context.Background()
+	ask := func(bearer string) (int, string) {
+		t.Helper()
+		answer := h.request(http.MethodGet, "/legion/v1/claims/request", nil, http.Header{"Authorization": {"Bearer " + bearer}})
+		var body struct {
+			RequestID string `json:"requestId"`
+		}
+		if answer.Code == http.StatusOK {
+			if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode the claim request answer %q: %v", answer.Body.String(), err)
+			}
+		}
+		return answer.Code, body.RequestID
+	}
+	start := func(tx pgx.Tx, position int) (record.Run, error) {
+		at := time.Now()
+		return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, plan.DefaultTask), record.TaskPlace{Kind: record.PlaceStep, Position: position},
+			record.RunStart{Claim: token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: plan.DefaultTask, Step: position,
+					Kind: record.PlaceStep, Agent: string(token), Generation: ref.Generation(), StartedAt: &at}
+			}})
+	}
+	var ended, opened record.Run
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		seeded, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, open := range seeded {
+			if _, _, err := records.EndRun(ctx, tx, open.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if ended, err = start(tx, 2); err != nil {
+			return err
+		}
+		// A relaunch on another role profile ends the run and opens the step's next attempt.
+		if _, _, err := records.EndRun(ctx, tx, ended.Ref, ""); err != nil {
+			return err
+		}
+		opened, err = start(tx, 2)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := "step/" + workflow.StepID(key, 1, opened.Ref.Place(), opened.Ref.Starts())
+	if status, got := ask(boot); status != http.StatusOK || got != want || opened.Ref.Starts() <= ended.Ref.Starts() {
+		t.Fatalf("the claim's request after the split = %d %q, want 200 naming the open run's record %q, not the ended run %d's", status, got, want, ended.Ref.Starts())
+	}
+	if status, got := ask("not-a-boot-token"); status != http.StatusUnauthorized || got != "" {
+		t.Fatalf("the request asked with a bearer no launch minted = %d %q, want 401", status, got)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := start(tx, 3)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, got := ask(boot); status != http.StatusOK || got != "" {
+		t.Fatalf("the request of a claim that runs two open runs = %d %q, want 200 naming none", status, got)
 	}
 }

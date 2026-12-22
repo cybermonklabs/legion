@@ -14,7 +14,6 @@ These steps follow the steps above.
 7. **REQUIRED: the checks before an `approve`.** Do each yourself. A part that fails blocks an `approve`, except the gaps of 7.1 and a `ci_check` that names `ci-ok` or a test job (7.1), which counts as no result. Your review body names the result of each part.
    1. **The checks of this delivery,** at the head you review. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
       With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.
-      Record each result and each carry of yours with `--request-id` and the request id that your task names.
       With a tester step, require qualifying tester evidence at this head or your own qualifying result there.
       If the tester never tested this head, or its evidence does not qualify, assess each check from its qualifying prior tester pass.
       Carry only unaffected passes at the reviewed head, with their original controls.

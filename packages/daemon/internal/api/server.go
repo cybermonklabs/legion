@@ -760,6 +760,7 @@ func (s *server) routes() []route {
 		{"GET /readyz", s.readyz},
 
 		{"POST /legion/v1/claims/register", s.register},
+		{"GET /legion/v1/claims/request", s.claimRequestID},
 		{"POST /legion/v1/claims/ready", s.ready},
 		{"POST /legion/v1/claims/ready-for-update", s.readyForUpdate},
 		{"POST /legion/v1/claims/exit", s.exit},

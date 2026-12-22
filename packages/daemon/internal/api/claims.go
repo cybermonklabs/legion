@@ -16,10 +16,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1101,4 +1104,79 @@ func (s *server) requireGeneration(w http.ResponseWriter, r *http.Request, gener
 		return false
 	}
 	return true
+}
+
+// ClaimRequestResponse is the answer of GET /legion/v1/claims/request (claimRequestID).
+type ClaimRequestResponse struct {
+	// RequestID is the request of the work the claim does now, as a check result names it
+	// (Dispatch's request_id), "" where the daemon names none.
+	RequestID string `json:"requestId"`
+}
+
+// claimRequestID answers GET /legion/v1/claims/request: the request of the work the claim whose
+// current launch minted the bearer, the boot token its pane holds (LEGION_BOOT_TOKEN), does now,
+// which `dispatch result` names as a result's request_id when its caller gives no --request-id.
+// It is the delivery of the production check look whose task the claim holds
+// (workflow.DeliveryRequest), else the claim's one open run at its issue's generation, by the id
+// of that run's record (workflow.StepID: the record its start, or a profile split's, wrote), and
+// "" where the claim runs none or two, so the caller names no request rather than a guess. A
+// missing bearer, one no launch minted and one of a launch the claim has left are refused 401. No
+// plugin parses the body (writeUnparsedAnswer): the CLI that asks reads any refusal as no request.
+func (s *server) claimRequestID(w http.ResponseWriter, r *http.Request) {
+	given, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !bearer || given == "" {
+		s.refuse(w, r, http.StatusUnauthorized, "a claim's request needs its pane's boot token as the bearer")
+		return
+	}
+	launch, known, err := s.bootTokens.Resolve(r.Context(), given)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: resolve a claim request's boot token")
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not resolve the boot token")
+		return
+	}
+	if !known || launch.Stale {
+		s.refuse(w, r, http.StatusUnauthorized, "the boot token names no current launch of a claim")
+		return
+	}
+	var answer ClaimRequestResponse
+	m, ok := s.supervisor.Machine(launch.Claim)
+	if !ok {
+		s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+		return
+	}
+	held := m.Claim()
+	if held.Pending != nil && held.Pending.CheckLook.Look > 0 {
+		// The form of workflow's DeliveryRequest, which the outbox writes on a look's task: this
+		// package cannot import workflow, whose tests import it.
+		answer.RequestID = "delivery/" + held.Pending.ID
+		s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+		return
+	}
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, held.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		runs, err := s.records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		var open []record.Run
+		for _, run := range runs {
+			if run.Claim == launch.Claim && run.Ref.Generation() == issue.Generation {
+				open = append(open, run)
+			}
+		}
+		// The run keeps the record its start wrote (record.Run.Kept), whose id is its step record's
+		// (workflow.StepID), the id a task names after `step/`.
+		if len(open) == 1 && open[0].Kept.ID != "" {
+			answer.RequestID = "step/" + open[0].Kept.ID
+		}
+		return nil
+	}); err != nil {
+		s.logRequestFailure(r, err, "api: read a claim's open run for its request", "claim", launch.Claim)
+		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read the claim's open run")
+		return
+	}
+	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
 }
