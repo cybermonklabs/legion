@@ -36,7 +36,9 @@ import {
   NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   PROJECT_KEY_MAX_BYTES,
   parseNatsTimeStamp,
+  REFUSAL_MARKER_TTL,
   REPUBLISH_HEADER_GROWTH_BYTES,
+  type RefusalLimit,
   ROLE_COPY_HEADER_MAX_BYTES,
   ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
   ROLE_SERVICE_FRAME_MAX_BYTES,
@@ -106,6 +108,10 @@ type FanoutMarkerVector = {
   gap_first_seq?: string;
   gap_context?: string;
   gap_loss?: string;
+  refusal_count?: string;
+  refusal_first_ms?: string;
+  refusal_last_ms?: string;
+  refusal_limit?: string;
   fence_partition: string;
   fence_seq: string;
   nonce?: string;
@@ -170,6 +176,8 @@ const frames = read<{
   }[];
   withheld_gap_builds: BuildVector[];
   withheld_gap_decodes: DecodeVector[];
+  refusal_marker_builds: BuildVector[];
+  refusal_marker_decodes: DecodeVector[];
 }>("frames.json");
 
 const budgets = read<{
@@ -291,6 +299,10 @@ function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
     gapFirstSeq: seq(vector.gap_first_seq),
     gapContext: vector.gap_context,
     gapLoss: vector.gap_loss,
+    refusalCount: seq(vector.refusal_count),
+    refusalFirstMs: seq(vector.refusal_first_ms),
+    refusalLastMs: seq(vector.refusal_last_ms),
+    refusalLimit: vector.refusal_limit as RefusalLimit | undefined,
     fencePartition: BigInt(vector.fence_partition),
     fenceSeq: BigInt(vector.fence_seq),
     nonce: vector.nonce,
@@ -366,13 +378,15 @@ const least = {
   gap_marker_headers: 14,
   gap_marker_decodes: 32,
   gap_loss_record_keys: 5,
-  fanout_markers: 8,
-  fanout_marker_ids: 38,
-  fanout_marker_id_refusals: 6,
-  fanout_marker_refusals: 37,
+  fanout_markers: 10,
+  fanout_marker_ids: 46,
+  fanout_marker_id_refusals: 9,
+  fanout_marker_refusals: 52,
   fanout_marker_frame_refusals: 3,
   withheld_gap_builds: 4,
   withheld_gap_decodes: 15,
+  refusal_marker_builds: 6,
+  refusal_marker_decodes: 40,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -490,9 +504,10 @@ describe("buildFanoutMarkerHeader", () => {
       const headers = buildFanoutMarkerHeader(input);
       expect(headers).toEqual(vector.headers);
       expect(fanoutMarkerId(input)).toBe(vector.id);
-      // The block opens with the lines buildFanoutCopyHeader opens a copy with.
+      // The block opens with the lines buildFanoutCopyHeader opens a copy with, at a refusal
+      // marker's own age.
       expect(headers.slice(0, 4)).toEqual([
-        ["Nats-TTL", FANOUT_COPY_TTL],
+        ["Nats-TTL", input.kind === "refusal" ? REFUSAL_MARKER_TTL : FANOUT_COPY_TTL],
         ["Nats-Msg-Id", msgIdOf(vector.id, vector.input.nonce)],
         ["Nats-Expected-Last-Subject-Sequence", vector.input.fence_seq],
         [
@@ -517,6 +532,17 @@ describe("buildFanoutMarkerHeader", () => {
         });
       } else if (input.kind === "rebuild_complete") {
         expect(item).toEqual({ type: "marker", marker: "rebuild_complete" });
+      } else if (input.kind === "refusal") {
+        expect(item).toEqual({
+          type: "marker",
+          marker: "refusal",
+          refusal: {
+            count: input.refusalCount as bigint,
+            first_ms: input.refusalFirstMs as bigint,
+            last_ms: input.refusalLastMs as bigint,
+            limit: input.refusalLimit as RefusalLimit,
+          },
+        });
       } else if (input.kind === "context_unknown") {
         expect(item).toEqual({
           type: "gap",
@@ -533,6 +559,7 @@ describe("buildFanoutMarkerHeader", () => {
       new Set([
         "registration",
         "rebuild_complete",
+        "refusal",
         "retention",
         "stream_replaced",
         "repository_withheld",
@@ -575,7 +602,9 @@ function markerIdInput(vector: (typeof frames.fanout_marker_ids)[number]): Fanou
 // (fanout_marker_vectors_test.go): a registration marker resolved under two ENVOY_NOTIFICATIONS
 // identities and one at two revisions, which have ids of their own, and the refused identities, a
 // revision of 0 among them; the stream_replaced marker of one restore in two mailboxes; a
-// context_unknown marker of one loss in two mailboxes; and each other kind's id.
+// context_unknown marker of one loss in two mailboxes; a refusal marker that keeps its id under a
+// later latest refusal and another limit, and takes a new one when it counts more refusals; and
+// each other kind's id.
 describe("TestRegistrationMarkerIDVectors", () => {
   for (const vector of frames.fanout_marker_ids) {
     test(`${vector.name} has its committed id`, () => {
@@ -589,11 +618,18 @@ describe("TestRegistrationMarkerIDVectors", () => {
     });
   }
 
-  test("two markers share an id exactly when they differ only in fence, mailbox stream identity and nonce", () => {
+  test("two markers share an id exactly when they differ only in fence, mailbox stream identity, nonce, and a refusal marker's latest time and limit", () => {
     const ids = new Map<string, string>();
     for (const vector of frames.fanout_marker_ids) {
-      const { fence_partition, fence_seq, mailbox_stream_id, nonce, ...read } =
-        markerIdInput(vector);
+      const {
+        fence_partition,
+        fence_seq,
+        mailbox_stream_id,
+        nonce,
+        refusal_last_ms,
+        refusal_limit,
+        ...read
+      } = markerIdInput(vector);
       const key = JSON.stringify(read);
       expect({ name: vector.name, id: ids.get(key) ?? vector.id }).toEqual({
         name: vector.name,
@@ -919,6 +955,82 @@ describe("TestWithheldGapItemVectors", () => {
     });
     if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
     expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
+  });
+});
+
+// The refusal marker, a session mailbox's alone, which the Go twin runs in
+// TestRefusalMarkerVectors (frames_vectors_test.go): a catch-up frame of a stored refusal marker
+// carries its four refusal headers byte for byte, keeps the service-frame header bound and gives
+// the marker's refusals and the id it was stored under, whatever stream the service read it from;
+// its frames decode, republished and in a session catch-up frame, while each refusal header
+// missing or malformed, a latest refusal before the first, a body, Envoy-Mailbox-Predecessor, a
+// role mailbox's frame and every other item carrying a refusal header are refused.
+describe("TestRefusalMarkerVectors", () => {
+  const refusalHeaders = [
+    "Envoy-Refusal-Count",
+    "Envoy-Refusal-First",
+    "Envoy-Refusal-Last",
+    "Envoy-Refusal-Limit",
+  ];
+
+  for (const vector of frames.refusal_marker_builds) {
+    test(`${vector.name}: ${vector.refused ? "refused" : "built byte for byte"}`, () => {
+      const result = buildServiceFrame(serviceFrameInput(vector));
+      if (vector.refused !== undefined) {
+        expect(result).toEqual({ ok: false, refusal: vector.refused });
+        return;
+      }
+      expect(result).toEqual({ ok: true, value: vector.headers ?? [] });
+      const headers = vector.headers as Pair[];
+      expect(headerBlockBytes(headers)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
+      const stored = new Map(vector.input.stored.headers);
+      for (const name of refusalHeaders) {
+        expect(headers).toContainEqual([name, stored.get(name) as string]);
+      }
+      const decoded = decodeFrame(headers, NO_BODY);
+      if (!decoded.ok) throw new Error(`refused: ${JSON.stringify(decoded.refusal)}`);
+      const { item } = decoded.value;
+      if (item.type !== "marker" || item.marker !== "refusal") {
+        throw new Error(`decodes to ${JSON.stringify(asVector(item))}, not a refusal marker`);
+      }
+      // The frame alone gives the id the marker was stored under, from any stream identity.
+      const id = fanoutMarkerId({
+        kind: "refusal",
+        mailboxSubject: decoded.value.subject,
+        mailboxStreamId: decoded.value.mailbox_stream_id,
+        refusalCount: item.refusal.count,
+        refusalFirstMs: item.refusal.first_ms,
+        refusalLastMs: item.refusal.last_ms,
+        refusalLimit: item.refusal.limit,
+        fencePartition: 0n,
+        fenceSeq: 0n,
+      });
+      expect(`${FANOUT_MSG_ID_PREFIX}${id}`).toBe(stored.get("Nats-Msg-Id") as string);
+    });
+  }
+
+  for (const vector of frames.refusal_marker_decodes) {
+    test(`${vector.name}: ${vector.refused ? `refused, ${vector.refused.reason} ${vector.refused.header}` : "decoded"}`, () => {
+      checkDecodeVector(vector);
+    });
+  }
+
+  test("each refusal header is refused missing, malformed and on another item", () => {
+    const refused = frames.refusal_marker_decodes.flatMap((vector) =>
+      vector.refused === undefined ? [] : [`${vector.refused.reason} ${vector.refused.header}`]
+    );
+    for (const name of refusalHeaders) {
+      for (const reason of ["missing_header", "invalid_header", "forbidden_header"]) {
+        expect(refused).toContain(`${reason} ${name}`);
+      }
+    }
+    for (const refusal of [
+      "forbidden_header Envoy-Mailbox-Predecessor",
+      "forbidden_body Envoy-Marker",
+      "invalid_header Envoy-Marker",
+    ]) {
+      expect(refused).toContain(refusal);
+    }
   });
 });
 

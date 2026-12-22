@@ -67,6 +67,7 @@ const (
 	HeaderOriginSubject                          = "Envoy-Origin-Subject"
 	HeaderOriginProject                          = "Envoy-Origin-Project"
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
+	HeaderMailboxPredecessor                     = "Envoy-Mailbox-Predecessor"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
 	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
@@ -81,12 +82,17 @@ const (
 	HeaderGapContext                             = "Envoy-Gap-Context"
 	HeaderGapLoss                                = "Envoy-Gap-Loss"
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
+	HeaderRefusalCount                           = "Envoy-Refusal-Count"
+	HeaderRefusalFirst                           = "Envoy-Refusal-First"
+	HeaderRefusalLast                            = "Envoy-Refusal-Last"
+	HeaderRefusalLimit                           = "Envoy-Refusal-Limit"
 )
 
-// The age and the Nats-Msg-Id prefix of each writer's copies.
+// The age and the Nats-Msg-Id prefix of each writer's copies, and the age of a refusal marker.
 const (
 	FanoutCopyTTL       = "72h"
 	RoleCopyTTL         = "never"
+	RefusalMarkerTTL    = "never"
 	FanoutMsgIDPrefix   = "envoy-fanout:"
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
@@ -96,7 +102,7 @@ const (
 const SessionContextsSeparator = ","
 
 // The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's
-// kind and form, and a refusal's reason.
+// kind and form, a refusal's reason, and the limit a refusal marker names.
 const (
 	FrameKindRepublished      = "republished"
 	FrameKindCatchup          = "catchup"
@@ -109,6 +115,7 @@ const (
 	MarkerRegistration        = "registration"
 	MarkerRebuildComplete     = "rebuild_complete"
 	MarkerGap                 = "gap"
+	MarkerRefusal             = "refusal"
 	GapKindRetention          = "retention"
 	GapKindStreamReplaced     = "stream_replaced"
 	GapKindRepositoryWithheld = "repository_withheld"
@@ -123,16 +130,20 @@ const (
 	RefusalDuplicateHeader    = "duplicate_header"
 	RefusalInvalidHeader      = "invalid_header"
 	RefusalForbiddenBody      = "forbidden_body"
+	RefusalLimitCopies        = "copies"
+	RefusalLimitBytes         = "bytes"
 )
 
 var (
-	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
+	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap, MarkerRefusal}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
 	roleGapKinds = []string{GapKindExpired, GapKindLost, GapKindRetention}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
+	// refusalLimits are the limits a refusal marker names in Envoy-Refusal-Limit.
+	refusalLimits = []string{RefusalLimitCopies, RefusalLimitBytes}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
 	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
@@ -160,6 +171,7 @@ const (
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
+	RefusalTimeMaxMs                   = 9223372036854
 	FanoutCopyHeaderBaseBytes          = 4715
 	RoleCopyHeaderMaxBytes             = 4496
 	SessionContextsMaxIDs              = 870

@@ -77,6 +77,9 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 /** The identity of the mailbox stream: on a copy, the stream it was written under; on a service
  *  frame, the stream the service read the copy from. */
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
+/** A session copy's or marker's predecessor on its mailbox subject. A refusal marker carries none:
+ *  it is no link of its mailbox's predecessor chain. */
+export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
 /** A role copy's stored predecessor: a sequence of the current stream history below the copy, or
@@ -118,12 +121,32 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
  * (`sessionContextsHeaderValue`, `parseSessionContextsHeader`).
  */
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
+/**
+ * A refusal marker's count: how many copies to its mailbox fan-out refused since the session last
+ * handled a refusal marker there, from 1 to SEQUENCE_MAX in a sequence's form, 1 to 20 decimal
+ * digits with no leading zero. The marker's id derives from it and from `Envoy-Refusal-First`
+ * (`fanoutMarkerId`). No other item carries it.
+ */
+export const REFUSAL_COUNT_HEADER = "Envoy-Refusal-Count";
+/** The time of the first of the refusals a refusal marker counts, in milliseconds since the Unix
+ *  epoch: `0` or a decimal with no leading zero, at most REFUSAL_TIME_MAX_MS. No other item
+ *  carries it. */
+export const REFUSAL_FIRST_HEADER = "Envoy-Refusal-First";
+/** The time of the latest of the refusals a refusal marker counts, in `Envoy-Refusal-First`'s form
+ *  and never before it. No other item carries it. */
+export const REFUSAL_LAST_HEADER = "Envoy-Refusal-Last";
+/** The limit the latest of a refusal marker's refusals hit, one of REFUSAL_LIMITS. No other item
+ *  carries it. */
+export const REFUSAL_LIMIT_HEADER = "Envoy-Refusal-Limit";
 
-/** The age fan-out gives each session copy and marker. */
+/** The age fan-out gives each session copy and each marker but a refusal marker. */
 export const FANOUT_COPY_TTL = "72h";
 /** The age the role service gives each role copy: none, since it deletes a role copy only once
  *  the copy is settled. */
 export const ROLE_COPY_TTL = "never";
+/** The age fan-out gives a refusal marker: none, since fan-out deletes it once the session's
+ *  handled position passes it. */
+export const REFUSAL_MARKER_TTL = "never";
 /** The `Nats-Msg-Id` prefix of every fan-out write to ENVOY_MAILBOXES. */
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 /** The `Nats-Msg-Id` prefix of a role copy, before its publication digest. */
@@ -137,8 +160,14 @@ export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
 export const MAILBOX_KINDS = ["session", "role"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
-export const MARKER_KINDS = ["registration", "rebuild_complete", "gap"] as const;
+export const MARKER_KINDS = ["registration", "rebuild_complete", "gap", "refusal"] as const;
 export type MarkerKind = (typeof MARKER_KINDS)[number];
+/** The limits fan-out refuses a copy at, which a refusal marker names in `Envoy-Refusal-Limit`:
+ *  `copies`, the number of a mailbox's copies (1,024), and `bytes`, their size as published
+ *  (4 MiB). */
+export const REFUSAL_LIMITS = ["copies", "bytes"] as const;
+/** A limit of REFUSAL_LIMITS. */
+export type RefusalLimit = (typeof REFUSAL_LIMITS)[number];
 /** The gap kinds a session mailbox's gap marker names. A `context_unknown` marker also names its
  *  context and its loss (`Envoy-Gap-Context`, `Envoy-Gap-Loss`). */
 export const SESSION_GAP_KINDS = [
@@ -227,6 +256,11 @@ export function isGapLossHeader(value: string): boolean {
   return isDigestHex(value);
 }
 
+/** Whether `value` is an `Envoy-Refusal-Limit` value, one of REFUSAL_LIMITS. */
+function isRefusalLimit(value: string): value is RefusalLimit {
+  return (REFUSAL_LIMITS as readonly string[]).includes(value);
+}
+
 /** Whether `value` is an `Envoy-Origin-Project`: empty for a source of no project, else a
  *  project key. */
 function isOriginProject(value: string): boolean {
@@ -262,6 +296,18 @@ export function parseSequence(value: string): bigint | undefined {
   if (!DECIMAL.test(value) || value.length > DIGITS_U64) return undefined;
   const seq = BigInt(value);
   return seq <= SEQUENCE_MAX ? seq : undefined;
+}
+
+/** The latest time `Envoy-Refusal-First` and `Envoy-Refusal-Last` name, in milliseconds since the
+ *  Unix epoch: the last whole millisecond of the largest stored time a stream keeps, a signed
+ *  64-bit count of nanoseconds. */
+export const REFUSAL_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
+
+/** The time an `Envoy-Refusal-First` or `Envoy-Refusal-Last` value names, or undefined for
+ *  anything but `0` or a decimal with no sign and no leading zero, at most REFUSAL_TIME_MAX_MS. */
+function parseRefusalTime(value: string): bigint | undefined {
+  const ms = parseSequence(value);
+  return ms !== undefined && ms <= BigInt(REFUSAL_TIME_MAX_MS) ? ms : undefined;
 }
 
 /**
@@ -767,20 +813,22 @@ function checkCopyCommon(originSubject: string, originProject: string, mailboxSt
 }
 
 /**
- * The lines every fan-out write opens with, the lines NATS reads, in this order: `Nats-TTL: 72h`,
+ * The lines every fan-out write opens with, the lines NATS reads, in this order: `Nats-TTL`
+ * (`ttl`: FANOUT_COPY_TTL, or REFUSAL_MARKER_TTL on a refusal marker),
  * `Nats-Msg-Id: envoy-fanout:<id>` (with `:<nonce>` on a retry under a nonce), and the mailbox
  * fence's `Nats-Expected-Last-Subject-Sequence` (`fenceSeq`) and
  * `Nats-Expected-Last-Subject-Sequence-Subject` (the fence subject of `fencePartition`). A copy and
  * a marker share them, so both carry them in one order and form.
  */
 function fanoutWriterHeaders(
+  ttl: string,
   id: string,
   nonce: string | undefined,
   fencePartition: bigint,
   fenceSeq: bigint
 ): [string, string][] {
   return [
-    [NATS_TTL_HEADER, FANOUT_COPY_TTL],
+    [NATS_TTL_HEADER, ttl],
     [
       NATS_MSG_ID_HEADER,
       `${FANOUT_MSG_ID_PREFIX}${id}${nonce === undefined ? "" : `${NONCE_SEPARATOR}${nonce}`}`,
@@ -821,7 +869,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
   const digest = publicationDigest(input.sender, input.publicationId, input.sourceSubject);
   const id = copyId(digest, input.mailboxSubject);
   return [
-    ...fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq),
+    ...fanoutWriterHeaders(FANOUT_COPY_TTL, id, input.nonce, input.fencePartition, input.fenceSeq),
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.sourceSubject],
     [ORIGIN_PROJECT_HEADER, input.originProject],
@@ -833,11 +881,12 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
 }
 
 /** The kinds of marker fan-out writes into a session mailbox: a registration, the end of a
- *  partition's rebuild, and each session gap kind, which a gap marker carries in `Envoy-Gap-Kind`
- *  under `Envoy-Marker: gap`. */
+ *  partition's rebuild, the copies fan-out refused to the mailbox, and each session gap kind, which
+ *  a gap marker carries in `Envoy-Gap-Kind` under `Envoy-Marker: gap`. */
 export type FanoutMarkerKind =
   | "registration"
   | "rebuild_complete"
+  | "refusal"
   | (typeof SESSION_GAP_KINDS)[number];
 
 /**
@@ -872,6 +921,14 @@ export interface FanoutMarkerInput {
    *  `Envoy-Gap-Context` and `Envoy-Gap-Loss`. */
   readonly gapContext?: string;
   readonly gapLoss?: string;
+  /** A refusal marker's count of refused copies and the time of the first of them, in milliseconds
+   *  since the Unix epoch, which its id derives from, and the time of the latest of them and the
+   *  limit it hit. It carries the four in `Envoy-Refusal-Count`, `Envoy-Refusal-First`,
+   *  `Envoy-Refusal-Last` and `Envoy-Refusal-Limit`; an absent time is 0, the epoch. */
+  readonly refusalCount?: bigint;
+  readonly refusalFirstMs?: bigint;
+  readonly refusalLastMs?: bigint;
+  readonly refusalLimit?: RefusalLimit;
   /** The partition whose mailbox fence the publish checks, and the fence's sequence. */
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
@@ -913,6 +970,12 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const rebuild = (input.recoveryId ?? "") !== "";
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
   const loss = gapContext !== "" || gapLoss !== "";
+  const refusalCount = input.refusalCount ?? 0n;
+  const refusalFirstMs = input.refusalFirstMs ?? 0n;
+  const refusalLastMs = input.refusalLastMs ?? 0n;
+  const refusalLimit: string = input.refusalLimit ?? "";
+  const refusal =
+    refusalCount !== 0n || refusalFirstMs !== 0n || refusalLastMs !== 0n || refusalLimit !== "";
   if (input.kind === "registration") {
     if (
       !isStreamId(sourceStreamId) ||
@@ -924,16 +987,34 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       !isStreamId(notificationsStreamId) ||
       rebuild ||
       gap ||
-      loss
+      loss ||
+      refusal
     ) {
       throw new TypeError(
-        "a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
+        "a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap, loss or refusal"
       );
     }
   } else if (input.kind === "rebuild_complete") {
-    if (!RECOVERY_ID.test(input.recoveryId ?? "") || registration || gap || loss) {
+    if (!RECOVERY_ID.test(input.recoveryId ?? "") || registration || gap || loss || refusal) {
       throw new TypeError(
-        "a rebuild_complete marker names its recovery id, and no registration record, gap or loss"
+        "a rebuild_complete marker names its recovery id, and no registration record, gap, loss or refusal"
+      );
+    }
+  } else if (input.kind === "refusal") {
+    if (
+      refusalCount < 1n ||
+      refusalCount > SEQUENCE_MAX ||
+      refusalFirstMs < 0n ||
+      refusalLastMs < refusalFirstMs ||
+      refusalLastMs > BigInt(REFUSAL_TIME_MAX_MS) ||
+      !isRefusalLimit(refusalLimit) ||
+      registration ||
+      rebuild ||
+      gap ||
+      loss
+    ) {
+      throw new TypeError(
+        "a refusal marker names a count from 1 to SEQUENCE_MAX, the times of its first and its latest refusal from 0 to REFUSAL_TIME_MAX_MS, the latest no earlier than the first, and a limit of REFUSAL_LIMITS, and no registration record, recovery, gap or loss"
       );
     }
   } else if (input.kind === "context_unknown") {
@@ -942,16 +1023,24 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       !isGapLossHeader(gapLoss) ||
       registration ||
       rebuild ||
-      gap
+      gap ||
+      refusal
     ) {
       throw new TypeError(
-        "a context_unknown marker names its context id and its loss identity, each 64 lowercase hex characters, and no registration record, recovery or gap position"
+        "a context_unknown marker names its context id and its loss identity, each 64 lowercase hex characters, and no registration record, recovery, gap position or refusal"
       );
     }
   } else if (isSessionGapKind(input.kind)) {
-    if (!isStreamId(gapStreamId) || gapFirstSeq < 1n || registration || rebuild || loss) {
+    if (
+      !isStreamId(gapStreamId) ||
+      gapFirstSeq < 1n ||
+      registration ||
+      rebuild ||
+      loss ||
+      refusal
+    ) {
       throw new TypeError(
-        "a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery or loss"
+        "a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery, loss or refusal"
       );
     }
   } else {
@@ -965,12 +1054,15 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
  * carries and the identity of ENVOY_NOTIFICATIONS under which fan-out resolved that pair, under a
  * tag of its own. Every other marker's is SHA-256 over `FANOUT_MARKER_ID_TAG`, the marker's kind,
  * the inputs of its kind and its mailbox subject, framed as every native digest is
- * (`fanoutMarkerDigest`): a rebuild_complete marker's recovery id, a `context_unknown` marker's
- * loss identity, as its 32 bytes, as a copy's id takes its publication digest, and any other gap
- * marker's stream identity and first sequence. So a retried registration, rebuild or gap writes
- * the same id into the same mailbox, and the duplicate window stores it once, while each
- * mailbox's marker has an id of its own, a change of a registration's pair or a later loss of one
- * context another. The Go twin is `native.FanoutMarkerID`.
+ * (`fanoutMarkerDigest`): a rebuild_complete marker's recovery id, a refusal marker's count and
+ * first time, each as a sequence, a `context_unknown` marker's loss identity, as its 32 bytes, as a
+ * copy's id takes its publication digest, and any other gap marker's stream identity and first
+ * sequence. So a retried registration, rebuild, refusal marker or gap writes the same id into the
+ * same mailbox, and the duplicate window stores it once, while each mailbox's marker has an id of
+ * its own, a change of a registration's pair, a refusal marker that counts more refusals or a later
+ * loss of one context another. A refusal marker's frame carries each input of its id, republished
+ * or in a catch-up frame, so a library computes the id from the frame. The Go twin is
+ * `native.FanoutMarkerID`.
  */
 export function fanoutMarkerId(input: FanoutMarkerInput): string {
   checkFanoutMarker(input);
@@ -987,23 +1079,28 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
   const kindInputs =
     input.kind === "rebuild_complete"
       ? [input.recoveryId as string]
-      : input.kind === "context_unknown"
-        ? [{ digest: input.gapLoss as string }]
-        : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+      : input.kind === "refusal"
+        ? [input.refusalCount as bigint, input.refusalFirstMs ?? 0n]
+        : input.kind === "context_unknown"
+          ? [{ digest: input.gapLoss as string }]
+          : [input.gapStreamId as string, input.gapFirstSeq as bigint];
   return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
 }
 
 /**
  * The header block fan-out writes on a marker, in this order: the lines `buildFanoutCopyHeader`
- * opens a copy with (`Nats-TTL: 72h`, `Nats-Msg-Id: envoy-fanout:<marker id>` with `:<nonce>` on
- * a re-store under a nonce, and the mailbox fence's `Nats-Expected-Last-Subject-Sequence` and
+ * opens a copy with (`Nats-TTL: 72h`, or `Nats-TTL: never` on a refusal marker,
+ * `Nats-Msg-Id: envoy-fanout:<marker id>` with `:<nonce>` on a re-store under a nonce, and the
+ * mailbox fence's `Nats-Expected-Last-Subject-Sequence` and
  * `Nats-Expected-Last-Subject-Sequence-Subject`), then `Envoy-Mailbox-Stream-Id`, `Envoy-Marker`,
- * and a registration marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` or a gap marker's
- * `Envoy-Gap-Kind`, which a `context_unknown` marker follows with `Envoy-Gap-Context` and
- * `Envoy-Gap-Loss`. It carries no `Envoy-Publication-Digest`, origin or `Envoy-Session-Contexts`
- * line, so `decodeFrame` takes it as the marker it is, and its block keeps `copyHeaderMaxBytes` of
- * every context cap. It refuses a marker `fanoutMarkerId` refuses, a mailbox stream id that is no
- * stream id and a nonce that is no random id. The Go twin is `native.BuildFanoutMarkerHeader`.
+ * and a registration marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`, a refusal marker's
+ * `Envoy-Refusal-Count`, `Envoy-Refusal-First`, `Envoy-Refusal-Last` and `Envoy-Refusal-Limit`, or
+ * a gap marker's `Envoy-Gap-Kind`, which a `context_unknown` marker follows with
+ * `Envoy-Gap-Context` and `Envoy-Gap-Loss`. It carries no `Envoy-Publication-Digest`, origin,
+ * `Envoy-Session-Contexts` or `Envoy-Mailbox-Predecessor` line, so `decodeFrame` takes it as the
+ * marker it is, and its block keeps `copyHeaderMaxBytes` of every context cap. It refuses a marker
+ * `fanoutMarkerId` refuses, a mailbox stream id that is no stream id and a nonce that is no random
+ * id. The Go twin is `native.BuildFanoutMarkerHeader`.
  */
 export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders {
   const id = fanoutMarkerId(input);
@@ -1014,7 +1111,8 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
   const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
-  const headers = fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq);
+  const ttl = input.kind === "refusal" ? REFUSAL_MARKER_TTL : FANOUT_COPY_TTL;
+  const headers = fanoutWriterHeaders(ttl, id, input.nonce, input.fencePartition, input.fenceSeq);
   headers.push(
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
@@ -1023,6 +1121,13 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
     headers.push(
       [SOURCE_STREAM_ID_HEADER, input.sourceStreamId as string],
       [SOURCE_SEQ_HEADER, formatSequence(input.sourceSeq as bigint)]
+    );
+  } else if (input.kind === "refusal") {
+    headers.push(
+      [REFUSAL_COUNT_HEADER, formatSequence(input.refusalCount as bigint)],
+      [REFUSAL_FIRST_HEADER, (input.refusalFirstMs ?? 0n).toString()],
+      [REFUSAL_LAST_HEADER, (input.refusalLastMs ?? 0n).toString()],
+      [REFUSAL_LIMIT_HEADER, input.refusalLimit as RefusalLimit]
     );
   } else if (gapKind !== undefined) {
     headers.push([GAP_KIND_HEADER, gapKind]);
@@ -1115,6 +1220,22 @@ export interface MarkerSource {
   readonly seq: bigint;
 }
 
+/**
+ * The refusals a refusal marker reports for its mailbox, and no refused message: how many copies to
+ * the mailbox fan-out refused since the session last handled a refusal marker there (`count`, from
+ * `Envoy-Refusal-Count`), the times of the first and the latest of them in milliseconds since the
+ * Unix epoch (`first_ms` and `last_ms`, from `Envoy-Refusal-First` and `Envoy-Refusal-Last`), and
+ * the limit the latest hit (`limit`, from `Envoy-Refusal-Limit`). The marker's id derives from its
+ * mailbox subject, `count` and `first_ms` (`fanoutMarkerId`), so a library computes it from either
+ * frame of the marker. The Go twin is `native.RefusedCopies`.
+ */
+export interface MarkerRefusal {
+  readonly count: bigint;
+  readonly first_ms: bigint;
+  readonly last_ms: bigint;
+  readonly limit: RefusalLimit;
+}
+
 export type FrameItem =
   | { readonly type: "copy"; readonly copy: FrameCopy }
   | {
@@ -1123,6 +1244,7 @@ export type FrameItem =
       readonly marker_source: MarkerSource;
     }
   | { readonly type: "marker"; readonly marker: "rebuild_complete" }
+  | { readonly type: "marker"; readonly marker: "refusal"; readonly refusal: MarkerRefusal }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
 export interface RoleFrameRequest {
@@ -1193,6 +1315,13 @@ const GAP_HEADERS = [
   GAP_THROUGH_HEADER,
   ...LOSS_HEADERS,
 ];
+/** The headers a refusal marker alone carries. */
+const REFUSAL_HEADERS = [
+  REFUSAL_COUNT_HEADER,
+  REFUSAL_FIRST_HEADER,
+  REFUSAL_LAST_HEADER,
+  REFUSAL_LIMIT_HEADER,
+];
 /** The stored copy's `Envoy-` headers a service frame carries over, in the order it writes them. */
 const ITEM_HEADERS = [
   PUBLICATION_DIGEST_HEADER,
@@ -1204,6 +1333,7 @@ const ITEM_HEADERS = [
   ROLE_PREDECESSOR_HEADER,
   MARKER_HEADER,
   ...GAP_HEADERS,
+  ...REFUSAL_HEADERS,
 ];
 /** ITEM_HEADERS but `Envoy-Gap-Kind`: a withheld gap names none of the withheld copy's own
  *  headers, so no origin, publication digest, session contexts or source reaches its reader. */
@@ -1312,17 +1442,44 @@ function readWithheld(map: Map<string, string>, sequence: bigint, body: Uint8Arr
   return { type: "gap", gap: { kind: "withheld", first_seq: firstSeq } };
 }
 
-/** The item a stored copy's `Envoy-` headers describe. A data copy carries no gap header but the
- *  retention gap's `Envoy-Gap-Kind`, where `gapBefore` says its frame carries one. */
+/**
+ * A refusal marker's refusals: `Envoy-Refusal-Count`, a sequence above 0; `Envoy-Refusal-First` and
+ * `Envoy-Refusal-Last`, each a time `parseRefusalTime` reads, the latest no earlier than the first;
+ * and `Envoy-Refusal-Limit`, one of REFUSAL_LIMITS. The marker is no link of its mailbox's
+ * predecessor chain and has an empty body, so `Envoy-Mailbox-Predecessor`, a missing header, any
+ * other value and a body are refused.
+ */
+function readRefusal(map: Map<string, string>, body: Uint8Array): MarkerRefusal {
+  forbid(map, [MAILBOX_PREDECESSOR_HEADER]);
+  const count = requiredSequence(map, REFUSAL_COUNT_HEADER);
+  if (count < 1n) refuse("invalid_header", REFUSAL_COUNT_HEADER);
+  const time = (name: string) => {
+    const ms = parseRefusalTime(required(map, name));
+    if (ms === undefined) refuse("invalid_header", name);
+    return ms;
+  };
+  const firstMs = time(REFUSAL_FIRST_HEADER);
+  const lastMs = time(REFUSAL_LAST_HEADER);
+  if (lastMs < firstMs) refuse("invalid_header", REFUSAL_LAST_HEADER);
+  const limit = requiredValue(map, REFUSAL_LIMIT_HEADER, isRefusalLimit) as RefusalLimit;
+  if (body.length > 0) refuse("forbidden_body", MARKER_HEADER);
+  return { count, first_ms: firstMs, last_ms: lastMs, limit };
+}
+
+/** The item a stored copy's `Envoy-` headers describe, with `body`, its message's. A data copy
+ *  carries no gap header but the retention gap's `Envoy-Gap-Kind`, where `gapBefore` says its frame
+ *  carries one, and no item but a refusal marker carries a refusal header. */
 function readItem(
   map: Map<string, string>,
   mailbox: MailboxKind,
   subject: string,
   sequence: bigint,
   streamId: string,
-  gapBefore: boolean
+  gapBefore: boolean,
+  body: Uint8Array
 ): FrameItem {
   const marker = map.get(MARKER_HEADER);
+  if (marker !== "refusal") forbid(map, REFUSAL_HEADERS);
   if (marker === undefined) {
     forbid(
       map,
@@ -1353,8 +1510,8 @@ function readItem(
       },
     };
   }
-  // A role mailbox holds role copies and the role service's gap markers; registration and
-  // rebuild markers are fan-out's, in session mailboxes.
+  // A role mailbox holds role copies and the role service's gap markers; registration, rebuild
+  // and refusal markers are fan-out's, in session mailboxes.
   if (
     !(MARKER_KINDS as readonly string[]).includes(marker) ||
     (mailbox === "role" && marker !== "gap")
@@ -1383,6 +1540,10 @@ function readItem(
   if (marker === "rebuild_complete") {
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
+  }
+  if (marker === "refusal") {
+    forbid(map, GAP_HEADERS);
+    return { type: "marker", marker, refusal: readRefusal(map, body) };
   }
   const kinds: readonly string[] = mailbox === "session" ? SESSION_GAP_KINDS : ROLE_GAP_KINDS;
   const kind = requiredValue(map, GAP_KIND_HEADER, (value) => kinds.includes(value)) as GapKind;
@@ -1502,7 +1663,7 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
     gapBefore =
       sessionCatchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
     if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
-    item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
+    item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined, body);
   }
   // A live role frame's predecessor is its copy's stored one, which witnesses stored order.
   if (kind === "role" && lastSequence !== rolePredecessor) {
@@ -1553,10 +1714,13 @@ function attempt<T>(run: () => T): FrameResult<T> {
  * a withheld gap in the place of a copy catch-up withholds, `Envoy-Gap-Kind: withheld` with
  * `Envoy-Gap-First-Seq` equal to its own `Nats-Sequence` and none of the copy's own `Envoy-`
  * headers, which it gives as its item, a gap at that sequence; `withheld` on any other frame is
- * refused, and so is a body on a withheld gap (`forbidden_body`). The body is judged for that
- * alone: a copy's body is its envelope, which the envelope's decoder reads. A header of neither
- * family is refused; an `Envoy-` header the contract does not name is passed over, so a writer can
- * add one without breaking a deployed reader.
+ * refused, and so is a body on a withheld gap (`forbidden_body`). A refusal marker is a session
+ * mailbox's alone, republished or in a session catch-up frame: it carries its four
+ * `Envoy-Refusal-` headers, which no other item carries, and neither `Envoy-Mailbox-Predecessor`
+ * nor a body (`forbidden_body`), and it gives them as its item's `refusal`. The body is judged for
+ * those two alone: a copy's body is its envelope, which the envelope's decoder reads. A header of
+ * neither family is refused; an `Envoy-` header the contract does not name is passed over, so a
+ * writer can add one without breaking a deployed reader.
  */
 export function decodeFrame(headers: NativeHeaders, body: Uint8Array): FrameResult<NativeFrame> {
   return attempt(() => decode(headers, body));
@@ -1600,7 +1764,7 @@ export type ServiceFrameInput =
     };
 
 // The builder writes a header block alone: its body is the stored copy's, which no frame judges but
-// a withheld gap's, and that one is empty.
+// a withheld gap's and a refusal marker's, and those are empty.
 const NO_BODY = new Uint8Array(0);
 
 /**
@@ -1608,19 +1772,20 @@ const NO_BODY = new Uint8Array(0);
  * `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`, `Nats-Last-Sequence`,
  * `Envoy-Mailbox-Stream-Id` (the read stream's), `Envoy-Frame`, `Envoy-Frame-Request`, then the
  * stored copy's own `Envoy-` headers this contract names, unchanged, in ITEM_HEADERS' order, a
- * session copy's `Envoy-Session-Contexts` among them, and last, on a catch-up frame that carries
- * the read's retention gap, `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, the copy's own
- * sequence. A catch-up frame that stands as a withheld gap carries none of the stored copy's
- * `Envoy-` headers and ends with `Envoy-Gap-Kind: withheld` and `Envoy-Gap-First-Seq`, the
- * withheld copy's sequence; its message has an empty body. A catch-up frame's `Nats-Last-Sequence`
- * is the request chain's previous frame; a role frame's is the copy's stored
- * `Envoy-Role-Predecessor`, so a role frame of a copy without one is refused. The stored copy's
- * `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not carried, nor an `Envoy-` header the
- * contract does not name, so the block keeps `serviceFrameHeaderMaxBytes` of the cap the copy was
- * written under. A stored copy the frame's decoder would refuse is refused here, naming the same
- * header, and so is a retention gap or a withheld gap on any frame but a catch-up frame of a
- * session mailbox's data copy: a withheld gap in the place of a role mailbox's copy is refused for
- * its `Nats-Subject`, and one in the place of a marker for its `Envoy-Marker`.
+ * session copy's `Envoy-Session-Contexts` and a refusal marker's `Envoy-Refusal-` headers among
+ * them, and last, on a catch-up frame that carries the read's retention gap,
+ * `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, the copy's own sequence. A catch-up frame
+ * that stands as a withheld gap carries none of the stored copy's `Envoy-` headers and ends with
+ * `Envoy-Gap-Kind: withheld` and `Envoy-Gap-First-Seq`, the withheld copy's sequence; its message
+ * has an empty body. A catch-up frame's `Nats-Last-Sequence` is the request chain's previous frame;
+ * a role frame's is the copy's stored `Envoy-Role-Predecessor`, so a role frame of a copy without
+ * one is refused. The stored copy's `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not
+ * carried, nor an `Envoy-` header the contract does not name, so the block keeps
+ * `serviceFrameHeaderMaxBytes` of the cap the copy was written under. A stored copy the frame's
+ * decoder would refuse is refused here, naming the same header, and so is a retention gap or a
+ * withheld gap on any frame but a catch-up frame of a session mailbox's data copy: a withheld gap in
+ * the place of a role mailbox's copy is refused for its `Nats-Subject`, and one in the place of a
+ * marker for its `Envoy-Marker`.
  */
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
