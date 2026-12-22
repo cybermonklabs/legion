@@ -41,7 +41,8 @@ const fakeClaudeEnv = "LEGION_TEST_FAKE_CLAUDE"
 const fakeClaudeGateEnv = "FAKE_CLAUDE_GATE"
 
 // fakeClaudeGateDeadlineEnv names, in RFC 3339 with nanoseconds, the moment a replay stops waiting
-// for the gate: the moment the rig's own waits give up (deadlineWait).
+// for the gate: the test binary's deadline less deadlineMargin (deadlineWait), which no wait of the
+// rig outlasts.
 const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 
 // stopClock is a Config.Clock for a row that reads the bridge's stop against the bounds the bridge
@@ -1022,10 +1023,10 @@ func replay(record *os.File, file string, write func([]byte)) {
 }
 
 // waitForGate waits for the test to open the gate, and answers at once when none is set. Its one
-// bound is the moment the rig's own waits give up (fakeClaudeGateDeadlineEnv): a test a loaded
-// machine makes slow to open the gate still opens it first, and one that never does fails by name
-// at its own wait, the held line never written, rather than reading a line the gate let through on
-// its own.
+// bound is the test binary's deadline less deadlineMargin (fakeClaudeGateDeadlineEnv), which no
+// wait of the rig outlasts: a test a loaded machine makes slow to open the gate still opens it
+// first, and one that never does fails by name at its own wait, the held line never written,
+// rather than reading a line the gate let through on its own.
 func waitForGate(record *os.File) bool {
 	gate := os.Getenv(fakeClaudeGateEnv)
 	if gate == "" {
@@ -1056,6 +1057,14 @@ type rig struct {
 	gate    string
 	done    chan int
 	stopped context.CancelFunc
+	// read is closed once the bridge's output is read to its end. closing, closed by the rig's
+	// cleanup, has that read drop the frames no test takes any more, so it ends however many are
+	// left unread.
+	read, closing chan struct{}
+	// failures is what the rig's goroutines found wrong, for the rig's cleanup to report on the
+	// test's goroutine: a goroutine that calls t once its test has returned panics the test binary.
+	mu       sync.Mutex
+	failures []string
 }
 
 // newRig runs one bridge over the fake Claude Code, with the environment a pane gives it, less the
@@ -1117,48 +1126,55 @@ func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Con
 		configure(&cfg)
 	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
-		log: logged, done: make(chan int, 1)}
+		log: logged, done: make(chan int, 1), read: make(chan struct{}), closing: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopped = cancel
 	go func() {
+		defer close(r.read)
+		// However this read ends, the rest of the output is drained, so no write of the bridge's
+		// waits on a reader that stopped.
+		defer func() { _, _ = io.Copy(io.Discard, outR) }()
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
 		var chunks shimwire.Reassembler
 		for scanner.Scan() {
 			var frame map[string]any
 			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
-				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
+				r.failed("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
 			if frame["type"] == "rpc_chunk" {
 				var chunk shimwire.RPCChunk
 				if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
-					t.Errorf("decode shim chunk: %v", err)
+					r.failed("decode shim chunk: %v", err)
 					return
 				}
 				whole, err := chunks.Push(chunk)
 				if err != nil {
-					t.Errorf("reassemble shim frame: %v", err)
+					r.failed("reassemble shim frame: %v", err)
 					return
 				}
 				if whole == nil {
 					continue
 				}
 				if err := json.Unmarshal(whole, &frame); err != nil {
-					t.Errorf("decode reassembled shim frame: %v", err)
+					r.failed("decode reassembled shim frame: %v", err)
 					return
 				}
 			}
-			r.frames <- frame
+			select {
+			case r.frames <- frame:
+			case <-r.closing:
+			}
 		}
 		if err := scanner.Err(); err != nil {
-			t.Errorf("read shim frames: %v", err)
+			r.failed("read shim frames: %v", err)
 		}
 	}()
 	go func() {
 		code, err := Run(ctx, cfg)
 		if err != nil {
-			t.Errorf("Run: %v", err)
+			r.failed("Run: %v", err)
 		}
 		_ = outW.Close()
 		r.done <- code
@@ -1166,13 +1182,33 @@ func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Con
 	t.Cleanup(func() {
 		cancel()
 		_ = inW.Close()
+		close(r.closing)
+		wait := rigWait(t)
+		bound := time.After(wait)
 		select {
 		case <-r.done:
-		case <-time.After(deadlineWait(t)):
-			t.Errorf("the bridge did not end, %s before the test binary's deadline", deadlineMargin)
+			select {
+			case <-r.read:
+			case <-bound:
+				t.Errorf("the bridge ended, but its output was not read to its end within %s of its stop", wait)
+			}
+		case <-bound:
+			t.Errorf("the bridge did not end within %s of its stop; the bridge logged:\n%s", wait, r.log)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, failure := range r.failures {
+			t.Error(failure)
 		}
 	})
 	return r
+}
+
+// failed keeps a failure one of the rig's goroutines found, which the rig's cleanup reports.
+func (r *rig) failed(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
 
 // rigEnviron is the test process's environment without the variables that name a daemon to report
@@ -1197,14 +1233,15 @@ func (r *rig) send(frame shimwire.Frame) {
 }
 
 // nextRaw is the next frame the bridge wrote, pane summaries (tool_execution_start) included,
-// waited for until deadlineMargin before the test binary's deadline (deadlineWait).
+// waited for for rigWait.
 func (r *rig) nextRaw() map[string]any {
 	r.t.Helper()
+	wait := rigWait(r.t)
 	select {
 	case frame := <-r.frames:
 		return frame
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge wrote nothing, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(wait):
+		r.t.Fatalf("the bridge wrote nothing within %s; the bridge logged:\n%s", wait, r.log)
 		return nil
 	}
 }
@@ -1289,12 +1326,12 @@ func (r *rig) recorded() string {
 	return string(raw)
 }
 
-// waitFor waits for holds until deadlineMargin before the test binary's deadline (deadlineWait),
-// failing with what it waited for.
+// waitFor waits for holds for rigWait, failing with what it waited for.
 func (r *rig) waitFor(what string, holds func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(deadlineWait(r.t), 5*time.Millisecond, holds) {
-		r.t.Fatalf("waited for %s until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", what, deadlineMargin, r.log, r.recorded())
+	wait := rigWait(r.t)
+	if !testwait.Holds(wait, 5*time.Millisecond, holds) {
+		r.t.Fatalf("waited %s for %s; the bridge logged:\n%s\nClaude Code recorded:\n%s", wait, what, r.log, r.recorded())
 	}
 }
 
@@ -1336,6 +1373,7 @@ type inboxClient struct {
 	t       *testing.T
 	conn    net.Conn
 	answers *bufio.Reader
+	log     *lockedBuffer
 }
 
 func (r *rig) dialInbox() *inboxClient {
@@ -1346,7 +1384,7 @@ func (r *rig) dialInbox() *inboxClient {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = conn.Close() })
-	return &inboxClient{t: r.t, conn: conn, answers: bufio.NewReader(conn)}
+	return &inboxClient{t: r.t, conn: conn, answers: bufio.NewReader(conn), log: r.log}
 }
 
 func (c *inboxClient) deliver(id, content string) {
@@ -1361,8 +1399,7 @@ func (c *inboxClient) deliverBlocks(id, content string, blocks []json.RawMessage
 	c.writeLine(InboxDelivery{ID: id, Content: content, Blocks: blocks})
 }
 
-// answer is the inbox's next answer, waited for until deadlineMargin before the test binary's
-// deadline (deadlineWait).
+// answer is the inbox's next answer, waited for for rigWait.
 func (c *inboxClient) answer() InboxAnswer {
 	c.t.Helper()
 	var answer InboxAnswer
@@ -1379,12 +1416,13 @@ func (c *inboxClient) writeLine(v any) {
 
 func (c *inboxClient) readLine(v any) {
 	c.t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(deadlineWait(c.t))); err != nil {
+	wait := rigWait(c.t)
+	if err := c.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
 		c.t.Fatal(err)
 	}
 	line, err := c.answers.ReadBytes('\n')
 	if err != nil {
-		c.t.Fatalf("inbox read %q: %v", line, err)
+		c.t.Fatalf("inbox read %q within %s: %v; the bridge logged:\n%s", line, wait, err, c.log)
 	}
 	if err := json.Unmarshal(line, v); err != nil {
 		c.t.Fatalf("inbox answered %q: %v", line, err)
@@ -2149,18 +2187,22 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	logged := &lockedBuffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: append(os.Environ(), "CLAUDE_CONFIG_DIR="+dir),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
-	done := make(chan int, 1)
+	type ended struct {
+		code int
+		err  error
+	}
+	done := make(chan ended, 1)
 	go func() {
 		code, err := Run(context.Background(), cfg)
-		if err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		done <- code
+		done <- ended{code, err}
 	}()
 	select {
-	case code := <-done:
-		if code != 128+int(syscall.SIGTERM) {
-			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
+	case end := <-done:
+		if end.err != nil {
+			t.Errorf("Run: %v", end.err)
+		}
+		if end.code != 128+int(syscall.SIGTERM) {
+			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", end.code, 128+int(syscall.SIGTERM), logged)
 		}
 	case <-time.After(deadlineWait(t)):
 		// Claude Code still runs, unreaped, under a bridge that never ended.
@@ -2200,12 +2242,26 @@ type lockedBuffer = testlog.Buffer
 // test's alarm panics the binary.
 const deadlineMargin = 30 * time.Second
 
-// deadlineWait is the bound of a wait for something the bridge or the fake Claude Code does: what
-// is left of the test binary's deadline less deadlineMargin. Each of these waits is for a fact, so
-// a step a loaded machine makes slow is waited for, and a fact that never comes fails its row by
-// name before go test's alarm.
+// deadlineWait is the bound of a wait a test makes outside the rig's own (rigWait) for something
+// the bridge or the fake Claude Code does: what is left of the test binary's deadline less
+// deadlineMargin. Each of these waits is for a fact, so a step a loaded machine makes slow is
+// waited for, and a fact that never comes fails its row by name before go test's alarm.
 func deadlineWait(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, deadlineMargin)
+}
+
+// rigWaitBound is how long one wait of the rig (waitFor, nextRaw, end, an inbox client's read and
+// the rig's cleanup among them) waits for one fact of the bridge or the fake Claude Code. A fact
+// that never comes then costs its test this long, not what is left of the test binary's deadline,
+// which every later test's waits would find spent. It is four times the longer of unreadBound and
+// initializeTimeout, the bridge's bounds that a wait of the rig sits through on the wall clock, so
+// a step a loaded machine makes slow is still waited for.
+const rigWaitBound = 4 * max(unreadBound, initializeTimeout)
+
+// rigWait is the bound of one wait of the rig: rigWaitBound, or what is left of the test binary's
+// deadline less deadlineMargin where that is sooner, and 0 where that is spent.
+func rigWait(t *testing.T) time.Duration {
+	return max(testwait.Bounded(t, rigWaitBound, deadlineMargin), 0)
 }
 
 // inboxPathOf is the inbox Claude Code was told, as the fake recorded it.

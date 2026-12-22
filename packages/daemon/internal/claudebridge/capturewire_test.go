@@ -31,11 +31,12 @@ const settledUUID = "77777777-7777-4777-8777-777777777777"
 func (r *rig) end() {
 	r.t.Helper()
 	r.stopped()
+	wait := rigWait(r.t)
 	select {
 	case code := <-r.done:
 		r.done <- code
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge did not end, %s before the test binary's deadline", deadlineMargin)
+	case <-time.After(wait):
+		r.t.Fatalf("the bridge did not end within %s of its stop; the bridge logged:\n%s", wait, r.log)
 	}
 }
 

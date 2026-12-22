@@ -480,9 +480,10 @@ const unreadableProject = "~unreadable"
 // end the bridge.
 func (r *rig) transcriptRead(path string) *os.File {
 	r.t.Helper()
-	end, opened := r.transcriptOpened(path, deadlineWait(r.t))
+	wait := rigWait(r.t)
+	end, opened := r.transcriptOpened(path, wait)
 	if !opened {
-		r.t.Fatalf("waited for the bridge to open the native transcript until %s before the test binary's deadline; the bridge logged:\n%s\nClaude Code recorded:\n%s", deadlineMargin, r.log, r.recorded())
+		r.t.Fatalf("waited %s for the bridge to open the native transcript; the bridge logged:\n%s\nClaude Code recorded:\n%s", wait, r.log, r.recorded())
 	}
 	return end
 }

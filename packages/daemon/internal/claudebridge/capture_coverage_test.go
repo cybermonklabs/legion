@@ -2042,7 +2042,11 @@ func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCas
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = io.WriteString(w, "<html><body><p>"+run.pageMarker+"</p></body></html>")
 	}))
-	page.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "127.0.0.1")}}
+	pageCert, err := ca.issue("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.TLS = &tls.Config{Certificates: []tls.Certificate{pageCert}}
 	page.StartTLS()
 	t.Cleanup(page.Close)
 	run.page = page.URL
@@ -2177,17 +2181,19 @@ func (run *coverageRun) startBridge(argv []string) {
 	done := make(chan struct{})
 	run.cancel, run.done = cancel, done
 	go func() { _, _ = io.Copy(io.Discard, outR) }()
+	var runErr error
 	go func() {
 		defer close(done)
-		if _, err := Run(ctx, cfg); err != nil {
-			t.Errorf("Run: %v", err)
-		}
+		_, runErr = Run(ctx, cfg)
 		_ = outW.Close()
 	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-done:
+			if runErr != nil {
+				t.Errorf("Run: %v", runErr)
+			}
 		case <-time.After(30 * time.Second):
 			t.Errorf("the bridge did not end within 30 s of its stop")
 		}
@@ -2920,12 +2926,11 @@ func newCoverageCA(t *testing.T) *coverageCA {
 	return &coverageCA{cert: cert, key: key, file: file}
 }
 
-// leaf is a certificate for host, signed by the authority.
-func (ca *coverageCA) leaf(t *testing.T, host string) tls.Certificate {
-	t.Helper()
+// issue is a certificate for host, signed by the authority.
+func (ca *coverageCA) issue(host string) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return tls.Certificate{}, err
 	}
 	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: host},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
@@ -2937,9 +2942,9 @@ func (ca *coverageCA) leaf(t *testing.T, host string) tls.Certificate {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
-		t.Fatal(err)
+		return tls.Certificate{}, err
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
 // witness is a proxy that refuses every request after it reads its line, which it hands to seen:
@@ -2983,7 +2988,12 @@ func (ca *coverageCA) witness(t *testing.T, seen func(string), answer func(metho
 				}
 				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 				host, _, _ := net.SplitHostPort(req.Host)
-				tunnel := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, host)}})
+				leaf, err := ca.issue(host)
+				if err != nil {
+					seen("CONNECT " + req.Host + " (no certificate issued: " + err.Error() + ")")
+					return
+				}
+				tunnel := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{leaf}})
 				inner, err := http.ReadRequest(bufio.NewReader(tunnel))
 				if err != nil {
 					seen("CONNECT " + req.Host + " (no request read: " + err.Error() + ")")
