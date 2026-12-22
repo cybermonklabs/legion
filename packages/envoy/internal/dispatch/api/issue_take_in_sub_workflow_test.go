@@ -127,3 +127,36 @@ func TestSubWorkflowTakeInMovesAllChildrenOrNone(t *testing.T) {
 	}
 	stored.requireIssue(t, second, "todo", parent)
 }
+
+func TestSubWorkflowTakeInAcceptsAPlanBeforeTheDeclaringIssueStarts(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, false, false)
+	tree := rig.issue(t, []string{"legion"}, "", "in_progress")
+	parent := rig.issue(t, nil, tree, "todo")
+	child := rig.issue(t, []string{"legion"}, "", "todo")
+	rig.publishRoles(t, tree, architectOf(childStatusArchitect))
+	caller := newBrokerCaller(t)
+	const token = "sub-workflow-before-start-daemon"
+	rig.broker.Says(token, liveDaemonToken(caller.jkt))
+	path := "/api/v2/issues/" + parent + "/take-in"
+	body := map[string]any{
+		"kind": "sub_workflow", "tree": tree, "session": childStatusArchitect,
+		"operation": uuid.NewString(), "parent": parent,
+		"children": []map[string]string{
+			{"child": child, "task": "part", "block_id": "part@1", "manager_role": "architect"},
+		},
+	}
+	send := func() *httptest.ResponseRecorder {
+		req := caller.presenting(t, http.MethodPost, path, token, body)
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		return rig.serve(req)
+	}
+	expectRefusal(t, "generation missing", send(), http.StatusBadRequest, apicode.InvalidIssue.Name(), "generation")
+	body["generation"] = 0
+	wantStatus(t, "generation zero reserved the binding", send(), http.StatusOK)
+	var managedBy, declaring string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select tree, authority_parent from issue_managers where issue_key = $1`, child).
+		Scan(&managedBy, &declaring); err != nil || managedBy != tree || declaring != parent {
+		t.Fatalf("%s manager = %s via %s (%v); want %s via %s", child, managedBy, declaring, err, tree, parent)
+	}
+}
