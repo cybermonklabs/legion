@@ -271,6 +271,9 @@ func (c *Client) missingOnOpen(bucket string, notFound error) error {
 		return notFound
 	}
 	lookup := "KV_" + bucket + " STREAM.INFO"
+	if bucket == CIStateBucket {
+		return namedRequest(lookup, notFound)
+	}
 	if slices.Contains(CopiedBuckets(), bucket) {
 		return namedRequest(lookup, ErrBucketMissing)
 	}
