@@ -431,13 +431,27 @@ theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' rf_step
 
-theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+theorem Rf.openRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
 
 theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Rf X G st) :
     Rf X G (stuckRound st t row r by_) := by
   ok_unfold [Workflow.stuckRound]
+  repeat' rf_step
+
+/-- Go's `tellStuck` (`core/workflow/review.go:468-474` at c2101c3a): a stuck round told on its merge state or on its
+other causes. -/
+theorem Rf.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Rf X G st) :
+    Rf X G (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  exact rf_ite (Rf.tellStuckMergeState h) (Rf.stuckRound h)
+
+/-- Go's `deferredReviewExpired` (`core/workflow/review.go:461-480` at 08819779): the reviewer's row's wait ended, then
+the owner told (`tellStuck`). -/
+theorem Rf.deferredReviewExpired {st : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time} (h : Rf X G st) :
+    Rf X G (deferredReviewExpired st t pr at') := by
+  ok_unfold [Workflow.deferredReviewExpired]
   repeat' rf_step
 
 theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Rf X G st) :
@@ -527,8 +541,36 @@ theorem Rf.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
   ok_unfold [Workflow.rerunStart]
   repeat' rf_step
 
-theorem Rf.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Rf X G st) : Rf X G (oweRerun st ti why) := by
+/-- S3: the start of the first stale step at the merge. Since 08819779 it reads why from the task (`Task.rerunWhy`). -/
+theorem Rf.oweRerun {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (oweRerun st ti) := by
   ok_unfold [Workflow.oweRerun]
+  repeat' rf_step
+
+theorem Rf.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Rf X G st) :
+    Rf X G (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' rf_step
+
+theorem Rf.supersedeReruns {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' rf_step
+
+/-- 08819779: the bind of a task's merge to its own pull request (`bindMergePull`) writes the task alone. -/
+theorem Rf.bindMergePull {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (bindMergePull st ti) := by
+  ok_unfold [Workflow.bindMergePull]
+  repeat' rf_step
+
+/-- 08819779: the join of the stale steps (`bindReruns`) withdraws starts, writes the task and owes the first again. -/
+theorem Rf.bindReruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (bindReruns st ti why stale newCommit) := by
+  ok_unfold [Workflow.bindReruns]
+  repeat' rf_step
+
+/-- A reset's rerun: since 08819779 `bindMergePull`, `bindReruns`, then `tellMerger`. Before `afterEntry`, which since
+a0b5c07f may run it. -/
+theorem Rf.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
   repeat' rf_step
 
 theorem Rf.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Rf X G st) : Rf X G (afterEntry st t step) := by
@@ -540,10 +582,14 @@ theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' rf_step
 
-theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+/-- Since c2101c3a a move on may first bind an approval (`EffectBindApproval`), an effect alone. -/
+theorem Rf.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {hd : String} {pl : Int64} (h : Rf X G st) : Rf X G (moveOnWithApproval st ti c n w hd pl) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' rf_step
+
+theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (moveOn st ti c n w) := Rf.moveOnWithApproval h
 
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
@@ -576,8 +622,13 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
-/-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+/-- The task's round obligation cleared (`clearRound`, since c2101c3a a pair: the episode and the stepping) writes a
+task only. -/
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti).2 := by
+  rw [clearRound_snd]
+  split
+  · exact h
+  · exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
@@ -592,8 +643,8 @@ theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' rf_step
 
-theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (roundOpens st ti by_ w) := by
+theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Rf.openRound h
@@ -616,20 +667,6 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
 
-theorem Rf.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Rf X G st) :
-    Rf X G (withdrawAgentWaits st which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' rf_step
-
-theorem Rf.supersedeReruns {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (supersedeReruns st t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' rf_step
-
-theorem Rf.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : Rf X G st) : Rf X G (rerunAgain st ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' rf_step
-
 theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : Rf X G st) : Rf X G (resetApproval st ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
@@ -637,6 +674,19 @@ theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List
 
 theorem Rf.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Rf X G st) : Rf X G (resetOn st ti o) := by
   ok_unfold [Workflow.resetOn]
+  repeat' rf_step
+
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a): an approval written, or the
+reviewer's step's rerun (`rerunAgain`). -/
+theorem Rf.carryLegacyApproval {st : Stepping} {ti : Nat} {from_ : String} (h : Rf X G st) :
+    Rf X G (carryLegacyApproval st ti from_) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' rf_step
+
+/-- 08819779: the reset of a replacement at the merge (`resetForReplacement`) writes the task, the approval and a row,
+and runs the stale steps again (`bindReruns`). -/
+theorem Rf.resetForReplacement {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (resetForReplacement st ti) := by
+  ok_unfold [Workflow.resetForReplacement]
   repeat' rf_step
 
 theorem Rf.startApproval {st : Stepping} {d : ReviewDecision} {rv : Review} (h : Rf X G st) :
@@ -775,8 +825,12 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact runsKept_of (Rf.settleAttestations hR.rf)
+    -- Since c2101c3a the report may close the round episode it answered last, an effect alone.
+    rcases hout with hout | ⟨f, -, hout⟩
+    · rw [hout]
+      exact runsKept_of (Rf.settleAttestations hR.rf)
+    · rw [hout]
+      exact runsKept_of (rf_emit (Rf.settleAttestations hR.rf))
 
 /-- A stepping whose open runs and generation are the input's keeps the frame. -/
 theorem rf_of_fields {s : State} {st : Stepping} (hr : st.s.openRuns = s.openRuns) (hg : st.s.generation = s.generation) :
@@ -821,13 +875,35 @@ theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | exact runsKept_of (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0))
     | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0)))
 
-/-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
+/-- Since 08819779 the stepping a widened event starts from: its state, or its state after the reset of a replacement at
+the merge of the event's task (`resetForReplacement`), which keeps the input's open runs. -/
+theorem rf_replaced (s : State) (t : Core.Time) (p : PullRequestEvent) (c : Bool) :
+    Rf s.openRuns s.generation (if c = true then resetForReplacement { s, effects := [], «at» := t }
+      (taskIndex s.tasks p.task).1 else { s, effects := [], «at» := t }) := by
+  split
+  · exact Rf.resetForReplacement (rf_init s t)
+  · exact rf_init s t
+
+/-- A widened event's output from a stepping `X` that kept the input's open runs keeps them, as its effects are `X`'s
+followed by the event's. -/
+theorem runsKept_stage {s : State} {X : Stepping} {out : State × List Effect}
+    (hX : Rf s.openRuns s.generation X) (h : RunsKept X.s out) :
+    RunsKept s (out.1, X.effects ++ out.2) :=
+  ⟨h.1.trans hX.1, h.2.trans hX.2⟩
+
+/-- Go's `Step` at a `pull_request` event: since 08819779 the reset of a replacement at the merge of the event's task
+first (`resetForReplacement`), then the gate's own event or S3's widened one on the state it leaves. -/
 theorem pullRequestStep_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestStep s t p) := by
   unfold pullRequestStep
+  dsimp only
+  have hX := rf_replaced s t p (taskIndex s.tasks p.task).2
+  generalize (if (taskIndex s.tasks p.task).2 = true then
+      resetForReplacement { s, effects := [], «at» := t } (taskIndex s.tasks p.task).1
+    else { s, effects := [], «at» := t }) = X at hX ⊢
   split
-  · exact pullRequestEvent_runsKept s t p
-  · exact roundEvent_runsKept s t p
+  · exact runsKept_stage hX (pullRequestEvent_runsKept _ t p)
+  · exact runsKept_stage hX (roundEvent_runsKept _ t p)
 
 /-- An output whose state is a stepping's keeps what that stepping keeps. -/
 theorem runsKept_fst {s : State} {out : State × List Effect} {st : Stepping} (hout : out.1 = st.s)
@@ -884,7 +960,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rows.oweCarriedReruns_induct _ (Rf.joinCarried (Rf.releaseHeldRetro
-    (Rf.endOverRuns (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))) (fun _ _ _ hx => Rf.oweRerun hx)))
+    (Rf.endOverRuns (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t))))))
+    (fun _ _ hx => Rf.oweRerun hx) (fun _ _ hx => Rf.resetForReplacement hx)))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

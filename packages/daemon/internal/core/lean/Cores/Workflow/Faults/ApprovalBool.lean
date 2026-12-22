@@ -426,6 +426,22 @@ theorem control_replaced_here :
       (step replaced reopenedSame).1.pullRequest.resetWhy = replacedWhy (replaced.tasks.getD 0 default) := by
   decide +kernel
 
+/-- PENDING with the same ruling: the settle resets a replacement at the task's merge too (`oweCarriedReruns`, Go
+`core/workflow/approval.go:296-340` at 08819779), so an event that is no pull-request event no longer keeps the
+approval. This is the case of `ApprovalKept.step_kept_off_pull`'s and `step_approval_kept_off_pull`'s restatement. -/
+theorem settle_keeps_replaced_false :
+    ¬ ∀ s e, e.kind ≠ EventPullRequest → (step s e).1.pullRequest.approval = s.pullRequest.approval := fun h => by
+  have e := h replaced (NewSettle 300) (by decide)
+  have f : (step replaced (NewSettle 300)).1.pullRequest.approval ≠ replaced.pullRequest.approval := by
+    decide +kernel
+  exact f e
+
+/-- The control: the copy's settle clears that approval, and keeps one of a task with no replacement. -/
+theorem control_settle_replaced_here :
+    (step replaced (NewSettle 300)).1.pullRequest.approval = { yes := false, head := "" } ∧
+      (step (merging true) (NewSettle 300)).1.pullRequest.approval = (merging true).pullRequest.approval := by
+  decide +kernel
+
 /-- A person's approval of `head` on the reviewer's row. -/
 def approvedAt (head : String) : ReviewDecision :=
   { (default : ReviewDecision) with state := DecisionApproved, head, person := true }
@@ -528,5 +544,17 @@ info: 'Workflow.Faults.ApprovalBool.base_change_keeps_replaced_false' depends on
 info: 'Workflow.Faults.ApprovalBool.control_replaced_here' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms control_replaced_here
+/--
+info: 'Workflow.Faults.ApprovalBool.settle_keeps_replaced_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms settle_keeps_replaced_false
+/--
+info: 'Workflow.Faults.ApprovalBool.control_settle_replaced_here' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_settle_replaced_here
 
 end Workflow.Faults.ApprovalBool

@@ -427,7 +427,7 @@ theorem carry_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : Stri
         rfl
       simp only [hc, Bool.false_eq_true, ↓reduceIte] at hA
       subst hA
-      exact Ak.rerunAgain ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩
+      exact Ak.rerunAgain ⟨rfl, fun _ => hm, hl⟩
 
 /-! ## The pull request through the review's own writes
 
@@ -1024,7 +1024,8 @@ theorem step_frame (s : State) (e : Event) :
     · obtain ⟨A', h, -⟩ := pullRequestStep_review s e.«at» e.pullRequest hc
       exact ⟨A', h⟩
     · exact ⟨_, pullRequestStep_change s e.«at» e.pullRequest hc⟩
-  · exact ⟨_, step_kept_off_pull s e hk⟩
+  · obtain ⟨A', h, -⟩ := step_kept_off_pull s e hk
+    exact ⟨A', h⟩
 
 theorem hold_ne_merge (x y : String) : "hold" ++ "@" ++ x ≠ "merge@" ++ y := by
   intro h
@@ -1099,8 +1100,8 @@ theorem step_yes_only_by_approving_review (s : State) (e : Event) (hno : s.pullR
         · rw [hno] at h; cases h
         · exact Or.inr ⟨hk, hc, hc0, hcond.2.2.2, hcond.2.1.resolve_left hc0, hcond.1, hcond.2.2.1, hw, hh, hcar⟩
       · rw [hno] at hyes; cases hyes
-  · rw [step_approval_kept_off_pull s e hk, hno] at hyes
-    cases hyes
+  · rw [step_approval_kept_off_pull s e hk hyes] at hno
+    cases hno
 
 /-- (3) R13 (v117, D7): a change with no new work, a merge of main extra edits included, leaves the approval as it was,
 or, since S3's Go c2101c3a, carries a pre-upgrade approval to yes at the head the move starts from (`LegacyCarry`).

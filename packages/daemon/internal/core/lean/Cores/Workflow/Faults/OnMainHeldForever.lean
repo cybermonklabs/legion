@@ -75,8 +75,8 @@ theorem refutes_rule : ¬ PullRequestEventRule guarded := by
         (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
     rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
       RoundRules.ite_t hS, RoundRules.ite_t hW]
-  have h1 := h onMainHeld event rfl hc
-  rw [← pull_request_event_rule onMainHeld event rfl hc, guarded_at] at h1
+  have h1 := rule_unreplaced h onMainHeld event rfl hc (by decide +kernel)
+  rw [← pull_request_event_rule_unreplaced onMainHeld event rfl hc (by decide +kernel), guarded_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: at `onMainHeld` and `event` the copy moves `a` on to place 3 with its passed head `h7`, and the plant

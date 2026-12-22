@@ -89,8 +89,8 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
         (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
     rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
       RoundRules.ite_t hS, RoundRules.ite_f hW]
-  have h1 := h (heldAt e) e hk hc
-  rw [← pull_request_event_rule (heldAt e) e hk hc, forever_at, he] at h1
+  have h1 := rule_unreplaced h (heldAt e) e hk hc (by decide +kernel)
+  rw [← pull_request_event_rule_unreplaced (heldAt e) e hk hc (by decide +kernel), forever_at, he] at h1
   exact hne (h1.trans hs)
 
 /-- A plant at an event of time 300 whose facts hold leaves the held task no next move. -/

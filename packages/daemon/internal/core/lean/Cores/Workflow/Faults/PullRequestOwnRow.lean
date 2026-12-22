@@ -231,12 +231,14 @@ theorem moves {s : State} {pr : PullRequest}
   fun he => h0 (he ▸ h)
 
 /-- The plant moves, or ends the hold of, `z` of `s` on a row that is not its own step's: `z`'s own row holds no
-completion. -/
+completion. Since S3's Go 08819779 `MovesOnOwnRow` reads only an event whose task holds no replacement at its merge
+(`resetForReplacement`, `Faults/ReplacementInherits.lean`); each fixture below holds none (`hr`). -/
 theorem refutes_on {s : State} {pr : PullRequest} (hn : namedTask s (eventOf pr).pullRequest = some 0)
     (hJ : ¬ PullRequestRules.Judged (s.tasks.getD 0 default) (stepRow s (s.tasks.getD 0 default)))
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks (eventOf pr).pullRequest.task).1 default) = false)
     (hmv : (todayRow s (eventOf pr)).1.tasks ≠ s.tasks) : ¬ MovesOnOwnRow todayRow := by
   intro hm
-  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl hmv
+  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl rfl hr hmv
   rw [hn] at hti
   obtain rfl := Option.some.inj hti
   exact hJ hJ'
@@ -244,22 +246,22 @@ theorem refutes_on {s : State} {pr : PullRequest} (hn : namedTask s (eventOf pr)
 /-- The plant moves `z` at the implementer's commit on the implementer's row. -/
 theorem refutes_atCommit : ¬ MovesOnOwnRow todayRow :=
   refutes_on (s := atCommit) (pr := pullOf PullRequestOpen "h2") (by decide +kernel) (by decide +kernel)
-    (moves routes.1.2.2.2.1 (by decide +kernel))
+    (by decide +kernel) (moves routes.1.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a closed pull request as work on main on the implementer's row. -/
 theorem refutes_closed : ¬ MovesOnOwnRow todayRow :=
   refutes_on (s := closed) (pr := pullOf PullRequestClosed "h2") (by decide +kernel) (by decide +kernel)
-    (moves routes.2.1.2.2.2.1 (by decide +kernel))
+    (by decide +kernel) (moves routes.2.1.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a pull request merged at another head as work on main on the implementer's row. -/
 theorem refutes_mergedElsewhere : ¬ MovesOnOwnRow todayRow :=
   refutes_on (s := mergedElsewhere) (pr := pullOf PullRequestMerged "h3") (by decide +kernel) (by decide +kernel)
-    (moves routes.2.2.2.2.2.1 (by decide +kernel))
+    (by decide +kernel) (moves routes.2.2.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a pull request closed, its work not on main, as a refusal on the implementer's row. -/
 theorem refutes_closedOff : ¬ MovesOnOwnRow todayRow :=
   refutes_on (s := closedOff) (pr := pullOf PullRequestClosed "h2") (by decide +kernel) (by decide +kernel)
-    refusalRoute.2.2.2.1
+    (by decide +kernel) refusalRoute.2.2.2.1
 
 /-! ## Where the loader's contract on lines holds, the rule changes no answer -/
 

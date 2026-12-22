@@ -760,6 +760,42 @@ theorem Ak.tellMerger {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (tellMerge
       · exact absurd hs (standing_of_nil_line hl)
     · exact Or.inl (Or.inr ⟨_, rfl⟩)
 
+/-- At a task standing at its merge on an open pull request whose approval reads no and whose reset wrote why, the
+merger's mark is the head's own word, whatever it was before: the early return for a pre-upgrade approval
+(`approval.go:151-155` at c2101c3a) reads `resetWhy` empty, and the mark the function writes stands even where it tells
+no one. So the mark is a hold, or a merge on a line with no reviewer's step (`resetForReplacement`'s tell). -/
+theorem tellMerger_marks_reset {st : Stepping} {ti : Nat} {L : List (List LineStep)} {m0 : String}
+    (hs : standing (st.s.tasks.getD ti default) = Merging)
+    (hopen : st.s.pullRequest.state = PullRequestOpen)
+    (hno : st.s.pullRequest.approval.yes = false)
+    (hwhy : (st.s.pullRequest.resetWhy == "") = false)
+    (hl : LineOk L (st.s.tasks.getD ti default).line) :
+    MarkOk m0 L (tellMerger st ti).s.pullRequest.mergerTold := by
+  have hline : (st.s.tasks.getD ti default).line ∈ L := by
+    rcases hl with h | h
+    · exact h
+    · exact absurd hs (standing_of_nil_line h)
+  have hmark : (tellMerger st ti).s.pullRequest.mergerTold =
+      (if ((st.s.tasks.getD ti default).reruns.isEmpty &&
+          (!(rolePlace (st.s.tasks.getD ti default) Reviewer != 0) || st.s.pullRequest.approval.yes)) = true
+        then "merge" else "hold") ++ "@" ++ st.s.pullRequest.head := by
+    unfold Workflow.tellMerger
+    simp only [Id.run, hs, hopen, hno, hwhy, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, Bool.and_false,
+      Bool.false_and, ↓reduceIte]
+    repeat' split
+    all_goals try rfl
+    all_goals (rename_i hq; first | (rw [← (by simpa using hq : _ = _)]) | rfl)
+  rw [hmark, hno, Bool.or_false]
+  split
+  · rename_i hc
+    have hz : rolePlace (st.s.tasks.getD ti default) Reviewer = 0 := by
+      cases hrp : (rolePlace (st.s.tasks.getD ti default) Reviewer != 0)
+      · simpa using hrp
+      · rw [hrp] at hc
+        simp at hc
+    exact Or.inr ⟨⟨_, rfl⟩, (st.s.tasks.getD ti default).line, hline, noReviewerStep_of hz⟩
+  · exact Or.inl (Or.inr ⟨_, rfl⟩)
+
 /-- The held start of a stale step writes the view it is handed (`view`, the task at the step's own place) at its id's
 index: that view stands on a line of the frame. -/
 theorem Ak.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st)
@@ -812,6 +848,30 @@ theorem Ak.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List In
     (h : Ak A st) : Ak A (rerunAgain st ti why stale newCommit) := by
   unfold Workflow.rerunAgain
   exact Ak.tellMerger (Ak.bindReruns (Ak.bindMergePull h))
+
+/-- The reset of a replacement at the task's merge (Go `resetForReplacement`, `core/workflow/approval.go:296-340` at
+08819779, which `pullRequestStep` and `oweCarriedReruns` run): where the state's pull request is the replacement of
+the one the task's merge stood on, it clears the approval (`Approval{}`), writes why, takes the reviewer's decision
+back, binds the reruns and tells the merger; else it changes nothing. So it leaves an approval of the frame that reads
+yes only where the input's did, and the mark stands (`tellMerger_marks_reset`). -/
+theorem Ak.resetForReplacement {st : Stepping} {ti : Nat} (h : Ak A st) :
+    ∃ A', Ak ⟨A', A.mark, A.lines⟩ (resetForReplacement st ti) ∧ (A'.yes = true → A.approval.yes = true) := by
+  have hv : LineOk A.lines (st.s.tasks.getD ti default).line := Ak.lineOk_getD (i := ti) h
+  unfold Workflow.resetForReplacement
+  dsimp only
+  split
+  · exact ⟨A.approval, h, fun hy => hy⟩
+  · next hg =>
+    simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hg
+    refine ⟨{ yes := false, head := "" }, ?_, fun hy => by cases hy⟩
+    have hstand : standing (st.s.tasks.getD ti default) = Merging := by
+      have := hg.1.2.1
+      simpa using this
+    refine Ak.tellMerger (A := ⟨{ yes := false, head := "" }, A.mark, A.lines⟩) (Ak.bindReruns ?_)
+    refine ak_ite ?_ ?_
+    all_goals
+      refine ⟨rfl, fun _ => ?_, linesOk_putTask h.2.2 hv⟩
+      exact Or.inl (Or.inl rfl)
 
 theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st) : Ak A (afterEntry st t step) := by
   ok_unfold [Workflow.afterEntry]
@@ -1113,9 +1173,45 @@ theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : Appr
   · exact approvalKept_of (Ak.enterReady h0 (lineOk_input s ti))
   · exact approvalKept_of (Ak.waitAgent (Ak.forgetRunningAgent (Ak.mootOwed h0)) (lineOk_input s ti))
 
-theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKept s (settle s t) :=
-  approvalKept_of (Ak.returnLacking (Rows.oweCarriedReruns_induct _ (Ak.joinCarried (Ak.releaseHeldRetro
-    (Ak.endOverRuns (Ak.settleAttestations (Ak.releaseVerifying (ak_init s t)))))) (fun _ _ _ hx => Ak.oweRerun hx)))
+/-- The output `out` reads some approval of the frame of `s`'s mark and lines, and reads yes only where `s`'s did.
+Restated for Go 08819779's `resetForReplacement` (old form: `ApprovalKept s out`, the approval kept): the settle
+resets a replacement at the task's merge (`oweCarriedReruns`, Go `core/workflow/approval.go:296-340`), so it clears
+the approval of a task whose merge stood on a pull request a replacement replaced
+(`Faults/ApprovalBool.settle_keeps_replaced_false`). -/
+def ApprovalKeptOrCleared (s : State) (out : State × List Effect) : Prop :=
+  ∃ A', KeptAs ⟨A', s.pullRequest.mergerTold, s.tasks.map (·.line)⟩ out ∧
+    (A'.yes = true → s.pullRequest.approval.yes = true)
+
+/-- A frame of the walk, its approval read against `A`'s: what a stepping keeps once a reset of a replacement can
+clear the approval on the way. -/
+def AkOr (A : Frame) (st : Stepping) : Prop :=
+  ∃ A', Ak ⟨A', A.mark, A.lines⟩ st ∧ (A'.yes = true → A.approval.yes = true)
+
+theorem akOr_of {A : Frame} {st : Stepping} (h : Ak A st) : AkOr A st := by
+  refine ⟨A.approval, ?_, fun hy => hy⟩
+  cases A
+  exact h
+
+theorem AkOr.map {A : Frame} {x y : Stepping} (h : AkOr A x) (hk : ∀ B : Frame, Ak B x → Ak B y) : AkOr A y := by
+  obtain ⟨A', hA, himp⟩ := h
+  exact ⟨A', hk _ hA, himp⟩
+
+theorem AkOr.resetForReplacement {A : Frame} {x : Stepping} {ti : Nat} (h : AkOr A x) :
+    AkOr A (Workflow.resetForReplacement x ti) := by
+  obtain ⟨A', hA, himp⟩ := h
+  obtain ⟨A2, hA2, h2⟩ := Ak.resetForReplacement (A := ⟨A', A.mark, A.lines⟩) hA
+  exact ⟨A2, hA2, fun hy => himp (h2 hy)⟩
+
+/-- The settle keeps the approval, or clears it where it resets a replacement at a task's merge. -/
+theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKeptOrCleared s (settle s t) := by
+  have h0 : AkOr (Frame.of s) (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations
+      (Workflow.releaseVerifying { s, effects := [], «at» := t })) none))) :=
+    akOr_of (Ak.joinCarried (Ak.releaseHeldRetro (Ak.endOverRuns (Ak.settleAttestations
+      (Ak.releaseVerifying (ak_init s t))))))
+  have h1 := Rows.oweCarriedReruns_induct _ h0 (fun x ti hx => hx.map fun _ hb => Ak.oweRerun (ti := ti) hb)
+    (fun x ti hx => AkOr.resetForReplacement (ti := ti) hx)
+  obtain ⟨A', hA, himp⟩ := h1.map fun _ hb => Ak.returnLacking hb
+  exact ⟨A', hA, himp⟩
 
 theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : ApprovalKept s (settleStart s t p) :=
   approvalKept_of (Ak.endOverRuns (ak_init s t))
@@ -1162,39 +1258,52 @@ theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEv
     unfold pullRequestEvent
     simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
 
-/-- Every event but a pull request event keeps the approval of the task's own pull request, and where it reads no, the
-merger's mark stays or becomes a hold. -/
-theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) : ApprovalKept s (step s e) := by
+/-- An output that keeps the approval reads it as one that reads yes only where the input's did. -/
+theorem approvalKeptOrCleared_of {s : State} {out : State × List Effect} (h : ApprovalKept s out) :
+    ApprovalKeptOrCleared s out := ⟨s.pullRequest.approval, h, fun hy => hy⟩
+
+/-- Every event but a pull request event keeps the approval of the task's own pull request, or clears it at the
+settle's reset of a replacement; where the approval reads no, the merger's mark stays, becomes a hold, or merges a
+line with no reviewer's step. Restated for Go 08819779's `resetForReplacement` (old form: `ApprovalKept s (step s e)`):
+the settle resets a replacement at a task's merge (`Faults/ApprovalBool.settle_keeps_replaced_false`). -/
+theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
+    ApprovalKeptOrCleared s (step s e) := by
   unfold step
   by_cases h1 : (e.kind == EventReport) = true
-  · rw [ite_eq_left h1]; exact report_approvalKept s e.«at» e.report
+  · rw [ite_eq_left h1]; exact approvalKeptOrCleared_of (report_approvalKept s e.«at» e.report)
   rw [ite_eq_right h1]
   by_cases h2 : (e.kind == EventDelivered) = true
-  · rw [ite_eq_left h2]; exact approvalKept_of (Ak.closeOwed (ak_init s 0))
+  · rw [ite_eq_left h2]; exact approvalKeptOrCleared_of (approvalKept_of (Ak.closeOwed (ak_init s 0)))
   rw [ite_eq_right h2]
   by_cases h3 : (e.kind == EventPullRequest) = true
   · exact absurd (beq_iff_eq.mp h3) he
   rw [ite_eq_right h3]
   by_cases h4 : (e.kind == EventAgentAvailable) = true
-  · rw [ite_eq_left h4]; exact agentAvailable_approvalKept s e.«at» e.agentGeneration none
+  · rw [ite_eq_left h4]
+    exact approvalKeptOrCleared_of (agentAvailable_approvalKept s e.«at» e.agentGeneration none)
   rw [ite_eq_right h4]
   by_cases h5 : (e.kind == EventAwaitAgent) = true
-  · rw [ite_eq_left h5]; exact awaitAgent_approvalKept s e.«at» e.agentStart
+  · rw [ite_eq_left h5]; exact approvalKeptOrCleared_of (awaitAgent_approvalKept s e.«at» e.agentStart)
   rw [ite_eq_right h5]
   by_cases h6 : (e.kind == EventSettle) = true
   · rw [ite_eq_left h6]; exact settle_approvalKept s e.«at»
   rw [ite_eq_right h6]
   by_cases h7 : (e.kind == EventSettleStart) = true
-  · rw [ite_eq_left h7]; exact settleStart_approvalKept s e.«at» e.starting
+  · rw [ite_eq_left h7]; exact approvalKeptOrCleared_of (settleStart_approvalKept s e.«at» e.starting)
   rw [ite_eq_right h7]
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-  · rw [ite_eq_left h8]; exact agentAvailable_approvalKept s e.«at» s.generation (some e.point)
+  · rw [ite_eq_left h8]
+    exact approvalKeptOrCleared_of (agentAvailable_approvalKept s e.«at» s.generation (some e.point))
   rw [ite_eq_right h8]
-  exact approvalKept_same s
+  exact approvalKeptOrCleared_of (approvalKept_same s)
 
-/-- Every event but a pull request event keeps the approval of the task's own pull request. -/
-theorem step_approval_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
-    (step s e).1.pullRequest.approval = s.pullRequest.approval := (step_kept_off_pull s e he).1
+/-- Every event but a pull request event leaves an approval that reads yes only where the input's did. Restated for
+Go 08819779's `resetForReplacement` (old form: `(step s e).1.pullRequest.approval = s.pullRequest.approval`): the
+settle clears the approval of a task whose merge stood on a replaced pull request. -/
+theorem step_approval_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest)
+    (hy : (step s e).1.pullRequest.approval.yes = true) : s.pullRequest.approval.yes = true := by
+  obtain ⟨A', hK, himp⟩ := step_kept_off_pull s e he
+  exact himp (hK.1 ▸ hy)
 
 /-- info: 'Workflow.ak_init' depends on axioms: [propext] -/
 #guard_msgs in #print axioms ak_init

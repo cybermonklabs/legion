@@ -102,8 +102,8 @@ theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
   have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
-  have h1 := h passedCase event rfl hc
-  rw [← pull_request_event_rule passedCase event rfl hc, endsPassed_at] at h1
+  have h1 := rule_unreplaced h passedCase event rfl hc (by decide +kernel)
+  rw [← pull_request_event_rule_unreplaced passedCase event rfl hc (by decide +kernel), endsPassed_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: the copy answers `passedCase` with the pull request recorded and nothing more, owing no start and

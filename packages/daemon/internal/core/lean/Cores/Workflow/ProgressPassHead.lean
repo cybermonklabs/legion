@@ -794,13 +794,27 @@ theorem Ph.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' ph_step
 
-theorem Ph.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ph st) : Ph (openRound st ti w) := by
+theorem Ph.openRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ph_step
 
 theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ph st) :
     Ph (stuckRound st t row r by_) := by
   ok_unfold [Workflow.stuckRound]
+  repeat' ph_step
+
+/-- Go's `tellStuck` (`core/workflow/review.go:468-474` at c2101c3a): a stuck round told on its merge state or on its
+other causes, no evidence. -/
+theorem Ph.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ph st) :
+    Ph (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  exact ph_ite (Ph.tellStuckMergeState h) (Ph.stuckRound h)
+
+/-- Go's `deferredReviewExpired` (`core/workflow/review.go:461-480` at 08819779): the reviewer's row's wait ended (a row
+write), then the owner told (`tellStuck`), no evidence. -/
+theorem Ph.deferredReviewExpired {st : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time} (h : Ph st) :
+    Ph (deferredReviewExpired st t pr at') := by
+  ok_unfold [Workflow.deferredReviewExpired]
   repeat' ph_step
 
 theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
@@ -938,8 +952,47 @@ theorem Ph.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
   repeat' ph_step
 
 /-- S3: the start of the first stale step at the merge writes no evidence. -/
-theorem Ph.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ph st) : Ph (oweRerun st ti why) := by
+theorem Ph.oweRerun {st : Stepping} {ti : Nat} (h : Ph st) : Ph (oweRerun st ti) := by
   ok_unfold [Workflow.oweRerun]
+  repeat' ph_step
+
+theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
+    Ph (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' ph_step
+
+theorem Ph.supersedeReruns {st : Stepping} {t : Task} (h : Ph st) : Ph (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' ph_step
+
+/-- 08819779: the bind of a task's merge to its own pull request (`bindMergePull`) writes the task alone. -/
+theorem Ph.bindMergePull {st : Stepping} {ti : Nat} (h : Ph st) : Ph (bindMergePull st ti) := by
+  ok_unfold [Workflow.bindMergePull]
+  repeat' ph_step
+
+/-- 08819779: the join of the stale steps (`bindReruns`) withdraws starts, writes the task and owes the first again. -/
+theorem Ph.bindReruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool} (h : Ph st) :
+    Ph (bindReruns st ti why stale newCommit) := by
+  ok_unfold [Workflow.bindReruns]
+  repeat' ph_step
+
+/-- A reset's rerun (since 08819779 `bindMergePull`, `bindReruns`, then `tellMerger`) writes no evidence. -/
+theorem Ph.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Ph st) : Ph (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' ph_step
+
+/-- 08819779: the reset of a replacement at the merge (`resetForReplacement`) writes the task, the approval and a row
+and runs the stale steps again (`bindReruns`), no evidence. -/
+theorem Ph.resetForReplacement {st : Stepping} {ti : Nat} (h : Ph st) : Ph (resetForReplacement st ti) := by
+  ok_unfold [Workflow.resetForReplacement]
+  repeat' ph_step
+
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a): an approval written, or the
+reviewer's step's rerun (`rerunAgain`), no evidence. -/
+theorem Ph.carryLegacyApproval {st : Stepping} {ti : Nat} {from_ : String} (h : Ph st) :
+    Ph (carryLegacyApproval st ti from_) := by
+  ok_unfold [Workflow.carryLegacyApproval]
   repeat' ph_step
 
 /-- S3: what follows an entry (`afterEntry`) writes no evidence. -/
@@ -952,10 +1005,14 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
-theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
-    Ph (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+/-- Since c2101c3a a move on may first bind an approval (`EffectBindApproval`), an effect alone. -/
+theorem Ph.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {hd : String} {pl : Int64} (h : Ph st) : Ph (moveOnWithApproval st ti c n w hd pl) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ph_step
+
+theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
+    Ph (moveOn st ti c n w) := Ph.moveOnWithApproval h
 
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
@@ -975,8 +1032,8 @@ theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Work
     unfold Workflow.holdInputs
     exact ih (by split <;> first | exact h | exact Ph.waitVerifying h)
 
-theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
-    Ph (returnAttested st ti c).2 := by
+theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : Ph st) :
+    Ph (returnAttested st ti c reason).2 := by
   show PhP _
   ok_unfold [Workflow.returnAttested]
   repeat' ph_step
@@ -1163,8 +1220,13 @@ theorem Ph.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
 /-- S3: the task at `ti` leaves its merge's reruns, a write of the task alone. -/
 theorem Ph.clearReruns {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearReruns st ti) := h
 
-/-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti) := h
+/-- The task's round obligation cleared (`clearRound`, since c2101c3a a pair: the episode and the stepping) writes a
+task only. -/
+theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti).2 := by
+  rw [clearRound_snd]
+  split
+  · exact h
+  · exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Ph.endRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (endRound st ti) := by
@@ -1177,8 +1239,8 @@ theorem Ph.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' ph_step
 
-theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ph st) :
-    Ph (roundOpens st ti by_ w) := by
+theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ph st) :
+    Ph (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Ph.openRound h
@@ -1190,20 +1252,6 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
   repeat' ph_step
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
-
-theorem Ph.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Ph st) :
-    Ph (withdrawAgentWaits st which by_) := by
-  ok_unfold [Workflow.withdrawAgentWaits]
-  repeat' ph_step
-
-theorem Ph.supersedeReruns {st : Stepping} {t : Task} (h : Ph st) : Ph (supersedeReruns st t) := by
-  ok_unfold [Workflow.supersedeReruns]
-  repeat' ph_step
-
-theorem Ph.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (h : Ph st) : Ph (rerunAgain st ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' ph_step
 
 theorem Ph.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : Ph st) : Ph (resetApproval st ti why stale newCommit) := by
@@ -1262,7 +1310,7 @@ theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   repeat' ph_step
 
 /-- S3: the settle's start of the stale steps a re-admission carried (`oweCarriedReruns`, ee7c1f79) starts each through
-`oweRerun`, writing no evidence. -/
+`oweRerun`, and since 08819779 first resets a replacement at the merge (`resetForReplacement`), writing no evidence. -/
 theorem Ph.oweCarriedReruns {st : Stepping} (h : Ph st) : Ph (oweCarriedReruns st) := by
   unfold Workflow.oweCarriedReruns
   generalize List.range st.s.tasks.length = l
@@ -1273,10 +1321,12 @@ theorem Ph.oweCarriedReruns {st : Stepping} (h : Ph st) : Ph (oweCarriedReruns s
     unfold Workflow.oweCarriedRerun
     dsimp only
     split
-    · exact h
+    · exact Ph.resetForReplacement h
     · split
       · exact h
-      · exact Ph.oweRerun h
+      · split
+        · exact h
+        · exact Ph.oweRerun h
 
 theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying st) := by
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
@@ -1339,13 +1389,22 @@ theorem phR_roundEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h :
   repeat' ph_step
   all_goals exact phR_pullRequestEvent s at_ p h
 
-/-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
+/-- Go's `Step` at a `pull_request` event: since 08819779 the reset of a replacement at the merge of the event's task
+first (`resetForReplacement`), then the gate's own event or S3's widened one on the state it leaves. -/
 theorem phR_pullRequestStep (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : PassReadHead s) :
     PhR (pullRequestStep s at_ p) := by
+  have hX : Ph (if (taskIndex s.tasks p.task).2 = true then resetForReplacement { s, effects := [], «at» := at_ }
+      (taskIndex s.tasks p.task).1 else { s, effects := [], «at» := at_ }) := by
+    split
+    · exact Ph.resetForReplacement (ph_init s at_ h)
+    · exact ph_init s at_ h
   unfold pullRequestStep
+  dsimp only
+  generalize (if (taskIndex s.tasks p.task).2 = true then resetForReplacement { s, effects := [], «at» := at_ }
+      (taskIndex s.tasks p.task).1 else { s, effects := [], «at» := at_ }) = X at hX ⊢
   split
-  · exact phR_pullRequestEvent s at_ p h
-  · exact phR_roundEvent s at_ p h
+  · exact phR_pullRequestEvent X.s at_ p hX
+  · exact phR_roundEvent X.s at_ p hX
 
 /-- One start pass (`startPass`, the old start loop of `agentAvailable`) writes no evidence. -/
 theorem Ph.startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : Ph st) : Ph (startPass st g p) := by

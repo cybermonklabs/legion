@@ -493,6 +493,24 @@ theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
     · rw [tellMerger_tasks, oweRerun_tasks]
       exact Frame.refl _ _
 
+/-- What follows an entry, by name: no task written, or the reset of the entered task's index (`rerunAgain`, a0b5c07f),
+which writes that task's merge binding, reruns and their reason alone (`rerunAgain_tasks`: its needs, line, wait and
+state stay). -/
+theorem afterEntry_tasks_cases (st : Stepping) (t : Task) (step : LineStep) :
+    (afterEntry st t step).s.tasks = st.s.tasks ∨
+      (afterEntry st t step).s.tasks = (rerunAgain st (taskIndex st.s.tasks t.id).1 st.s.pullRequest.resetWhy
+        (stalePlaces st.s t true) true).s.tasks := by
+  unfold afterEntry
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · split
+    · split
+      · exact Or.inl rfl
+      · exact Or.inr rfl
+    · left
+      rw [tellMerger_tasks, oweRerun_tasks]
+
 /-- S3: a reset writes the task at `ti` alone, where the approval read yes and the task stood at its merge (Go
 095e77b9); anywhere else it writes no task. Old form, before 08819779: the second disjunct `= putTask st.s.tasks ti {
 st.s.tasks.getD ti default with reruns := joinReruns (st.s.tasks.getD ti default) stale }`; false since 08819779 for

@@ -306,8 +306,10 @@ passed task whose own pull request merged to main at its passed head; `stepNoGua
 theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
   intro h
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := site5_facts.2.2.2.2.1
-  have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
-  rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl] at h1
+  have h1 := rule_unreplaced h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
+    (by decide +kernel)
+  rw [← pull_request_event_rule_unreplaced (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
+    (by decide +kernel)] at h1
   exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl hn hI hp))
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/

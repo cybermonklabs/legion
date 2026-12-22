@@ -102,18 +102,20 @@ theorem fires :
       [(EffectRoleMessage, Merger)] := by
   decide +kernel
 
-/-- A plant that fires at some state and fact breaks `RoundOnlyKeeps`. -/
-theorem refutes_of {s : State} {p : PullRequestEvent} (h : Fires s p) : ¬ RoundOnlyKeeps stepOld :=
-  fun hk => h.2.2.2.2 (hk s 300 p 0 h.1 h.2.1 h.2.2.1 h.2.2.2.1)
+/-- A plant that fires at some state and fact breaks `RoundOnlyKeeps`, where the fact's task holds no replacement at
+its merge (`RoundOnlyKeeps`' premise since 08819779). -/
+theorem refutes_of {s : State} {p : PullRequestEvent} (h : Fires s p)
+    (hr : replacedAtMerge (s.tasks.getD 0 default) = false) : ¬ RoundOnlyKeeps stepOld :=
+  fun hk => h.2.2.2.2 (hk s 300 p 0 h.1 h.2.1 h.2.2.1 h.2.2.2.1 hr)
 
 /-- CLOSED: at GitHub's merge-state answer the old rule moves the held implementer on (Go 9025f0e6). -/
-theorem refutes : ¬ RoundOnlyKeeps stepOld := refutes_of fires.1
+theorem refutes : ¬ RoundOnlyKeeps stepOld := refutes_of fires.1 (by decide +kernel)
 
 /-- CLOSED: at a push the old rule moves the held implementer on (Go bd5c72a4). -/
-theorem refutes_push : ¬ RoundOnlyKeeps stepOld := refutes_of fires.2.2.2.1
+theorem refutes_push : ¬ RoundOnlyKeeps stepOld := refutes_of fires.2.2.2.1 (by decide +kernel)
 
 /-- CLOSED: at a merge-state read of a merging head the old rule tells the merger (Go 8b3e3a2f). -/
-theorem refutes_merging : ¬ RoundOnlyKeeps stepOld := refutes_of fires.2.2.2.2.2.1
+theorem refutes_merging : ¬ RoundOnlyKeeps stepOld := refutes_of fires.2.2.2.2.2.1 (by decide +kernel)
 
 /-- The control: the copy meets `RoundOnlyKeeps` (`round_only_keeps`). -/
 theorem control : RoundOnlyKeeps step := round_only_keeps
