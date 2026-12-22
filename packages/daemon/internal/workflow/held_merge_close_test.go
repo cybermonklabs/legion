@@ -167,7 +167,7 @@ const heldDoneSetBack = " Its pull request merged, but it stays held with its ta
 // set-back of the done is told on the root, whose architect wrote it.
 //
 // The fault it catches is a done set back over a child its merge moved nowhere, which leaves it
-// held, where nothing reads its checks (its control: architectsDoneSetBack without the move, under
+// held, where nothing reads its checks (its control: setBackAndJudge without the move, under
 // which the child stays held).
 func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
@@ -422,11 +422,11 @@ func TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands(t *testing.T
 // The fault it catches is a move made on the done of any session that claims the tree, each of whose
 // done the daemon sets back. The implementer holds no architect claim of the tree, so the read of the
 // writer's architect claim refuses the move before the owner is read (its control:
-// architectsDoneSetBack without its reads of the writer's architect claim and of the owner, under
+// setBackAndJudge without its reads of the writer's architect claim and of the owner, under
 // which the implementer's done stands the child in verifying). The read of the owner alone is held by
 // TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld. It also catches a set-back that tells
 // the writer the child's checks close it and to read its close-wait.md while nothing reads them (its
-// control: architectsDoneSetBack without the notice of a done that tried no move).
+// control: setBackAndJudge without the notice of a done that tried no move).
 func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -458,10 +458,10 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 // in verifying, and points to no close-wait.md, which a held child has none of.
 //
 // The fault it catches is a move made on the done of any architect of the tree, where only the
-// owning architect's done stands the child in verifying (its control: architectsDoneSetBack without
+// owning architect's done stands the child in verifying (its control: setBackAndJudge without
 // its read of the owner, architectOwns, under which the child's own architect's done stands it in
 // verifying). It also catches a set-back that tells that architect the child's checks close it and
-// to read its close-wait.md while nothing reads them (its control: architectsDoneSetBack without the
+// to read its close-wait.md while nothing reads them (its control: setBackAndJudge without the
 // notice of a done that tried no move).
 func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
