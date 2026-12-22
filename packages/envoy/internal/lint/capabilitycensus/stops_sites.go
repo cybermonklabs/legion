@@ -2,7 +2,8 @@ package capabilitycensus
 
 // The census's stops at functions and sites: the walk stops, the site stops and the kinds of
 // unread origin they hold (Origins), the calls a route that sets HidesRow may make before its read
-// check (RowIndependent), and the stops of reads of one row (OneRow, Built, SameRead).
+// check (RowIndependent), the calls judgeStep makes outside routeLayerTable's loop
+// (JudgeStepCalls), and the stops of reads of one row (OneRow, Built, SameRead).
 
 // walkStops are the functions of the server the walk does not enter, but the writers.
 var walkStops = map[string]WalkStop{
@@ -488,6 +489,20 @@ var rowIndependent = map[string]string{
 		"not the route's",
 	"api.server.replayAnswer under api.heldRequestKey.answeredBeforeReadCheck": "under the flag the kept answer is a refusal, whose stored success " +
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
+}
+
+// judgeStepCalls are the functions judgeStep may call outside routeLayerTable's loop
+// (Census.JudgeStepCalls).
+var judgeStepCalls = map[string]string{
+	"(*" + apiPath + ".server).handlerRefusalOf": "the read of the status, the code and the words the call answers a refusal with: a refusal is the step's denial, or from 500 up the check's own failure",
+	apiPath + ".deniedStep":                      "the verdict of a step a layer or the judge refuses",
+	apiPath + ".inputRefusedStep":                "the verdict of a step whose body the decoder refuses",
+	apiPath + ".unreadableTargetStep":            "the verdict of a step whose target is missing or one the caller cannot read",
+	apiPath + ".atCallStep":                      "the verdict of a step that meets a rule the check cannot judge",
+	apiPath + ".allowedStep":                     "the verdict of a step that no layer and not the judge refuses",
+	"errors.As":                                  "the read of the body member a refusal of the body names",
+	"errors.Is":                                  "the read of the judge's answer that a target is missing or unreadable (errStepTargetUnreadable)",
+	"fmt.Errorf":                                 "the check's own failure, where a judge answers both a rule at call and an error",
 }
 
 // answerEncodingReason is why the error of json.Marshal of a 2xx answer's body carries no refusal.

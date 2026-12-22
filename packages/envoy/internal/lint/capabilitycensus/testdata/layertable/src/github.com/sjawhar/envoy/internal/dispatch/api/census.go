@@ -1,6 +1,7 @@
 // Package api stands in for the server's package api in the census's layer table tree: the forms
 // the census reads a refusal by, routeLayers and judgeStep, which read routeLayerTable
-// (route_layers.go), and the forms of the table, of its uses and of a next-layer parameter that
+// (route_layers.go), the first skipping the table's third row by its index and the second starting
+// at its second row, and the forms of the table, of its uses and of a next-layer parameter that
 // rows.go plants.
 package api
 
@@ -86,10 +87,14 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/layers/layered", (*server).judgeLayered)
 }
 
+// routeLayers skips the third row of routeLayerTable by its index.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler := route.Handler
 	for i := len(routeLayerTable) - 1; i >= 0; i-- {
 		layer := routeLayerTable[i]
+		if i == 2 {
+			continue
+		}
 		if layer.applies(&route) {
 			handler = layer.wrap(s, route, handler)
 		}
@@ -97,9 +102,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	return handler
 }
 
-// judgeStep keeps each row it judges in lastJudged, a use of its row but to call the row's fields.
+// judgeStep judges routeLayerTable's rows from the second, and keeps each row it judges in
+// lastJudged, a use of its row but to call the row's fields.
 func (s *server) judgeStep(route apiRoute, input string) error {
-	for _, layer := range routeLayerTable {
+	for i := 1; i < len(routeLayerTable); i++ {
+		layer := routeLayerTable[i]
 		if !layer.applies(&route) {
 			continue
 		}
