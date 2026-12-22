@@ -189,8 +189,9 @@ var roleProfileRoles = []roleProfileRole{
 }
 
 // TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRoleProfileRun(t)
 	defer r.writeReport()
@@ -3029,8 +3030,7 @@ func (c *roleProfileClaim) sent(text string) string {
 
 // roleProfileTokens is the workflow's App tokens: workflowTokenRecorder's, each lease's git
 // identity with the noreply email GitHub gives the App's bot, as appauth's botIdentity reads it
-// from GET /users/<login>. The daemon hands that identity to the worker shim, which refuses a
-// working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
+// from GET /users/<login>, which a launch hands its role as its commit identity.
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
 func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {

@@ -77,9 +77,7 @@ type relayFrameRec struct {
 // received, and the counts of the frames and replies.
 type relaySessions struct {
 	epochs []string // by NATS connection
-	// consumer is set for each session whose last registration answered consumer.
-	consumer []atomic.Bool
-	mu       sync.Mutex
+	mu     sync.Mutex
 	// answers holds each session's last answer: the delivery mode it named, "" before one and
 	// for an answer that named no consumer delivery.
 	answers []string
@@ -98,7 +96,7 @@ type relaySessions struct {
 }
 
 func newRelaySessions(sessions, conns int) *relaySessions {
-	r := &relaySessions{epochs: make([]string, conns), consumer: make([]atomic.Bool, sessions), answers: make([]string, sessions),
+	r := &relaySessions{epochs: make([]string, conns), answers: make([]string, sessions),
 		streams: make([]string, sessions), written: make([]uint64, sessions),
 		seen: make([]map[uint64]struct{}, sessions), frames: newCollector[relayFrameRec](1 << 16)}
 	for i := range r.epochs {
@@ -111,9 +109,6 @@ func newRelaySessions(sessions, conns int) *relaySessions {
 	}
 	return r
 }
-
-// relayed reports whether session's last registration answered consumer.
-func (r *relaySessions) relayed(session int) bool { return r.consumer[session].Load() }
 
 // answered records session's registration answer; a consumer answer naming another stream than
 // the session's resume point starts the resume point again on that stream.
@@ -128,7 +123,6 @@ func (r *relaySessions) answered(session int, mode, streamID string) {
 	if prev != "" && prev != mode {
 		r.modeChanges.Add(1)
 	}
-	r.consumer[session].Store(mode == sessionDeliveryConsumer)
 }
 
 // switchStream starts session's resume point on streamID when it names another stream. Under mu.

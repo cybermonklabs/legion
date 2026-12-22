@@ -14,6 +14,7 @@ import { IssuesTable } from "../project/IssuesTable";
 import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
+import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
@@ -48,10 +49,7 @@ const WORK_PREFIX = "w";
  *  pinned divider falls after Title as each fault list's does: the registry's pins count the
  *  Priority column this table opens hidden, which in that box left Title no room to stay pinned.
  *  Its key is its own, not the one a scoped table without a layout keeps (`IssuesTable`), whose
- *  stored layouts were written for a project's opening set and would show that set again here.
- *  Its status bar draws the counts alone, with the names in a legend under it, where the
- *  segments with their names are wider than the bar (`statusLegend`): beside the margin at
- *  1280 px a priority's work in eight statuses is, and the bar cut "Retro" at its edge. */
+ *  stored layouts were written for a project's opening set and would show that set again here. */
 const WORK_LAYOUT = {
   key: "priority-page-work",
   opens: ["key", "title", "status", "project"],
@@ -63,7 +61,6 @@ const WORK_LAYOUT = {
     status: { fit: true },
   },
   wrapTitles: true,
-  statusLegend: true,
 } as const;
 
 /** The way back to the priorities page, above the page's header as above an empty page. */
@@ -110,11 +107,12 @@ function PriorityView({ id }: { id: string }): ReactNode {
   // priority, project by project, each as that project's table narrowed to them. The chip the
   // address raises there names this priority and gives the whole table back when it is removed.
   // Grouped once a read, not once a keystroke in the fields above, and only once the whole read
-  // is in, since each link names every key of its project.
+  // is in, since each link names every key of its project: undefined until then.
   const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
+    if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
-    for (const issue of workRows ?? []) {
+    for (const issue of workRows) {
       const project = issueProject(issue.key);
       const keys = grouped.get(project);
       if (keys === undefined) grouped.set(project, [issue.key]);
@@ -136,8 +134,16 @@ function PriorityView({ id }: { id: string }): ReactNode {
       owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
     };
   }, [priorities.data, id]);
+  // The description draws its saved text through the renderer's engine in the commit that first
+  // draws it (`PriorityDescription`), at the height its editor will have, so the page waits for
+  // the engine as it waits for its read: a text drawn later would move the work table under it. A
+  // page whose engine failed to load draws without it, and the description draws its text as the
+  // characters it is.
+  const { engine, failed } = useLoadedEngine();
 
-  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
+  if (priorities.isPending || (engine === undefined && !failed)) {
+    return <LoadingSkeleton label="Loading the priority" />;
+  }
   if (priorities.isError)
     return (
       <QueryError
@@ -182,8 +188,9 @@ const PriorityShown = memo(function PriorityShown({
   owners,
   titles,
 }: {
-  /** The keys of the work advancing the priority, by project. */
-  byProject: ReadonlyMap<string, readonly string[]>;
+  /** The keys of the open work advancing the priority, by project, once the work's whole read is
+   *  in; undefined until then. */
+  byProject: ReadonlyMap<string, readonly string[]> | undefined;
   item: PriorityItem;
   /** The work under the priority, which its table lists. */
   listing: AdvancesListing;
@@ -291,30 +298,44 @@ const PriorityShown = memo(function PriorityShown({
                 onSave={(next, from, on) =>
                   describe(id, next, from, on, textWriteLabel("description", title, next))
                 }
+                references={item.priority.description_references}
               />
             </div>
           ) : null}
         </section>
 
         <section aria-label="Work advancing this priority" className="space-y-2">
-          {byProject.size === 0 ? null : (
-            <p className={`text-sm ${textSecondaryOnCanvas}`}>
-              {[...byProject.entries()]
+          {/* The links out of the scope: one line, at one height from the first frame the page
+              draws, so the rows under it stay where they first stood. It is empty while the
+              work's whole read is out, then holds a link for each project, or says that no open
+              issue advances the priority. It never wraps: where the links are wider than it, each
+              ends in an ellipsis inside its own box, with its whole words in its title. 20 px, a
+              line of its type, and 44 px where a link is (the floor of `styles.css`, on a coarse
+              pointer below 1280 px). */}
+          <p
+            className={`flex h-5 min-w-0 items-center gap-x-3 text-sm touch-floor:h-11 ${textSecondaryOnCanvas}`}
+            data-testid="priority-work-links"
+          >
+            {byProject === undefined ? null : byProject.size === 0 ? (
+              <span className="truncate">No open issue advances this priority.</span>
+            ) : (
+              [...byProject.entries()]
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([project, keys]) => (
                   <Link
-                    className={`mr-3 ${linkText} ${linkHoverText}`}
+                    className={`flex min-w-0 ${linkText} ${linkHoverText}`}
                     key={project}
+                    title={`Open in ${project}`}
                     to={addressPath(
                       buildProjectPath({ kind: "issues", project }),
                       selectIssues(copyAddress(), keys, title)
                     )}
                   >
-                    Open in {project}
+                    <span className="truncate">Open in {project}</span>
                   </Link>
-                ))}
-            </p>
-          )}
+                ))
+            )}
+          </p>
           <IssuesTable
             layout={WORK_LAYOUT}
             listing={listing}
