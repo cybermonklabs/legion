@@ -841,9 +841,9 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 // held, or its step is a step of a join that has reported and waits at the join's phase for the
 // other step — is dropped rather than sent. A task of no run (generation 0) is read at the issue's
 // run, and one of another run than the issue's does not stand. It leaves out the production
-// function's entry fence (a task that carries an entry and names a phase, held to the entry its
-// role stands on now: entryHolds over roleEntryTx), so a task of an entry its role has left still
-// stands here. The harness wires none of its own, so every delivery holds until a test asks for
+// function's entry fence (a task that carries an entry and names a phase, held to the entry of its
+// claim's own run, record.Store.RunOfClaim), so a task of an entry its role has left still stands
+// here. The harness wires none of its own, so every delivery holds until a test asks for
 // this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps

@@ -726,6 +726,61 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
 });
 
+// The shared merger's claim belongs to the task its latest run ended on. The issue summary
+// names a different merged pull request, and a record with no task rows still uses that summary.
+test("a merger completing a done task reads that task's branch and pull request", async () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
+  const claim = "legion-legion-legion-208-merger";
+  const issuePullRequest = { ...MERGED, number: 1246, head: TIP };
+  const record = {
+    phase: "verifying" as const,
+    pullRequest: issuePullRequest,
+    tasks: [
+      {
+        state: "done",
+        phase: "done",
+        branch: `legion/${ISSUE}`,
+        pullRequest: issuePullRequest,
+      },
+      {
+        claim,
+        state: "done",
+        phase: "done",
+        branch: `legion/${ISSUE}.b`,
+        pullRequest: MERGED,
+      },
+    ],
+  };
+  const step = stepCopy(pane, record, claim);
+  expect(step).toEqual({
+    workspace: `${workspace}.b`,
+    bookmark: `legion/${ISSUE}.b`,
+    phase: "done",
+    pullRequest: MERGED,
+  });
+  const jj: JjRunner = async (args, cwd) => {
+    expect(args).toEqual(READ_STANDING);
+    return cwd === `${workspace}.b` ? STANDING : TIP;
+  };
+  await expect(
+    findHandoffReport({
+      phase: record.phase,
+      completionPhase: "merging",
+      role: "merger",
+      env: pane,
+      step,
+      jj,
+    })
+  ).resolves.toEqual({ commit: STANDING });
+  expect(stepCopy(pane, { phase: record.phase, pullRequest: issuePullRequest }, claim)).toEqual({
+    workspace,
+    bookmark: `legion/${ISSUE}`,
+    phase: "verifying",
+    pullRequest: issuePullRequest,
+  });
+});
+
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };

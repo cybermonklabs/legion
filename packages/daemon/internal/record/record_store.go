@@ -1099,6 +1099,9 @@ type Store interface {
 	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
 	// (Postgres.Runs).
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// PlanRunPullRequests reads the pull requests named by any attempt of the current issue's plan.
+	// The boolean distinguishes a plan that names none from an issue with no stored plan.
+	PlanRunPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]RunPullRequest, bool, error)
 	// ImplementationChangedBy reports whether token finished an implementation step with changed
 	// work on any of tasks in the run, including attempts followed by a later attempt.
 	ImplementationChangedBy(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string, token claim.Token) (bool, error)

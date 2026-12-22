@@ -524,9 +524,9 @@ const legionPullRequestView = z.object({
  * 20261204221307 (pull-requests)): the pull request view, with `task`, the task of the issue's
  * plan whose branch it is on, absent for a pull request the issue links that is on no task's branch
  * and for each pull request of an issue with no plan rows, and `linked`, whether the issue links it
- * in Dispatch. Its `reviewDecision` is its own round's: the reviewer's for the issue's own pull
- * request, the one a linked pull request holds itself, and none for another pull request on the
- * task's branch that the issue does not link. No plugin code reads a field of it
+ * in Dispatch. Its `reviewDecision` is its own round's: the task reviewer's for the task's own pull
+ * request, the one a linked pull request holds itself when it is not the round's own, and none for
+ * another pull request on the task's branch that the issue does not link. No plugin code reads a field of it
  * (LEGION_ANSWER_READS), so each field is optional. */
 const legionSetPullRequestView = legionPullRequestView.extend({
   task: nonEmptyString.optional(),
@@ -590,9 +590,9 @@ const legionTaskView = z.object({
   position: z.number().int().positive().optional(),
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
-  /** The token of the claim that works the task's current step, by which a worker finds the task
-   * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
-   * another role than its agent's own. */
+  /** The claim that works the current step, not the plan's `agent` when it uses another claim.
+   * A task done at its merge can still name the merger's claim for a late handoff, if the claim
+   * has no open run and last ran that merge (entry 20261222074312, task-pull-request-views). */
   claim: nonEmptyString.optional(),
   /** The task's own phase entry (entry 20261214073354): the entry the role of its running step
    * stands on, the entry of that role the step's claim was last given, and that role, the open
@@ -1391,9 +1391,11 @@ const legionIssue = z.object({
       z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
     )
     .optional(),
-  /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
-   * round, and where the issue has none, the newest open pull request of its set, the one GitHub
-   * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
+  /** The issue-wide summary, not the pull request of a specific task (`tasks[].pullRequest`).
+   * For a plan with several merging tasks, it is the newest completed task merge, by merge time
+   * then number. Otherwise it is the issue's own merge, if any. If neither exists it is the
+   * newest open pull request in the set, by last change then number, or absent when none is open
+   * (entries 20261204221307 and 20261222074312). For an issue with
    * plan rows, `mergeWait` is the wait of its plan's one task that merges by itself, chosen by that
    * task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
    * where that task's view holds no wait, and where the plan holds several tasks that merge by

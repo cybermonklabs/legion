@@ -8246,7 +8246,7 @@ func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		if role == claim.RoleArchitect {
 			var err error
-			entry, run, err = roleEntryTx(ctx, tx, r.records, issue.Key, role)
+			entry, err = architectEntryTx(ctx, tx, r.records, issue.Key)
 			return err
 		}
 		var err error
@@ -8259,21 +8259,12 @@ func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.
 	return entry, run, nil
 }
 
-// roleEntryTx reads an issue-wide role entry for the architect or the unique merger.
-func roleEntryTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (int64, record.Run, error) {
-	if role == claim.RoleArchitect {
-		rows, err := records.Phases(ctx, tx, issue)
-		if err != nil {
-			return 0, record.Run{}, err
-		}
-		return record.ArchitectRow(rows).Entry, record.Run{}, nil
-	}
-	runs, err := records.EntryRuns(ctx, tx, []string{issue})
+func architectEntryTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string) (int64, error) {
+	rows, err := records.Phases(ctx, tx, issue)
 	if err != nil {
-		return 0, record.Run{}, err
+		return 0, err
 	}
-	run, _ := record.RoleEntryRun(runs, issue, role)
-	return run.Entry.Entry, run, nil
+	return record.ArchitectRow(rows).Entry, nil
 }
 
 // markSignOff writes the mark of a start row that carries the owner's sign-off
@@ -8338,8 +8329,12 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || !stands {
 			return err
 		}
-		carried, err = signOffEntryHolds(ctx, r.records, tx, *issue, held.SignOffMarkEntry)
-		return err
+		run, found, err := r.records.RunOfClaim(ctx, tx, key, issue.Generation, held.Token)
+		if err != nil {
+			return err
+		}
+		carried = found && signOffEntryHolds(run, held.SignOffMarkEntry)
+		return nil
 	}); err != nil {
 		return false, fmt.Errorf("read %s for the work of the merger's start a pause carries on: %w", key, err)
 	}

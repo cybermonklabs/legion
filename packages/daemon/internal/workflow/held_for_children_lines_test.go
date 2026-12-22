@@ -636,7 +636,7 @@ func heldParentReaders() []heldParentReader {
 			if result := p.r.apply("base-push", basePushOntoMain); result.Refusal != nil {
 				t.Fatalf("the push onto %s was refused: %+v", basePushOntoMain.Branch, result.Refusal)
 			}
-			return fmt.Sprintf("read once %t; the push's batch %+v", classify.MergeStateReadOnce(p.issue(t)), batch)
+			return fmt.Sprintf("read once %t; the push's batch %+v", classify.MergeStateReadOnce(p.issue(t), nil, p.pr(t)), batch)
 		}},
 		{"workflow mergeForward: the ask of a conflict of the head, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
 			var answers []string
