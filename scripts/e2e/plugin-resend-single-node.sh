@@ -460,9 +460,11 @@ claim_of() {
     db "select token from claims where issue='$1' and (session_agent like 'step:%:$2' or start_plan_task='$2') order by token desc limit 1"
 }
 session_of() { db "select coalesce(session,'') from claims where token='$1'"; }
-# prompts_of TASK: the user entries of every session file of the run that hold TASK's prompt.
+# prompts_of TASK: the entries of every session file of the run that bring TASK's prompt to its
+# agent: a user message (a send of the daemon's) or a custom message the Legion plugin put in front
+# of the agent (the task its ask was answered, customType legion-phase-reminder).
 prompts_of() {
-  grep -rh --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null | grep -c '"role":"user"' || true
+  grep -rh --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null | grep -cE '"role":"user"|"type":"custom_message"' || true
 }
 files_of() { grep -rl --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null || true; }
 # withheld_of ISSUE TASK: the user entries holding the seam's withheld text in the session file of
@@ -686,7 +688,11 @@ snapshot b2-booted
 until [ "$(prompts_of y-drop)" -ge 1 ] && [ "$(prompts_of z-old)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
 snapshot b2-asked
 wake_at=$((y_launch_at + wait_minutes * 60))
-until [ "$(date -u +%s)" -ge $((wake_at > y_launch_at + 1860 ? wake_at : y_launch_at + 1860)) ]; do sleep 60; done
+# Case B is judged on the record a minute before the time y-wait's wait named: what reached it
+# after that time is no repeat before it.
+until [ "$(date -u +%s)" -ge $((wake_at - 60)) ]; do sleep 30; done
+snapshot before-wake
+until [ "$(date -u +%s)" -ge $((wake_at > y_launch_at + 1860 ? wake_at + 60 : y_launch_at + 1860)) ]; do sleep 60; done
 snapshot wait-end
 
 # ---- verdicts ---------------------------------------------------------------------------------------
@@ -696,14 +702,19 @@ grep -hF 'api: answered a claim' "$evidence"/logs/daemon_*.log >"$evidence/captu
 grep -hF 'stagefault:' "$evidence"/logs/daemon_*.log >"$evidence/captures/stagefault.jsonl" || true
 grep -hiF 'silent' "$evidence"/logs/daemon_*.log >"$evidence/captures/silence-lines.jsonl" || true
 receipts_of() { grep -F "\"$1\"" "$evidence/captures/receipts.jsonl" | grep -c '"delivery"' || true; }
+# snapshot_prompts LABEL TASK: TASK's prompt count in snapshot LABEL.
+snapshot_prompts() { awk -F'\t' -v t="$2" '$1==t{print $2}' "$evidence/captures/$1/prompts.tsv"; }
 x_silent=$(claim_of "$issue_x" x-silent)
 [ "$(prompts_of x-wrong)" -ge 1 ] && ! grep -qF '"x-wrong"' "$evidence/captures/stagefault.jsonl" &&
   verdict wrong-tgt PASS "a drop of x-ghost hit no other task: x-wrong's first task reached its agent ($(files_of x-wrong | head -n1))" ||
   verdict wrong-tgt FAIL "x-wrong's prompt count $(prompts_of x-wrong); seam lines naming x-wrong: $(grep -cF '"x-wrong"' "$evidence/captures/stagefault.jsonl")"
-if [ "$(prompts_of x-silent)" -ge 1 ] && [ "$(receipts_of "$x_silent")" -eq 0 ]; then
-  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep), so no-unsolicited-delivery fails"
+# Control B is judged on B0's window alone (the x-after-silence snapshot, B0's own receipts):
+# after the swap B2 relaunches x-silent onto the current plugin, which asks.
+x_silent_b0_receipts=$(grep -hF "\"claim\":\"$x_silent\"" "$evidence"/logs/daemon_b0.log | grep -cF 'answered a claim' || true)
+if [ "$(snapshot_prompts x-after-silence x-silent)" -ge 1 ] && [ "$x_silent_b0_receipts" -eq 0 ]; then
+  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep; $(grep -hF "$x_silent" "$evidence"/logs/daemon_b0.log | grep -iF 'silent' | head -n1)), so no-unsolicited-delivery fails"
 else
-  verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(prompts_of x-silent), receipts $(receipts_of "$x_silent")): the control did not fail"
+  verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(snapshot_prompts x-after-silence x-silent), B0 receipts $x_silent_b0_receipts): the control did not fail"
 fi
 drop_now=$(session_of "$(claim_of "$issue_y" y-drop)")
 # The answer that brought y-drop its task: a D3 (its held delivery) or D4 (its step's resume task)
@@ -717,9 +728,9 @@ fi
 [ "$(prompts_of y-noask)" -eq 0 ] && verdict control-A FAILS "as required: y-noask never asked and had no task $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
   verdict control-A HOLDS "y-noask got its task ($(prompts_of y-noask) prompts) though it never asked"
 b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon_b2.log | grep -ciE 'found silent|worker-silent' || true)
-[ "$(prompts_of y-wait)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(prompts_of y-noask)" -eq 0 ] &&
-  verdict case-B PASS "B2 sent no task because of silence; y-wait has 1 prompt of its task through its wake time" ||
-  verdict case-B FAIL "y-wait prompts $(prompts_of y-wait), B2 silence lines $b2_silence, y-noask prompts $(prompts_of y-noask)"
+[ "$(snapshot_prompts before-wake y-wait)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(snapshot_prompts before-wake y-noask)" -eq 0 ] &&
+  verdict case-B PASS "B2 sent no task because of silence; y-wait had 1 prompt of its task a minute before its wake time, y-noask none" ||
+  verdict case-B FAIL "before the wake: y-wait prompts $(snapshot_prompts before-wake y-wait), y-noask prompts $(snapshot_prompts before-wake y-noask); B2 silence lines $b2_silence"
 [ "$(awk -F'\t' '$1=="z-old"{print $2}' "$evidence/captures/c-control-b0-restart/prompts.tsv")" = 0 ] &&
   verdict control-C FAILS "as required: after B0's restart z-old (older plugin, contract $(contract_of older)) still had no task" ||
   verdict control-C HOLDS "z-old had its task before B2"
