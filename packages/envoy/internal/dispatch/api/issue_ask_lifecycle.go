@@ -336,10 +336,14 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 			return restoration{}, err
 		}
 		if refusal := form.refusal(specform.ActRestore); refusal != nil {
+			told, err := refusal.heldToAskReaders(ctx, tx, ask.ID)
+			if err != nil {
+				return restoration{}, err
+			}
 			// What the resolution states on the request's node waits for its ask.resolved, which
 			// queueRestoredAskEvents queues.
 			var held graphstore.Uncaused
-			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, refusal.Error(), actor, &held)
+			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, told.Error(), actor, &held)
 			if err != nil {
 				return restoration{}, err
 			}

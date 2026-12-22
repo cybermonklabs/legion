@@ -86,7 +86,10 @@ func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) run
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
 		{Experiment: "beta", Name: "on", ConfigFiles: betaOverlays},
 	}
-	instructions := []string{write("alpha-on.md", "Alpha instructions.\n"), write("beta-on.md", "Beta instructions.\n")}
+	instructions := []runtime.VariantInstruction{
+		{Experiment: "alpha", Arm: "on", Path: write("alpha-on.md", "Alpha instructions.\n")},
+		{Experiment: "beta", Arm: "on", Path: write("beta-on.md", "Beta instructions.\n")},
+	}
 	if reversed {
 		slices.Reverse(variants)
 		slices.Reverse(instructions)
@@ -96,7 +99,7 @@ func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) run
 		t.Fatal(err)
 	}
 	spec := testSpec(t, token, role, testTree)
-	spec.Variants, spec.Prompt.VariantInstructionsPaths = variants, instructions
+	spec.Variants, spec.Prompt.VariantInstructions = variants, instructions
 	return spec
 }
 

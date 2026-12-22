@@ -35,6 +35,7 @@ import (
 	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // idleRigURLVariable names the rig's own service in the environment of every process the rig's
@@ -44,12 +45,10 @@ import (
 // Sandbox runtime builds for a role (internal/runtime/sandbox's mainEnvironment).
 const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 
-// idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
-// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: replySpare before the
-// test binary's deadline. The rig's own requests end at that moment, and when the test binary's
-// -timeout is more than 60 s, that is after every wait of the rig has given up. The process
-// re-enters the test binary with -test.timeout=0, so it has no deadline of its own to read that
-// from. Under -timeout 0 the variable is unset, and those requests end only with the process.
+// idleRigDeadlineVariable names, in the same environment, the latest moment a role process's
+// requests to the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: replySpare before
+// the test binary's deadline. The process re-enters the test binary with -test.timeout=0, so it
+// has no deadline of its own to read that from.
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
@@ -636,8 +635,8 @@ type idleRigRoleProcess struct {
 	tokenFile  string
 	helloToken string
 	resume     string
-	// daemonDeadline is when each request to the daemon's API ends (idleRigDeadlineVariable),
-	// zero when the rig set none.
+	// daemonDeadline is the latest moment a request to the daemon's API ends
+	// (idleRigDeadlineVariable), zero when the rig set none.
 	daemonDeadline time.Time
 
 	// writeMu orders the frames this process writes, and guards the connection, which a redial
@@ -712,11 +711,9 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// The client sets no timeout of its own: a request to the Envoy listener or to the rig's
 	// service ends when it is answered or when this process does, which the rig's launcher ends
 	// when the test ends, so no bound of the rig's decides a request a loaded machine answers
-	// late. A request to the daemon's API ends there too, and also at daemonDeadline (postDaemon),
-	// before Go's alarm, at no span of its own; when the test binary's -timeout is more than 60 s,
-	// that is after every wait of the rig has given up. A fixed 20 s timeout is too short here: on
-	// a machine at load5 1,100 to 2,000 the listener answers POST /v1/interests/subscribe later
-	// than that, and the process ends before it registers, so the pod never becomes ready.
+	// late. A fixed 20 s timeout is too short here: on a machine at load5 1,100 to 2,000 the
+	// listener answers POST /v1/interests/subscribe later than that, and the process ends before it
+	// registers, so the pod never becomes ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
@@ -1791,14 +1788,16 @@ func (p *idleRigRoleProcess) post(url string, body, answer any) error {
 	return p.postUnder(context.Background(), url, body, answer)
 }
 
-// postDaemon is post for a request to the daemon's API: it ends at daemonDeadline when the rig set
-// one, under a context cancelled once do has read and closed the answer's body, and otherwise it
-// is post, which ends only when it is answered or the process ends.
+// postDaemon is post for a request to the daemon's API, under a context cancelled once do has read
+// and closed the answer's body. It ends as a test's replyContext does: replySpare past testwait's
+// default span from its start, or at daemonDeadline where the rig set one and that comes first.
+// This process runs with -test.timeout=0, so with no deadline handed in the span alone ends it.
 func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
-	if p.daemonDeadline.IsZero() {
-		return p.post(url, body, answer)
+	end := time.Now().Add(testwait.DefaultSpan + replySpare)
+	if !p.daemonDeadline.IsZero() && p.daemonDeadline.Before(end) {
+		end = p.daemonDeadline
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), p.daemonDeadline)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	return p.postUnder(ctx, url, body, answer)
 }

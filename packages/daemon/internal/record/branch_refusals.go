@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // BranchRefusal is the refusal for good of an issue_branch row (IssueBranch): the create or the
@@ -70,6 +71,9 @@ func (s *Postgres) ClearBranchRefusals(ctx context.Context, tx pgx.Tx, issue str
 }
 
 func (s *Postgres) BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+branchRefusalColumns+` from branch_refusals
 		join issues on issues.key = branch_refusals.issue and issues.generation = branch_refusals.generation
 		where issues.project = $1

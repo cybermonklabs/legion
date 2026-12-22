@@ -4,7 +4,8 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { holdFrames } from "../../__tests__/frames";
+import { holdFrames, nextFrame } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -18,10 +19,19 @@ import type {
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
+  ReferenceQuestions,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  MarginReadTogether,
+  PageReadTogether,
+  usePageReadsPending,
+} from "../refs/reference-reads-together";
+import { commentQuery, useReferenceQuery } from "../refs/reference-target";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -439,6 +449,487 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
+});
+
+function answerEarlierReads(
+  body: (read: string) => Record<string, unknown> | Promise<Record<string, unknown>> | undefined
+) {
+  const batched = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => ({
+    items: await Promise.all(
+      paths.map(async (read) => {
+        const value = await body(read);
+        return { body: value ?? {}, read, status: value === undefined ? 404 : 200 };
+      })
+    ),
+    limit: paths.length,
+    offset: 0,
+    total: paths.length,
+  }));
+  restores.push(batched);
+  return batched;
+}
+
+test("resolving an earlier reply's reference does not remeasure its unchanged table cells", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const map = Promise.withResolvers<ReferenceQuestions>();
+  const questions = answerEarlierReads((read) =>
+    read === "/api/v1/asks/ask-2" ? askRead(answeredAsk({ id: "ask-2" })) : map.promise
+  );
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("older-reply", "Read #rollout.\n\n| Item | Count |\n| --- | --- |\n| Retry | 3 |", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const rect = spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 80, 20)
+  );
+  restores.push(rect);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await user.click(await within(body).findByRole("button", { name: "Show 1 earlier reply" }));
+  const table = await within(body).findByRole("table");
+  const card = viewport.observed().find((element) => element.contains(table));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
+  await waitFor(() => expect(rect.mock.calls.length).toBeGreaterThan(0));
+  await waitFor(() =>
+    expect(questions).toHaveBeenCalledWith([
+      "/api/v1/references/questions?id=older-reply&kind=comment",
+    ])
+  );
+  rect.mockClear();
+
+  await act(async () => {
+    map.resolve({
+      document: "spec-1",
+      questions: [{ ask: "ask-2", block_id: "rollout", reference: "dispatch://CORE-1/ask/ask-2" }],
+    });
+  });
+  await waitFor(() =>
+    expect(body.querySelector('[data-dispatch-ref="dispatch://CORE-1/ask/ask-2"]')).not.toBeNull()
+  );
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+  expect(rect.mock.calls).toHaveLength(0);
+});
+
+test("an expanded earlier reply waits until it comes into view to read its references", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const questions = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
+  restores.push(questions);
+  const batched = answerEarlierReads(() => undefined);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier", "Earlier says #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest says #rollout.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await waitFor(() => expect(questions.mock.calls).toEqual([["comment", "comment-2"]]));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const body = await screen.findByText("Earlier says #rollout.");
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+  expect(batched.mock.calls).toHaveLength(0);
+  const card = viewport.observed().find((element) => element.contains(body));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(batched).toHaveBeenCalledWith(["/api/v1/references/questions?id=earlier&kind=comment"])
+  );
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+});
+
+const snippetURL = "https://github.com/acme/widgets/blob/main/guide.ts#L1-L3";
+const pullURL = "https://github.com/acme/widgets/pull/42";
+
+function cachedThread(id: string, firstBody: string) {
+  const timing = (at: string) => ({ created_at: `2026-10-12T${at}:00Z`, reply_to: id });
+  return {
+    comment: comment(id, `Root ${id}`),
+    replies: [
+      comment(`${id}-earlier`, firstBody, timing("00:10")),
+      comment(`${id}-middle`, "Already read", timing("00:20")),
+      comment(`${id}-newest`, "Newest", timing("01:00")),
+    ],
+  };
+}
+
+test.each(["before", "after"] as const)(
+  "a worded Dispatch link keeps the same focused node and selection made %s viewport entry",
+  async (when) => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread(
+      "comment-1",
+      "[A stable written link](dispatch://CORE-1/comment/comment-1)."
+    );
+    const read = serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const link = await screen.findByRole("link", { name: "A stable written link" });
+    const card = viewport.observed().find((node) => node.contains(link));
+    if (card === undefined) throw new Error("the reply is not watched");
+    if (when === "after") await act(async () => viewport.show(card));
+    const text = [...link.childNodes].find((node) => node instanceof Text);
+    const selection = document.getSelection();
+    if (!(text instanceof Text) || selection === null) throw new Error("missing selectable words");
+    try {
+      link.focus();
+      expect(link).toHaveFocus();
+      selection.setBaseAndExtent(text, 14, text, 0);
+      expect(selection.toString()).toBe("A stable writt");
+
+      if (when === "before") await act(async () => viewport.show(card));
+
+      expect(viewport.observed()).not.toContain(card);
+      expect(link.contains(text)).toBe(true);
+      expect(selection.toString()).toBe("A stable writt");
+      expect(selection.anchorNode === text && selection.focusNode === text).toBe(true);
+      expect(selection.anchorOffset).toBe(14);
+      expect(selection.focusOffset).toBe(0);
+      expect(link).toHaveFocus();
+      expect(link.textContent).toBe("A stable written link");
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      selection.removeAllRanges();
+    }
+  }
+);
+
+for (const kind of ["snippet", "pull request"] as const) {
+  test(`an offscreen earlier reply holds its GitHub ${kind} preview`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+      metadata: { deadline: Date.now() + 60_000, repositoryId: "30" },
+      snippet: {
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        lines: ["const line = 1;"],
+        path: "guide.ts",
+      },
+    });
+    const pull = spyOn(api, "githubRest").mockResolvedValue(
+      Response.json({ title: "Proposed update" })
+    );
+    restores.push(snippet, pull);
+    spy("getIssue", { closed_at: null });
+    const href = kind === "snippet" ? snippetURL : pullURL;
+    const data = cachedThread("comment-1", href);
+    serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const card = await waitFor(() => {
+      const watched = viewport
+        .observed()
+        .find((entry) => entry.getAttribute("data-inbox-reply") === "comment-1-earlier");
+      if (watched === undefined || watched.querySelector(".dispatch-markdown a") === null) {
+        throw new Error("the watched reply has not painted its link");
+      }
+      return watched;
+    });
+    expect(snippet.mock.calls).toHaveLength(0);
+    expect(pull.mock.calls).toHaveLength(0);
+    await act(async () => viewport.show(card));
+    if (kind === "snippet") {
+      expect(await screen.findByText("const line = 1;")).toBeTruthy();
+      expect(snippet.mock.calls).toHaveLength(1);
+      expect(pull.mock.calls).toHaveLength(0);
+    } else {
+      expect(await screen.findByText("Proposed update")).toBeTruthy();
+      expect(pull.mock.calls).toEqual([["/repos/acme/widgets/issues/42"]]);
+      expect(snippet.mock.calls).toHaveLength(0);
+    }
+  });
+}
+
+test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const href = "https://github.com/acme/focus/blob/main/guide.ts#L1";
+  const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const afterFocus = true;"],
+      path: "guide.ts",
+    },
+  });
+  restores.push(snippet);
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `${href}\n\n[Plain link](https://example.test/plain)`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const anchor = await screen.findByRole("link", { name: href });
+  const plain = await screen.findByRole("link", { name: "Plain link" });
+  const card = viewport.observed().find((el) => el.contains(anchor));
+  if (!(card instanceof HTMLElement)) throw new Error("missing held reply");
+  anchor.focus();
+  expect(anchor).toHaveFocus();
+  expect(snippet).not.toHaveBeenCalled();
+  await act(async () => viewport.show(card));
+  expect(snippet).toHaveBeenCalledTimes(1);
+  expect(anchor.isConnected).toBe(true);
+  expect(anchor).toHaveFocus();
+  const code = await screen.findByText("const afterFocus = true;");
+  expect(code.closest("figure")?.querySelector("a")).toBeNull();
+  expect(within(card).getAllByRole("link", { name: href })).toEqual([anchor]);
+  await user.tab();
+  expect(plain).toHaveFocus();
+  expect(code.isConnected).toBe(true);
+  expect(anchor.isConnected).toBe(true);
+});
+
+test("an offscreen earlier reply does not load a Markdown image until near", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const src = "https://example.test/viewport-image.png";
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `![Viewport diagram](${src})`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const picture = await screen.findByRole("img", { name: "Viewport diagram" });
+  const card = viewport.observed().find((element) => element.contains(picture));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  expect(picture).not.toHaveAttribute("src");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
+  );
+});
+
+function PausedPageReads() {
+  usePageReadsPending(true);
+  return null;
+}
+
+function MarginReferenceRead() {
+  useReferenceQuery(commentQuery("margin"));
+  return null;
+}
+
+for (const paused of [false, true]) {
+  test(`a near reply reads with the page loader ${paused ? "paused" : "unpaused"}`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const batched = answerEarlierReads(() => undefined);
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread("comment-1", "Earlier says #rollout.");
+    serveCommentThread([data.comment, ...data.replies]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const draw = (margin: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PageReadTogether page="/inbox">
+            {paused ? <PausedPageReads /> : null}
+            {margin ? (
+              <MarginReadTogether gathered>
+                <MarginReferenceRead />
+              </MarginReadTogether>
+            ) : null}
+            <ThreadBody thread={commentRow()} />
+          </PageReadTogether>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(draw(false));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const text = await screen.findByText("Earlier says #rollout.");
+    const card = viewport.observed().find((element) => element.contains(text));
+    if (card === undefined) throw new Error("the earlier reply is not watched");
+    await act(async () => {
+      view.rerender(draw(true));
+      viewport.show(card);
+      await nextFrame();
+      await nextFrame();
+    });
+    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
+    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+  });
+}
+
+test("switching between cached threads starts each fold and viewport watch fresh", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  spy("getIssue", { closed_at: null });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const draw = (id: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadBody
+          thread={commentRow({
+            thread_id: id,
+            reply: { ...commentRow().reply, id: `${id}-newest` },
+          })}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  for (const id of ["comment-a", "comment-b"]) {
+    client.setQueryData(["comment", id], cachedThread(id, `Older ${id}`));
+  }
+  const view = render(draw("comment-a"));
+  const user = userEvent.setup();
+  const show = () => screen.getByRole("button", { name: "Show 1 earlier reply" });
+  const observed = (text: HTMLElement) => viewport.observed().find((card) => card.contains(text));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const old = await screen.findByText("Older comment-a");
+  const first = observed(old);
+  if (first === undefined) throw new Error("the first visit did not watch the earlier reply");
+  await act(async () => viewport.show(first));
+  expect(observed(old)).toBeUndefined();
+
+  view.rerender(draw("comment-b"));
+  expect(await screen.findByText("Root comment-b")).toBeTruthy();
+  const bStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  const bEarlierMounted = screen.queryByText("Older comment-b") !== null;
+  if (bStartsClosed) await user.click(show());
+  expect(await screen.findByText("Older comment-b")).toBeTruthy();
+  view.rerender(draw("comment-a"));
+  expect(await screen.findByText("Root comment-a")).toBeTruthy();
+  const aStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  if (aStartsClosed) await user.click(show());
+  const returned = await screen.findByText("Older comment-a");
+
+  expect({
+    aStartsClosed,
+    bEarlierMounted,
+    bStartsClosed,
+    watchesA: observed(returned) !== undefined,
+  }).toEqual({ aStartsClosed: true, bEarlierMounted: false, bStartsClosed: true, watchesA: true });
+});
+
+test("editing an Inbox reply preserves the punctuation beside an ellipsized reference", async () => {
+  const root = comment("comment-1", "Root");
+  const reply = comment("named-reply", "Read #rollout. Before.", { reply_to: root.id });
+  const ask = answeredAsk({
+    id: "named-ask",
+    question: "Extraordinarily long question title ".repeat(14),
+  });
+  spy("getIssue", { closed_at: null });
+  spy("getAsk", askRead(ask));
+  spy("getReferenceQuestions", {
+    document: "spec-1",
+    questions: [{ ask: ask.id, block_id: "rollout", reference: `dispatch://CORE-1/ask/${ask.id}` }],
+  });
+  serveCommentThread([root, reply]);
+  const client = renderCard(commentRow());
+  const link = () =>
+    document.querySelector(
+      '[data-inbox-thread-turn="named-reply"] a[data-dispatch-ref*="named-ask"]'
+    );
+  await waitFor(() => expect(link()?.textContent).toMatch(/…$/));
+  const anchor = link();
+  expect(anchor?.nextSibling?.textContent).toBe(" Before.");
+  const edit = (body: string) =>
+    act(async () => {
+      client.setQueryData(["comment", root.id], { comment: root, replies: [{ ...reply, body }] });
+    });
+  await edit("Read #rollout. After.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toContain("After."));
+  const after = link()?.nextSibling?.textContent;
+  await edit("Read #rollout! Last.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toBe("! Last."));
+  await act(async () => {
+    client.setQueryData(["ask", ask.id], askRead({ ...ask, question: "Short" }));
+  });
+  await waitFor(() => expect(link()?.textContent).toBe("Short"));
+  expect({ after, final: link()?.nextSibling?.textContent, kept: link() === anchor }).toEqual({
+    after: " After.",
+    final: "! Last.",
+    kept: true,
+  });
+});
+
+test("earlier replies coming into view together ask for their question maps in one request", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const single = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
+  const batched = answerEarlierReads(() => undefined);
+  restores.push(single);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier-1", "Read #rollout.", {
+      created_at: "2026-10-12T00:05:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("earlier-2", "Check #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await user.click(await screen.findByRole("button", { name: "Show 2 earlier replies" }));
+  const first = await screen.findByText("Read #rollout.");
+  const second = await screen.findByText("Check #rollout.");
+  const cards = viewport.observed().filter((card) => card.contains(first) || card.contains(second));
+  expect(cards).toHaveLength(2);
+  await act(async () => {
+    for (const card of cards) viewport.show(card);
+  });
+  await waitFor(() =>
+    expect(single.mock.calls.length + batched.mock.calls.length).toBeGreaterThan(0)
+  );
+  expect(single.mock.calls).toHaveLength(0);
+  expect(batched.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+    [
+      "/api/v1/references/questions?id=earlier-1&kind=comment",
+      "/api/v1/references/questions?id=earlier-2&kind=comment",
+    ],
+  ]);
 });
 
 /** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
@@ -1185,4 +1676,33 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     cleanup();
     column.remove();
   }
+});
+
+test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const ask = answeredAsk({
+    id: "agent-ask",
+    question: "An exceptionally long question title ".repeat(14),
+  });
+  client.setQueryData(["ask", ask.id], askRead(ask));
+  const draw = (trailing: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Read dispatch://CORE-1/ask/agent-ask. ${trailing}.`}
+          preservePaintedNodes
+          softBreaks="line"
+          surface="agent-turn-text"
+          wholeText
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw("Before"));
+  const anchor = await view.findByRole("link", { name: /…$/ });
+  expect(anchor.nextSibling?.textContent).toBe(" Before.");
+  view.rerender(draw("After"));
+  await waitFor(() => expect(anchor.nextSibling?.textContent).toBe(" After."));
+  expect(view.getByRole("link", { name: /…$/ })).toBe(anchor);
 });
