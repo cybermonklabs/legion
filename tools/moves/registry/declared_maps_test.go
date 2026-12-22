@@ -97,10 +97,10 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 // the fold's root go.mod does not require. The map also patches the fold, against its transform of
 // patches_base, where the module required golang.org/x/mod v0.40.0 alone, so making the patch's
 // preimages tidies that older fold too. Both trees hold the module in a workspace. The projector
-// writes the go.sum and go.work.sum files those folds can read, the declared module tree holds every
-// module version they name, and the declared comparison makes both folds offline from it. The same
-// comparison fails, naming the module, with go-cmp left out of the module cache, and again with
-// golang.org/x/mod v0.40.0 left out.
+// writes the go.sum and go.work.sum files that name the module versions those folds can read, the
+// declared module tree holds every version they name, and the declared comparison makes both folds
+// offline from it. The same comparison fails, naming the module, with go-cmp left out of the module
+// cache, and again with golang.org/x/mod v0.40.0 left out.
 func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -147,13 +147,13 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := filepath.Glob(filepath.Join(out, "modules", "*", "go.sum"))
+	dirs, err := os.ReadDir(filepath.Join(out, "modules"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, path := range written {
-		raw, err := os.ReadFile(path)
+	for _, entry := range dirs {
+		raw, err := os.ReadFile(filepath.Join(out, "modules", entry.Name(), "go.sum"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,19 +177,27 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 		t.Fatalf("declared comparison of the fold = %+v, %v; want %s regenerated", report, err, foldID)
 	}
 
-	for _, left := range []struct{ module, cache string }{
-		{"github.com/google/go-cmp", filepath.Join("github.com", "google", "go-cmp")},
-		{"golang.org/x/mod v0.40.0", filepath.Join("golang.org", "x", "mod", "@v", "v0.40.0")},
+	for _, left := range []struct{ module, dir, prefix string }{
+		{"github.com/google/go-cmp", filepath.Join("github.com", "google"), "go-cmp"},
+		{"golang.org/x/mod v0.40.0", filepath.Join("golang.org", "x", "mod", "@v"), "v0.40.0."},
 	} {
 		declaredGo(t, modules)
-		matches, err := filepath.Glob(filepath.Join(os.Getenv("GOMODCACHE"), "cache", "download", left.cache+"*"))
-		if err != nil || len(matches) == 0 {
-			t.Fatalf("the module cache holds no %s to leave out (%v)", left.module, err)
+		dir := filepath.Join(os.Getenv("GOMODCACHE"), "cache", "download", left.dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, match := range matches {
-			if err := os.RemoveAll(match); err != nil {
-				t.Fatal(err)
+		removed := 0
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), left.prefix) {
+				if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+					t.Fatal(err)
+				}
+				removed++
 			}
+		}
+		if removed == 0 {
+			t.Fatalf("the module cache holds no %s to leave out", left.module)
 		}
 		report, err = compareProjected(t, out, "head")
 		if err != nil || len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Error(), left.module) {
@@ -205,7 +213,7 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
 	ctx := context.Background()
-	// The file @registry_inputs//:modules aliases where a run's maps fold nothing.
+	// The file @registry_inputs//:modules aliases where the projector writes no go.sum.
 	unused := filepath.Join(t.TempDir(), "unused")
 	if err := os.WriteFile(unused, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -273,7 +281,7 @@ func writePack(t *testing.T, dir, path string, trees ...string) {
 	}
 }
 
-// fixtureModules is the GOPROXY tree of every module version foldTestdata's go.sum files name: under
+// fixtureModules is the GOPROXY tree of every module version foldTestdata's files name: under
 // Bazel the declared fixture_modules, made as @registry_inputs//:modules is made from a run's go.sum
 // files, and in a plain go test the same tree, made by the same downloader in the same mode.
 func fixtureModules(t *testing.T) string {

@@ -32,7 +32,8 @@ key is a sound key for them.
 With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
 files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
 each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
-a move map's module_merge can read in its go mod tidy (tools/moves/registry/inputs.bzl).
+name the versions a move map's module_merge can read in its go mod tidy
+(tools/moves/registry/inputs.bzl).
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside

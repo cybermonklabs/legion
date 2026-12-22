@@ -7,8 +7,8 @@
 #   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode>]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
-# paths from the repository's root; the workspace and released downloads run there, and the caller
-# may delete it after.
+# paths from the repository's root, or in sums mode go.sum and go.work.sum files at any path; the
+# workspace and released downloads run there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
 # The workspace and released modes download the workspace's modules and each module's own: a build
@@ -27,11 +27,11 @@
 # Either way the tree this script writes holds only modules those sums pin.
 #
 # <mode> is sums for go.sum and go.work.sum files that name more than any go.mod in the tree
-# requires: the files a module_merge map's go mod tidy can read (tools/moves/registry/inputs.bzl),
-# which name versions such as a module that only a dependency's tests import. There the download
-# fetches, in a module of its own that holds the sums so that go holds each file to them, the zip
-# and go.mod of each version a line pins with h1:, and the go.mod alone of each version named by
-# its go.mod line only.
+# requires: the files that name the versions a module_merge map's go mod tidy can read
+# (tools/moves/registry/inputs.bzl), such as a module that only a dependency's tests import. There
+# the download fetches, in a module of its own that holds the sums so that go holds each file to
+# them, the zip and go.mod of each version a line pins with h1:, and the go.mod alone of each
+# version named by its go.mod line only.
 #
 # Every mode takes the sums as the tree holds them before the download: `go mod download` in
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file

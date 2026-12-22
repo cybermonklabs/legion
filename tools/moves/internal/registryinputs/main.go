@@ -72,9 +72,9 @@ type projection struct {
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
-	// sums holds, by the SHA-256 of its bytes, each go.sum that names module versions a
-	// module_merge map's go mod tidy can read; run writes them beside the comparison, and
-	// inputs.bzl downloads those versions into the declared module tree.
+	// sums holds, by the SHA-256 of its bytes, each go.sum or go.work.sum that names module
+	// versions a module_merge map's go mod tidy can read; run writes them beside the comparison,
+	// and inputs.bzl downloads those versions into the declared module tree.
 	sums map[string][]byte
 }
 

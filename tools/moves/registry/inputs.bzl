@@ -11,7 +11,7 @@ exports_files(["comparison.json", "trees.pack", "unused"])
 
 def registry_modules(name, srcs, **kwargs):
     """The module tree a module_merge map's go mod tidy reads in the registry test: every module
-    version the srcs, go.sum files that registryinputs writes, name."""
+    version the srcs name: the go.sum and go.work.sum contents that registryinputs writes."""
     go_module_proxy(name = name, srcs = srcs, mode = "sums", **kwargs)
 
 def _registry_inputs_impl(rctx):
@@ -81,7 +81,7 @@ registry_inputs = repository_rule(
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum files their module_merge folds can read.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
 )
 
 def _registry_test_files_impl(ctx):
