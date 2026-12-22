@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -25,7 +26,7 @@ import (
 
 func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), testdb.Database(t, "legion_held_entry_upgrade"))
+	st, err := testpg.OpenStore(t.Context(), testdb.Database(t, "legion_held_entry_upgrade"))
 	if err != nil {
 		t.Fatal(err)
 	}
