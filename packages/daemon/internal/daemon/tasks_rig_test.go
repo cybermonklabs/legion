@@ -76,6 +76,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -298,19 +299,29 @@ func (r *tasksRig) boot() {
 const tasksRigLoadSettle = time.Millisecond
 
 // planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes.
+// plan.md, each task's text naming the file its work writes. A step attests another task only
+// where its task lists it (R24), so a task whose steps hold no step of the type implementation
+// lists its needs in attests too, and its testers and reviewers attest the work they join.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
+	roles := plan.BuiltinRoles()
 	for _, task := range p.order {
-		needs := ""
+		attributes := ""
 		if refs := p.needs[task]; len(refs) > 0 {
 			named := make([]string, len(refs))
 			for i, need := range refs {
 				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
 			}
-			needs = ` needs="` + strings.Join(named, " ") + `"`
+			list := strings.Join(named, " ")
+			attributes = ` needs="` + list + `"`
+			if !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
+				role, _, _ := strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
+				return roles[role].Type == plan.TypeImplementation
+			}) {
+				attributes += ` attests="` + list + `"`
+			}
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, attributes, p.steps[task], task, task)
 	}
 	return text.String()
 }
