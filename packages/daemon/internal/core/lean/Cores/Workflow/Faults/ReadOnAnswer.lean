@@ -48,7 +48,8 @@ def waitOnGitHub (st : Stepping) (ti : Nat) : Stepping :=
       read := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
   else st
 
-/-- The round's settle of the copy's `roundAfter`, with its last line `last`. -/
+/-- The round's settle of the copy's `roundAfter` (merged with main's a9cc8390: a task waiting for a verifying runs no
+round), with its last line `last`. -/
 def roundAfterWith (last : Stepping → Nat → String → Stepping) (st : Stepping) (ti : Nat) (by_ : String) :
     Stepping := Id.run do
   let t := st.s.tasks.getD ti default
@@ -57,18 +58,24 @@ def roundAfterWith (last : Stepping → Nat → String → Stepping) (st : Stepp
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
-    if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable ||
-          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
+    let readEnds := by_ == CauseMergeState && deferredFor row pr &&
+      (pr.mergeability == MergeabilityMergeable ||
+        conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded)
+    if readEnds then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
-    let (word, writer) := handoffOf Reviewing
-    let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id place Reviewer
-    let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
-    st := settleRound st ti row (summaryOf by_) st.«at»
-      { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    if t.wait == WaitVerifying then
+      let r := reviewRound st.s t row st.«at»
+      if readEnds && r.outcome == .roundStuck then
+        st := tellStuck st t row r (summaryOf by_)
+    else
+      let (word, writer) := handoffOf Reviewing
+      let word := if writer != row.role then "" else word
+      let (entry, _) := entryRun st.s.runs t.id place Reviewer
+      let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
+      st := settleRound st ti row (summaryOf by_) st.«at»
+        { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return last st ti by_
 
 /-- The copy's `roundAfter` with the ask it had before CoreDeletions gap 9: the round's wait on GitHub at every fact. -/
@@ -79,18 +86,16 @@ fact the round's wait on GitHub. -/
 def roundAfterWaits : Stepping → Nat → String → Stepping :=
   roundAfterWith fun st ti by_ => if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
-/-- The copy's `roundEvent` (at c2101c3a), through a planted `roundAfter`. -/
+/-- The copy's `roundEvent` (merged: the expiry through `deferredReviewExpired`, 08819779), through a planted
+`roundAfter`. -/
 def roundEventWith (after : Stepping → Nat → String → Stepping) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
     State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

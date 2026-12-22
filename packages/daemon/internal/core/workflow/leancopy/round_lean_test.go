@@ -913,6 +913,10 @@ func TestLean_Faults_RoundEarlierRun_control_here(t *testing.T) {
 }
 
 var roundFaultMergeUnapproved = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundMergeUnapproved",
+	"Workflow.Faults.RoundMergeUnapproved.merge_may_old_false",
+	"Workflow.Faults.RoundMergeUnapproved.tellMerger_told_old_false",
+	"Workflow.Faults.RoundMergeUnapproved.change_keeps_old_false",
+	"Workflow.Faults.RoundMergeUnapproved.changeOn_own_old_false",
 	"Workflow.Faults.RoundMergeUnapproved.fires_merge",
 	"Workflow.Faults.RoundMergeUnapproved.refutes_merge",
 	"Workflow.Faults.RoundMergeUnapproved.control_merge",
@@ -1844,4 +1848,20 @@ func TestLean_Faults_StaleReviewerDropped_control(t *testing.T) {
 
 func TestLean_Faults_StaleReviewerDropped_control_here(t *testing.T) {
 	staleFaultReviewerDropped.Check(t, "Workflow.Faults.StaleReviewerDropped.control_here")
+}
+
+func TestLean_Faults_RoundMergeUnapproved_merge_may_old_false(t *testing.T) {
+	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.merge_may_old_false")
+}
+
+func TestLean_Faults_RoundMergeUnapproved_tellMerger_told_old_false(t *testing.T) {
+	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.tellMerger_told_old_false")
+}
+
+func TestLean_Faults_RoundMergeUnapproved_change_keeps_old_false(t *testing.T) {
+	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.change_keeps_old_false")
+}
+
+func TestLean_Faults_RoundMergeUnapproved_changeOn_own_old_false(t *testing.T) {
+	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.changeOn_own_old_false")
 }

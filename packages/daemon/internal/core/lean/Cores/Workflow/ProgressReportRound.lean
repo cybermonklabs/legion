@@ -104,22 +104,28 @@ theorem fr_stuckRound (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ :
     | with_reducible exact fr_rec _ _ _ _ _
     | with_reducible exact (fr_rec _ _ _ _ _).trans (fr_emit _ _)
 
-/-- The round effect and its episode recorded as the task's `round`, which no part of the invariant reads. -/
-theorem fr_openRound (st : Stepping) (ti : Nat) (w : StepRecord) : Fr st (openRound st ti w) := by
+/-- The round's open (since c2101c3a the generic `EffectOpen` of kind `round`, `roundEffect`) and its episode recorded
+as the task's `round`, which no part of the invariant reads. -/
+theorem fr_openRound (st : Stepping) (ti : Nat) : Fr st (openRound st ti) := by
   unfold openRound
   dsimp only
   split
-  · exact (fr_emit st (roundEffect (st.s.tasks.getD ti default) w)).trans (fr_task _ ti _ rfl)
+  · exact (fr_emit st (roundEffect st.s (st.s.tasks.getD ti default))).trans (fr_task _ ti _ rfl)
   · exact Fr.refl _
 
-theorem fr_roundOpens (st : Stepping) (ti : Nat) (by_ : String) (w : StepRecord) : Fr st (roundOpens st ti by_ w) := by
+theorem fr_roundOpens (st : Stepping) (ti : Nat) (by_ : String) : Fr st (roundOpens st ti by_) := by
   unfold roundOpens
   split
-  · exact fr_openRound st ti w
+  · exact fr_openRound st ti
   · exact Fr.refl _
 
-/-- The completion's clear of the task's round obligation writes the task's `round` alone. -/
-theorem fr_clearRound (st : Stepping) (ti : Nat) : Fr st (clearRound st ti) := fr_task st ti _ rfl
+/-- The completion's clear of the task's round obligation writes the task's `round` alone (since c2101c3a
+`clearRound` returns the episode it answers beside the stepping). -/
+theorem fr_clearRound (st : Stepping) (ti : Nat) : Fr st (clearRound st ti).2 := by
+  rw [clearRound_snd]
+  split
+  · exact Fr.refl _
+  · exact fr_task st ti _ rfl
 
 /-- The end of the round obligation: a moot, and the task's `round` cleared. -/
 theorem fr_endRound (st : Stepping) (ti : Nat) : Fr st (endRound st ti) := by
@@ -130,7 +136,7 @@ theorem fr_endRound (st : Stepping) (ti : Nat) : Fr st (endRound st ti) := by
   · exact Fr.refl _
 
 theorem keeps_clearRound {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (ti : Nat) :
-    ProgressEntry.Keeps P (clearRound st ti) := h.fr (fr_clearRound st ti)
+    ProgressEntry.Keeps P (clearRound st ti).2 := h.fr (fr_clearRound st ti)
 
 /-- A frame keeps what the round's moves read of the task at each index. -/
 theorem fr_moves {a b : Stepping} (f : Fr a b) {ti : Nat} (hi : ti < a.s.tasks.length)

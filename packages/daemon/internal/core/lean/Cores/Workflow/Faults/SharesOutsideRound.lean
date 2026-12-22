@@ -53,7 +53,8 @@ def decideEachShared (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecisio
     i := i + 1
   return st
 
-/-- The copy's `reviewOn` (at c2101c3a) with the approval started at any review at the own pull request's head. -/
+/-- The copy's `reviewOn` (merged: c2101c3a, 08819779's fence on a rerun's raised entry, a9cc8390's verifying guard)
+with the approval started at any review at the own pull request's head. -/
 def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let own := st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo && rv.number == st.s.pullRequest.number
@@ -82,6 +83,9 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
+  let rerunning := if t.state == TaskHeld then { t with state := TaskRunning } else t
+  if rv.byApp && reviewRerun rerunning && (rv.entry == 0 || !ran || !rerunEntryRaised st.s t place entry) then
+    return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   if rv.byApp then
@@ -101,6 +105,7 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
       return st
   else if !rv.canWrite then return st
   let st := consume st
+  if t.wait == WaitVerifying then return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }

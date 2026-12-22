@@ -99,7 +99,8 @@ theorem settleRound_stuck_other (st : Stepping) (ti : Nat) (row : Row) (by_ : St
 
 /-- At a read whose answer is neither `MERGEABLE` nor `CONFLICTING`, the copy's `roundAfter` ends no deferral: it is
 the end of the round obligation (`endRound`; a read of the merge state asks no read) after its input, or after the
-round settled from its input's reviewer's row. -/
+round settled from its input's reviewer's row. Since the merge with main's a9cc8390 a task waiting for a verifying runs
+no round, and such a read, which ends no deferral, tells it nothing either: its input stands. -/
 theorem roundAfter_unconfirmed (st : Stepping) (ti : Nat)
     (hm : (st.s.pullRequest.mergeability == MergeabilityMergeable) = false)
     (hc : (st.s.pullRequest.mergeability == MergeabilityConflicting) = false) :
@@ -113,7 +114,12 @@ theorem roundAfter_unconfirmed (st : Stepping) (ti : Nat)
   · split
     · rename_i h
       simp only [hm, hc, Bool.or_false, Bool.and_false, Bool.false_and, Bool.false_eq_true] at h
-    · exact ⟨_, rfl, Or.inr ⟨_, _, _, rfl⟩⟩
+    · split
+      · split
+        · rename_i h
+          simp only [hm, hc, Bool.or_false, Bool.and_false, Bool.false_and, Bool.false_eq_true] at h
+        · exact ⟨_, rfl, Or.inl rfl⟩
+      · exact ⟨_, rfl, Or.inr ⟨_, _, _, rfl⟩⟩
   · exact ⟨_, rfl, Or.inl rfl⟩
 
 /-- The copy's `roundAfter` meets `UnconfirmedKeepsDeferral`. -/
@@ -137,7 +143,8 @@ theorem copy_keeps : UnconfirmedKeepsDeferral Workflow.roundAfter := by
 /-! ## The planted fault -/
 
 /-- The copy's `roundAfter` with the conflict arm it had before: the conflict the record holds at the head and the
-head's checks concluded end the deferral, whatever the read answered. -/
+head's checks concluded end the deferral, whatever the read answered. The rest is the merged copy's (a task waiting for
+a verifying runs no round, and only a read that ends its deferral tells why its round stands stuck, a9cc8390). -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -145,31 +152,34 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
-    if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable || conflictRound pr && pr.headChecks == HeadChecksConcluded) then
+    let readEnds := by_ == CauseMergeState && deferredFor row pr &&
+      (pr.mergeability == MergeabilityMergeable || conflictRound pr && pr.headChecks == HeadChecksConcluded)
+    if readEnds then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
-    let (word, writer) := handoffOf Reviewing
-    let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id place Reviewer
-    let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
-    st := settleRound st ti row (summaryOf by_) st.«at»
-      { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    if t.wait == WaitVerifying then
+      let r := reviewRound st.s t row st.«at»
+      if readEnds && r.outcome == .roundStuck then
+        st := tellStuck st t row r (summaryOf by_)
+    else
+      let (word, writer) := handoffOf Reviewing
+      let word := if writer != row.role then "" else word
+      let (entry, _) := entryRun st.s.runs t.id place Reviewer
+      let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
+      st := settleRound st ti row (summaryOf by_) st.«at»
+        { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- The copy's `roundEvent`, through the planted `roundAfter`; the rest as at c2101c3a (the expiry of a deferred
-merge-state read, and a review outside any round, changing nothing). -/
+/-- The copy's `roundEvent`, through the planted `roundAfter`; the rest as the merged copy's (the expiry of a deferred
+merge-state read through `deferredReviewExpired`, 08819779, and a review outside any round changing nothing). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

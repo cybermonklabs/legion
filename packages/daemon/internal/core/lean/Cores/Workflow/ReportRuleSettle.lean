@@ -207,8 +207,10 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
   unfold ValidReportAdvancesRuleWithOn at h ⊢
   dsimp only at h ⊢
   obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23,
-    c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39⟩ := h
-  have ex : ∀ {P : Stepping → Prop}, (∃ pre, S pre out ∧ P pre) → ∃ pre, S' pre out ∧ P pre :=
+    c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39, c40, c41⟩ := h
+  -- Since S3's Go c2101c3a the clauses of a taken report read the answer before its `answered` close, so the settle's
+  -- existential is read at any answer, not only `out`.
+  have ex : ∀ {o : State × List Effect} {P : Stepping → Prop}, (∃ pre, S pre o ∧ P pre) → ∃ pre, S' pre o ∧ P pre :=
     fun ⟨pre, h1, h2⟩ => ⟨pre, hS _ _ h1, h2⟩
   refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, fun h1 h2 => ?_, fun h1 h2 => ?_, fun h1 h2 => ?_,
     fun h1 h2 => ?_, fun h1 h2 h3 => (c17 h1 h2 h3).mono ex, fun h1 h2 h3 => (c18 h1 h2 h3).mono ex,
@@ -222,7 +224,7 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
       fun hv => ((c32 h1 h2 h3 h4 h5 h6 h7).2 hv).mono hS⟩,
     fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS, fun h1 h2 => ?_,
-    c38, fun h1 h2 h3 => (c39 h1 h2 h3).mono hS⟩
+    c38, fun h1 h2 h3 => (c39 h1 h2 h3).mono hS, c40, c41⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
       (Or.imp (AttestAdvancesWith.mono hS) (Or.imp (HeldAnyOutcomeWith.mono hS) (StaysAttestWith.mono hS)))
   · exact (c14 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)

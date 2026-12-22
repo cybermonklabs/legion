@@ -81,7 +81,8 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     if reviewRerun t then
       st := clearReruns st ti
     let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
-    return returnWork st ti 0 carried r.body ended worked
+    st := returnWork st ti 0 carried r.body ended worked
+    return if by_ != byCompletion && heldInput st.s ti then waitVerifying st ti else st
   else if r.outcome == .roundApproved then
     if reviewRerun t then
       return rerunPassed st ti (rolePlace t Reviewer) worked

@@ -54,6 +54,9 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
+  let rerunning := if t.state == TaskHeld then { t with state := TaskRunning } else t
+  if rv.byApp && reviewRerun rerunning && (rv.entry == 0 || !ran || !rerunEntryRaised st.s t place entry) then
+    return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   let st := consume st
@@ -72,6 +75,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
+  if t.wait == WaitVerifying then return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
@@ -87,11 +91,8 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

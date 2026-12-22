@@ -12180,6 +12180,101 @@
       "name": "Workflow.Faults.MergeTakesReplacement.control_here",
       "module": "Cores.Workflow.Faults.MergeTakesReplacement",
       "test": "TestLean_Faults_MergeTakesReplacement_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalLineWritten.fires",
+      "module": "Cores.Workflow.Faults.ApprovalLineWritten",
+      "test": "TestLean_Faults_ApprovalLineWritten_fires"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalLineWritten.control_here",
+      "module": "Cores.Workflow.Faults.ApprovalLineWritten",
+      "test": "TestLean_Faults_ApprovalLineWritten_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryNewWork.copy_is_roundEvent",
+      "module": "Cores.Workflow.Faults.LegacyCarryNewWork",
+      "test": "TestLean_Faults_LegacyCarryNewWork_copy_is_roundEvent"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryNewWork.fires",
+      "module": "Cores.Workflow.Faults.LegacyCarryNewWork",
+      "test": "TestLean_Faults_LegacyCarryNewWork_fires"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryNewWork.control_here",
+      "module": "Cores.Workflow.Faults.LegacyCarryNewWork",
+      "test": "TestLean_Faults_LegacyCarryNewWork_control_here"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryUnread.fires",
+      "module": "Cores.Workflow.Faults.LegacyCarryUnread",
+      "test": "TestLean_Faults_LegacyCarryUnread_fires"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryUnread.unread_carries_not",
+      "module": "Cores.Workflow.Faults.LegacyCarryUnread",
+      "test": "TestLean_Faults_LegacyCarryUnread_unread_carries_not"
+    },
+    {
+      "name": "Workflow.Faults.LegacyCarryUnread.control_here",
+      "module": "Cores.Workflow.Faults.LegacyCarryUnread",
+      "test": "TestLean_Faults_LegacyCarryUnread_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.merges_only_on_yes_old_false",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_merges_only_on_yes_old_false"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.yes_only_by_review_old_false",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_yes_only_by_review_old_false"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.merge_of_main_keeps_old_false",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_merge_of_main_keeps_old_false"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.control_carry_here",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_control_carry_here"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.reset_reads_no_old_false",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_reset_reads_no_old_false"
+    },
+    {
+      "name": "Workflow.Faults.ApprovalBool.reset_reads_no_expiry_old_false",
+      "module": "Cores.Workflow.Faults.ApprovalBool",
+      "test": "TestLean_Faults_ApprovalBool_reset_reads_no_expiry_old_false"
+    },
+    {
+      "name": "Workflow.Faults.RoundMergeUnapproved.merge_may_old_false",
+      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
+      "test": "TestLean_Faults_RoundMergeUnapproved_merge_may_old_false"
+    },
+    {
+      "name": "Workflow.Faults.RoundMergeUnapproved.tellMerger_told_old_false",
+      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
+      "test": "TestLean_Faults_RoundMergeUnapproved_tellMerger_told_old_false"
+    },
+    {
+      "name": "Workflow.Faults.RoundMergeUnapproved.change_keeps_old_false",
+      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
+      "test": "TestLean_Faults_RoundMergeUnapproved_change_keeps_old_false"
+    },
+    {
+      "name": "Workflow.Faults.RoundMergeUnapproved.changeOn_own_old_false",
+      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
+      "test": "TestLean_Faults_RoundMergeUnapproved_changeOn_own_old_false"
+    },
+    {
+      "name": "Workflow.ApprovalBool.approval_yes_not_ext",
+      "module": "Cores.Workflow.ApprovalBool",
+      "test": "TestLean_ApprovalBool_approval_yes_not_ext"
     }
   ],
   "faults": [
@@ -15569,6 +15664,46 @@
       "test": "TestLean_Faults_MergeTakesReplacement_refutes",
       "valid": "Workflow.Faults.MergeTakesReplacement.control",
       "valid_test": "TestLean_Faults_MergeTakesReplacement_control"
+    },
+    {
+      "id": "approval-line-written",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalLineWritten",
+      "refutes": "Workflow.Faults.ApprovalLineWritten.KeepsFrame",
+      "witness": "Workflow.Faults.ApprovalLineWritten.refutes",
+      "test": "TestLean_Faults_ApprovalLineWritten_refutes",
+      "valid": "Workflow.Faults.ApprovalLineWritten.control",
+      "valid_test": "TestLean_Faults_ApprovalLineWritten_control"
+    },
+    {
+      "id": "legacy-carry-new-work",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyCarryNewWork",
+      "refutes": "Workflow.Faults.ApprovalBool.YesOnlyByApprovingReview",
+      "witness": "Workflow.Faults.LegacyCarryNewWork.refutes",
+      "test": "TestLean_Faults_LegacyCarryNewWork_refutes",
+      "valid": "Workflow.Faults.LegacyCarryNewWork.control",
+      "valid_test": "TestLean_Faults_LegacyCarryNewWork_control"
+    },
+    {
+      "id": "legacy-carry-unread",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyCarryUnread",
+      "refutes": "Workflow.Faults.ApprovalBool.YesOnlyByApprovingReview",
+      "witness": "Workflow.Faults.LegacyCarryUnread.refutes",
+      "test": "TestLean_Faults_LegacyCarryUnread_refutes",
+      "valid": "Workflow.Faults.LegacyCarryUnread.control",
+      "valid_test": "TestLean_Faults_LegacyCarryUnread_control"
+    },
+    {
+      "id": "legacy-carry-unread-keeps",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LegacyCarryUnread",
+      "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps",
+      "witness": "Workflow.Faults.LegacyCarryUnread.refutes_keeps",
+      "test": "TestLean_Faults_LegacyCarryUnread_refutes_keeps",
+      "valid": "Workflow.Faults.LegacyCarryUnread.control_keeps",
+      "valid_test": "TestLean_Faults_LegacyCarryUnread_control_keeps"
     }
   ]
 }

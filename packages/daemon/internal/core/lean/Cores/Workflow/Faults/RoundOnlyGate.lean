@@ -28,18 +28,16 @@ namespace Workflow.Faults.RoundOnlyGate
 
 open Workflow Workflow.HeldCompletion
 
-/-- The copy's `roundEvent` before 9025f0e6: no fact only the round reads is told apart (`roundOnly`); the rest as at
-c2101c3a (the expiry of a deferred merge-state read, and a review outside a standing or held round, change nothing). -/
+/-- The copy's `roundEvent` before 9025f0e6: no fact only the round reads is told apart (`roundOnly`); the rest as the
+merged copy's (the expiry of a deferred merge-state read through `deferredReviewExpired`, 08819779, and a review outside
+a standing or held round changing nothing). -/
 def roundEventOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if p.cause == CauseReview && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

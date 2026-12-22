@@ -301,18 +301,16 @@ def roundAfterGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- `roundEvent` (`Step.lean:1530-1553`) over the gate `gate`. -/
+/-- `roundEvent` (`Step.lean:1736-1758`; the expiry through `deferredReviewExpired` since 08819779) over the gate
+`gate`. -/
 def roundEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
     State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEventGate gate s «at» p
@@ -326,10 +324,14 @@ def roundEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (�
   let st := if onMain t && stepsPassed t then st else roundAfterGate gate st ti by_
   return (st.s, st.effects)
 
-/-- `pullRequestStep` (`Step.lean:1556-1557`) over the gate `gate`. -/
+/-- `pullRequestStep` (`Step.lean:1765-1770`; a replacement's reset first since 08819779) over the gate `gate`. -/
 def pullRequestStepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect :=
-  if p.cause == "" then pullRequestEventGate gate s «at» p else roundEventGate gate s «at» p
+  let selected := taskIndex s.tasks p.task
+  let st : Stepping := { s, effects := [], «at» }
+  let st := if selected.2 then resetForReplacement st selected.1 else st
+  let out := if p.cause == "" then pullRequestEventGate gate st.s «at» p else roundEventGate gate st.s «at» p
+  (out.1, st.effects ++ out.2)
 
 /-- `report` (`Step.lean:1611-1814`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :

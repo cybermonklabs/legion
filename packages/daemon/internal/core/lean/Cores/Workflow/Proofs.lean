@@ -1222,10 +1222,39 @@ def Enters (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Ef
     (reason : String) (tail : List Effect) : Prop :=
   EntersFrom (takenR s t r) s t r s' effs T' movedBack reason tail
 
+/-- The approval a move on binds (`EffectBindApproval`, Go `core/workflow/step.go:344-346` at c2101c3a): the task, the
+approved head, the review run's entry and the pull request it approved. -/
+def bindOf (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Effect :=
+  { (default : Effect) with
+    kind := EffectBindApproval, bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }
+
+/-- `st` once a move on binds the approval of `head` (`bindOf`): nothing where `head` is empty. The bind writes no
+task, row or pull request. -/
+def binds (st : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Stepping :=
+  if (head != "") = true then (emit st (bindOf T head w pull)).2 else st
+
+/-- The head an approved review binds as the approval of the task's own pull request: the decision's head of the row
+the reviewer's completion writes (Go `core/workflow/review.go:443` at c2101c3a), none at any other phase. -/
+def approvedHead (s : State) (t : Core.Time) (r : Report) : String :=
+  if Case.stands s r = Reviewing then (completedRow s t r).decision.head else ""
+
+/-- The pull request an approved review binds the approval of: the task's own, at a reviewer's completion. -/
+def approvedPull (s : State) (r : Report) : Int64 :=
+  if Case.stands s r = Reviewing then s.pullRequest.number else 0
+
+/-- The stepping a valid passing report moves on from: rule 17's taken step (`takenR`), then, at an approved review, the
+bind of its approval (`EffectBindApproval`, S3's Go c2101c3a `core/workflow/step.go:344-346`), which writes no task, row
+or pull request; at any other phase `takenR` itself (`bound_off`). -/
+def bound (s : State) (t : Core.Time) (r : Report) : Stepping :=
+  binds (takenR s t r) (roundTask s r) (approvedHead s t r) { worked s t r with result := ResultPassed }
+    (approvedPull s r)
+
 /-- Clause 7's outcome: the move on of a valid passing report, from the step rule 17 took, `T` with its wait left (at a
-reviewer's completion its round cleared, INFRA-6532 spec R7 revised 2026-12-19: `takenR`, `roundTask`). -/
+reviewer's completion its round cleared, INFRA-6532 spec R7 revised 2026-12-19: `takenR`, `roundTask`). Restated for
+S3's Go c2101c3a (old form: `AdvancesFrom (takenR s t r) …`): an approved review binds its approval before the move
+(`bound`, `Faults/ApprovalUnbound.lean`). -/
 def Advances (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
-  AdvancesFrom (takenR s t r) { roundTask s r with wait := "" } s t r s' effs
+  AdvancesFrom (bound s t r) { roundTask s r with wait := "" } s t r s' effs
 
 /-- The review round of the reviewer's completion `r` (doc.go "The review round"), on the row it completes. -/
 def round (s : State) (t : Core.Time) (r : Report) : Round := reviewRound s (Case.task s r) (completedRow s t r) t
@@ -2439,17 +2468,6 @@ theorem moveOn_off {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : St
     Bool.false_and, bne_self_eq_false]
   dsimp only [T, e, workedEnd]
   split <;> rfl
-
-/-- The approval a move on binds (`EffectBindApproval`, Go `core/workflow/step.go:344-346` at c2101c3a): the task, the
-approved head, the review run's entry and the pull request it approved. -/
-def bindOf (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Effect :=
-  { (default : Effect) with
-    kind := EffectBindApproval, bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }
-
-/-- `st` once a move on binds the approval of `head` (`bindOf`): nothing where `head` is empty. The bind writes no
-task, row or pull request. -/
-def binds (st : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Stepping :=
-  if (head != "") = true then (emit st (bindOf T head w pull)).2 else st
 
 theorem binds_empty (st : Stepping) (T : Task) (w : StepRecord) (pull : Int64) : binds st T "" w pull = st := by
   simp only [binds, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -10186,21 +10204,21 @@ theorem getD_at_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i :
 
 /-- The return of a revocable failed input with an implementing place is a `ReturnStep` at the input's index. -/
 theorem returnInputStep_returns {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id))
-    (t : Task) (row : Row) (carried : Handoff)
+    (t : Task) (row : Row) (carried : Handoff) (reviewBody : String)
     (hmove : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = false) :
-    ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by
+    ReturnStep q (returnInputStep q t row carried reviewBody id) (taskIndex q.s.tasks id).1 id := by
   have hid : (returnedInput q.s id).id = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).id := rfl
   have hat : (returnedInput q.s id).«at» = lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) :=
     rfl
   have hl : (returnedInput q.s id).line = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).line := rfl
-  rw [returnInputStep_moved q t row carried id hmove]
+  rw [returnInputStep_moved q t row carried reviewBody id hmove]
   obtain ⟨ow, L, m, hL, -⟩ := leftFrom_eq q (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)
     (lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default))
   simp only [hL]
   refine ReturnStep.of_left (ow := ow) (L := L) (m := m) ?_
   exact returnStep_shape (q := { q with s := { q.s with owed := ow, lastEffect := L }, effects := q.effects ++ m })
-    hfound (returnedInput q.s id) carried (returnWhy q.s t row id) hid hat hl
+    hfound (returnedInput q.s id) carried (returnWhy q.s t row reviewBody id) hid hat hl
 
 /-- The hold of the failed inputs while a task verifies (`holdInputs`) leaves a task with no implementing place as it
 was: each hold writes the wait of an input it would return, which has an implementing place, alone. -/
@@ -10230,12 +10248,12 @@ theorem holdInputs_taskAt (q : Stepping) (ti : Nat) (h0 : lastImplementation (q.
 it returns stands at its index (a task that implements nothing is no input with an implementing place); while a task
 verifies, the inputs are held instead (`holdInputs`, main's 9b985062), which writes no task without an implementing
 place either. -/
-theorem returnAttested_taskAt (st : Stepping) (ti : Nat) (c : Handoff)
+theorem returnAttested_taskAt (st : Stepping) (ti : Nat) (c : Handoff) (reason : String)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
-    (returnAttested st ti c).2.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default := by
+    (returnAttested st ti c reason).2.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default := by
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
@@ -10249,8 +10267,8 @@ theorem returnAttested_taskAt (st : Stepping) (ti : Nat) (c : Handoff)
   · have h0 : lastImplementation ((failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
         (toldFor st ti)).s.tasks.getD ti default) = 0 := by
       rw [htells, lastImplementation_line hwline, lastImplementation_of_implements himp]
-    rw [returnAttested_held_trace st ti c ha himp hin hf hv, holdInputs_taskAt _ ti h0, htells]
-  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
+    rw [returnAttested_held_trace st ti c reason ha himp hin hf hv, holdInputs_taskAt _ ti h0, htells]
+  rw [returnAttested_input_trace st ti c reason ha himp hin hf hv, returnInputTrace_loop]
   refine (forIn_invariant_mem _ _ _
     (fun q => ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) q ∧
       q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default)
@@ -10260,50 +10278,58 @@ theorem returnAttested_taskAt (st : Stepping) (ti : Nat) (c : Handoff)
   have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
   by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · show ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) (returnInputStep q _ _ _ id) ∧ _
-    rw [returnInputStep_skipped q _ _ _ id hc]
+  · show ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) (returnInputStep q _ _ _ _ id) ∧ _
+    rw [returnInputStep_skipped q _ _ _ _ id hc]
     exact hq
   · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
       intro heq
       apply hc
       rw [heq, hq.2, lastImplementation_line hwline, lastImplementation_of_implements himp]
       simp
-    exact returnShape_keep hq hid hfW hne (returnInputStep_returns hfq _ _ _ (Bool.of_not_eq_true hc))
+    exact returnShape_keep hq hid hfW hne (returnInputStep_returns hfq _ _ _ _ (Bool.of_not_eq_true hc))
 
 /-- A revoke holds while a task verifies: where a failure names failed inputs and a task verifies, every task keeps its
 id, state and place (LEGION's rule and ruling (a)). `refutes` in `Faults/RevokeWhileVerifying.lean` plants the revoke
-before the hold. -/
-def HoldsWhileVerifying (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
-  ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
+before the hold. Since S3's Go c2101c3a the revoke takes the return's `reason` (old form:
+`ret : Stepping → Nat → Handoff → Bool × Stepping`, `∀ st ti c`). -/
+def HoldsWhileVerifying (ret : Stepping → Nat → Handoff → String → Bool × Stepping) : Prop :=
+  ∀ st ti c reason, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
     failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = true →
-    (ret st ti c).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace
+    (ret st ti c reason).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace
 
 /-- The copy's revoke holds while a task verifies: the task waits for its attestation and the failed inputs are held,
 each hold writing a wait alone (`returnAttested_held_trace`, `holdInputs_frame`). -/
-theorem revoke_holds : HoldsWhileVerifying returnAttested := fun st ti c ha himp hin hf hv => by
+theorem revoke_holds : HoldsWhileVerifying returnAttested := fun st ti c reason ha himp hin hf hv => by
   obtain ⟨⟨_, _, _, hWs⟩, -, -⟩ := waitAttestation_state st ti
   obtain ⟨⟨_, _, hFs⟩, -⟩ := failedTells_state (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
-  rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).1, hFs, hWs]
+  rw [returnAttested_held_trace st ti c reason ha himp hin hf hv, (holdInputs_frame _ _).1, hFs, hWs]
   exact map_idStatePlace_set_wait _ _ _
 
 /-- No failure with failed inputs falls between the two statements (CHECK's condition (1)): no task verifies and the
 inputs return (`returnAttested_input_trace`, clause 23's first part), or a task verifies and every task keeps its id,
-state and place (`revoke_holds`, its second part). -/
-theorem revoke_returns_or_holds (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
+state and place (`revoke_holds`, its second part). Since S3's Go c2101c3a the return takes `reason`, which each input
+carries as its review words where the return carries no report (old form: no `reason`, and `returnInputTrace … c`
+carrying the decision's body). -/
+theorem revoke_returns_or_holds (st : Stepping) (ti : Nat) (c : Handoff) (reason : String)
+    (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
-    (aTaskVerifies st.s.tasks = false ∧ (returnAttested st ti c).2 =
+    (aTaskVerifies st.s.tasks = false ∧ (returnAttested st ti c reason).2 =
       (returnInputTrace (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
         (st.s.tasks.getD ti default)
         (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c (failedFor st ti)).2) ∨
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c
+        (if c == (default : Handoff) then reason
+         else (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).decision.body)
+        (failedFor st ti)).2) ∨
     (aTaskVerifies st.s.tasks = true ∧
-      (returnAttested st ti c).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace) := by
+      (returnAttested st ti c reason).2.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace) := by
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  · exact Or.inr ⟨hv, revoke_holds st ti c ha himp hin hf hv⟩
-  · exact Or.inl ⟨hv, returnAttested_input_trace st ti c ha himp hin hf hv⟩
+  · exact Or.inr ⟨hv, revoke_holds st ti c reason ha himp hin hf hv⟩
+  · exact Or.inl ⟨hv, returnAttested_input_trace st ti c reason ha himp hin hf hv⟩
 
 /-- **While a task verifies, a failed attestation returns no input** (LEGION's rule and ruling (a)): wherever some
 input failed and a task of the state the report reads verifies, the answer is the settle of a stepping whose every task
@@ -10316,7 +10342,7 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
     (hf : failedOf (failBase s t r) (Case.index s r) ≠ [])
     (hvt : aTaskVerifies (failBase s t r).s.tasks = true) :
-    HoldsInputs s t r (report s t r) := by
+    HoldsInputs s t r (reportPre s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, k3, k4, -, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hi, -⟩ := hv.found
@@ -10326,44 +10352,48 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
     simp only [List.length_map] at this
     rw [this]
     exact hi
-  have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
+  have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).1 = true := by
     obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
     unfold returnAttested
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
-  have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
-      (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
+  have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r) =
+      (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).2) :=
+    Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
     (n := ended s t r) (w := worked s t r) heq
   have hY0 : Case.stands s r = Reviewing → ((returnWork (failBase s t r) (Case.index s r) (failRt s r)
       (carried s t r) (failReason s t r) (ended s t r) (worked s t r)).s.tasks.getD (Case.index s r) default).round =
       0 := fun hR => by
     rw [hYS]
-    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.tasks.getD (Case.index s r)
-      default).round = 0
-    rw [returnAttested_taskAt _ _ _ hlen katt himp hin hf]
+    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).2.s.tasks.getD
+      (Case.index s r) default).round = 0
+    rw [returnAttested_taskAt _ _ _ _ hlen katt himp hin hf]
     obtain ⟨-, -, -, -, hwt, -⟩ := waitAttestation_withdraws (failBase s t r) (Case.index s r)
     rw [hwt, getD_set_self_proof hlen]
     exact failBase_round hv ha hR
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
     (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r)) (endsNoRound_zero hY0)
   have hpre : (afterTaken s t r).s =
-      { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
+      { (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).2.s with
+        lastEffect := L } := by
     rw [afterTaken_failAttest hv ha hnl hF, hL, hYS]
   obtain ⟨⟨_, _, _, hWs⟩, -, -⟩ := waitAttestation_state (failBase s t r) (Case.index s r)
   obtain ⟨⟨_, _, hFs⟩, -⟩ := failedTells_state (waitAttestation (failBase s t r) (Case.index s r))
     ((failBase s t r).s.tasks.getD (Case.index s r) default) (toldFor (failBase s t r) (Case.index s r))
-  have hRA := returnAttested_held_trace (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt
-  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, ?_⟩
+  have hRA := returnAttested_held_trace (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r) katt
+    himp hin hf hvt
+  refine ⟨afterTaken s t r, by rw [reportPre_afterTaken hv.1]; rfl, ?_, ?_, ?_⟩
   · rw [hpre]
-    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.applied = _
+    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).2.s.applied = _
     rw [hRA, (holdInputs_frame _ _).2.1, hFs, hWs]
     exact k3
   · rw [hpre]
-    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.movedAt = _
+    show (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r)).2.s.movedAt = _
     rw [hRA, (holdInputs_frame _ _).2.2.1, hFs, hWs]
     exact k4
   · rw [hpre]
-    exact revoke_holds (failBase s t r) (Case.index s r) (carried s t r) katt himp hin hf hvt
+    exact revoke_holds (failBase s t r) (Case.index s r) (carried s t r) (failReason s t r) katt himp hin hf hvt
+
 /-- A failed attestation returns its inputs before the attestations settle, wherever some input failed: each
 revocable failed input goes back, and the task waits for attestation at its place (no rerun at the failing head). -/
 theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)

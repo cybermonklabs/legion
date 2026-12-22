@@ -54,7 +54,8 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean:1808-1811`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
+  let st := pass (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations
+    (releaseVerifying st)) none))))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1819-1830`) over `settlePass pass`. -/

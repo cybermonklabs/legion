@@ -53,6 +53,7 @@ func TestLean_Ak_tellMerger(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.t
 func TestLean_Ak_roundAfter(t *testing.T) { approvalKept.Check(t, "Workflow.Ak.roundAfter") }
 
 var approvalBool = leanlink.NewTheorems("../../lean", "Cores.Workflow.ApprovalBool",
+	"Workflow.ApprovalBool.approval_yes_not_ext",
 	"Workflow.ApprovalBool.step_merges_only_on_yes",
 	"Workflow.ApprovalBool.step_reset_reads_no",
 	"Workflow.ApprovalBool.step_yes_only_by_approving_review",
@@ -153,6 +154,12 @@ func TestLean_Witnesses_ApprovalBool_hold_words_reset(t *testing.T) {
 }
 
 var approvalFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ApprovalBool",
+	"Workflow.Faults.ApprovalBool.merges_only_on_yes_old_false",
+	"Workflow.Faults.ApprovalBool.yes_only_by_review_old_false",
+	"Workflow.Faults.ApprovalBool.merge_of_main_keeps_old_false",
+	"Workflow.Faults.ApprovalBool.control_carry_here",
+	"Workflow.Faults.ApprovalBool.reset_reads_no_old_false",
+	"Workflow.Faults.ApprovalBool.reset_reads_no_expiry_old_false",
 	"Workflow.Faults.ApprovalBool.copy_is_pullRequestEvent",
 	"Workflow.Faults.ApprovalBool.fires_reset",
 	"Workflow.Faults.ApprovalBool.refutes_reset",
@@ -724,4 +731,118 @@ func TestLean_Faults_MergeTakesReplacement_control(t *testing.T) {
 }
 func TestLean_Faults_MergeTakesReplacement_control_here(t *testing.T) {
 	c0881MergeTakesReplacement.Check(t, "Workflow.Faults.MergeTakesReplacement.control_here")
+}
+
+func TestLean_Faults_ApprovalBool_merges_only_on_yes_old_false(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.merges_only_on_yes_old_false")
+}
+
+func TestLean_Faults_ApprovalBool_yes_only_by_review_old_false(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.yes_only_by_review_old_false")
+}
+
+func TestLean_Faults_ApprovalBool_merge_of_main_keeps_old_false(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.merge_of_main_keeps_old_false")
+}
+
+func TestLean_Faults_ApprovalBool_control_carry_here(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.control_carry_here")
+}
+
+func TestLean_Faults_ApprovalBool_reset_reads_no_old_false(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.reset_reads_no_old_false")
+}
+
+func TestLean_Faults_ApprovalBool_reset_reads_no_expiry_old_false(t *testing.T) {
+	approvalFaults.Check(t, "Workflow.Faults.ApprovalBool.reset_reads_no_expiry_old_false")
+}
+
+func TestLean_ApprovalBool_approval_yes_not_ext(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.approval_yes_not_ext")
+}
+
+var c2101ApprovalLineWritten = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ApprovalLineWritten",
+	"Workflow.Faults.ApprovalLineWritten.fires",
+	"Workflow.Faults.ApprovalLineWritten.refutes",
+	"Workflow.Faults.ApprovalLineWritten.control",
+	"Workflow.Faults.ApprovalLineWritten.control_here")
+
+func TestLean_Faults_ApprovalLineWritten_fires(t *testing.T) {
+	c2101ApprovalLineWritten.Check(t, "Workflow.Faults.ApprovalLineWritten.fires")
+}
+
+func TestLean_Faults_ApprovalLineWritten_refutes(t *testing.T) {
+	c2101ApprovalLineWritten.Check(t, "Workflow.Faults.ApprovalLineWritten.refutes")
+}
+
+func TestLean_Faults_ApprovalLineWritten_control(t *testing.T) {
+	c2101ApprovalLineWritten.Check(t, "Workflow.Faults.ApprovalLineWritten.control")
+}
+
+func TestLean_Faults_ApprovalLineWritten_control_here(t *testing.T) {
+	c2101ApprovalLineWritten.Check(t, "Workflow.Faults.ApprovalLineWritten.control_here")
+}
+
+var c2101LegacyCarryNewWork = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyCarryNewWork",
+	"Workflow.Faults.LegacyCarryNewWork.copy_is_roundEvent",
+	"Workflow.Faults.LegacyCarryNewWork.fires",
+	"Workflow.Faults.LegacyCarryNewWork.refutes",
+	"Workflow.Faults.LegacyCarryNewWork.control",
+	"Workflow.Faults.LegacyCarryNewWork.control_here")
+
+func TestLean_Faults_LegacyCarryNewWork_copy_is_roundEvent(t *testing.T) {
+	c2101LegacyCarryNewWork.Check(t, "Workflow.Faults.LegacyCarryNewWork.copy_is_roundEvent")
+}
+
+func TestLean_Faults_LegacyCarryNewWork_fires(t *testing.T) {
+	c2101LegacyCarryNewWork.Check(t, "Workflow.Faults.LegacyCarryNewWork.fires")
+}
+
+func TestLean_Faults_LegacyCarryNewWork_refutes(t *testing.T) {
+	c2101LegacyCarryNewWork.Check(t, "Workflow.Faults.LegacyCarryNewWork.refutes")
+}
+
+func TestLean_Faults_LegacyCarryNewWork_control(t *testing.T) {
+	c2101LegacyCarryNewWork.Check(t, "Workflow.Faults.LegacyCarryNewWork.control")
+}
+
+func TestLean_Faults_LegacyCarryNewWork_control_here(t *testing.T) {
+	c2101LegacyCarryNewWork.Check(t, "Workflow.Faults.LegacyCarryNewWork.control_here")
+}
+
+var c2101LegacyCarryUnread = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyCarryUnread",
+	"Workflow.Faults.LegacyCarryUnread.fires",
+	"Workflow.Faults.LegacyCarryUnread.unread_carries_not",
+	"Workflow.Faults.LegacyCarryUnread.refutes",
+	"Workflow.Faults.LegacyCarryUnread.refutes_keeps",
+	"Workflow.Faults.LegacyCarryUnread.control",
+	"Workflow.Faults.LegacyCarryUnread.control_keeps",
+	"Workflow.Faults.LegacyCarryUnread.control_here")
+
+func TestLean_Faults_LegacyCarryUnread_fires(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.fires")
+}
+
+func TestLean_Faults_LegacyCarryUnread_unread_carries_not(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.unread_carries_not")
+}
+
+func TestLean_Faults_LegacyCarryUnread_refutes(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.refutes")
+}
+
+func TestLean_Faults_LegacyCarryUnread_refutes_keeps(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.refutes_keeps")
+}
+
+func TestLean_Faults_LegacyCarryUnread_control(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.control")
+}
+
+func TestLean_Faults_LegacyCarryUnread_control_keeps(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.control_keeps")
+}
+
+func TestLean_Faults_LegacyCarryUnread_control_here(t *testing.T) {
+	c2101LegacyCarryUnread.Check(t, "Workflow.Faults.LegacyCarryUnread.control_here")
 }

@@ -20,14 +20,15 @@ namespace Workflow.Faults.RoundEarlierRun
 
 open Workflow Workflow.Round Workflow.Witnesses.Round
 
-/-- The copy's `reviewOn` (at c2101c3a) without the fence on the submission's entry. -/
+/-- The copy's `reviewOn` (merged: c2101c3a, 08819779's fence on a rerun's raised entry, a9cc8390's verifying guard)
+without the fence on the submission's entry. -/
 def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let own := st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo && rv.number == st.s.pullRequest.number
   let (li, linked) := linkedIndex st.s.linked rv.repo rv.number
   if !own && !linked then return st
   let place := rolePlace t Reviewer
-  let (entry, _) := entryRun st.s.runs t.id place Reviewer
+  let (entry, ran) := entryRun st.s.runs t.id place Reviewer
   if rv.state == "dismissed" then
     if rv.id == 0 then return st
     let mut st := st
@@ -48,6 +49,9 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     if own then { st with s.pullRequest := seenBy st.s.pullRequest rv }
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
+  let rerunning := if t.state == TaskHeld then { t with state := TaskRunning } else t
+  if rv.byApp && reviewRerun rerunning && (rv.entry == 0 || !ran || !rerunEntryRaised st.s t place entry) then
+    return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   if rv.byApp then
@@ -67,6 +71,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       return st
   else if !rv.canWrite then return st
   let st := consume st
+  if t.wait == WaitVerifying then return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
@@ -82,11 +87,8 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

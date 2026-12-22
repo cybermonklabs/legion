@@ -550,23 +550,26 @@ theorem Stays.tellMerger {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (
   Stays.tasks h (SettleFrame.same_tellMerger x ti).1
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
-task's `round`. -/
-theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti) :=
-  Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
+task's `round`. Since S3's Go c2101c3a `clearRound` is a pair, the episode it answers and the stepping. -/
+theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : StaysP id (clearRound x ti) := by
+  show Stays id (clearRound x ti).2
+  rw [clearRound_snd]
+  split
+  · exact h
+  · exact Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (endRound x ti) := by
   ok_unfold [Workflow.endRound]
   repeat' ms_step
 
-/-- The round's effect writes only the task's `round` (its episode). -/
-theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) :
-    Stays id (openRound x ti w) := by
+/-- The round's Open writes only the task's `round` (its episode). Since c2101c3a it takes no completion record. -/
+theorem Stays.openRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ms_step
 
-theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Stays id x) :
-    Stays id (roundOpens x ti by_ w) := by
+theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} (h : Stays id x) :
+    Stays id (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Stays.openRound h
@@ -578,6 +581,19 @@ theorem Stays.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Rou
 
 theorem Stays.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Stays id x) :
     Stays id (stuckRound x t row r by_) := Stays.tasks h (C5Reach.stuckRound_tasks x t row r by_)
+
+/-- Go's `tellStuck` (`core/workflow/review.go:468-474` at c2101c3a) writes no task. -/
+theorem Stays.tellStuck {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Stays id x) :
+    Stays id (tellStuck x t row r by_) := Stays.tasks h (C5Reach.tellStuck_tasks x t row r by_)
+
+/-- Go's `tellDeferredReviewExpired` (`core/workflow/review.go:461-466` at c2101c3a) writes no task. -/
+theorem Stays.tellDeferredReviewExpired {x : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Stays id x) :
+    Stays id (tellDeferredReviewExpired x t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  dsimp only
+  split
+  · exact Stays.tellStuck h
+  · exact h
 
 theorem Stays.tellRejection {x : Stepping} {t : Task} {row : Row} {o : Nat} {b : String} (h : Stays id x) :
     Stays id (tellRejection x t row o b) := Stays.tasks h (tellRejection_tasks x t row o b)
@@ -617,8 +633,17 @@ theorem Stays.waitAttestation {x : Stepping} {ti : Nat} (h : Stays id x) : Stays
   ok_unfold [Workflow.waitAttestation]
   repeat' ms_step
 
-/-- A rejoin is a return out of wherever the task stood: it clears the reruns (LEGION 2026-12-18 16:54Z). -/
-theorem Stays.rejoinAttester {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (rejoinAttester x ti) := by
+/-- The wait for a verifying writes one task's wait alone (main's 9b985062). -/
+theorem Stays.waitVerifying {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (waitVerifying x ti) := by
+  unfold Workflow.waitVerifying
+  split
+  · exact h
+  · exact Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
+
+/-- A rejoin is a return out of wherever the task stood: it clears the reruns (LEGION 2026-12-18 16:54Z); while a task
+verifies it only waits for that verifying (`waitVerifying`, main's 9b985062). -/
+theorem Stays.rejoinAttester {x : Stepping} {ti : Nat} {carried : Bool} (h : Stays id x) :
+    Stays id (rejoinAttester x ti carried) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ms_step
 
@@ -818,16 +843,23 @@ theorem passAttested_free {x : Stepping} {ti : Nat} (hf : MergeKept.FreeOf id (x
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
     rfl
 
-/-- A move of the task at `ti`, which owes no rerun where it has the tracked id. -/
-theorem Stays.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Stays id x)
-    (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) : Stays id (moveOn x ti c n w) := by
+/-- A move of the task at `ti`, which owes no rerun where it has the tracked id. Since c2101c3a it may first bind an
+approval (`EffectBindApproval`), which writes no task. -/
+theorem Stays.moveOnWithApproval {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) :
+    Stays id (moveOnWithApproval x ti c n w head pull) := by
   have hq := passAttested_free (ti := ti) hf
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ms_step
   all_goals exact HoldsOf.ofFree hq rfl rfl
 
-theorem Stays.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id' : String}
-    (h : Stays id p) : Stays id (returnInputStep p t row carried id') := by
+/-- Go's `moveOn` (`core/workflow/step.go:328-330` at c2101c3a): `moveOnWithApproval` binding no approval. -/
+theorem Stays.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Stays id x)
+    (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) : Stays id (moveOn x ti c n w) :=
+  Stays.moveOnWithApproval h hf
+
+theorem Stays.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {reviewBody : String}
+    {id' : String} (h : Stays id p) : Stays id (returnInputStep p t row carried reviewBody id') := by
   unfold Workflow.returnInputStep
   dsimp only
   split
@@ -864,9 +896,12 @@ theorem Stays.returnLacking {x : Stepping} (h : Stays id x) : Stays id (returnLa
         · exact Stays.rejoinAttester hp
         · exact hp
 
-theorem Stays.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : Stays id x) :
-    StaysP id (returnAttested x ti c) := by
-  show Stays id (Workflow.returnAttested x ti c).2
+/-- The return of an attester's failed inputs, each to its last implementation step, clearing its reruns; while a task
+verifies, the inputs are held instead (`holdInputs`, each a `waitVerifying`, main's 9b985062). Since c2101c3a it takes
+the return's `reason`. -/
+theorem Stays.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : Stays id x) :
+    StaysP id (returnAttested x ti c reason) := by
+  show Stays id (Workflow.returnAttested x ti c reason).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -885,10 +920,14 @@ theorem Stays.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : Stays 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (Stays id) ?_ fun _ _ p hp => Stays.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (Stays id) (Stays.waitAttestation h) fun _ _ p hp => Stays.tellInputHead hp
+  have htells : Stays id (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default) (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (Stays id) (Stays.waitAttestation h) fun _ _ p hp => Stays.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  · rw [returnAttested_held_trace x ti c reason ha himp hins hf' hv]
+    exact holdInputs_inv (Stays id) (fun _ _ hp => Stays.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c reason ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (Stays id) htells fun _ _ p hp => Stays.returnInputStep hp
 
 set_option backward.split false in
 /-- A return of the task at `ti`, which owes no rerun where it has the tracked id: the return of its attested inputs
@@ -896,15 +935,15 @@ clears theirs (`returnInput`), and a return to `returnPlace` writes the task wit
 theorem Stays.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) :
     Stays id (returnWork x ti rt c reason n w) := by
-  have hr : Stays id (Workflow.returnAttested x ti c).2 := Stays.returnAttested h
+  have hr : Stays id (Workflow.returnAttested x ti c reason).2 := Stays.returnAttested h
   unfold Workflow.returnWork
   dsimp only [Id.run, pure, bind]
-  generalize hra : Workflow.returnAttested x ti c = p at hr ⊢
+  generalize hra : Workflow.returnAttested x ti c reason = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
   cases returned
   · have hP : P = x := by
-      have := returnAttested_false (c := c) (st := x) (ti := ti) (by rw [hra])
+      have := returnAttested_false (c := c) (reason := reason) (st := x) (ti := ti) (by rw [hra])
       rw [hra] at this
       exact this
     subst hP
@@ -942,6 +981,17 @@ theorem Stays.applyOnMain {x : Stepping} {at' : Core.Time} {ti : Nat} {c : Hando
 theorem Stays.releaseHeldRetro {x : Stepping} (h : Stays id x) : Stays id (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' ms_step
+
+/-- The end of each wait for a verifying (main's 9b985062, the settle's first pass) writes each task's wait alone. -/
+theorem Stays.releaseVerifying {x : Stepping} (h : Stays id x) : Stays id (releaseVerifying x) := by
+  rw [releaseVerifying_eq]
+  split
+  · exact h
+  · intro T hT
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hT
+    obtain ⟨w, hw⟩ := releasedTask_eq u
+    rw [hw]
+    exact HoldsOf.fields (h u hu) rfl rfl rfl rfl rfl
 
 theorem joinedOf_fix (u : Task) (r : Report) : (joinedOf u r).id = u.id ∧ (joinedOf u r).«at» = u.«at» ∧
     (joinedOf u r).line = u.line ∧ (joinedOf u r).state = u.state ∧ (joinedOf u r).reruns = u.reruns := by
@@ -982,40 +1032,49 @@ def LoopInv (id : String) (L : List Task) (j : Nat) (y : Stepping) : Prop :=
       SettleFrame.DoneOrSame (L.getD k default) (y.s.tasks.getD k default)
 
 /-- A rejoin writes the task at `j` alone, with its id (since INFRA-6532 spec R7 revised 2026-12-19 it first moots the
-task's open round, an effect). -/
-theorem rejoin_frame (y : Stepping) (j : Nat) :
-    (rejoinAttester y j).s.tasks.map (·.id) = y.s.tasks.map (·.id) ∧
-      ∀ k, k ≠ j → (rejoinAttester y j).s.tasks.getD k default = y.s.tasks.getD k default := by
+task's open round, an effect; while a task verifies it writes that task's wait alone, `waitVerifying`, main's
+9b985062; a carried rejoin, main's 00148293, writes as any other). -/
+theorem rejoin_frame (y : Stepping) (j : Nat) (carried : Bool) :
+    (rejoinAttester y j carried).s.tasks.map (·.id) = y.s.tasks.map (·.id) ∧
+      ∀ k, k ≠ j → (rejoinAttester y j carried).s.tasks.getD k default = y.s.tasks.getD k default := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨rfl, fun _ _ => rfl⟩
-  · split <;> simp only [C5Reach.emit_tasks, clearRejoinedRound_eq, C5Reach.mootOwed_tasks, putTask] <;>
-      exact ⟨SettleFrame.map_id_set rfl, fun k hk => SettleFrame.getD_set_ne hk⟩
+  · split
+    · unfold waitVerifying
+      split
+      · exact ⟨rfl, fun _ _ => rfl⟩
+      · simp only [putTask]
+        exact ⟨SettleFrame.map_id_set rfl, fun k hk => SettleFrame.getD_set_ne hk⟩
+    · split <;> simp only [C5Reach.emit_tasks, clearRejoinedRound_eq, C5Reach.mootOwed_tasks, putTask] <;>
+        exact ⟨SettleFrame.map_id_set rfl, fun k hk => SettleFrame.getD_set_ne hk⟩
 
 theorem loop_same {L : List Task} {j : Nat} {y : Stepping} (h : LoopInv id L j y) : LoopInv id L (j + 1) y :=
   ⟨h.1, h.2.1, fun k hk => h.2.2 k (by omega)⟩
 
-theorem loop_rejoin {L : List Task} {j : Nat} {y : Stepping} (h : LoopInv id L j y) :
-    LoopInv id L (j + 1) (rejoinAttester y j) := by
+theorem loop_rejoin {L : List Task} {j : Nat} {y : Stepping} {carried : Bool} (h : LoopInv id L j y) :
+    LoopInv id L (j + 1) (rejoinAttester y j carried) := by
   obtain ⟨hS, hI, hD⟩ := h
-  obtain ⟨hi, ho⟩ := rejoin_frame y j
+  obtain ⟨hi, ho⟩ := rejoin_frame y j carried
   refine ⟨Stays.rejoinAttester hS, hi.trans hI, fun k hk hk' => ?_⟩
   rw [ho k (by omega)]
   exact hD k (by omega) hk'
 
 /-- The move in the settle's loop of the task at `j`: the guard read the task as `L` holds it, running and not at its
-merge owing a rerun (Step.lean's skip, LEGION's 16:27Z rule), so where it has the tracked id it owes no rerun. -/
+merge owing a rerun (Step.lean's skip, LEGION's 16:27Z rule), so where it has the tracked id it owes no rerun. Since
+c2101c3a the move may bind an approval (`moveOnWithApproval`, Go `core/workflow/attest.go:1095-1107`). -/
 theorem loop_move {L : List Task} {j : Nat} {y : Stepping} {c : Handoff} {n : Notice} {w : StepRecord}
+    {hd : String} {pl : Int64}
     (h : LoopInv id L j y) (hyl : j < y.s.tasks.length) (hNy : (y.s.tasks.map (·.id)).Nodup)
     (hid : (y.s.tasks.getD j default).id = (L.getD j default).id)
     (hrun : (L.getD j default).state = TaskRunning)
     (hg : ¬ ((stepAt (L.getD j default) (L.getD j default).«at»).1.phase = Merging ∧
       (L.getD j default).reruns ≠ [])) :
-    LoopInv id L (j + 1) (moveOn y j c n w) := by
+    LoopInv id L (j + 1) (moveOnWithApproval y j c n w hd pl) := by
   obtain ⟨hS, hI, hD⟩ := h
-  have hF := (SettleFrame.moveOn_frame y j c n w hyl hNy).1
-  refine ⟨Stays.moveOn hS ?_, ?_, fun k hk hk' => ?_⟩
+  have hF := (SettleFrame.moveOnWithApproval_frame y j c n w hd pl hyl hNy).1
+  refine ⟨Stays.moveOnWithApproval hS ?_, ?_, fun k hk hk' => ?_⟩
   · intro hyid
     have ht : (L.getD j default).id = id := hid ▸ hyid
     have he : y.s.tasks.getD j default = L.getD j default :=
@@ -1177,14 +1236,16 @@ theorem Stays.settleRound {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {
       ((reviewRound x.s (x.s.tasks.getD ti default) row at').outcome == .roundRejected) = true →
       Stays id (Workflow.returnWork (rejectedAttestation x (x.s.tasks.getD ti default) row).2 ti rt c' reason n' w') :=
     fun rt c' reason n' w' h1 h2 => Stays.returnWork hR (fR _ hrt (free_rejected h h1 h2))
-  have mA : ∀ (c' : Handoff) (n' : Notice) (w' : StepRecord),
+  have mA : ∀ (c' : Handoff) (n' : Notice) (w' : StepRecord) (hd : String) (pl : Int64),
       ¬ reviewRerun (x.s.tasks.getD ti default) = true →
       ((reviewRound x.s (x.s.tasks.getD ti default) row at').outcome == .roundApproved) = true →
-      Stays id (Workflow.moveOn (approveAttestation x (x.s.tasks.getD ti default) row).2 ti c' n' w') :=
-    fun c' n' w' h1 h2 => Stays.moveOn hA (fR _ hat (free_approved h h1 h2))
+      Stays id (Workflow.moveOnWithApproval (approveAttestation x (x.s.tasks.getD ti default) row).2 ti c' n' w' hd pl) :=
+    fun c' n' w' hd pl h1 h2 => Stays.moveOnWithApproval hA (fR _ hat (free_approved h h1 h2))
   unfold Workflow.settleRound
   dsimp only [Id.run, pure, bind]
   repeat' split
+  -- Since main's a9cc8390 a GitHub rejection that returns work while an input is held for a verifying holds the
+  -- attester too (`waitVerifying`), which writes its wait alone.
   all_goals first
     | with_reducible exact Stays.tellRejection h
     | with_reducible exact Stays.rerunPassed (Stays.tellRejection h)
@@ -1192,11 +1253,12 @@ theorem Stays.settleRound {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {
     | (with_reducible refine mT _ _ _ _ ?_ ?_ <;> assumption)
     | with_reducible exact Stays.roundOpens (Stays.tellRejection hR)
     | with_reducible exact Stays.returnWork (Stays.clearReruns hR) (free_clear _ _)
+    | with_reducible exact Stays.waitVerifying (Stays.returnWork (Stays.clearReruns hR) (free_clear _ _))
     | (with_reducible refine rR _ _ _ _ _ ?_ ?_ <;> assumption)
+    | (with_reducible refine Stays.waitVerifying (rR _ _ _ _ _ ?_ ?_) <;> assumption)
     | with_reducible exact Stays.roundOpens hA
-    | (with_reducible refine mA _ _ _ ?_ ?_ <;> assumption)
-    | with_reducible exact Stays.roundOpens (Stays.tellStuckMergeState h)
-    | with_reducible exact Stays.roundOpens (Stays.stuckRound h)
+    | (with_reducible refine mA _ _ _ _ _ ?_ ?_ <;> assumption)
+    | with_reducible exact Stays.roundOpens (Stays.tellStuck h)
     | with_reducible exact Stays.roundOpens h
 
 theorem Stays.roundAfter {y : Stepping} {ti : Nat} {by_ : String} (h : Stays id y) :
@@ -1248,6 +1310,9 @@ theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : Li
     · exact Stays.rerunAgain hA
     · exact AllAt.stays hA
 
+/-- Since c2101c3a `resetOn`'s arm for an approval that reads no acts on any head change without a forward merge of
+main at the merge, first keeping why the approval last reset or else writing the event's reason (a write of the pull
+request alone). -/
 theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
     Stays id (resetOn x ti o) := by
   unfold Workflow.resetOn
@@ -1256,12 +1321,26 @@ theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.
     split
     · exact Stays.resetApproval hA
     · split
-      · exact Stays.rerunAgain hA
+      · split <;> exact Stays.rerunAgain hA
       · exact AllAt.stays hA
   · exact AllAt.stays hA
 
-/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`), from the tasks as
-the input stood them, and tells the merger (`tellMerger`, which writes no task); a linked one writes no task. -/
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a) writes the approval, or why it last
+reset and the reviewer's step's rerun of the task the event names, which stands where the input stood it. -/
+theorem Stays.carryLegacyApproval {x : Stepping} {ti : Nat} {from_ : String} (hA : AllAt id x.s.tasks) :
+    Stays id (carryLegacyApproval x ti from_) := by
+  unfold Workflow.carryLegacyApproval
+  dsimp only
+  split
+  · exact AllAt.stays hA
+  · split
+    · exact AllAt.stays hA
+    · exact Stays.rerunAgain hA
+
+/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`), and since
+c2101c3a on any other head move carries a pre-upgrade approval or reruns the reviewer's step
+(`carryLegacyApproval`), from the tasks as the input stood them, and tells the merger (`tellMerger`, which writes no
+task); a linked one writes no task. -/
 theorem Stays.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (hA : AllAt id x.s.tasks) :
     Stays id (changeOn x ti p) := by
   have h : Stays id x := AllAt.stays hA
@@ -1596,8 +1675,12 @@ theorem stays_step (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) (h
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
+    have hR : Stays id (releaseVerifying { s, effects := [], «at» := e.«at» }) := Stays.releaseVerifying hS
+    have hNR : ((releaseVerifying { s, effects := [], «at» := e.«at» }).s.tasks.map (·.id)).Nodup := by
+      rw [releaseVerifying_ids]
+      exact hN
     exact Stays.returnLacking (Rows.oweCarriedReruns_induct _ (Stays.joinCarried (Stays.releaseHeldRetro
-      (Stays.endOverRuns (Stays.settleAttestations (x := { s, effects := [], «at» := e.«at» }) hS hN))))
+      (Stays.endOverRuns (Stays.settleAttestations hR hNR))))
       (fun _ _ _ hx => Stays.oweRerun hx))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
