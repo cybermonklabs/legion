@@ -23,8 +23,8 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // below run while all four do, which is most of this file's cost. All four are needed. The
 // default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those, ignores
 // `signin.multiprocess.e2e.ts`, takes `two-builds.multiprocess.e2e.ts` only where it names a
-// build B of its own, and `concurrent-witness.multiprocess.e2e.ts` only where it names that file
-// (DISPATCH_E2E_TWO_PROCESS_WITNESS=1), both of which this one does; and only
+// build B of its own, and `concurrent-witness.multiprocess.e2e.ts` only in witness mode
+// (DISPATCH_E2E_WITNESS=1), both of which this one does; and only
 // DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers
 // sign people in through the dev OIDC issuer alone (e2e/playwright.config.ts's project lists,
 // e2e/harness-signin.ts:20-40).
@@ -33,7 +33,7 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // holds none of their rows. This listing adds all three groups to the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN, DISPATCH_E2E_WEB_DIST_B
-// and DISPATCH_E2E_TWO_PROCESS_WITNESS and never the ambient ones, so this file reads the same
+// and DISPATCH_E2E_WITNESS and never the ambient ones, so this file reads the same
 // suite wherever it runs. That is also what lets the fourth be taken unconditionally: it names no
 // process count, so it is a one-process run, and two-process mode - whose project list declares
 // the multiprocess project alone - would refuse it. Measured at this head, that listing under
@@ -48,7 +48,7 @@ const defaultListing = retained(listing(import.meta.url, "e2e/playwright.config.
 const multiprocessListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {
     DISPATCH_E2E_PROCESSES: "2",
-    DISPATCH_E2E_TWO_PROCESS_WITNESS: "1",
+    DISPATCH_E2E_WITNESS: "1",
     DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
   })
 );
@@ -167,7 +167,7 @@ test(
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B " +
-          "DISPATCH_E2E_TWO_PROCESS_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 " +
+          "DISPATCH_E2E_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 " +
           "and wall-clock- and bus-project " +
           `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
           `${clockFiles.length} files, ${listed.length} together); scanned ` +

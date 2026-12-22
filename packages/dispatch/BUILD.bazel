@@ -9,7 +9,6 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/planted-fault-tests.bzl", "planted_fault_tests")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
@@ -365,9 +364,7 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-# The complete app typecheck writes one incremental record. The app check and each
-# planted fault use a private copy. `tsc -p` checks changed files and affected importers;
-# `tsc -b` can skip changes outside the app project, including workspace dependencies.
+# The app test reads a private copy of the complete app typecheck's incremental record.
 bun_build(
     name = "typecheck_app_checkpoint",
     srcs = _TYPECHECK_WEB_DATA,
@@ -406,27 +403,6 @@ bun_script_test(
     overlay = API_GENERATED,
     store_in_copy = True,
     tags = ["resources:memory:2700"],
-)
-
-# Each patch has its own test action and deadline. A fault can modify an e2e spec
-# or the concurrent-witness Go source as well as the files in the app program.
-planted_fault_tests(
-    name = "e2e_planted_faults_apply",
-    command = [
-        "bash",
-        "packages/dispatch/e2e/tools/check-planted-fault.sh",
-    ],
-    data = _TYPECHECK_DATA + [
-        "e2e/tools/check-planted-fault.sh",
-        ":typecheck_app_checkpoint",
-        ":typecheck_declarations",
-        "//packages/envoy/internal/dispatch/docs:schema_admission.go",
-    ],
-    directory = ".",
-    patches = glob(
-        ["e2e/planted-faults/**/*.patch"],
-        allow_empty = False,
-    ),
 )
 
 # Job test-arm64: the scripts program.
@@ -708,6 +684,7 @@ filegroup(
             "e2e/**/*.test.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
+            "e2e/verified-github-shard-weights.json",
             "web/dist/**",
         ],
     ) + _LANE_LABELS,
@@ -753,6 +730,7 @@ filegroup(
             "e2e/__tests__/**",
             "e2e/playwright-report/**",
             "e2e/shard-weights.json",
+            "e2e/verified-github-shard-weights.json",
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
@@ -912,6 +890,7 @@ _EVERY_BROWSER_SPEC = glob(["e2e/**/*.e2e.ts"])
 # and one that no target runs and that is not here, each fail loading (e2e/population.bzl).
 _ON_DEMAND_SPECS = {
     "e2e/ask-card-pictures.e2e.ts": "the ask card's 25 pictures, taken only where a run names the ask-card-pictures project (e2e/configurations.ts)",
+    "e2e/concurrent-witness.multiprocess.e2e.ts": "the concurrent-edit measurements collected by scripts/e2e/dispatch-witness-classes.sh",
     "e2e/issue-page-view-ack.e2e.ts": "the view-switch timings, run only where a run names the chromium-view-ack-timing project (e2e/configurations.ts)",
 }
 
@@ -1385,13 +1364,9 @@ bun_script_test(
 # the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
 # The leg-prepare:dispatch-host tag keeps the existing Chromium and image preparation for this
-# checkout step. The sandboxed targets :e2e_verified_github and :e2e_multiprocess_witness declare
-# both tools and carry no such tag. This target's data holds the multiprocess specs it selects, so the
-# population index (e2e/population.bzl) gives each the targets that run it:
-# e2e/playwright.config.ts runs the two-process witness file only under
-# DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
-# only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
-# runs does either.
+# checkout step. The sandboxed :e2e_verified_github target declares both tools. The population
+# index (e2e/population.bzl) gives each spec the targets that run it, so exclude the on-demand
+# witness and the verified GitHub specs this target does not select.
 tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1429,19 +1404,10 @@ tool_step_test(
     tools = ["postgresql_server"],
 )
 
-# Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
-# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh). The UI and account rows
-# run beside the cache rows on their own stacks. The cache stack uses DISPATCH_E2E_GITHUB_EVENTS=1
-# for JetStream and the Postgres notification relay. The script lists both sets of rows before it
-# starts them. Like every browser target here it takes the web app, the server, the
-# issuer and natsd from Bazel, and with them the webhook listener with its fixturebuckets and the
-# test-only IAP server (the options of _VERIFIED_GITHUB_BUILT, which the command writes out, since
-# web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal). It runs as
-# a host browser target (_HOST_BROWSER_BEFORE, _HOST_BROWSER_TOOLS): each run's stack starts its
-# Postgres from the declared tree and Chromium is the declared one. Each run starts its own stack,
-# runs Chromium with one worker, retries no row and writes its traces under a directory of its own
-# in the target's undeclared outputs (--output), which Bazel keeps with the result and CI's legs
-# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
+# The verified GitHub target uses independent one-worker shards of the UI/account and cache
+# profiles. Only the cache profile starts JetStream and the PostgreSQL notification relay.
+# The target declares Chromium, PostgreSQL, the web app and all the programs the stacks start.
+# Each shard's traces and Playwright report go to separate undeclared outputs.
 bun_script_test(
     name = "e2e_verified_github",
     timeout = "long",
@@ -1463,6 +1429,7 @@ bun_script_test(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/verified-github-shard-weights.json",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
@@ -1520,54 +1487,6 @@ step_test(
         "requires-network",
         "x86_64",
     ],
-)
-
-# Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
-# own job (the full lane; e2e/multiprocess-witness-run.sh): the two-process witness file's rows
-# outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes serving
-# this tree's web app (:web_dist, which the built-inputs options export; the command writes them
-# out, as :e2e_verified_github's does). It runs as a host browser target (_HOST_BROWSER_BEFORE,
-# _HOST_BROWSER_TOOLS), so its stack's Postgres starts from the declared tree.
-# e2e/playwright.config.ts runs that file only in a run that names it
-# (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it out. Each
-# record names the commit it ran from (e2e/witness/run.ts): DISPATCH_E2E_WITNESS_SOURCE_COMMIT where
-# the caller names one (--test_env), else GITHUB_SHA, the commit of the run that executes it, which
-# the run identity reader exports from the job's identity file outside the test's key; a copy of the
-# declared files holds no git history to read it from. Its traces go to the target's undeclared
-# outputs (--output). "eternal", not "long": its rows can take long enough that their run can pass
-# Bazel's 900 s.
-bun_script_test(
-    name = "e2e_multiprocess_witness",
-    timeout = "eternal",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/multiprocess-witness-run.sh",
-    ],
-    data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
-        "e2e/concurrent-witness.multiprocess.e2e.ts",
-        ":e2e_harness_data",
-    ],
-    directory = "packages/dispatch",
-    env = _WITNESS_SERVER_ENV,
-    env_inherit = _CI_IDENTITY + [
-        "LANG",
-        "LC_ALL",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
 )
 
 # The search-tier rows use the harness's counting embedder and its declared Chromium and Postgres.

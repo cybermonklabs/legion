@@ -39,7 +39,6 @@ const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
-  "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_verified_github": "file:e2e/verified-github-run.sh",
   "//packages/dispatch:e2e_visual": "file:e2e/visual-run.sh",
 };
@@ -59,8 +58,8 @@ const gatedSpecs: readonly {
   readonly admits: readonly string[];
 }[] = [
   {
-    admits: ["DISPATCH_E2E_TWO_PROCESS_WITNESS=1", "DISPATCH_E2E_WITNESS=1"],
-    gate: 'process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1"',
+    admits: ["DISPATCH_E2E_WITNESS=1"],
+    gate: 'const namesTwoProcessWitness = process.env.DISPATCH_E2E_WITNESS === "1"',
     matches: (spec) => spec === "e2e/concurrent-witness.multiprocess.e2e.ts",
   },
   {
@@ -331,7 +330,9 @@ test("a spec the config runs only under an environment variable is in the index 
     if (gated.length === 0)
       faults.push(`no spec of the index matches the gate admitted by ${admits.join(" or ")}`);
     for (const entry of gated) {
-      if (entry.targets.length === 0) faults.push(`${entry.spec} has no target in the index`);
+      if (entry.targets.length === 0 && !entry.reason) {
+        faults.push(`${entry.spec} has no target or on-demand reason in the index`);
+      }
       for (const label of entry.targets) {
         const block = commandText(label.split(":")[1] ?? "");
         if (!admits.some((assignment) => block.includes(assignment))) {

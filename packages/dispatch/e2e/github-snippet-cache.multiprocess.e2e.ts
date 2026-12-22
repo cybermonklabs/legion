@@ -471,7 +471,12 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
 test("a dead read claimant cannot publish after replacement", async ({ page }) => {
   const [source] = await seedSources([{ label: "claim", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
-  await projectNaming(source.repo, "alice");
+  // A's held installation request owns its GraphQL slot. B uses Bob's own GitHub credential
+  // so the test orders file-claim replacement, not waits for the installation slot.
+  await projectNaming(source.repo, "everyone");
+  const bob = githubUsers.bob;
+  await seedGithubLinking([withReads(bob, [source.repo])]);
+  const bobBrowser = await readerBrowser(page, verifiedPeople.bob, bob);
   const counter = await previewCounter(source.repo);
   const query = { blob: blobOf("main", source.paths[0]), from: 10, to: 12 };
   const claimed = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
@@ -484,7 +489,7 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);
 
-    const replaced = await readSnippet(page.context(), source.repo, query, {
+    const replaced = await readSnippet(bobBrowser, source.repo, query, {
       process: "b",
       version: 2,
     });
@@ -508,12 +513,13 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
       head,
     ]);
     expect(
-      (await counter.reads()).length,
-      "GitHub requests: A's claimed one and B's replacement"
-    ).toBe(2);
+      (await counter.reads()).map(({ token }) => token).sort(),
+      "GitHub requests: A's held installation read and B's replacement under Bob's credential"
+    ).toEqual(["installation", `user:${bob.id}`]);
   } finally {
     await claimed.release();
     await restoreProcesses();
+    await bobBrowser.close();
   }
 });
 
@@ -981,6 +987,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     });
   }
 
+  await page.clock.install();
   for (const { late, projects: own, version } of cases) {
     await test.step(`an answer whose remaining authority ran out on its way through /api/v${version}`, async () => {
       await expectBoth(page.context(), late, version, "lines", "the late source's warm decision");
@@ -999,9 +1006,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         const response = await answerThrough(route, version);
         const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
         interval = /^\d+$/.test(validity) ? Number(validity) : null;
-        // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
-        // the page receives an answer whose remaining authority already ran out on its way.
-        await sleep((interval ?? 0) + 1_500);
+        // The response already carries its lifetime. Advance the recipient's clock past it
+        // before delivering the response so the browser receives an expired answer.
+        await page.clock.runFor((interval ?? 0) + 1_500);
         await route.fulfill({ response });
       });
       const asked = snippetRequests(page, late.repo);

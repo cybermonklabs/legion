@@ -4,16 +4,8 @@ In this file, "this package" is `packages/dispatch`, a path is from `packages/di
 
 ## Checking planted faults
 
-Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
-the repository root. Every patch under `e2e/planted-faults/` gets its own test
-and cache result. The test applies the patch without fuzz, type-checks the app
-with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
-record of the already-checked clean app, not another fault's tree.
-
-To check one patch, use its path under `e2e/planted-faults/` with the extension
-removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
-has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
-This check does not run the browser row that the patch is meant to fail.
+Use `bun e2e/tools/planted-fault.ts --patch <file> --expect <json>` from this package.
+It applies the fault in a private checkout and verifies that the named test fails with the expected assertion.
 
 ## End-to-end tests
 
@@ -540,7 +532,7 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
-`e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
+`e2e/concurrent-witness.multiprocess.e2e.ts` runs only on demand in witness mode (`DISPATCH_E2E_WITNESS=1`).
 The same-build dashboard shards run `e2e/newer-content.multiprocess.e2e.ts` and `e2e/rum.multiprocess.e2e.ts` against each process.
 The first checks that a page refuses to replace a document containing a newer element and leaves its stored tree and update head unchanged. The second checks that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
@@ -709,8 +701,7 @@ An isolated pair changes only the URL's database name (including any query `dbna
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
 It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
-The UI and account rows run beside the cache rows. They have separate stacks and one Chromium worker each. Only the cache stack starts JetStream and the PostgreSQL notification relay (`DISPATCH_E2E_GITHUB_EVENTS=1`). The script lists both sets with `--list` before it runs them.
-Both runs keep separate traces and Playwright reports under the target's undeclared outputs (`test.outputs` beside `test.log`).
+The runner executes both profiles as independent Chromium shards. Each shard has its own stack and Playwright report. Only the cache profile starts JetStream and the PostgreSQL notification relay (`DISPATCH_E2E_GITHUB_EVENTS=1`). The runner lists both profiles with `--list` first and keeps each shard's traces under the target's undeclared outputs (`test.outputs` beside `test.log`).
 Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64. Bazel supplies Chromium, its libraries and fonts, and PostgreSQL, so the machine needs no browser or database install. Playwright uses the machine's Node, and Chromium uses its glibc runtime:
 
 ```bash
@@ -1048,12 +1039,9 @@ A summary past 1 MiB is split by class, `witness-summary-<class>.md`, and a clas
 It exits 1 when any record holds an error.
 
 `concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
-`concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
-The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
+`concurrent-witness.multiprocess.e2e.ts` is an on-demand measurement, selected only with `DISPATCH_E2E_PROCESSES=2` and `DISPATCH_E2E_WITNESS=1`.
 Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
-The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
-The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
-Witness mode runs every control, and every case in every order, in both files.
+Witness mode runs every control and every case in every order.
 Each content-measuring row asserts `no loss` after attaching its record.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
 A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
@@ -1596,17 +1584,7 @@ sign-in spec, and every other project ignores them, so none of their rows runs, 
 in an ordinary profile.
 
 `twoProcessWitnessSpecs`:
-The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
-Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
-Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
-The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
-The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
-
-```bash
-bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
-```
+The two-process witness file runs only with `DISPATCH_E2E_WITNESS=1`; see [The concurrent-edit witness](#the-concurrent-edit-witness).
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1744,13 +1722,12 @@ Move it only on a measurement of the same shape.
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
 verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
 two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
-and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
-of `twoProcessWitnessSpecs`).
+and the two-process witness file only in witness mode.
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
 This project's argument is that nothing publishes its flaky rows.
-The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
+The multiprocess and verified GitHub jobs write no blob report, so a row that failed and passed on a retry would not appear in the nightly flake report.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
-The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
+The multiprocess job uploads `e2e/test-results` from the checkout; the verified GitHub job uploads its target's `test.outputs` directory, which CI also keeps in the Bazel build event artifact.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 

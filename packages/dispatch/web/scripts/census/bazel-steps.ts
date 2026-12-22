@@ -1,6 +1,6 @@
 /** The test targets of `packages/dispatch` and `packages/proof-editor` that run a command of the
- *  two packages, read out of their `BUILD.bazel` files: each `bun_script_test`, `bun_test`
- *  or `planted_fault_tests` call unless it is tagged `manual`.
+ *  two packages, read out of their `BUILD.bazel` files: each `bun_script_test` or `bun_test`
+ *  call unless it is tagged `manual`.
  *
  *  CI runs each of them: the `targets` job of `.github/workflows/ci.yaml` selects every test target
  *  a change reaches from the graph, and `bazel/test-inventory.sh` holds every tracked test file to
@@ -16,9 +16,6 @@
  *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
  *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
  *    `bun test <bun_args...>` where `script = None`.
- *  - `planted_fault_tests`: the required `command`. The macro appends a patch path to
- *    each generated test's invocation. The census needs only the shared command prefix.
- *
  *  Each runs from `directory` where given (a path from the repository's root, `.` the root
  *  itself), else from the directory of its `BUILD.bazel`. */
 import { readFileSync } from "node:fs";
@@ -27,8 +24,8 @@ import { join } from "node:path";
 /** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
 
-/** Macros that declare commands for CI tests, including the generated fault suite. */
-const MACROS = ["bun_script_test", "bun_test", "planted_fault_tests"] as const;
+/** Macros that declare commands for CI tests. */
+const MACROS = ["bun_script_test", "bun_test"] as const;
 type Macro = (typeof MACROS)[number];
 
 /** The attributes the reader takes a command from; it reads no other. */
@@ -171,7 +168,7 @@ function readCall(
   const script = values.get("script");
   if (isList(script)) return refuse("its script is no string");
   let words: readonly string[];
-  if (macro === "bun_script_test" || macro === "planted_fault_tests") {
+  if (macro === "bun_script_test") {
     const command = values.get("command");
     if (command !== undefined && command !== null) {
       if (!isList(command)) return refuse("its command is no list");
@@ -179,8 +176,6 @@ function readCall(
         return refuse("command replaces script and bun_args, and it names them too");
       }
       words = command;
-    } else if (macro === "planted_fault_tests") {
-      return refuse("it requires a command");
     } else {
       words = ["bun", "run", typeof script === "string" ? script : name, ...bunArgs];
     }

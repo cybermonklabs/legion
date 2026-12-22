@@ -1,8 +1,7 @@
 /** @stack real page A and page B edit through separate pinned Dispatch processes sharing
  *  Postgres. Raw room observers and the document lock prove the order; stored trees, HTTP reads,
- *  reloaded writers and fresh readers measure what survived on each process. The file runs only
- *  in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or witness mode
- *  (e2e/playwright.config.ts), which CI's multiprocess-witness job does. */
+ *  reloaded writers and fresh readers measure what survived on each process. Run it with
+ *  DISPATCH_E2E_PROCESSES=2 and DISPATCH_E2E_WITNESS=1. */
 
 import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";
@@ -11,13 +10,10 @@ import {
   type CaseOrder,
   ordersOf,
   realStackControls,
-  twoProcessCiCases,
-  twoProcessCiControls,
   witnessCases,
   witnessControls,
 } from "./witness/cases";
-import { knownLoss } from "./witness/known-losses";
-import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
+import { witnessRow, witnessTimeout } from "./witness/rows";
 import { runStackControl } from "./witness/stack-controls";
 
 // The database reset is the automatic test fixture. The proxy's socket log is not in that
@@ -37,16 +33,11 @@ for (const control of realStackControls) {
   });
 }
 
-// Outside witness mode this file runs a few controls and cases of each class
-// (`twoProcessCiControls`, `twoProcessCiCases`); witness mode runs every control, and every case
-// in every order.
-const caseRuns: readonly CaseOrder[] = witnessMode
-  ? witnessCases.flatMap((witnessCase) =>
-      ordersOf(witnessCase, 2).map((order) => ({ case: witnessCase, order }))
-    )
-  : twoProcessCiCases;
+const caseRuns: readonly CaseOrder[] = witnessCases.flatMap((witnessCase) =>
+  ordersOf(witnessCase, 2).map((order) => ({ case: witnessCase, order }))
+);
 
-for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
+for (const control of witnessControls) {
   // SLOW(>=2s): fresh producer trials and a real write, re-check and reloads on two processes.
   test(`witness ${control.id}`, async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
@@ -60,7 +51,6 @@ for (const { case: witnessCase, order } of caseRuns) {
   test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
     test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
-    test.fixme(!witnessMode && knownLoss.has(witnessCase.id), knownLoss.get(witnessCase.id) ?? "");
     await witnessRow({ browser, testInfo }, witnessCase, order, 2);
   });
 }

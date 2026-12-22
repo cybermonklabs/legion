@@ -5,8 +5,7 @@
 set -euo pipefail
 unset GITHUB_WORKSPACE
 # The witness rows (e2e/witness/run.ts) record the commit they ran from, and the declared copy
-# holds no git history: they name GITHUB_SHA, which the run identity reader exports from a CI
-# job's identity file, as e2e/multiprocess-witness-run.sh does.
+# holds no git history: they name GITHUB_SHA from the CI run identity.
 export DISPATCH_E2E_WITNESS_SOURCE_COMMIT=${DISPATCH_E2E_WITNESS_SOURCE_COMMIT:-${GITHUB_SHA:-}}
 if [[ -n "${RUNNER_TEMP:-}" ]]; then
   export RUNNER_TEMP=${TMPDIR:?the Bun runner must supply a private temporary directory}

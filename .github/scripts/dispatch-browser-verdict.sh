@@ -8,12 +8,12 @@
 #   .github/scripts/dispatch-browser-verdict.sh <shard> <alone>
 #       <multiprocess> <visual> <verified-github> <layout>
 #
-# The six are the results of six of the eight jobs the merge job needs, in that order:
+# The six are the results of six of the seven jobs the merge job needs, in that order:
 # `${{ needs.shard.result }}`, `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`,
 # `${{ needs.visual.result }}`, `${{ needs.verified-github.result }}` and
-# `${{ needs.layout.result }}`. The other two, embedder and multiprocess-witness, are not passed:
-# neither uploads a blob report, a failure of either fails the nightly workflow that calls this
-# one, and reading three names it. Each result is `success`, `skipped`, `failure` or
+# `${{ needs.layout.result }}`. The script does not take embedder's result: that job uploads no
+# blob report, a failure fails the nightly workflow that calls this one, and reading three names it.
+# Each result is `success`, `skipped`, `failure` or
 # `cancelled`, and `failure` and `cancelled` are what this script fails on, by job name. A lane
 # whose jobs all skipped reaches no verdict: the merge job runs only where a shard, an alone leg or
 # the layout job ran, and reading one fails a leg that owed a blob report and uploaded none.

@@ -77,10 +77,6 @@ _STEP_PROJECTS = {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",
     },
-    "e2e_multiprocess_witness": {
-        "projects": ["chromium"],
-        "runner": "package.json script e2e:multiprocess:run",
-    },
     "e2e_verified_github": {
         "projects": ["chromium"],
         "runner": "e2e/verified-github-run.sh",

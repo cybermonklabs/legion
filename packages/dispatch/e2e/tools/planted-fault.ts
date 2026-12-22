@@ -2,7 +2,7 @@
  *  a planted fault fails the tests it is planted for, each with the failure it is planted to cause.
  *
  *  - `--patch <file>`: the fault, a patch that applies from the repository root with
- *    `patch --batch --forward --fuzz=0 -p1`, as `e2e_planted_faults_apply` applies it.
+ *    `patch --batch --forward --fuzz=0 -p1`.
  *  - `--transplant <sha>`: the fault is that commit's change, `git diff <sha>^1 <sha>`, applied with
  *    `git apply --3way`: the merge-group change of a defect that once reached the queue.
  *  - `--expect <json>`: a file, or the JSON itself, naming each destination and the tests the fault

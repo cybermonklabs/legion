@@ -295,19 +295,17 @@ case "$mode" in
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's nine jobs, with a complete anchored suffix.
+    # name must be one of this workflow's jobs, with a complete anchored suffix.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # The `layout` job becomes `alone-chromium-layout`: its target's identity is the project
     # `chromium-layout`, so its blob report and row count carry the names an alone leg's do
     # (.github/scripts/dispatch-browser-alone-suite.sh runs both).
-    # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
-    # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
-    # passes them over and reading three names them as holding no row. `visual` is in that filter
-    # so that a run whose only red job is that one does not read "every leg of this workflow
-    # concluded success": the verdict step fails either way, but that summary would tell a person
-    # the opposite. `multiprocess`, `verified-github`, `multiprocess-witness` and `embedder` are
-    # there for the same reason. `merge` is the job that makes these
+    # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge`
+    # get a null leg. Historical runs still contain the `multiprocess-witness` job.
+    # Reading one passes these jobs over and reading three names them as holding no row.
+    # That lets reading three name the failed job if it was the only failure.
+    # `merge` is the job that makes these
     # readings, and its conclusion is null while it runs, so reading three selects it out. ci.yaml's
     # own jobs do not get a null leg - the
     # caller's segment drops them first, which is what keeps them out of reading three, since that
