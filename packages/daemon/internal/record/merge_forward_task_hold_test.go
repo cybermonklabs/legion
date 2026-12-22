@@ -240,6 +240,13 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			if len(rows) != 1 || rows[0].Number != want || rows[0].Task != "a" {
 				t.Fatalf("the merges of the run's tasks = %+v, want task a's #%d alone (has an ended run: %t)", rows, want, ran)
 			}
+			// The review assignment's read takes the rank alone (RankedMergePullRequestRows): #42,
+			// MergePullRequestRow's row, whether or not a run names #41.
+			rankedRows, err := records.RankedMergePullRequestRows(ctx, tx, issue.Key)
+			must(t, err)
+			if len(rankedRows) != 1 || rankedRows[0].Number != 42 || rankedRows[0].Task != "a" {
+				t.Fatalf("the ranked merges = %+v, want task a's #42 alone (has an ended run: %t)", rankedRows, ran)
+			}
 			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
 			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
 			if claims[0].MergedInMerging != !ran {

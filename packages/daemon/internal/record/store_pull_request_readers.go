@@ -596,6 +596,37 @@ func (s *Postgres) MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue st
 	return merges, nil
 }
 
+// RankedMergePullRequestRows reads the issue's rows once (issueRows) and answers, of each task of
+// issue that has a merge, the row of its own pull request as MergePullRequestRow ranks it
+// (ownPullRequest): each task of its plan that merges by itself, in task id order, and the one task
+// of a run with no plan rows. Unlike MergePullRequestRows it reads no run, so the rows are the
+// ranked ones, whatever a run names. Each answered row names the task it was selected for
+// (PullRequest.Task).
+func (s *Postgres) RankedMergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error) {
+	byIssue, err := issueRows(ctx, tx, []string{issue}, fmt.Sprintf("read the ranked merge pull request rows of %s", issue),
+		"RankedMergePullRequestRows")
+	if err != nil {
+		return nil, err
+	}
+	rows := byIssue[issue]
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	merging := rows[0].merging
+	if rows[0].noPlan {
+		merging = []string{""}
+	}
+	var merges []PullRequest
+	for _, task := range merging {
+		if at := ownPullRequest(rows, task); at >= 0 {
+			pr := rows[at].PullRequest
+			pr.Task = task
+			merges = append(merges, pr)
+		}
+	}
+	return merges, nil
+}
+
 func (s *Postgres) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error) {
 	rows, err := taskPullRequestRows(ctx, tx, issue, fmt.Sprintf("read the pull request rows of %s", issue), "TaskPullRequestRows")
 	if err != nil {

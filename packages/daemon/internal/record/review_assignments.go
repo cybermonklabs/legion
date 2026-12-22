@@ -38,33 +38,19 @@ type ReviewAssignment struct {
 }
 
 // ReviewAssignmentMerge reads the issue's own merge pull requests, independent of which pull
-// request a reviewer run selected. An open one takes precedence over any assignment. The
-// assignment can store only one number: use the highest one when no merge pull request is open.
+// request a reviewer run selected, in one read of its rows (Store.RankedMergePullRequestRows). An
+// open one takes precedence over any assignment. The assignment can store only one number: use the
+// highest one when no merge pull request is open.
 func ReviewAssignmentMerge(ctx context.Context, store Store, tx pgx.Tx, issue string) (open *PullRequest, number int, err error) {
-	held, err := store.Issue(ctx, tx, issue)
-	if err != nil || held == nil {
-		return nil, 0, err
-	}
-	stored, err := store.Plan(ctx, tx, issue, held.Generation)
+	merges, err := store.RankedMergePullRequestRows(ctx, tx, issue)
 	if err != nil {
 		return nil, 0, err
 	}
-	tasks := stored.MergingTasks()
-	if stored == nil {
-		tasks = []string{""}
-	}
-	for _, task := range tasks {
-		pr, err := store.MergePullRequestRow(ctx, tx, issue, task)
-		if err != nil {
-			return nil, 0, err
+	for i := range merges {
+		if merges[i].State == PullRequestOpen {
+			return &merges[i], merges[i].Number, nil
 		}
-		if pr == nil {
-			continue
-		}
-		if pr.State == PullRequestOpen {
-			return pr, pr.Number, nil
-		}
-		number = max(number, pr.Number)
+		number = max(number, merges[i].Number)
 	}
 	return nil, number, nil
 }
