@@ -176,6 +176,11 @@ function toggleOf(view: Locator, frame: MessageFrame): Locator {
   return reasoningIn(view, frame).getByTestId("agent-reasoning-toggle");
 }
 
+/** How long each soft reading waits: a build that folds the parts fails every reading of every
+ *  step, and at the expect timeout (15 s) a runtime's case would run out of its 300 s before its
+ *  press readings report. */
+const READING_MS = 5_000;
+
 /** Holds each turn of `frames` that has reasoning to its reasoning drawn open, its words under
  *  its toggle, and holds the view to drawing no other reasoning part. Each part's own reading is a
  *  soft failure, so a build that folds a part fails every step it folds one at, not the first. */
@@ -197,26 +202,26 @@ async function expectOpen(
     const id = frame.message.id;
     await expect
       .soft(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`)
-      .toHaveAttribute("aria-expanded", "true");
+      .toHaveAttribute("aria-expanded", "true", { timeout: READING_MS });
     await expect
       .soft(
         reasoningIn(view, frame).locator(".dispatch-markdown"),
         `${when}: ${id}'s reasoning shows its words`
       )
-      .toHaveText(words);
+      .toHaveText(words, { timeout: READING_MS });
   }
 }
 
 async function expectFolded(view: Locator, frame: MessageFrame, when: string): Promise<void> {
   await expect
     .soft(toggleOf(view, frame), `${when}: the reasoning is folded`)
-    .toHaveAttribute("aria-expanded", "false");
+    .toHaveAttribute("aria-expanded", "false", { timeout: READING_MS });
   await expect
     .soft(
       reasoningIn(view, frame).locator(".dispatch-markdown"),
       `${when}: its words are not drawn`
     )
-    .toHaveCount(0);
+    .toHaveCount(0, { timeout: READING_MS });
 }
 
 function replayOf(
@@ -225,6 +230,36 @@ function replayOf(
   earlier?: string
 ): Record<string, unknown> {
   return { earlier, frames, session_id: session.session_id, v: 1 };
+}
+
+/** A turn that only a rebuilt view draws, so a reading after a reconnect waits for the rebuilt
+ *  page rather than reading the one the reconnect replaces. */
+function rebuiltTurn(subject: ReasoningSession, rebuild: number): MessageFrame {
+  const { at, id } = subject.after.message;
+  return messageFrame(
+    subject.after.seq + rebuild,
+    "assistant",
+    `${id}-rebuilt-${rebuild}`,
+    at + rebuild * 60_000,
+    [{ text: `The view was rebuilt ${rebuild === 1 ? "once" : "twice"}.`, type: "text" }]
+  );
+}
+
+/** Drops the view's subscription onto a replay of `frames` and of a turn only the rebuilt view
+ *  draws, and waits until the rebuilt view draws that turn. */
+async function reconnect(
+  view: Locator,
+  subject: ReasoningSession,
+  frames: readonly MessageFrame[],
+  rebuild: number,
+  earlier?: string
+): Promise<void> {
+  const marker = rebuiltTurn(subject, rebuild);
+  await rebuildThroughResubscribe(
+    subject.session.session_id,
+    replayOf(subject, [...frames, marker], earlier)
+  );
+  await expect(turnOf(view, marker)).toBeVisible();
 }
 
 /** Reloads the page onto a replay of `frames` whose host holds `page` before them, and presses
@@ -275,13 +310,14 @@ async function showReasoningOpen(page: Page, subject: ReasoningSession): Promise
   }
   // (3) A later frame draws the thread again, and folds nothing.
   await publishAgentStreamFrame(id, { ...next.done });
+  await expect(turnOf(view, next.done)).toBeVisible();
   if (next.streaming !== undefined) {
     await expect(toggleOf(view, next.done)).toHaveText(/^Thought for \d+ s$/);
   }
   await expectOpen(view, turns, "once the next turn is done");
 
   // (3) A dropped subscription rebuilds the view from the session's replay, and folds nothing.
-  await rebuildThroughResubscribe(id, replayOf(subject, turns));
+  await reconnect(view, subject, turns, 1);
   await expectOpen(view, turns, "after a reconnect");
 
   // (1) In the earlier turns that "Load earlier turns" adds.
@@ -301,10 +337,7 @@ async function showReasoningOpen(page: Page, subject: ReasoningSession): Promise
   await publishAgentStreamFrame(id, { ...after });
   await expect(turnOf(view, after)).toBeVisible();
   await expectFolded(view, settled, "after a later frame");
-  await rebuildThroughResubscribe(
-    id,
-    replayOf(subject, [...turns, after], `before ${settled.message.id}`)
-  );
+  await reconnect(view, subject, [...turns, after], 2, `before ${settled.message.id}`);
   await expectFolded(view, settled, "after a reconnect");
   await loadPrompt();
   await expectFolded(view, settled, "after a page of earlier turns");
@@ -318,26 +351,37 @@ for (const subject of [PI, CLAUDE, CODEX]) {
   test(`${subject.runtime}'s reasoning is open with no press live, after a reconnect, after a reload and in earlier turns, and only a press folds it`, async ({
     page,
   }) => {
-    // A build that folds the parts fails each soft reading at the expect timeout (15 s), and
-    // with every step's readings failing that runs well past the suite's 60 s.
+    // A build that folds the parts fails each soft reading after `READING_MS`, every step's
+    // readings in turn, which runs well past the suite's 60 s.
     test.setTimeout(300_000);
     await showReasoningOpen(page, subject);
   });
 }
 
-test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
-  page,
-}) => {
-  const id = "01a0e0c1-0000-7000-8000-0000000a0e04";
+/** The reasoning of answer `index` of `openFortyAnswers`, as a runtime writes it: a line, a blank
+ *  line and a short list. */
+function fortyAnswersReasoning(firstLine: string): string {
+  return `${firstLine}\n\n- it adds a column\n- old readers still work`;
+}
+
+/**
+ * Opens a live view on forty answers with reasoning, at the page's viewport: the parts far above
+ * the newest screenful hold their words in a held block, those on it in their formatted body.
+ * Answers the view and each answer's turn id with its reasoning, oldest first.
+ */
+async function openFortyAnswers(
+  page: Page,
+  id: string,
+  firstLine: (index: number) => string = (index) => `Step ${index} reads the migration.`
+): Promise<{ view: Locator; answers: { turn: string; words: string }[] }> {
   const at = Date.parse("2026-12-16T13:00:00Z");
-  // Forty answers with reasoning: those far above the newest screenful hold their words in a held
-  // block, those on it in their formatted body.
-  const frames = Array.from({ length: 40 }, (_, index) =>
-    messageFrame(index + 1, "assistant", `a${at + index * 60_000}`, at + index * 60_000, [
-      {
-        text: `Step ${index} reads the migration.\n\n- it adds a column\n- old readers still work`,
-        type: "reasoning",
-      },
+  const answers = Array.from({ length: 40 }, (_, index) => ({
+    turn: `a${at + index * 60_000}`,
+    words: fortyAnswersReasoning(firstLine(index)),
+  }));
+  const frames = answers.map(({ turn, words }, index) =>
+    messageFrame(index + 1, "assistant", turn, at + index * 60_000, [
+      { text: words, type: "reasoning" },
       { text: `Step ${index} is done.`, type: "text" },
     ])
   );
@@ -345,27 +389,277 @@ test("a held part and a formatted part each hold their words in the element thei
   await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
   await page.goto(`/agents/${id}/live`);
   const view = frontLiveView(page);
-  const held = view.locator('[data-testid="agent-reasoning"] [data-markdown-held]').first();
-  const formatted = view
-    .locator('[data-testid="agent-reasoning"] .dispatch-markdown:not([data-markdown-pending])')
-    .last();
+  await expect(turnOf(view, frames[frames.length - 1])).toBeVisible();
+  return { answers, view };
+}
+
+/** The element the reasoning toggle of turn `turn` names (`aria-controls`): its words, held or
+ *  formatted. */
+async function wordsOf(view: Locator, turn: string): Promise<Locator> {
+  const target = await view
+    .locator(`[data-message-id="${turn}"] [data-testid="agent-reasoning-toggle"]`)
+    .getAttribute("aria-controls");
+  expect(target, `${turn}'s toggle names the element of its words`).not.toBeNull();
+  return view.page().locator(`[id="${target}"]`);
+}
+
+/** The id of the oldest turn whose reasoning holds its words in a held block, and of the newest
+ *  whose reasoning is formatted. */
+async function heldAndFormatted(view: Locator): Promise<{ held: string; formatted: string }> {
+  const turnHolding = (part: string) =>
+    view.locator(`[data-message-id]:has([data-testid="agent-reasoning"] ${part})`);
+  const held = turnHolding("[data-markdown-held]").first();
+  const formatted = turnHolding(".dispatch-markdown:not([data-markdown-pending])").last();
   await expect(held).toBeAttached();
   await expect(formatted).toBeVisible();
-  for (const words of [held, formatted]) {
-    expect(
-      await words.evaluate((element) => {
-        const toggle = element
-          .closest('[data-testid="agent-reasoning"]')
-          ?.querySelector('[data-testid="agent-reasoning-toggle"]');
-        const target = toggle?.getAttribute("aria-controls");
-        return target != null && (document.getElementById(target)?.contains(element) ?? false);
-      })
-    ).toBe(true);
+  const ids = await Promise.all([
+    held.getAttribute("data-message-id"),
+    formatted.getAttribute("data-message-id"),
+  ]);
+  if (ids[0] === null || ids[1] === null) throw new Error("a turn has no id");
+  return { formatted: ids[1], held: ids[0] };
+}
+
+test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
+  page,
+}) => {
+  const { answers, view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e04");
+  const turns = await heldAndFormatted(view);
+  const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
+  const held = await wordsOf(view, turns.held);
+  const formatted = await wordsOf(view, turns.formatted);
+  // A held block is the element its toggle names, and holds the part's own text; a formatted
+  // body draws the same words, formatted, inside it.
+  await expect(held).toHaveAttribute("data-markdown-held", "true");
+  expect(await held.evaluate((element) => element.textContent)).toBe(wordsOfTurn(turns.held));
+  const formattedLines = wordsOfTurn(turns.formatted)?.split("\n") ?? [];
+  expect(formattedLines).toHaveLength(4);
+  for (const line of formattedLines.filter((each) => each !== "")) {
+    await expect(formatted).toContainText(line.replace(/^- /, ""));
   }
   const type = (words: Locator) =>
     words.evaluate((element) => {
       const style = getComputedStyle(element);
       return { color: style.color, fontSize: style.fontSize, lineHeight: style.lineHeight };
     });
-  expect(await type(held)).toEqual(await type(formatted));
+  expect(await type(held)).toEqual(await type(formatted.locator(".dispatch-markdown")));
+});
+
+test("a held block keeps its words' line breaks, and only a held block's layout waits until it nears the screen", async ({
+  page,
+}) => {
+  const { view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e05");
+  const turns = await heldAndFormatted(view);
+  const held = await wordsOf(view, turns.held);
+  const formatted = await wordsOf(view, turns.formatted);
+  // Where each line of the held block's text starts on the page: a line break the block kept
+  // puts the next line below the one before it.
+  const lineTops = await held.evaluate((element) => {
+    const text = element.firstChild;
+    if (!(text instanceof Text)) throw new Error("the held block holds no text of its own");
+    return ["Step", "- it adds", "- old readers"].map((start) => {
+      const at = text.data.indexOf(start);
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top;
+    });
+  });
+  expect(lineTops[1], "the list's first item starts a line of its own").toBeGreaterThan(
+    lineTops[0]
+  );
+  expect(lineTops[2], "the list's second item starts a line of its own").toBeGreaterThan(
+    lineTops[1]
+  );
+  const layoutWaits = (words: Locator) =>
+    words.evaluate((element) => getComputedStyle(element).contentVisibility);
+  expect(await layoutWaits(held)).toBe("auto");
+  expect(await layoutWaits(formatted.locator(".dispatch-markdown"))).toBe("visible");
+});
+
+// SLOW(>=2s): two window widths, a scroll to the transcript's top and back down, and two more
+// widths, each waiting for the held block to take its height.
+test("a held block is the estimate's height at the column's width, and a part held again takes the height its body drew while the column keeps the width it drew at", async ({
+  page,
+}) => {
+  const PHONE = { height: 844, width: 390 };
+  const DESKTOP = { height: 800, width: 1280 };
+  await page.setViewportSize(PHONE);
+  // A first line that a phone's column wraps and a desktop pane's does not.
+  const { answers, view } = await openFortyAnswers(
+    page,
+    "01a0e0c1-0000-7000-8000-0000000a0e06",
+    (index) => `Step ${index} reads the migration, which adds one column that old readers skip.`
+  );
+  const oldest = await wordsOf(view, answers[0].turn);
+  const height = () => oldest.evaluate((element) => element.getBoundingClientRect().height);
+  await expect(oldest).toHaveAttribute("data-markdown-held", "true");
+  const phone = await height();
+  await page.setViewportSize(DESKTOP);
+  await expect.poll(height, { message: "the estimate at a wider column" }).toBeLessThan(phone);
+  const estimate = await height();
+
+  // The reader goes to the transcript's top, where the oldest part formats, and back down to the
+  // newest turn, far enough that the band holds it again.
+  const thread = view.getByTestId("agent-thread");
+  await thread.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect(oldest).not.toHaveAttribute("data-markdown-held", "true");
+  await expect(oldest.locator("[data-markdown-pending]")).toHaveCount(0);
+  const drew = await height();
+  expect(
+    Math.abs(drew - estimate),
+    "the formatted body is not the estimate's height"
+  ).toBeGreaterThan(1);
+  await thread.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(oldest).toHaveAttribute("data-markdown-held", "true");
+  expect(await height()).toBeCloseTo(drew, 0);
+
+  await page.setViewportSize(PHONE);
+  await expect
+    .poll(async () => Math.abs((await height()) - drew), {
+      message: "the estimate at a phone's column",
+    })
+    .toBeGreaterThan(1);
+  await page.setViewportSize(DESKTOP);
+  await expect
+    .poll(async () => Math.abs((await height()) - drew), {
+      message: "back at the column it drew at",
+    })
+    .toBeLessThan(0.5);
+});
+
+/** A word no other part holds: letters only, so a formatted body keeps it whole. */
+function partWord(index: number): string {
+  return `quillon${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(97 + Math.floor(index / 26))}zeta`;
+}
+
+/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word. */
+function findReasoning(index: number): string {
+  const lines = [
+    `Turn ${index}: the **${partWord(index)}** step is the one that grew, so I read its \`retryBackoffMs\` first.`,
+    "",
+    "- the query step is flat;",
+    "- the packing step is flat.",
+    "",
+  ];
+  for (let paragraph = 0; lines.join("\n").length < 1_800; paragraph++) {
+    lines.push(
+      `Run ${index + paragraph} spent ${200 + paragraph * 13} ms in the upload, and the retry counter rose by ${paragraph * 7 + 3}; nothing else changed between the runs.`,
+      ""
+    );
+  }
+  return lines.join("\n");
+}
+
+// SLOW(>=2s): a replay of 200 messages near the stream's byte limit, every part's words read and
+// three finds.
+test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
+  page,
+}) => {
+  const id = "01a0e0c1-0000-7000-8000-0000000a0e07";
+  const at = Date.parse("2026-12-22T10:00:00Z");
+  const parts = Array.from({ length: 199 }, (_, index) => ({
+    turn: `a-find-${index + 1}`,
+    words: findReasoning(index + 1),
+  }));
+  const frames = [
+    messageFrame(1, "user", "u-find-0", at, [
+      { text: "Why did the runs slow down?", type: "text" },
+    ]),
+    ...parts.map(({ turn, words }, index) =>
+      messageFrame(index + 2, "assistant", turn, at + (index + 1) * 20_000, [
+        { text: words, type: "reasoning" },
+        { text: `Turn ${index + 1}: raise the client timeout.`, type: "text" },
+      ])
+    ),
+  ];
+  await setLiveSessions([sessionOf("Oh My Pi", id)]);
+  await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
+  await page.goto(`/agents/${id}/live`);
+  const view = frontLiveView(page);
+  const newest = parts[parts.length - 1];
+  await expect(view.locator(`[data-message-id="${newest.turn}"]`)).toBeVisible();
+  await expect(view.getByTestId("agent-reasoning")).toHaveCount(parts.length);
+  await expect(
+    view.locator(`[data-message-id="${newest.turn}"] [data-markdown-pending]`)
+  ).toHaveCount(0);
+  const oldest = parts[0];
+  await expect(
+    view.locator(`[data-message-id="${oldest.turn}"] [data-markdown-held]`),
+    "the oldest part is held far above the reader"
+  ).toHaveCount(1);
+
+  const missing = await page.evaluate((each) => {
+    const absent: { turn: string; held: boolean; words: string[] }[] = [];
+    for (const { turn, words } of each) {
+      const toggle = document.querySelector(
+        `[data-message-id="${turn}"] [data-testid="agent-reasoning-toggle"]`
+      );
+      const element = document.getElementById(toggle?.getAttribute("aria-controls") ?? "");
+      const text = element?.textContent ?? "";
+      const lost = [...new Set(words.split(/[^A-Za-z0-9]+/))].filter(
+        (word) => word !== "" && !text.includes(word)
+      );
+      if (lost.length > 0) {
+        absent.push({
+          held: element?.hasAttribute("data-markdown-held") ?? false,
+          turn,
+          words: lost.slice(0, 5),
+        });
+      }
+    }
+    return absent;
+  }, parts);
+  expect(missing, "every word of every part is in the element its toggle names").toEqual([]);
+
+  // The browser's find from the top of the document, as a reader's find in the page starts.
+  const find = (word: string) =>
+    page.evaluate((target) => {
+      getSelection()?.removeAllRanges();
+      const found = (window as Window & { find?: (text: string) => boolean }).find?.(target);
+      const anchor = getSelection()?.anchorNode ?? null;
+      const at = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
+      return {
+        found: found === true,
+        turn: at?.closest("[data-message-id]")?.getAttribute("data-message-id") ?? null,
+      };
+    }, word);
+  expect(await find(partWord(1)), "find reaches the held oldest part's word").toEqual({
+    found: true,
+    turn: oldest.turn,
+  });
+  expect(await find(partWord(199)), "find reaches the newest part's word").toEqual({
+    found: true,
+    turn: newest.turn,
+  });
+});
+
+test("a body outside a reasoning part marked as showing its own text keeps the white-space the app's stylesheet gives it unmarked", async ({
+  page,
+}) => {
+  const { view } = await openFortyAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e08");
+  await expect(view.getByText("Step 39 is done.")).toBeVisible();
+  const spaces = await page.evaluate(() => {
+    const answer = [...document.querySelectorAll<HTMLElement>(".dispatch-markdown")]
+      .filter((element) => element.closest('[data-testid="agent-reasoning"]') === null)
+      .pop();
+    if (answer === undefined) throw new Error("no answer body is drawn");
+    const body = (marked: boolean) => {
+      const element = answer.cloneNode(false) as HTMLElement;
+      element.removeAttribute("id");
+      if (marked) element.setAttribute("data-markdown-source", "true");
+      element.textContent = "one\ntwo";
+      answer.after(element);
+      const space = getComputedStyle(element).whiteSpace;
+      element.remove();
+      return space;
+    };
+    return { marked: body(true), unmarked: body(false) };
+  });
+  expect(spaces.marked).toBe(spaces.unmarked);
+  expect(spaces.marked).not.toBe("pre-wrap");
 });

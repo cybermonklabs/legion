@@ -1,8 +1,10 @@
 /**
  * An IntersectionObserver a test drives: every element any observer watches is recorded, and
  * `show` / `hide` report an element entering or leaving the viewport to every observer watching
- * it, as the browser would once it crossed one of the observer's thresholds. happy-dom implements
- * no intersection, so a component's on-screen rule only runs where a test says what is on screen.
+ * it, as the browser would once it crossed one of the observer's thresholds. `away` reports an
+ * element some screens beyond the viewport's edge to each observer as its own root margin sees
+ * it. happy-dom implements no intersection, so a component's on-screen rule only runs where a
+ * test says what is on screen.
  */
 
 import { act } from "@testing-library/react";
@@ -21,6 +23,10 @@ export interface IntersectionControl {
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
   readonly hide: (element: Element) => void;
+  /** Reports `element` as `screens` screen heights beyond the viewport's edge, 0 on the screen:
+   *  inside an observer whose vertical root margin (a percentage, as `"200% 0px"`) reaches that
+   *  far, outside one whose margin does not. */
+  readonly away: (element: Element, screens: number) => void;
   readonly restore: () => void;
 }
 
@@ -31,9 +37,13 @@ export function installIntersectionObserver(): IntersectionControl {
   class ObserverStub {
     readonly targets = new Set<Element>();
     readonly callback: IntersectionObserverCallback;
+    /** How many screens beyond the viewport's edge the observer's root margin reaches. */
+    readonly reach: number;
 
-    constructor(callback: IntersectionObserverCallback) {
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
       this.callback = callback;
+      const margin = /^(-?\d+(?:\.\d+)?)%/.exec(options?.rootMargin ?? "");
+      this.reach = margin === null ? 0 : Number(margin[1]) / 100;
       live.add(this);
     }
 
@@ -55,12 +65,17 @@ export function installIntersectionObserver(): IntersectionControl {
     }
   }
 
-  const report = (element: Element, placement: Placement | undefined) => {
+  const report = (
+    element: Element,
+    placement: Placement | undefined,
+    inside: (observer: ObserverStub) => boolean = () => true
+  ) => {
     const height = placement?.height ?? 100;
     const screen = placement?.screen ?? 800;
-    const visible = placement === undefined ? height : (placement.visible ?? height);
+    const shown = placement === undefined ? height : (placement.visible ?? height);
     for (const observer of [...live]) {
       if (!observer.targets.has(element)) continue;
+      const visible = inside(observer) ? shown : 0;
       // The rule reads the heights alone, so the stub fills the vertical geometry.
       const entry = {
         boundingClientRect: { height },
@@ -76,6 +91,7 @@ export function installIntersectionObserver(): IntersectionControl {
 
   globalThis.IntersectionObserver = ObserverStub as unknown as typeof IntersectionObserver;
   return {
+    away: (element, screens) => report(element, undefined, (observer) => screens <= observer.reach),
     hide: (element) => report(element, { visible: 0 }),
     observed: () => [...live].flatMap((observer) => [...observer.targets]),
     restore: () => {

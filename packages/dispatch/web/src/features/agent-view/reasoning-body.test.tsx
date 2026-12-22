@@ -11,21 +11,13 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { NearCards } from "../../lib/near-cards";
 import * as readersPlace from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import {
-  heldLines,
-  NearTurns,
-  ReadersLine,
-  ReasoningBody,
-  ReasoningColumn,
-  ReasoningTurn,
-} from "./reasoning-body";
+import { heldLines, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -42,8 +34,8 @@ function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
-/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
-const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
+/** The held part's words. */
+const HELD = long("Held. Its first line runs to seventy characters.");
 
 /** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
 const PHONE_COLUMN = 362;
@@ -105,13 +97,11 @@ function Turn(): ReactNode {
 
 function Thread({
   cards,
-  column = null,
   holdLine,
   open = true,
   running = false,
 }: {
   cards: NearCards;
-  column?: HTMLElement | null;
   holdLine: () => () => void;
   open?: boolean;
   running?: boolean;
@@ -128,11 +118,9 @@ function Thread({
         <NewestRunning.Provider value={running}>
           <NearTurns.Provider value={cards}>
             <ReadersLine.Provider value={holdLine}>
-              <ReasoningColumn element={column}>
-                <ThreadPrimitive.Messages
-                  components={{ AssistantMessage: Turn, UserMessage: () => null }}
-                />
-              </ReasoningColumn>
+              <ThreadPrimitive.Messages
+                components={{ AssistantMessage: Turn, UserMessage: () => null }}
+              />
             </ReadersLine.Provider>
           </NearTurns.Provider>
         </NewestRunning.Provider>
@@ -325,6 +313,35 @@ test("a part folded before its body paints lets go of the line once", async () =
   }
 });
 
+test("a part whose turn goes far again before its body's formatted paint lets go of the line as it is held again, and once", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  let out = 0;
+  const holdLine = () => {
+    out++;
+    return () => {
+      out--;
+    };
+  };
+  const view = render(<Thread cards={cards} holdLine={holdLine} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    act(() => comeNear("held"));
+    expect(out).toBe(1);
+
+    act(() => goFar("held"));
+    expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
+    // The release waits a microtask, past the paint's own mutations.
+    await act(async () => {});
+    expect(out).toBe(0);
+    await act(() => worker.answer(0));
+    expect(out).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a part the reader is in, its turn gone far and brought back near, leaves no hold on the line out", async () => {
   const worker = installFakeParseWorker();
   const { cards, comeNear, goFar } = nearCards();
@@ -404,99 +421,4 @@ test("a held block's estimate wraps each line at as many characters as its colum
   expect(heldLines(`${line}\n${line}`, PHONE_COLUMN)).toBe(4);
   expect(heldLines("x".repeat(200), PHONE_COLUMN)).toBe(4);
   expect(heldLines("x".repeat(200), DESKTOP_COLUMN)).toBe(3);
-});
-
-/** Each element of `root` whose layout waits until it nears the screen, with the height its box
- *  holds whatever its words draw to (`--held-height`): none where its words are not clipped to
- *  that height. */
-function skippedLayouts(root: HTMLElement): { text: string; size: string }[] {
-  return Array.from(root.querySelectorAll<HTMLElement>("*"))
-    .filter((element) => element.style.getPropertyValue("content-visibility") === "auto")
-    .map((element) => ({
-      size:
-        element.classList.contains("h-(--held-height)") &&
-        element.classList.contains("overflow-hidden")
-          ? element.style.getPropertyValue("--held-height")
-          : "none",
-      text: element.textContent ?? "",
-    }));
-}
-
-test("only a held block's layout waits until it nears the screen, its box the estimate's height with its words clipped to it, so laying them out moves nothing", async () => {
-  const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
-  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
-
-  try {
-    await act(() => worker.waitForRequests(1));
-    expect(skippedLayouts(view.container)).toEqual([
-      { size: `${heldLines(HELD, null)}lh`, text: HELD },
-    ]);
-
-    act(() => comeNear("held"));
-    expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
-    expect(skippedLayouts(view.container)).toEqual([]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a held block's estimate wraps at the width of the column the thread measures, from the first draw and after the column widens", async () => {
-  const sizes = installResizeObserver();
-  const worker = installFakeParseWorker();
-  const { cards } = nearCards();
-  const column = document.createElement("div");
-  let width = PHONE_COLUMN;
-  Object.defineProperty(column, "clientWidth", { get: () => width });
-  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
-  const size = () => skippedLayouts(view.container).map((layout) => layout.size);
-
-  try {
-    await act(() => worker.waitForRequests(1));
-    // The first line wraps in a phone's column.
-    const desktop = heldLines(HELD, DESKTOP_COLUMN);
-    expect(size()).toEqual([`${desktop + 1}lh`]);
-
-    width = DESKTOP_COLUMN;
-    sizes.resize(column);
-    expect(size()).toEqual([`${desktop}lh`]);
-  } finally {
-    view.unmount();
-    sizes.restore();
-  }
-});
-
-test("a part held again takes the height its body drew while the column keeps the width it drew at, and the estimate at any other width", async () => {
-  const sizes = installResizeObserver();
-  const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
-  const column = document.createElement("div");
-  let width = DESKTOP_COLUMN;
-  Object.defineProperty(column, "clientWidth", { get: () => width });
-  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
-  const size = () => skippedLayouts(view.container).map((layout) => layout.size);
-
-  try {
-    await act(() => worker.waitForRequests(1));
-    const block = view.container.querySelector("[data-markdown-held]");
-    if (block === null) throw new Error("the far part is not held");
-    act(() => comeNear("held"));
-    expect(size()).toEqual([]);
-    // The body drew 240 px tall in the desktop column.
-    block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
-
-    act(() => goFar("held"));
-    expect(size()).toEqual(["240px"]);
-
-    width = PHONE_COLUMN;
-    sizes.resize(column);
-    expect(size()).toEqual([`${heldLines(HELD, PHONE_COLUMN)}lh`]);
-
-    width = DESKTOP_COLUMN;
-    sizes.resize(column);
-    expect(size()).toEqual(["240px"]);
-  } finally {
-    view.unmount();
-    sizes.restore();
-  }
 });
