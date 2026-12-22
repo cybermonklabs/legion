@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -57,22 +56,16 @@ func TestPlanVersionCanDeleteOnlyReader(t *testing.T) {
 			}
 			start := r.takeStarts("a")["a"]
 			r.editPlan(artifact, map[string]any{"op": "delete", "block": "c"}, 2)
+			// No plan needs an attester to register (R14), so deleting a's only reader, whether a
+			// need or an attests entry made it one, leaves the plan a lone implementer that runs as
+			// TestPlanWithLoneImplementerRuns does; c has not started, so the version may delete it
+			// (R16).
 			status, body := r.registerPlan(artifact, 2)
-			states := r.taskStates()
-			if listed {
-				if status != http.StatusConflict || !strings.Contains(body, "task a is running, so a later version can change only its text.") {
-					t.Fatalf("register_plan version 2 = %d %s, want 409 for changing a's attesters", status, body)
-				}
-				if len(states) != 2 || states["a"] != record.TaskRunning || states["c"] != record.TaskWaiting {
-					t.Fatalf("tasks after refusal = %v, want a running and c waiting", states)
-				}
-			} else {
-				if status != http.StatusOK {
-					t.Fatalf("register_plan version 2 = %d %s, want 200", status, body)
-				}
-				if len(states) != 1 || states["a"] != record.TaskRunning {
-					t.Fatalf("tasks after version 2 = %v, want only a, still running", states)
-				}
+			if status != http.StatusOK {
+				t.Fatalf("register_plan version 2 = %d %s, want 200", status, body)
+			}
+			if states := r.taskStates(); len(states) != 1 || states["a"] != record.TaskRunning {
+				t.Fatalf("tasks after version 2 = %v, want only a, still running", states)
 			}
 			step, _ := taskStepOf(start.prompt)
 			r.workStep(start.agent, step)

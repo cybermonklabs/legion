@@ -192,6 +192,10 @@ type Task struct {
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
+	// AttestationReplayPlace is the completed step restored after an early attester reruns.
+	// Zero means the task is following its ordinary line.
+	AttestationReplayPlace int64
+
 	AgentHeldByChildren bool
 	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
 	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell

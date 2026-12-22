@@ -3,7 +3,7 @@
 -- attests_from_needs marks those lists so that a plan version which omits attests keeps them.
 --
 -- The release before this one names each plan_tasks column it reads and writes, so it boots
--- with both columns in place but reads targets from needs for tasks with no implementation step.
+-- with these columns in place but reads targets from needs for tasks with no implementation step.
 -- The way back compares only other tasks because an implementing task attests itself on both releases.
 -- Pause routine plan registration and clear the blockers with the current daemons running,
 -- as docs/rollbacks/20261221101726_plan_task_attests.md describes. After an issue leaves the
@@ -13,6 +13,16 @@
 --
 -- begin;
 -- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'plan_tasks' and column_name = 'attestation_replay_place') then
+--     if exists (
+--       select 1 from plan_tasks replay
+--       join issues i on i.key = replay.issue and i.generation = replay.generation
+--       where replay.state not in ('done', 'left') and replay.attestation_replay_place <> 0
+--     ) then
+--       raise exception 'finish or cancel active attestation replays before rollback';
+--     end if;
+--   end if;
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema()
 --       and table_name = 'plan_tasks' and column_name = 'attempt_attests') then
 --     if exists (
@@ -101,13 +111,15 @@
 -- alter table plan_tasks
 --   drop column if exists attests,
 --   drop column if exists attests_from_needs,
---   drop column if exists attempt_attests;
+--   drop column if exists attempt_attests,
+--   drop column if exists attestation_replay_place;
 -- delete from schema_version where version = 20261221101726;
 -- commit;
 alter table plan_tasks
   add column attests text[],
   add column attests_from_needs boolean not null default false,
-  add column attempt_attests text[];
+  add column attempt_attests text[],
+  add column attestation_replay_place integer not null default 0 check (attestation_replay_place >= 0);
 
 -- UNION visits each input once, even where paths meet or a stored needs graph has a cycle.
 update plan_tasks selected

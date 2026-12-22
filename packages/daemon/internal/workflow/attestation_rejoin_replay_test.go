@@ -124,6 +124,13 @@ func TestEngineStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t 
 	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
 	joinEnds(t, f.pool, f.engine, key, "c")
 	deliverStart(t, f.pool, key, "c", claim.RoleTester)
+	joined := tasksOf(t, f.pool, f.engine, key)["c"]
+	// A fresh write of the joined heads must not discard the completed step we resume.
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetJoinedHeads(t.Context(), tx, key, 1, "c", joined.JoinedHead, map[string]string{"a": "head-a2"})
+	})
+	f.engine = returnEngine()
+	rebooted(t, f.pool)
 	mustTake(t, "C's tester passing A again", f.complete("c", claim.RoleTester, "test-c", "pass", "early-pass-again"))
 	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskPassed, stepPlace(2))
 	if again := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleImplementer); again.Ref != implementation.Ref {

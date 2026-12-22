@@ -348,6 +348,10 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+
+	// AttestationReplayPlace is the completed step to restore after an early attester reruns.
+	AttestationReplayPlace int
+
 	// EndedUnmerged says that the task was carried into the issue's next change from the run before
 	// it, which ended, and that its work did not merge there: its passed head was empty, or its own
 	// pull request had not merged as the issue's work (workflow's versionChange, read before the
@@ -1612,6 +1616,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
+	plan_tasks.attestation_replay_place,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
 	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.merger_owed_entry, plan_tasks.start_after_sign_off,
 	plan_tasks.started_base, plan_tasks.was_on_main`
@@ -1656,6 +1661,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
+		&task.AttestationReplayPlace,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver,
 		&task.MergerOwedEntry, &task.AfterSignOff, &task.StartedBase, &task.WasOnMain}
 }
@@ -1873,6 +1879,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
+			attestation_replay_place,
 			join_reported, join_return_to, ended_unmerged, started_base, was_on_main, readded_refs)
 			select issue, $3, task, plan_version, block_text, needs, attests, attests_from_needs, attempt_attests, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
@@ -1880,6 +1887,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
+			attestation_replay_place,
 			join_reported, join_return_to, ended_unmerged, started_base, was_on_main, readded_refs
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch)

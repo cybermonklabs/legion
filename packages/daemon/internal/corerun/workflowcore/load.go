@@ -362,6 +362,11 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, p
 	t.AttestationTargets = l.task.AttestsForAttempt()
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
+	t.AttestationReplayPlace = int64(l.task.AttestationReplayPlace)
+	if !t.ValidAttestationReplay() {
+		return workflow.Task{}, fmt.Errorf("load task %s of %s: attestation replay from step %d cannot resume at step %d",
+			t.ID, issue.Key, t.At, t.AttestationReplayPlace)
+	}
 	t.EndedUnmerged, t.WasOnMain = l.task.EndedUnmerged, l.task.WasOnMain
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged

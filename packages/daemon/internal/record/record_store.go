@@ -1323,6 +1323,7 @@ type Store interface {
 	// Attestation evidence survives phase clears and is keyed independently for each input.
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
+	SetAttestationReplayPlace(ctx context.Context, tx pgx.Tx, task TaskID, place int) error
 	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,

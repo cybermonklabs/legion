@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -18,13 +17,10 @@ import (
 )
 
 func (e *Engine) clearAttestationReplay(ctx context.Context, tx pgx.Tx, task record.PlanTask) error {
-	key := coreworkflow.AttestationReplayKey(task.Task)
-	if task.JoinedInputs[key] == "" {
+	if task.AttestationReplayPlace == 0 {
 		return nil
 	}
-	inputs := maps.Clone(task.JoinedInputs)
-	delete(inputs, key)
-	return e.store.SetJoinedHeads(ctx, tx, task.Issue, task.Generation, task.Task, task.JoinedHead, inputs)
+	return e.store.SetAttestationReplayPlace(ctx, tx, task.ID, 0)
 }
 
 // A review decision or joined report can pass an early attester outside the core's report
@@ -34,7 +30,7 @@ func (e *Engine) settleAttestationReplay(ctx context.Context, tx pgx.Tx, s TaskS
 		return false, nil
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	if task.JoinedInputs[coreworkflow.AttestationReplayKey(task.Task)] == "" {
+	if task.AttestationReplayPlace == 0 {
 		return false, nil
 	}
 	if returning {
@@ -780,9 +776,6 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	// every input with this head, so its answer replaces what a pass carried, and names the inputs
 	// it compared: their digest and the inputs themselves beside it (record.ReadCompared).
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
-	if key := coreworkflow.AttestationReplayKey(task.Task); task.JoinedInputs[key] != "" {
-		covered[key] = task.JoinedInputs[key]
-	}
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err
 	}

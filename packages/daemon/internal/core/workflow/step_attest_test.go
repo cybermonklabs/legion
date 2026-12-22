@@ -259,7 +259,7 @@ func TestStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t *testi
 			t.Fatalf("C's test did not pass A at a1 before continuing to implementation: A %s, C at %d, evidence %+v", got.Tasks[0].State, got.Tasks[2].At, a)
 		}
 	})
-	t.Run("A moves after C implemented", func(t *testing.T) {
+	t.Run("A moves after C implemented and the rejoin reloads", func(t *testing.T) {
 		s := start()
 		s.Tasks[2].At, s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = 2, TaskPassed, "c1", "c1"
 		s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
@@ -273,7 +273,9 @@ func TestStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t *testi
 			t.Fatalf("C did not rejoin at its early tester after implementation: %s at %d waiting for %q", c.State, c.At, c.Wait)
 		}
 		s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].PullHead = "", "c2", "c2"
-		s.Tasks[2].JoinedInputs = putInput(s.Tasks[2].JoinedInputs, Input{Key: "a", Head: "a2"})
+		// Replace the joined heads with the result of the join before reloading the task.
+		s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: "a2"}}
+		s = clone(s)
 		s.PullRequest.Head = "c2"
 		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true, MovedBack: true})
 		r := cReport(func(r *Report) {
