@@ -52,14 +52,14 @@ scratch=$(mktemp -d "$TMPDIR/plan-task-size-build.XXXXXXXX")
 git cat-file -e 6cece6d2631cdcae657df24b08c873a9acc6e08d^{commit} 2>/dev/null ||
   git fetch --depth 1 origin 6cece6d2631cdcae657df24b08c873a9acc6e08d
 git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08d
-go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
+go -C "$scratch/v16/packages/envoy" build -tags testhooks -o "$scratch/v16-dispatch" ./cmd/dispatch
 git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since - 1)' "$manifest" > "$scratch/blocks.json"
 jq -n --arg source "$manifest" --arg replacement "$scratch/blocks.json" \
   '{Replace: {($source): $replacement}}' > "$scratch/overlay.json"
-go -C packages/envoy build -overlay "$scratch/overlay.json" -o "$scratch/reader" ./cmd/dispatch
-go -C packages/envoy build -o "$scratch/writer" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -overlay "$scratch/overlay.json" -o "$scratch/reader" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$scratch/writer" ./cmd/dispatch
 go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \

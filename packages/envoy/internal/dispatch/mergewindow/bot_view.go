@@ -77,16 +77,15 @@ func approvalEvidence(checkMode bool, p PullRequest) bool {
 	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
-// botTakes asks the merge bot whether it would take each pull request of w that may hold others by
-// rank (window.mayHoldByRank), takesAtOnce at a time, by number; nil where s has no bot facts, or
-// facts not read, since no pull request then holds by rank.
+// botTakes asks the merge bot whether it would take each pull request that may lend a rank or
+// hold by rank (window.maySetRank), takesAtOnce at a time, by number.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
 	}
 	var asked []int
 	for i := range w.prs {
-		if w.mayHoldByRank(i) {
+		if w.maySetRank(i) {
 			asked = append(asked, i)
 		}
 	}
