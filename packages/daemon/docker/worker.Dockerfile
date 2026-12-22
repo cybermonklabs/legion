@@ -1,10 +1,7 @@
 # Legion worker image: every Legion agent process under `runtime: kubernetes` runs from this image.
-# Build context: the repo root. Built by .github/workflows/worker-image.yaml on the GitHub-hosted runner
-# (called from release.yaml beside its publish job, build only, then attested by a second call after
-# publish; from ci.yaml's worker-image job in a merge group whose change touches a file it builds
-# from, which builds and probes it and pushes nothing; or dispatched on a branch, which pushes its
-# sha- tag). Never build it on a workstation — no `docker build`, `docker buildx`, or
-# `docker compose build`; the CI runner is not a workstation.
+# The Worker Image workflow builds from the repository root. The release calls it to build the
+# image, then attests after publishing. A branch dispatch builds and publishes its sha- tag by
+# default; with publish=false it only checks the build. Do not build it on a workstation.
 # The final runtime-stage assertion rejects Chrome payloads, archives and downloaded caches after
 # every COPY, setup and tool probe, before BuildKit can publish an image.
 #
@@ -191,8 +188,8 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # musl archive of the jj release ARG JJ_TOOL names (jj-v<version>-x86_64-unknown-linux-musl.tar.gz,
 # whose jj binary is the one the `jj` row of .github/ci-tools.yaml pins), and the linux amd64
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
-# and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
-# digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
+# and its digest move in one commit: the tools stage refuses a release archive whose checksum
+# differs from its pin.
 # Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
@@ -457,8 +454,7 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # its bun from here rather than from a plugin stage, so that layer reads the Bun pin alone: no
 # change to a lockfile or to the plugins' source reruns it, and BuildKit runs no plugin stage to
 # find that out.
-# ghcr.io/cybermonklabs/legion/ci, the copy of oven/bun:1.4.4-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
+FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
 # ------------------------------------------------------------------------------------------------
 # plugin-deps: the workspace install, the playwright-core packages/dispatch locks, the Oh My Pi
@@ -638,8 +634,7 @@ RUN set -eu; \
 # MISE_SHA256 before anything extracts or runs it, the same shape the toolchain stage below uses
 # for uv, Node and the AWS CLI. The image carries this mise for the scripts a role runs (the
 # runtime stage says which), and the build runs nothing of it past `mise --version`.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION
 ARG MISE_SHA256
 ARG JJ_TOOL
@@ -773,8 +768,7 @@ RUN set -eu; \
 
 # ------------------------------------------------------------------------------------------------
 # go-base: what the Go stages below share, the golang image, its GOPROXY and git.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
 WORKDIR /src
 
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
@@ -1003,8 +997,7 @@ RUN test -n "$LEGION_REVISION" \
 # cache does not hold, runs with an empty GOMODCACHE of its own (`GOMODCACHE=$(mktemp -d)`), since
 # a role's own GOMODCACHE keeps what an earlier run fetched, and judges its result by the fault
 # proxy's log as well as the exit status.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
 ARG UV_SHA256
 ARG NODE_VERSION
@@ -1214,8 +1207,7 @@ COPY --chmod=0755 packages/daemon/docker/chromium/chromium packages/daemon/docke
 # ------------------------------------------------------------------------------------------------
 # textsearch-build: build against trixie-pgdg like the runtime server. A separate stage keeps
 # the headers, build tools and source out of runtime-base and its Debian package notices.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
 # timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
 # production's Cloud SQL offers.
@@ -1314,12 +1306,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
-# BuildKit keys the compile and upstream suite by the pinned builder, source pins, command,
-# patch script and patches. Main's CI cache exports just tar. The tar-checked stage below
-# still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
-# ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
-# built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5 AS tar
+# BuildKit caches the compile and upstream suite independently of the worker's source. The
+# tar-checked stage still runs the native, ENOSYS and rename controls when the compile is cached.
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
+# hadolint ignore=DL3018
+RUN apk add --no-cache \
+      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
+      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
+      lzip patch xz zstd
 RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
@@ -1465,8 +1459,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp
 # WORKDIR belong in the final stage, not here:
 # TestImageEnvIsWhatTheWorkerImageSets (packages/daemon/internal/runtime/sandbox/operatorpod_test.go)
 # reads the last stage's ENV only.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
 # git: jj's git backend and the workers' own git use. ca-certificates: GitHub, Dispatch, model APIs.
 # python3, curl, wget, jq, openssh-client (for ssh-keygen), util-linux (for flock and setsid),
 # postgresql-client-18 (for psql), redis-tools (for redis-cli), sqlite3, netcat-openbsd (for nc) and
@@ -1986,10 +1979,8 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 # webkit-check (build only): the launch check of Playwright's WebKit build. It downloads the
 # WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
-# (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
-# Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build in its
-# merge group: ci.yaml's worker-image job runs on bun.lock and packages/dispatch/package.json, and
-# gates ci-ok.
+# (packages/daemon/docker/webkit-launch.mjs). The Worker Image workflow fails its build if
+# Playwright's WebKit requires a library that runtime-base does not install.
 # It runs as the runtime user, as a role does. It is a stage of its own because Playwright 1.64.1
 # checks that download against no hash, so nothing it writes may reach the image: in the runtime
 # stage that user owns /home/legion, and a file the download wrote outside the scratch directory
