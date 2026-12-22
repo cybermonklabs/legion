@@ -315,16 +315,15 @@ func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 }
 
 // A token's socket is named on its access-log line as an API request with the same token is
-// named. A person's token's line names the session it acts as and the token's person beside it:
-// caller_kind=session, caller=<session>, credential=broker-token:<person>, as an API write logs. A
-// service's token and an account entry's token naming no person open a read-only socket, and
-// their line names the service, as an API read with the token logs: caller_kind=broker-token,
-// caller=service:<service>, and no credential field. Each socket opens with the token alone and
-// closes, and its line is the one access-log line its path gains.
+// named: every broker-issued token proves a session, so the line names that session and the
+// token's writer beside it, caller_kind=session, caller=<session>,
+// credential=broker-token:<writer>, for a person's token (writer <person>) and for a service's
+// token and an account entry's token naming no person (writer service:<service>), as API reads
+// and writes with the token log (TestABrokerTokensReadsNameTheSessionItProves). Each socket opens
+// with the token alone and closes, and its line is the one access-log line its path gains.
 //
-// Controls: the token's caller noted as a person (accesslog.KindUser) fails the first case; the
-// no-person line written as a session's (bearerSessionActor's note left standing) fails the other
-// two.
+// Control: the token's caller noted as a person (accesslog.Note(KindUser, writer) in place of
+// accesslog.NoteBrokerToken) fails all three, since the session's note then carries no credential.
 func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -345,15 +344,11 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	for index, token := range []struct {
 		name   string
 		answer func(jkt string) ciphertoken.Introspection
-		want   []string
-		person bool
+		writer string
 	}{
-		{"a token that names a person", liveNamedToken,
-			[]string{"caller_kind=session", "caller=" + brokerTestSession + " ", "credential=broker-token:" + brokerTestPerson}, true},
-		{"a service's token", serviceOnlyToken,
-			[]string{"caller_kind=broker-token", "caller=service:" + brokerTestService + " "}, false},
-		{"an account entry's token naming no person", personlessAccountToken,
-			[]string{"caller_kind=broker-token", "caller=service:" + brokerTestAccount + " "}, false},
+		{"a token that names a person", liveNamedToken, brokerTestPerson},
+		{"a service's token", serviceOnlyToken, "service:" + brokerTestService},
+		{"an account entry's token naming no person", personlessAccountToken, "service:" + brokerTestAccount},
 	} {
 		t.Run(token.name, func(t *testing.T) {
 			value := fmt.Sprintf("a-token-the-access-log-names-%d", index)
@@ -366,13 +361,10 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 				t.Fatalf("the socket's request wrote %d access-log lines, want one:\n%s", len(lines)-before, strings.Join(lines[before:], "\n"))
 			}
 			line := lines[before]
-			for _, want := range token.want {
+			for _, want := range []string{"caller_kind=session", "caller=" + brokerTestSession + " ", "credential=broker-token:" + token.writer} {
 				if !strings.Contains(line, want) {
 					t.Errorf("the socket's access-log line %q does not carry %q", line, want)
 				}
-			}
-			if !token.person && strings.Contains(line, "credential=") {
-				t.Errorf("the socket's access-log line %q names a credential, want the service the token names as its caller and nothing else", line)
 			}
 		})
 	}

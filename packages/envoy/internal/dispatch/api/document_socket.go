@@ -177,12 +177,10 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 //
 // The caller is the session the token names, recorded as an API write with the same token records
 // it (bearerSessionActor): its owner, Proven, and the act naming the session the broker proved, so
-// the room registers the connection as the session it is (docs.SocketCaller.Actor). For a token
-// that names a person, bearerSessionActor's note stands, and the access-log line reads
-// caller_kind=session caller=<session> credential=broker-token:<person>, as that API write's does.
-// A token that names no person is recorded on a context the line does not read
-// (accesslog.Detached), so the line keeps brokerTokenActor's note, caller_kind=broker-token
-// caller=service:<service>, as an API read with the token logs.
+// the room registers the connection as the session it is (docs.SocketCaller.Actor). Its
+// access-log line reads caller_kind=session caller=<session> credential=broker-token:<writer>, as
+// an API read or write with the token does, for a token that names a person and for one that
+// names none (accesslog.NoteBrokerToken).
 //
 // The project check reads the room's project under the token's caller as optionalActor decided
 // it, with the token's credential and its list, for every token, one that names no person
@@ -205,11 +203,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		noted := r
-		if caller.Owner == nil || *caller.Owner == "" {
-			noted = r.WithContext(accesslog.Detached(r.Context()))
-		}
-		recorded, err := bearerSessionActor(noted, caller, nil)
+		recorded, err := bearerSessionActor(r, caller, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
