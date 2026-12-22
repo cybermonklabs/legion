@@ -174,10 +174,8 @@ func (st *stepping) endAuxiliary(end StepRecord) {
 }
 
 func exactAuxiliaryRun(s State, r Report) (Run, bool) {
-	for _, run := range s.Runs {
-		if run.AuxiliaryRead != nil && run.Role == r.Role && run.Claim == r.Claim && run.Entry == r.Entry {
-			return run, true
-		}
+	if run := exactReportRun(s.Runs, r); run != nil && run.AuxiliaryRead != nil {
+		return *run, true
 	}
 	return Run{}, false
 }

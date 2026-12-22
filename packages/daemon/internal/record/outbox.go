@@ -117,6 +117,8 @@ const (
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
+	// OutboxKindAttestationRecord carries a task verdict to Dispatch (AttestationRecord).
+	OutboxKindAttestationRecord OutboxKind = "attestation_record"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait
 	// onto its document close-wait.md (CloseWaitPublish).
@@ -256,7 +258,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneCorePoint:    {OutboxKindCorePoint},
 	LaneGatewayClass: {OutboxKindGatewayClass},
@@ -541,9 +543,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
+// from (workflow's stopUnreturned); or by a step whose role the plan in force defines on a model
+// the deployment no longer lists, stopped on a move onto it, at the daemon's boot or kept stopped
+// at a person's todo (workflow's lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
@@ -1116,6 +1118,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindAttestationRecord:
+		value := AttestationRecord{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

@@ -602,7 +602,7 @@ const legionReturnPlace = 2
 
 // legionRuns are the runs of every worked issue, in the order they ran: the plan's steps
 // (legionPlanSteps' last version), a check that fails once and a review that sends the work back
-// once, and the merge. The checker's is a role the deployment defines, outside Legion's own, so
+// once, and the merge. The checker's is a role the issue's plan defines, outside Legion's own, so
 // the facts' fallback timeline reads its runs (metrics' readRuns).
 var legionRuns = [runsPerLegionIssue]legionRun{
 	{workflowstore.StepKindStep, 1, "planner", false},

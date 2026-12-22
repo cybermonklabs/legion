@@ -40,6 +40,7 @@ go_test(
         "rig_refusals_test.go",
         "slug_test.go",
         "staged_join_test.go",
+        "unattested_test.go",
         "validate_test.go",
         "waits_lean_test.go",
         "waits_test.go",

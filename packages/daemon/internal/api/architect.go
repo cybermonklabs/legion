@@ -111,7 +111,9 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 // observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
 // a tick controller notice carry: one issue and what it waits on, declared once below all three
 // and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
-// keeps `blockedBy` an array here too, empty rather than `null`.
+// keeps `blockedBy` an array here too, empty rather than `null`. A held child never carries the
+// row's `cycle` (record.BlockedIssue.Cycle): releaseOutcome builds it from the child's blocked_by
+// links alone, and the children-first judgement that names a cycle is the state's and the tick's.
 type HeldChild = record.BlockedIssue
 
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
@@ -158,11 +160,13 @@ type PhaseRetryResponse struct{}
 
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
-// of the one task at accepting.
+// of the one task at accepting. Place is the place of the acceptance step the architect signs off,
+// from 1, optional: a request that names none is of the acceptance its task stands at.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
+	Place   int    `json:"place,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -213,7 +217,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect
@@ -1881,8 +1885,21 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
 	}
+	if req.Place < 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PLACE", "place is the place of the acceptance step the sign-off is of, from 1")
+		return
+	}
 	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
+		return
+	}
+	// One grant of the architect's spans every acceptance of its issue, so a sign-off of a task's
+	// first acceptance sent again once the task stands at a later one is told apart only by the
+	// place it names.
+	if req.Place > 0 && entry.Place.Kind != "" && (entry.Place.Kind != record.PlaceStep || entry.Place.Place != req.Place) {
+		s.writeFailure(w, r, http.StatusConflict, "SIGNOFF_STALE_ENTRY", fmt.Sprintf(
+			"the sign-off names step %d of task %s of %s, and %s stands at the %s at place %d of that task now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.",
+			req.Place, entry.Place.Task, req.Issue, req.Issue, entry.Place.Kind, entry.Place.Place))
 		return
 	}
 	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}

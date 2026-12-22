@@ -192,7 +192,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
@@ -274,12 +281,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
+		take := takenMerge(before, task)
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying || take) && (task.At != before.At || take) &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
-				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State, take):
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -357,6 +365,20 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		return "", nil
 	}
 	return standing, nil
+}
+
+// takenMerge says whether the step took task's merge (the core's takeMerge, the one step that
+// stands a task done or in verifying): task stands done or in verifying at a merge place of its
+// line, and stood elsewhere, or running at that place, before. Save leaves that move to the take's
+// carrier, which enters the merge (Core.takeMerge), whether the take came at the task's move or at
+// the hand-off of its merger's start at its own merge. The release of a task held for its children
+// that the take enters is the release's (deferRelease).
+func takenMerge(before, task workflow.Task) bool {
+	if task.State != workflow.TaskDone && task.State != workflow.TaskVerifying || task.At < 1 || task.At > int64(len(task.Line)) ||
+		task.Line[task.At-1].Phase != workflow.Merging || before.State == workflow.TaskHeldForChildren {
+		return false
+	}
+	return task.At != before.At || before.State == workflow.TaskRunning
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its
