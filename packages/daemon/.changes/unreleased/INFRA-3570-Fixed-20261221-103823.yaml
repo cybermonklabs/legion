@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    A merged issue with an agreed check that has no pass stays in testing without waking its architect. The project controller reviews the check on its ordinary tick after 24 hours. Idle release keeps the pod while the issue verifies, even after its last session ends.
+time: 2026-12-21T10:38:23Z
+custom:
+    Issue: INFRA-3570

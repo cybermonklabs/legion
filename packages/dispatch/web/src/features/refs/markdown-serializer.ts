@@ -9,6 +9,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
 import { timeTitle } from "../../components/list/age";
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
@@ -45,7 +46,7 @@ import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * another address that is neither pending nor a reference, is serialized as Proof serializes it.
  */
-function pictureSerializer(schema: Schema): DOMSerializer {
+function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
   const image = base.nodes.image;
   if (image === undefined) {
@@ -59,7 +60,12 @@ function pictureSerializer(schema: Schema): DOMSerializer {
         if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
-          return image(node);
+          const spec = image(node);
+          // Setting an image's source can fetch even before its node reaches the page.
+          if (held && Array.isArray(spec) && spec[0] === "img") {
+            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
+          }
+          return spec;
         }
         const { named, route } = picture;
         // The gate every sink of a typed reference goes through (`appHref`): a picture whose
@@ -143,6 +149,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
+    heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
     draw(tree) {
       try {

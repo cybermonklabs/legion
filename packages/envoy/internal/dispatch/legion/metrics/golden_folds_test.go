@@ -146,47 +146,33 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	goldenControl(t, built, windows)
 }
 
-// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports answers whether a
-// daemon publisher that publishes only the last value of each issue's field per batch of
-// observations moves Dispatch's Legion metrics. It runs
+// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports runs
 // TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
-// observations coalesced per batch of 1, 10 and 100 (legiontest.Spec.Coalesce), each on a
-// database of its own, and each logs how many of the sampler's observations the coalesced history
-// kept.
+// observations coalesced per batch of 1 (legiontest.Spec.Coalesce), on a database of its own, and
+// logs how many of the sampler's observations the coalesced history kept.
 //
-// A batch of one runs the same cut as the larger ones and keeps every observation, so there the
-// history is the oracle's own and the test fails as the oracle does: on every number that
-// differs, on fewer than 200 finished issues, and on a negative control that, with the parts of
-// 2026-09-28 removed, finds no number that moved. A cut that dropped the last value of a field in
-// its batch would change that history and fail it, and a control that removed no day would find
-// nothing to move and fail it too. At 10 and 100 a number that differs is the answer rather than
-// a fault, so the test logs each one, or that the batch is equal, and fails on none of them.
+// A batch of one runs the same cut as a larger one and keeps every observation, so the history is
+// the oracle's own and the test fails as the oracle does: on every number that differs, on fewer
+// than 200 finished issues, and on a negative control that, with the parts of 2026-09-28 removed,
+// finds no number that moved. A cut that dropped the last value of a field in its batch would
+// change that history and fail it, and a control that removed no day would find nothing to move
+// and fail it too.
 func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
-	for _, batch := range []int{1, 10, 100} {
-		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
-			fixture, built := seedGoldenHistory(t, windows, batch)
-			t.Logf("batch %d: the coalesced history kept %d of the %d observations the sampler recorded",
-				batch, fixture.Observations, fixture.Sampled)
-			check := compareGoldenWindows(built, windows, nil)
-			t.Logf("batch %d: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
-				batch, check.folded, check.listed, len(check.finished), len(check.differ))
-			if len(check.differ) == 0 {
-				t.Logf("batch %d: equal", batch)
-			}
-			if batch > 1 {
-				for _, differ := range check.differ {
-					t.Logf("batch %d: %s", batch, differ)
-				}
-				return
-			}
-			failGoldenDifferences(t, check)
-			if fixture.Observations != fixture.Sampled {
-				t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
-			}
-			goldenControl(t, built, windows)
-		})
-	}
+	const batch = 1
+	t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
+		fixture, built := seedGoldenHistory(t, windows, batch)
+		t.Logf("batch %d: the coalesced history kept %d of the %d observations the sampler recorded",
+			batch, fixture.Observations, fixture.Sampled)
+		check := compareGoldenWindows(built, windows, nil)
+		t.Logf("batch %d: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
+			batch, check.folded, check.listed, len(check.finished), len(check.differ))
+		failGoldenDifferences(t, check)
+		if fixture.Observations != fixture.Sampled {
+			t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
+		}
+		goldenControl(t, built, windows)
+	})
 }
 
 // seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
