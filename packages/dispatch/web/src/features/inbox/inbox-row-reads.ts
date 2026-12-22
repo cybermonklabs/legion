@@ -266,14 +266,9 @@ function documentAsk(client: QueryClient, row: InboxListRow | undefined): Ask | 
   return client.getQueryData<AskRead>(queryKey)?.ask;
 }
 
-/** Cancels each read `startInboxRowRead` sent for `row`, the row a press leaves, that no view
- *  observes, and so aborts its request: the reads of a row a key stepped past, whose pane never
- *  drew, end as a pane's reads end when its last view leaves them. They are the row's own read and
- *  a decision's issue and readiness reads. A read another view sent is left to answer even where
- *  the press joined it: that view sent it without the signal, so a cancel would drop its answer
- *  while its request runs on. The registry's read of the sessions the row names is left out: one
- *  batch of it serves every reader of the registry (`startAgentStatesRead`). */
-export function cancelLeftRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+/** The keys of the reads a press on `row` sends (`startInboxRowRead`) that a cancel can end: the
+ *  row's own read, and a decision's issue and readiness reads, from its ask (`documentAsk`). */
+function pressReadKeys(client: QueryClient, row: InboxListRow | undefined): QueryKey[] {
   const own = rowReadKey(row);
   const keys: QueryKey[] = own === undefined ? [] : [own];
   const ask = documentAsk(client, row);
@@ -281,9 +276,36 @@ export function cancelLeftRowRead(client: QueryClient, row: InboxListRow | undef
     if (ask.issue_key !== null) keys.push(issueQuery(ask.issue_key).queryKey);
     keys.push(decisionReadinessQuery(ask.block_artifact.id, ask.block_id).queryKey);
   }
-  for (const queryKey of keys) {
-    const query = client.getQueryCache().find({ exact: true, queryKey });
-    if (query === undefined || !pressFetches.has(query) || query.getObserversCount() > 0) continue;
+  return keys;
+}
+
+/** Cancels each read `startInboxRowRead` sent for `row`, the row a press leaves, that no view
+ *  observes, and so aborts its request: the reads of a row a key stepped past, whose pane never
+ *  drew, end as a pane's reads end when its last view leaves them (`pressReadKeys`). A read the
+ *  press on `landing`, the row it lands on, sends as well is left to run: a cancel would revert a
+ *  read that press then sends again, which its open waits on. A read another view sent is left to
+ *  answer even where the press joined it: that view sent it without the signal, so a cancel would
+ *  drop its answer while its request runs on. The registry's read of the sessions the row names is
+ *  left out: one batch of it serves every reader of the registry (`startAgentStatesRead`). */
+export function cancelLeftRowRead(
+  client: QueryClient,
+  row: InboxListRow | undefined,
+  landing: InboxListRow | undefined
+): void {
+  const cache = client.getQueryCache();
+  const landingReads = new Set(
+    pressReadKeys(client, landing).map((queryKey) => cache.find({ exact: true, queryKey }))
+  );
+  for (const queryKey of pressReadKeys(client, row)) {
+    const query = cache.find({ exact: true, queryKey });
+    if (
+      query === undefined ||
+      landingReads.has(query) ||
+      !pressFetches.has(query) ||
+      query.getObserversCount() > 0
+    ) {
+      continue;
+    }
     void query.cancel({ revert: true });
   }
 }

@@ -19,7 +19,7 @@ import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/f
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
-import { askThreadQuery } from "../../api/queries";
+import { askThreadQuery, issueQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { fetchOrder } from "../../api/query-refresh";
 import type {
@@ -2453,6 +2453,125 @@ test("a column j past a row whose read another view sent with no signal leaves t
     expect(queryClient.getQueryState(elsewhere.queryKey)?.fetchStatus).toBe("fetching");
     await act(async () => sentElsewhere()[0]?.answer());
     expect(queryClient.getQueryData(elsewhere.queryKey)?.ask.id).toBe("thread-2");
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+// Two decision questions of one document share their issue's read, and the press on each sends
+// it. A j from the one to the other leaves that read running for the row it lands on
+// (`cancelLeftRowRead`), so the issue is read once, and the landing open ends at the paint of its
+// early form; the readiness read of the block it leaves, which the landing row does not read, is
+// aborted.
+//
+// Control: cancelLeftRowRead skipping no read of the landing row reverts the shared issue read
+// and the landing press sends it again, and the row fails on two reads of the issue.
+test("a column j from one decision question to another of the same issue keeps their shared issue read running, reads the issue once, and ends the landing open at its paint", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const decision = (id: string, block: string) =>
+    issueAsk({
+      block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+      block_id: block,
+      id,
+      issue: { assignee: "alice", key: "CORE-7", title: "Ship it" },
+      issue_key: "CORE-7",
+      options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
+      question: "Ship behind a flag?",
+    });
+  serveRows(
+    [],
+    [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      decision("ask-b", "hold_it"),
+      decision("ask-c", "ship_it"),
+    ]
+  );
+  const issue = Promise.withResolvers<IssueDetails>();
+  const issues = api.getIssue as Mock<typeof api.getIssue>;
+  issues.mockImplementation((key) =>
+    key === "CORE-7"
+      ? issue.promise
+      : Promise.resolve({ closed_at: null } as unknown as IssueDetails)
+  );
+  const issueReads = () => issues.mock.calls.filter(([key]) => key === "CORE-7").length;
+  const node = loadedEngine()?.parse(SHIP_IT_BLOCK)?.firstChild;
+  if (node?.type.name !== "ask") throw new Error("the engine parsed no decision block");
+  const readiness = Promise.withResolvers<BlockReadiness>();
+  const readinessReads = spyOn(api, "blockReadiness").mockImplementation((_artifact, block) =>
+    block === "ship_it" ? readiness.promise : new Promise(() => {})
+  );
+  const artifact = spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {}));
+  restores.push(
+    () => readinessReads.mockRestore(),
+    () => artifact.mockRestore()
+  );
+  const visit = timedVisit();
+  const tasks = holdPostedTasks();
+  const { unmount, queryClient } = renderInbox("/?item=ask-a", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    // The column builds the document instead of the early form where the decision's reads stay
+    // out past the open's target, and beside one drawn once the selection settles: on the fake
+    // clock neither timer comes.
+    jest.useFakeTimers();
+    try {
+      for (const id of ["ask-b", "ask-c"]) {
+        act(() => {
+          flushSync(() => readerStep("j"));
+        });
+        expect(selectedIds()).toEqual([id]);
+      }
+      const landed = visit.lastPress();
+      expect(issueReads()).toBe(1);
+      expect(queryClient.getQueryState(issueQuery("CORE-7").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+      expect(
+        readinessReads.mock.calls.map(([, block, , , signal]) => [block, signal?.aborted])
+      ).toEqual([
+        ["hold_it", true],
+        ["ship_it", false],
+      ]);
+      tasks.land();
+      await act(async () => {
+        issue.resolve({ closed_at: null } as unknown as IssueDetails);
+        readiness.resolve({
+          admission: { state: "writable" },
+          ask: null,
+          document: `sha256:${"a".repeat(64)}`,
+          node: node.toJSON(),
+        });
+      });
+      const tagged = `[elementtiming^="inbox-open:"][elementtiming*=":ask-c:"]`;
+      const drawn = () => {
+        const early = document.querySelector(`[data-inbox-pane-early] [data-inbox-decision]`);
+        return early === null ? [] : [...early.querySelectorAll<HTMLElement>(tagged)];
+      };
+      await onRealTurns(() => drawn().length > 0, "the landing decision's early form, tagged");
+      const targets = drawn();
+      screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+        new DOMRect(0, 0, 400, 600);
+      for (const element of [
+        ...targets,
+        ...document.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
+      ]) {
+        element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      }
+      await tick(1);
+      const paintedAt = performance.now();
+      act(() => visit.paint(targets.map((target) => elementPaint(target, paintedAt))));
+      expect(visit.mark).toHaveBeenCalledTimes(1);
+      expect(visit.mark).toHaveBeenCalledWith(
+        "dispatch.inbox.open",
+        expect.objectContaining({ render_source: "element" })
+      );
+      expect(landed?.marked).toBe(true);
+      expect(issueReads()).toBe(1);
+    } finally {
+      realClock();
+    }
   } finally {
     unmount();
     queryClient.clear();

@@ -2321,7 +2321,9 @@ function InboxBody({
   );
   const startOpen = (id: string, event: Event | undefined) => {
     const left = paneSelection.selectedNow.current;
-    if (left !== undefined && left !== id) cancelLeftRowRead(queryClient, byId.get(left));
+    if (left !== undefined && left !== id) {
+      cancelLeftRowRead(queryClient, byId.get(left), byId.get(id));
+    }
     const shown = id === paneSelection.id || id === paneSelection.paneId;
     if (!shown) {
       dropStaleRowRead(queryClient, byId.get(id));
