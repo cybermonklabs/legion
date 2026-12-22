@@ -458,7 +458,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 					return
 				}
 				if role == "" {
-					writeError(w, r, apicode.LegionStopWriter, "only a person or the project's controller can create an issue under an ancestor in backlog")
+					writeError(w, r, apicode.StatusWriteNotPermitted, "only a person or the project's controller can create an issue under an ancestor in backlog")
 					return
 				}
 			}

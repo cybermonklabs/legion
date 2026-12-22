@@ -563,7 +563,7 @@ func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *tes
 
 // A phase worker owns no issue, so any status it writes on a child is set back: the child's own
 // worker, a sibling's and the root's alike. Its move out of the workflow is icebox: Dispatch
-// refuses a worker's backlog (LEGION_STOP_WRITER), since only a person or the project's controller
+// refuses a worker's backlog (STATUS_WRITE_NOT_PERMITTED), since only a person or the project's controller
 // stops work through backlog.
 func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 	t.Parallel()
@@ -585,7 +585,7 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 
 // A child's own architect does not own its own issue: an architect above it ends the child, as one
 // released it. So the child's architect's done or icebox on its own issue is set back. Its backlog
-// never reaches the daemon: Dispatch refuses an architect's backlog (LEGION_STOP_WRITER).
+// never reaches the daemon: Dispatch refuses an architect's backlog (STATUS_WRITE_NOT_PERMITTED).
 func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{record.DoneStatus, "icebox"} {

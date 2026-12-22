@@ -389,7 +389,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 				mutations[0].Scheme != "DPoP" || mutations[0].Status != want || r.introspect(mutations[0].Token).Session != role.session {
 				t.Fatalf("remove as %s: %s, requests %+v, want one PATCH proven as this session and HTTP %d", role.session, write.outcome, mutations, want)
 			}
-			if want == http.StatusForbidden && (mutations[0].Code != "LEGION_STOP_WRITER" ||
+			if want == http.StatusForbidden && (mutations[0].Code != "STATUS_WRITE_NOT_PERMITTED" ||
 				!strings.Contains(write.outcome, "only a person or the project's controller")) {
 				t.Fatalf("refusal did not name the permitted writers: %s", write.outcome)
 			}

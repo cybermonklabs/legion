@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -142,7 +142,7 @@ func backlogTells(row refs.IssueDescendant) bool {
 	return true
 }
 
-// refuseStopWriter refuses, 403 LEGION_STOP_WRITER, the writer of call where it may not stop or
+// refuseStopWriter refuses, 403 STATUS_WRITE_NOT_PERMITTED, the writer of call where it may not stop or
 // start the issue key of project through Dispatch backlog: a move to backlog, the removal of the
 // legion label, or a reparent that puts the issue under backlog or takes it from there. Only an
 // authorized person or the project's controller may (R36 and R38 of
@@ -175,7 +175,7 @@ func refuseStopWriter(ctx context.Context, tx pgx.Tx, call issueWriteCall, proje
 		return err
 	}
 	if role == "" {
-		return errorf(apicode.LegionStopWriter, "only a person or the project's controller moves %s to backlog, removes its legion label, or moves it under backlog or out from under it", call.key)
+		return statusWriteRefusal(fmt.Sprintf("only a person or the project's controller moves %s to backlog, removes its legion label, or moves it under backlog or out from under it", call.key))
 	}
 	return nil
 }

@@ -755,7 +755,7 @@ func (r *refusingTransport) RoundTrip(request *http.Request) (*http.Response, er
 		ContentLength: int64(len(body)), Request: request}, nil
 }
 
-// Two owner stops whose conversions are refused for good: Dispatch's own 403 LEGION_STOP_WRITER to
+// Two owner stops whose conversions are refused for good: Dispatch's own 403 STATUS_WRITE_NOT_PERMITTED to
 // a daemon that writes with the shared token, which no daemon's broker session proves, and a 409
 // with a code no release of the daemon names, which a transport in front of Dispatch answers for
 // the second issue. The boot goes on. Each refusal is recorded on its queue row and the operator is
@@ -793,8 +793,8 @@ func TestBrokerBootTellsTheOperatorOnceOfAConversionDispatchRefuses(t *testing.T
 			answered = append(answered, request)
 		}
 	}
-	if len(answered) != 1 || answered[0].Status != http.StatusForbidden || answered[0].Code != "LEGION_STOP_WRITER" {
-		t.Fatalf("Dispatch answered the shared token's conversion of %s with %+v, want one 403 LEGION_STOP_WRITER", refused.key, answered)
+	if len(answered) != 1 || answered[0].Status != http.StatusForbidden || answered[0].Code != "STATUS_WRITE_NOT_PERMITTED" {
+		t.Fatalf("Dispatch answered the shared token's conversion of %s with %+v, want one 403 STATUS_WRITE_NOT_PERMITTED", refused.key, answered)
 	}
 	if got := refusing.asked.Load(); got != 1 {
 		t.Fatalf("the conversion of %s asked for %d writes, want one, answered 409 LEGACY_STOP_UNLISTED", unlisted.key, got)
@@ -802,7 +802,7 @@ func TestBrokerBootTellsTheOperatorOnceOfAConversionDispatchRefuses(t *testing.T
 	for _, tc := range []struct {
 		task *legacyTask
 		code string
-	}{{refused, "LEGION_STOP_WRITER"}, {unlisted, "LEGACY_STOP_UNLISTED"}} {
+	}{{refused, "STATUS_WRITE_NOT_PERMITTED"}, {unlisted, "LEGACY_STOP_UNLISTED"}} {
 		if row := g.queued(tc.task.key); !row.stands || !row.refused || !strings.Contains(row.refusal, tc.code) || !row.told {
 			t.Errorf("row-disposition: the queue row of %s = %+v, want it kept with the refusal %s recorded and told", tc.task.key, row, tc.code)
 		}

@@ -385,7 +385,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 // applied: before the daemon's set-back has finished, or after — the consumer lagging, or the event
 // redelivered after a nak. Either way it changes no status, so the tree runs on and the architect is
 // told of the one outside write once, whoever made the edit. The outside write is an icebox: Dispatch
-// refuses an outside session's backlog (LEGION_STOP_WRITER), so no such backlog reaches the daemon.
+// refuses an outside session's backlog (STATUS_WRITE_NOT_PERMITTED), so no such backlog reaches the daemon.
 func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
 	t.Parallel()
 	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {

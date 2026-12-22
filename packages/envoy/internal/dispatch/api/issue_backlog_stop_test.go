@@ -110,11 +110,11 @@ func (rig stopRig) legionIssue(title, parent string) string {
 	return key
 }
 
-// requireStopRefused fails t unless answer is 403 LEGION_STOP_WRITER and key kept status and
+// requireStopRefused fails t unless answer is 403 STATUS_WRITE_NOT_PERMITTED and key kept status and
 // parent.
 func (rig stopRig) requireStopRefused(t *testing.T, what string, answer *httptest.ResponseRecorder, key, status string, parent *string) {
 	t.Helper()
-	requireRefused(t, answer, http.StatusForbidden, apicode.LegionStopWriter.V1Name())
+	requireRefused(t, answer, http.StatusForbidden, apicode.StatusWriteNotPermitted.V1Name())
 	if gotStatus, gotParent, _ := rig.stored(key); gotStatus != status || !stringPointersEqual(gotParent, parent) {
 		t.Errorf("%s: %s is %s under %s after the refusal, want %s under %s", what, key, gotStatus, deref(gotParent), status, deref(parent))
 	}
@@ -123,7 +123,7 @@ func (rig stopRig) requireStopRefused(t *testing.T, what string, answer *httptes
 // TestOnlyAPersonOrTheControllerStopsAnIssue: a move to backlog and a removal of the legion label
 // are taken from a person on every client and from the project's controller with P0 not granted.
 // A pod's broker session, another project's controller and the project's own daemon writing a
-// plain PATCH are refused: the move 403 LEGION_STOP_WRITER, and the label removal 403
+// plain PATCH are refused: the move 403 STATUS_WRITE_NOT_PERMITTED, and the label removal 403
 // LEGION_LABEL_NOT_PERMITTED, since the legion label rights refuse it before it moves the issue
 // (checkLegionLabelRemoval).
 func TestOnlyAPersonOrTheControllerStopsAnIssue(t *testing.T) {
@@ -230,7 +230,7 @@ func TestACreateUnderBacklogNeedsAPersonOrTheController(t *testing.T) {
 	paused := rig.legionIssue("Paused parent", "")
 	requireTaken(t, "pause", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+paused, map[string]any{"status": "backlog"}), http.StatusOK)
 	under := controllerIssueBody(brokerTestProject, "Filed under the pause", map[string]any{"parent": paused})
-	requireRefused(t, pod.send(t, http.MethodPost, "/api/v1/issues", under), http.StatusForbidden, apicode.LegionStopWriter.V1Name())
+	requireRefused(t, pod.send(t, http.MethodPost, "/api/v1/issues", under), http.StatusForbidden, apicode.StatusWriteNotPermitted.V1Name())
 	requireNoIssueTitled(t, rig.brokerTokenRig, "Filed under the pause")
 	requireTaken(t, "a person's create under the pause", rig.asPerson(t, http.MethodPost, "/api/v1/issues", under), http.StatusCreated)
 }

@@ -1811,7 +1811,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// The daemon makes no plain status write of backlog: a move to backlog stops the issue's tree
 	// (R36 of dispatch://INFRA-3570/spec), and only a person or the project's controller, with its
 	// own credential, makes it. Dispatch refuses the daemon's unmarked backlog write (403
-	// LEGION_STOP_WRITER); the one backlog write the daemon sends is the marked conversion of an
+	// STATUS_WRITE_NOT_PERMITTED); the one backlog write the daemon sends is the marked conversion of an
 	// earlier release's owner stop (convertLegacyOwnerStop), which takes no row. A row that would
 	// write backlog anyway — a set-back to a status the record took from Dispatch, an acceptance's
 	// undo that raced a backlog move — finishes here without a Dispatch read or write.

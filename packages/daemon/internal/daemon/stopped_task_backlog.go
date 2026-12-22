@@ -146,9 +146,10 @@ func (w *workflowRuntime) convertLegacyOwnerStop(ctx context.Context, key string
 // refusedForGood is Dispatch's refusal of a conversion's write that a later boot would meet
 // again, and whether err is one: a refusal Dispatch makes the same way however often the write is
 // made (dispatch.PermanentRefusal), or a 403 carrying one of Dispatch's codes, its judgement that
-// this writer may not make this move (LEGION_STOP_WRITER among them). Dispatch.PermanentRefusal
-// leaves a 403 to the caller, since a credential an operator restores may be taken later; the
-// conversion is owed only before the task runs again, so for it such a refusal is final too.
+// this writer may not make this move (STATUS_WRITE_NOT_PERMITTED and LEGION_LABEL_NOT_PERMITTED
+// among them). Dispatch.PermanentRefusal leaves a 403 to the caller, since a credential an operator
+// restores may be taken later; the conversion is owed only before the task runs again, so for it
+// such a refusal is final too.
 func refusedForGood(err error) (*dispatch.Error, bool) {
 	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
 		return refusal, true
