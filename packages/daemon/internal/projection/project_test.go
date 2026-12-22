@@ -119,6 +119,47 @@ func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, er
 	return nil, nil
 }
 
+// CurrentPlanVersions, PlansInForceOf, AssignmentsFor, TreeIssuesOf and PullRequestsOf are the
+// reads of the children judgements of the line's facts (record.ReadLineFacts): these fixtures give
+// no plan version, so every parent runs the default plan and its open children are its inputs.
+func (projectionStore) CurrentPlanVersions(context.Context, pgx.Tx, []string) (map[string]record.PlanVersion, error) {
+	return nil, nil
+}
+
+func (projectionStore) PlansInForceOf(context.Context, pgx.Tx, []string) (map[string][]record.PlanVersion, error) {
+	return nil, nil
+}
+
+func (s projectionStore) AssignmentsFor(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.Assignment, error) {
+	answers := make(map[string][]record.Assignment, len(issues))
+	for _, key := range issues {
+		if rows, held := s.assignments[key]; held {
+			answers[key] = rows
+		}
+	}
+	return answers, nil
+}
+
+func (s projectionStore) TreeIssuesOf(_ context.Context, _ pgx.Tx, trees []string) (map[string][]record.Issue, error) {
+	members := make(map[string][]record.Issue, len(trees))
+	for _, issue := range s.issues {
+		if slices.Contains(trees, issue.Tree) {
+			members[issue.Tree] = append(members[issue.Tree], issue)
+		}
+	}
+	return members, nil
+}
+
+func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
+	merges := make(map[string]record.PullRequest, len(issues))
+	for _, key := range issues {
+		if pr := s.pullRequests[key]; pr != nil {
+			merges[key] = *pr
+		}
+	}
+	return merges, nil
+}
+
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	return s.issues, nil
 }

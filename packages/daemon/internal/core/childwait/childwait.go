@@ -18,6 +18,29 @@ func Hold(explicitPlan, ownPullMerged bool) bool {
 	return Inputs(explicitPlan) && !ownPullMerged
 }
 
+// AcceptanceHold identifies the work that holds sign-off or the start after the task's steps.
+type AcceptanceHold uint8
+
+const (
+	AcceptanceUnheld AcceptanceHold = iota
+	AcceptanceBeneath
+	AcceptanceOpenChild
+)
+
+// HoldAcceptance gives precedence to work already running under the parent, then to open
+// Dispatch children. Neither holds where the children hold no boundary of its work (Hold).
+func HoldAcceptance(explicitPlan, ownPullMerged, beneath, open bool) AcceptanceHold {
+	children := Hold(explicitPlan, ownPullMerged)
+	switch {
+	case children && beneath:
+		return AcceptanceBeneath
+	case children && open:
+		return AcceptanceOpenChild
+	default:
+		return AcceptanceUnheld
+	}
+}
+
 // HoldsStart reports whether open children hold a start of to not yet owed: they hold the issue's
 // work (Hold), the issue does not wait on its children already, and a start of to can wait.
 func HoldsStart(explicitPlan, ownPullMerged, waiting bool, to string) bool {

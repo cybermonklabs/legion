@@ -515,7 +515,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // dispatch_blocker or children_first wait read on an issue already started, which
 // lineHolds.waitsByDesign answers from the entry (lineHolds.waitsOnWorkOutsideItsTree says when
 // it holds whatever the line does).
-// An issue in accepting, retro or merging is never such an issue (blockers.waitsOf says why).
+// Past review, only a child-held sign-off gives a bound slot back.
 //
 // Two directions decide the rest, and they are different questions. The word for an issue no
 // other word is true of (unclassified) does not silence, and neither does a word this table
@@ -792,6 +792,7 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // to the step its return takes (workflow's ReturnFromChildren and Walk.returnPlace).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
+	var only []string
 	if issue.Phase == phase.AwaitingChildren {
 		open = h.startedWaits[issue.Key].Open
 		if len(open) == 0 {
@@ -803,10 +804,13 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
+		if issue.Phase == phase.Accepting && len(entry.Waits) > 0 {
+			open, only = h.startedWaits[issue.Key].Open, entry.Waits
+		}
 	}
 	project := claim.ProjectOfKey(issue.Key)
 	for _, child := range open {
-		if !child.Released && claim.KeyOfProject(project, child.Key) {
+		if !child.Released && claim.KeyOfProject(project, child.Key) && (only == nil || slices.Contains(only, child.Key)) {
 			return false
 		}
 	}

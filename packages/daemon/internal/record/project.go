@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -958,13 +959,14 @@ type LineFacts struct {
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
 	// entry for one no open child holds. It is the children the held word awaiting_children names
 	// (HeldReasonOf), and the admission pass keeps a saved start waiting by them (admit's
-	// childrenWaits). It is apart from ChildWaits, the wait of an issue whose first phase has not
-	// started: a started parent's children hold no first phase, so no children-first notice, no
-	// children_first word and no wait of a started issue on another issue (Waits) reads them.
-	// ReadLineFacts fills it, since the judgement reads the mirror against the daemon's records in
-	// the transaction the line is never given; it is never stored, and each read of the facts
-	// judges it again.
+	// childrenWaits). These children are also inputs of the sign-off hold (SignOffChildWaits),
+	// but cannot hold the parent's first phase or cause a children-first notice.
+	// The judgement needs the mirror and the daemon's records in one transaction, so the
+	// line reads it as a fact and never stores it.
 	StartedParentWaits map[string]ChildWait
+	// SignOffChildWaits names the children or work beneath an accepting issue that the core's
+	// sign-off hold names. Unlike a saved start, the accepting step stays open during this wait.
+	SignOffChildWaits map[string][]string
 	// OwnerPlans is each parent that waits on its children (WaitsOnChildren) whose plan in force at
 	// its generation an owner gave (StoredPlan.Explicit), by key, read in the one plan read of
 	// readChildWaits: the admission pass asks childwait whether its children are still inputs of
@@ -1182,11 +1184,12 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf), one read of the starts the
 // project owes, the project's declared waits (readDeclaredWaits: one read of the declarations, a
 // judgement of each one that has no recorded end, and one read of the runs of the issues a wait
-// released, where any is), and one batched read of children, with the plans their judgements
-// need, for first starts and existing work (readChildWaits: no read where no issue can wait on its
-// children, and a fixed number where any can), whatever the number of trees, gates and issues
-// involved. project is the Dispatch project key and steps are the design-gate steps the deployment
-// gates.
+// released, where any is), one batched read of children, with the plans their judgements need,
+// for first starts and existing work (readChildWaits: no read where no issue can wait on its
+// children, and a fixed number where any can), and the plans and pull requests of the accepting
+// parents whose sign-off their children may hold (readSignOffChildWaits: two reads, and none where
+// no such parent stands), whatever the number of trees, gates and issues involved. project is the
+// Dispatch project key and steps are the design-gate steps the deployment gates.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1236,7 +1239,92 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err := readChildWaits(ctx, tx, store, project, &facts, pass); err != nil {
 		return LineFacts{}, err
 	}
+	if facts.SignOffChildWaits, err = readSignOffChildWaits(ctx, tx, store, facts, pass); err != nil {
+		return LineFacts{}, err
+	}
 	return facts, nil
+}
+
+// readSignOffChildWaits is LineFacts.SignOffChildWaits: for each accepting issue in the workflow
+// with work beneath it still to happen (openBeneathIn) or an open Dispatch child
+// (LineFacts.StartedParentWaits), what holds its sign-off as the core's acceptance hold reads it
+// (childwait.HoldAcceptance over its current plan version and its own pull request's merge): the
+// issues beneath it first, else its open children, and no entry where neither holds. It reads the
+// candidates' plan versions and pull requests in one statement each, and nothing where no issue is
+// a candidate.
+func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]string, error) {
+	var parents map[string]struct{}
+	var candidates map[string][]string
+	for _, issue := range pass.issues {
+		if issue.Phase != phase.Accepting || !InWorkflow(issue) {
+			continue
+		}
+		if parents == nil {
+			parents = make(map[string]struct{})
+			for _, child := range pass.chain() {
+				if child.Parent != nil {
+					parents[*child.Parent] = struct{}{}
+				}
+			}
+		}
+		var beneath []string
+		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
+			beneath = openBeneathIn(issue, pass.chain())
+		}
+		if len(beneath) == 0 && len(facts.StartedParentWaits[issue.Key].Open) == 0 {
+			continue
+		}
+		if candidates == nil {
+			candidates = make(map[string][]string)
+		}
+		candidates[issue.Key] = beneath
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	keys := slices.Sorted(maps.Keys(candidates))
+	plans, err := store.CurrentPlanVersions(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	pulls, err := store.PullRequestsOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		pr, open := pulls[key], facts.StartedParentWaits[key]
+		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, IssueMerged(&pr),
+			len(candidates[key]) != 0, len(open.Open) != 0) {
+		case childwait.AcceptanceBeneath:
+			// The candidate already holds the work beneath the parent.
+		case childwait.AcceptanceOpenChild:
+			candidates[key] = openChildren(open)
+		default:
+			delete(candidates, key)
+		}
+	}
+	return candidates, nil
+}
+
+// openBeneathIn is the issues beneath issue whose work has still to happen (WorkBeneath), and
+// nothing where none is: the rule the workflow's acceptance hold reads, so the pass's facts name
+// what the workflow waits for. A child whose close waits in verifying has merged its work and
+// holds the parent's acceptance no longer, though the parent's own close still waits for it
+// (OpenBeneath). They are read over the members of its tree among the records the pass walks its
+// chains over (chainOf): the pass's own records and the done ones above them, so a grandchild
+// under a child already done is beneath the parent here as it is in the workflow's read of the
+// whole tree.
+func openBeneathIn(issue Issue, chain map[string]Issue) []string {
+	members := make([]Issue, 0, len(chain))
+	for _, member := range chain {
+		if member.Tree == issue.Tree {
+			members = append(members, member)
+		}
+	}
+	if open := WorkBeneath(issue, members); len(open) > 0 {
+		return open
+	}
+	return nil
 }
 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the

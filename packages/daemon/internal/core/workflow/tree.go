@@ -64,17 +64,15 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 }
 
 // acceptanceHoldOf is the first of the holds on the issue's acceptance, in R8's order, with the
-// issues it names: an issue beneath it still in the workflow (Beneath), then an open Dispatch child
-// (OpenChildren). None holds where the issue's open children hold no boundary of its work
-// (childwait.Hold). The settle's sign-off pass and the sign-off event read the holds through it.
+// issues it names (childwait.HoldAcceptance): an issue beneath it still in the workflow (Beneath),
+// then an open Dispatch child (OpenChildren). None holds where the issue's open children hold no
+// boundary of its work (childwait.Hold). The settle's sign-off pass and the sign-off event read the
+// holds through it.
 func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
-	if !childwait.Hold(s.ExplicitPlan, ownMerged) {
-		return "", "", false
-	}
-	if len(s.Beneath) > 0 {
+	switch childwait.HoldAcceptance(s.ExplicitPlan, ownMerged, len(s.Beneath) != 0, len(s.OpenChildren) != 0) {
+	case childwait.AcceptanceBeneath:
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
-	}
-	if len(s.OpenChildren) > 0 {
+	case childwait.AcceptanceOpenChild:
 		return signOffChildOpen, openChildNames(s.OpenChildren), true
 	}
 	return "", "", false
@@ -118,7 +116,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, Notice: Notice{Why: cause}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, Notice: Notice{Why: cause}, Children: open})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})

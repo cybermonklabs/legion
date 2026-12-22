@@ -1,8 +1,10 @@
 package admit
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -81,6 +84,18 @@ func spSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 	}
 	putIssue(t, pool, issue)
 	seedLifecycle(t, pool, key)
+}
+
+// A child's first start records its ancestors' runs if they have none. Preserve the
+// parent's existing completion rules so the test does not pick up task attestations.
+func spSeedRunBeforeAttestations(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	parent := issue(t, pool, key)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().MarkRunStarted(t.Context(), tx, key, parent.Generation, parent.Tree, fixedNow.Add(-time.Hour), false); err != nil {
+			t.Fatalf("record the existing run of %s: %v", key, err)
+		}
+	})
 }
 
 // spWaiting records key as the root of a running tree waiting in awaiting_children, holding no
@@ -183,6 +198,8 @@ func TestOpeningAChildDoesNotInterruptTheParent(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		spSeedParent(t, pool, spParent, phase.Accepting, false, nil)
+		seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "spec-" + spParent, LatestVersion: 1, ApprovedVersion: new(1)})
+		spSeedRunBeforeAttestations(t, pool, spParent)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 
 		moveChild(t, pool, admission, "child-opened", spChild, spParent, "todo", 1)
@@ -208,6 +225,10 @@ func TestOpeningAChildDoesNotInterruptTheParent(t *testing.T) {
 		pwRefused(t, refused, "SIGNOFF_CHILD_IN_WORKFLOW", "the sign-off with a child in the workflow")
 		if !strings.Contains(refused.Refusal.Message, spChild) {
 			t.Fatalf("the sign-off refusal = %q, want the child", refused.Refusal.Message)
+		}
+		state := pnState(t, pool, admission)
+		if why := state.Issues[spParent].Why; why == nil || !strings.Contains(why.Reason, "Sign-off waits for child work: "+spChild) {
+			t.Fatalf("state of the unslotted accepting parent says %+v, want the child that holds sign-off", why)
 		}
 		if got, after := issue(t, pool, spParent), openStepOf(t, pool, spParent); got.Phase != phase.Accepting ||
 			got.ChildrenWait != nil || after != entry {
@@ -291,6 +312,132 @@ func TestOpeningAChildDoesNotInterruptTheParent(t *testing.T) {
 		}
 		spNoChildStop(t, pool, spParent)
 	})
+}
+
+func TestAnAcceptingDefaultParentGivesItsSlotBackWhileItsChildHoldsSignOff(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := pwAdmission(t, 1)
+	const parent, child, unstarted = "LEGION-200", "LEGION-201", "LEGION-199"
+	kept := reviewedRoot(t, pool, parent, 0)
+	spSeedRunBeforeAttestations(t, pool, parent)
+	approve(t, pool, admission, parent)
+	assertSlots(t, pool, []record.Slot{kept})
+	seedArchitectClaim(t, pool, parent, true)
+	by, generation, entry := rootArchitectsRead(t, pool, parent)
+	if entry.Starts == 0 {
+		t.Fatal("the parent has no accepting entry to sign off on")
+	}
+	signOff := intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}
+	architectBefore := architectOps(t, pool, parent)
+	workersBefore := pwWorkerStarts(t, pool, parent)
+	var logged testlog.Buffer
+	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
+
+	moveChild(t, pool, admission, "child-opened", child, parent, "backlog", 1)
+	tick(t, pool, admission, "pass-after-the-child-opened")
+
+	got := issue(t, pool, parent)
+	if holdsSlot(t, pool, parent) || got.ReleasedForWaitAt == nil {
+		t.Fatalf("%s stands in %s, has slot %t and release mark %v while %s holds its sign-off; want no slot and a release mark",
+			parent, got.Phase, holdsSlot(t, pool, parent), got.ReleasedForWaitAt, child)
+	}
+	releases, _ := passRecords(t, bytes.NewBufferString(logged.String()))
+	wantRelease := record.SlotTaken{Issue: parent, Reason: record.TakenChildrenWait}
+	if len(releases) != 1 || !slices.Equal(releases[0].Taken, []record.SlotTaken{wantRelease}) {
+		t.Fatalf("slot releases = %+v, want one release for waiting on a child", releases)
+	}
+	binding := *got.LiveSlotBinding()
+	binding.Owed = true
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().BindSlot(t.Context(), tx, parent, binding); err != nil {
+			t.Fatalf("record the parent's owed slot: %v", err)
+		}
+	})
+	tick(t, pool, admission, "pass-with-an-owed-slot")
+	assertSlots(t, pool, nil)
+	open := pwApply(t, pool, admission, "api", "sign-off-child-unreleased", signOff)
+	pwRefused(t, open, "SIGNOFF_CHILD_OPEN", "the sign-off before the child is released")
+	if !strings.Contains(open.Refusal.Message, "releases its admission slot") {
+		t.Fatalf("refusal = %q, want it to say the parent releases its admission slot", open.Refusal.Message)
+	}
+	assertSlots(t, pool, nil)
+
+	releaseChild(t, pool, admission, "release-child", child, parent, 2)
+	tick(t, pool, admission, "pass-after-the-child-started")
+	assertRowHolders(t, pool, child)
+	standsIn(t, pool, child, phase.Planning, "the released child starts using the parent's former slot")
+	if start, marked := keptWorkerStart(t, pool, child, claim.RolePlanner); !marked {
+		t.Fatalf("the child's planner start %d does not require the slot it just took", start)
+	}
+	inWorkflow := pwApply(t, pool, admission, "api", "sign-off-child-working", signOff)
+	pwRefused(t, inWorkflow, "SIGNOFF_CHILD_IN_WORKFLOW", "the sign-off while the child is working")
+	if blocked, found := pnBlocked(pnState(t, pool, admission), parent); !found || !slices.Equal(blocked, []string{child}) {
+		t.Fatalf("state lists %s waiting on %v (present: %v), want %s", parent, blocked, found, child)
+	}
+	if got, after := issue(t, pool, parent), openStepOf(t, pool, parent); got.Phase != phase.Accepting ||
+		got.Status != "needs_review" || got.ChildrenWait != nil || after != entry {
+		t.Fatalf("while its child works, %s = phase %s, status %s, saved start %+v, entry %+v; want the same accepting entry %+v",
+			parent, got.Phase, got.Status, got.ChildrenWait, after, entry)
+	}
+	if ops, workers := architectOps(t, pool, parent), pwWorkerStarts(t, pool, parent); !slices.Equal(ops, architectBefore) || !slices.Equal(workers, workersBefore) {
+		t.Fatalf("the wait changed the parent's architect operations from %v to %v or worker starts from %+v to %+v",
+			architectBefore, ops, workersBefore, workers)
+	}
+	spNoChildStop(t, pool, parent)
+
+	seedWaiting(t, pool, unstarted, "A")
+	if queued := spEntry(spLine(t, pool), unstarted); queued == nil || queued.Kind != record.LineQueuedRoot {
+		t.Fatalf("%s stands in the line as %+v, want an eligible new root competing for the next free slot", unstarted, queued)
+	}
+	moveChild(t, pool, admission, "child-closed", child, parent, "done", 3)
+	tick(t, pool, admission, "pass-after-the-child-closed")
+	assertRowHolders(t, pool, parent)
+	if got, after := issue(t, pool, parent), openStepOf(t, pool, parent); got.ReleasedForWaitAt != nil || after != entry {
+		t.Fatalf("on taking its slot back, the parent has release mark %v and entry %+v; want no mark and the same entry %+v",
+			got.ReleasedForWaitAt, after, entry)
+	}
+	if blocked, found := pnBlocked(pnState(t, pool, admission), parent); found {
+		t.Fatalf("parent still appears blocked by %v after its child closed", blocked)
+	}
+	if ops, workers := architectOps(t, pool, parent), pwWorkerStarts(t, pool, parent); !slices.Equal(ops, architectBefore) || !slices.Equal(workers, workersBefore) {
+		t.Fatalf("reclaiming the slot changed the parent's architect operations from %v to %v or worker starts from %+v to %+v",
+			architectBefore, ops, workersBefore, workers)
+	}
+	spNoChildStop(t, pool, parent)
+
+	if result := pwApply(t, pool, admission, "api", "sign-off-child-closed", signOff); result.Refusal != nil || result.Duplicate || result.Unspent {
+		t.Fatalf("sign-off once the child closed = %+v, want an accepted fact", result)
+	}
+	spPass(t, pool, admission)
+	assertRetroStarted(t, pool, parent, "after signing off on the same entry with the child closed")
+	if ops, workers := architectOps(t, pool, parent), pwWorkerStarts(t, pool, parent); !slices.Equal(ops, architectBefore) ||
+		len(workers) != len(workersBefore)+1 || !slices.Equal(workers[:len(workersBefore)], workersBefore) {
+		t.Fatalf("sign-off queued architect operations %v and worker starts %+v; want the same architect operations %v and one retro start after %+v",
+			ops, workers, architectBefore, workersBefore)
+	}
+	assertRowHolders(t, pool, parent)
+}
+
+func TestAnAcceptingParentCanReleaseItsOwnUnreleasedChild(t *testing.T) {
+	t.Parallel()
+	const parent, child, other = "LEGION-200", "LEGION-201", "OTHR-9"
+	issue := record.Issue{Key: parent, Tree: parent, Phase: phase.Accepting}
+	line := []record.LineEntry{{Issue: issue, Kind: record.LineWaitingOnIssue, Waits: []string{child, other}}}
+	facts := record.LineFacts{StartedParentWaits: map[string]record.ChildWait{
+		parent: {Open: []record.OpenChild{{Key: child, Status: "backlog"}, {Key: other, Status: "backlog"}}},
+	}}
+	if lineHoldsOf(nil, facts, nil, line, nil).waitsOnWorkOutsideItsTree(issue) {
+		t.Fatal("sign-off waits on a child the parent can release, not only on work outside its tree")
+	}
+	line[0].Waits = []string{other}
+	if !lineHoldsOf(nil, facts, nil, line, nil).waitsOnWorkOutsideItsTree(issue) {
+		t.Fatal("an open child the line does not name does not hold sign-off")
+	}
+	line[0].Waits, line[0].WaitingOn = nil, "external checks"
+	if !lineHoldsOf(nil, facts, nil, line, nil).waitsOnWorkOutsideItsTree(issue) {
+		t.Fatal("a declared wait does not become child work the parent must release")
+	}
 }
 
 // A started parent the pass may not move stays where it stands, an open child or not: a parent

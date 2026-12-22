@@ -20,9 +20,9 @@ func endChildrenFirst(hold string) string {
 func signOffHoldWords(code, issue, names string) string {
 	switch code {
 	case signOffChildInWorkflow:
-		return fmt.Sprintf("%s is not accepted while these issues beneath it are still in the workflow: %s. The default task waits for their included work. Sign off again once that work finishes. ", issue, names) + endChildrenFirst("acceptance")
+		return fmt.Sprintf("%s is not accepted while these issues beneath it are still in the workflow: %s. The default task waits for their included work. The parent releases its admission slot for this wait if it holds one. Sign off again once that work finishes. ", issue, names) + endChildrenFirst("acceptance")
 	}
-	return fmt.Sprintf("%s is not accepted while these Dispatch children of it are open: %s. The default task waits for those children. Sign off again once they finish. ",
+	return fmt.Sprintf("%s is not accepted while these Dispatch children of it are open: %s. The default task waits for those children. The parent releases its admission slot for this wait if it holds one. Sign off again once they finish. ",
 		issue, names) + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("acceptance")
 }
 

@@ -3046,9 +3046,9 @@ func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return slot, nil
 }
 
-// restoreOwedSlots accounts for each live approval that owes this project a slot. It leaves an
-// existing slot unchanged, grants outside the cap, and clears the owed mark even when the issue
-// needs no slot now, as for a parent parked while its children work.
+// An approval normally restores its slot outside the cap. A parent whose sign-off waits
+// on children must not take that slot from the child. If the parent has already given a
+// slot back, the return belongs to the line; otherwise the approval remains owed.
 func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts, moves *passMoves) (bool, error) {
 	var live map[string]struct{}
 	var byKey map[string]record.Issue
@@ -3060,7 +3060,11 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		if b := issue.LiveSlotBinding(); b == nil || !b.Owed {
 			continue
 		}
-		if live == nil {
+		waitingForSignOff := len(facts.SignOffChildWaits[issue.Key]) != 0
+		if waitingForSignOff && issue.ReleasedForWaitAt == nil {
+			continue
+		}
+		if !waitingForSignOff && live == nil {
 			now = a.now()
 			live = record.LiveRoots(issues, facts)
 			byKey = make(map[string]record.Issue, len(issues))
@@ -3074,7 +3078,7 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 			}
 		}
 		_, running := live[issue.Tree]
-		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+		if !waitingForSignOff && !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -3268,6 +3272,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// so this pass's own line and its own slots (record.OwnSlots) read the state after the
 	// release: an issue that waits holds none of the cap's slots, and the slot it gives back is
 	// offered to the line on this very pass rather than the next one.
+	// A child-held sign-off goes through this release, not childrenWaits: its entry stays open.
 	waiting, err := a.releaseSlotsForWaits(ctx, tx, issues, slots, facts, &moves)
 	if err != nil {
 		return 0, append(released, waiting...), err

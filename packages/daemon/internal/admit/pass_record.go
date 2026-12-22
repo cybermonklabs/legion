@@ -94,17 +94,14 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 	return record.TakenPastReview
 }
 
-// waitReason is the path of releaseSlotsForWaits that took issue's slot back for waits, what it
-// waits on (record.LineFacts.Waits): its worker's declared wait alone, a wait on open children
-// alone, which the issue's own first phase waits for (record.LineFacts.ChildWaits), or a wait on
-// an unfinished Dispatch blocked_by link among them. A rule whose link wait keeps the slot gives it
-// back for the children wait alone (blockers.waitsOf), so its issue waits are of that kind
-// whatever keys they share.
+// A child-held sign-off names only child work, even when a child is also a Dispatch blocker.
+// For other waits, prefer the link reason when it accounts for a wait the first-phase
+// children do not explain.
 func waitReason(issue string, waits record.StartedWait, facts record.LineFacts) record.SlotTakenReason {
 	if len(waits.Issues) == 0 {
 		return record.TakenDeclaredWait
 	}
-	if !facts.Rule.OrMain().LinkWaitGivesBack {
+	if len(facts.SignOffChildWaits[issue]) > 0 || !facts.Rule.OrMain().LinkWaitGivesBack {
 		return record.TakenChildrenWait
 	}
 	open := facts.ChildWaits[issue].Open
