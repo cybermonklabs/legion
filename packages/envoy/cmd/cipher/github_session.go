@@ -133,8 +133,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if err != nil {
 		return grant, fmt.Errorf("request the pilot grant: %w", err)
 	}
-	if result.State != "granted" || result.GrantID == nil || *result.GrantID == "" ||
-		*result.GrantID == "." || *result.GrantID == ".." || pathID("a grant id", *result.GrantID) != nil {
+	if result.State != "granted" || result.GrantID == nil || !brokerIDShape.MatchString(*result.GrantID) {
 		return grant, pilotGrantDecisionError(pilotGrantDecisionWords(c.baseURL, result))
 	}
 	values, err := c.GrantValues(ctx, signer, *result.GrantID, releaseCall{Command: []string{"agent-secrets", githubSessionForm}, Reason: githubSessionReason})

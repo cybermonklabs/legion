@@ -61,9 +61,10 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd, ready, stop, _ := startGitHubSession(t, broker.URL, keyDir, row.path, "PILOT_READ")
+			cmd, ready, stop, diagnostics := startGitHubSession(t, broker.URL, keyDir, row.path, "PILOT_READ")
 			defer stop.Close()
 			assertGitHubSessionRefused(t, cmd, ready, 2)
+			assertOneGitHubSessionDiagnostic(t, diagnostics.String())
 			if calls := callCount.Load(); calls != 0 {
 				t.Fatalf("invalid runtime directory reached the broker: %d calls", calls)
 			}
@@ -75,13 +76,14 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 }
 
 func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
+	const grantID = "11111111-1111-4111-8111-111111111111"
 	var callCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount.Add(1)
 		switch r.URL.Path {
 		case "/v1/requests":
-			writeJSON(w, map[string]any{"request_id": "pilot-request", "state": "granted", "grant_id": "pilot-grant"})
-		case "/v1/grants/pilot-grant/values":
+			writeJSON(w, map[string]any{"request_id": "pilot-request", "state": "granted", "grant_id": grantID})
+		case "/v1/grants/" + grantID + "/values":
 			writeJSON(w, map[string]any{"values": map[string]string{"PILOT_READ": "fixture-literal-not-an-airlock-credential"},
 				"locations": []string{"https://github.com/example-org/example-repo"}})
 		default:
@@ -111,6 +113,13 @@ func assertGitHubSessionRefused(t *testing.T, cmd *exec.Cmd, ready *os.File, exi
 	}
 }
 
+func assertOneGitHubSessionDiagnostic(t *testing.T, text string) {
+	t.Helper()
+	if strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "\n") || strings.TrimSpace(text) == "" || len(text) >= 512 {
+		t.Fatal("refusal did not produce one bounded diagnostic line")
+	}
+}
+
 func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 	const credential = "fixture-url-password-not-a-secret"
 	const tail = "outside-the-diagnostic-bound"
@@ -129,6 +138,7 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 		{name: "denied bounded one-line reason", state: "denied", detail: new("requester-not-listed\n\x1b[31m" + strings.Repeat("x", 512) + tail), want: []string{"denied", "requester-not-listed"}, not: []string{"\x1b", tail}},
 		{name: "granted without ID", state: "granted", want: []string{"grant ID"}},
 		{name: "granted with malformed ID", state: "granted", grantID: new("not/an/id"), want: []string{"grant ID"}, not: []string{"not/an/id"}},
+		{name: "granted with path-safe non-UUID", state: "granted", grantID: new("not-a-uuid"), want: []string{"grant ID"}, not: []string{"not-a-uuid"}},
 		{name: "unrecognized state", state: credential, want: []string{"unexpected"}, not: []string{credential}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -163,9 +173,7 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 					t.Fatal("unsafe broker text reached stderr")
 				}
 			}
-			if strings.Count(text, "\n") != 1 || len(text) >= 512 {
-				t.Fatal("the broker diagnostic was not bounded to one line")
-			}
+			assertOneGitHubSessionDiagnostic(t, text)
 			for _, fragment := range row.want {
 				if !strings.Contains(text, fragment) {
 					t.Fatalf("diagnostic did not report %q: %s", fragment, text)
@@ -176,17 +184,22 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 }
 
 func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
-	unsafe, err := filepath.EvalSymlinks(testtmp.Dir(t, filepath.Join(strings.Repeat("x", 24), githubSessionSocket)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(unsafe, 0775); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", unsafe)
+	parent := githubSessionTestDirWithRoom(t, filepath.Join(strings.Repeat("x", 24), githubSessionSocket))
+	t.Setenv("TMPDIR", parent)
 	rejected := testtmp.Dir(t, githubSessionSocket)
-	if filepath.Dir(rejected) != unsafe {
-		t.Fatal("control: the short-socket directory helper did not select the unsafe base")
+	if filepath.Dir(rejected) != parent {
+		t.Fatal("control: the short-socket directory helper did not select the planted parent")
+	}
+	logGitHubSessionFixtureModes(t, "same candidate before chmod", rejected)
+	root, err := openGitHubSessionDir(rejected)
+	if err != nil {
+		t.Fatalf("control: the candidate with a private parent must be accepted: %v", err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0775); err != nil {
+		t.Fatal(err)
 	}
 	logGitHubSessionFixtureModes(t, "rejected candidate", rejected)
 	if root, err := openGitHubSessionDir(rejected); err == nil {
@@ -196,7 +209,7 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 
 	selected := githubSessionTestDir(t)
 	logGitHubSessionFixtureModes(t, "selected fixture", selected)
-	root, err := openGitHubSessionDir(selected)
+	root, err = openGitHubSessionDir(selected)
 	if err != nil {
 		t.Fatalf("the selected fixture cannot start a relay: %v", err)
 	}
@@ -227,13 +240,18 @@ func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
 
 func githubSessionTestDir(t *testing.T) string {
 	t.Helper()
+	return githubSessionTestDirWithRoom(t, githubSessionSocket)
+}
+
+func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
+	t.Helper()
 	var canonical string
-	testtmp.WithoutAccepting(t, githubSessionSocket, "", func(candidate string) error {
+	testtmp.WithoutAccepting(t, longest, "", func(candidate string) error {
 		dir, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
 			return err
 		}
-		if size := len(filepath.Join(dir, githubSessionSocket)); size > testtmp.MaxSocketPath {
+		if size := len(filepath.Join(dir, longest)); size > testtmp.MaxSocketPath {
 			return fmt.Errorf("canonical socket path is %d bytes (limit %d)", size, testtmp.MaxSocketPath)
 		}
 		root, err := openGitHubSessionDir(dir)

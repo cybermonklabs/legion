@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -73,12 +74,21 @@ func TestGitHubSessionStockCLI(t *testing.T) {
 
 func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	rig, upstream, caFile := githubSessionBroker(t, nil)
+	var trapRequests, trapConnects atomic.Int32
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trapRequests.Add(1)
+		if r.Method == http.MethodConnect && r.Host == "api.github.com:443" {
+			trapConnects.Add(1)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer trap.Close()
 	set := func(dir, token string, args ...string) (string, error) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), gh, args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GH_CONFIG_DIR=" + dir, "GH_TOKEN=" + token,
-			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY="}
+			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
 		body, err := cmd.CombinedOutput()
 		return string(body), err
 	}
@@ -116,6 +126,21 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	}
 	count := len(upstream.Requests())
 	missing := githubSessionTestDir(t)
+	noResponse := func() {
+		t.Helper()
+		out, err := set(missing, pilotDirectToken, "api", "--include", strings.TrimPrefix(pilotPath, "/"))
+		if err == nil {
+			t.Fatal("stock gh succeeded without a relay")
+		}
+		if resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(out)), nil); err == nil {
+			resp.Body.Close()
+			t.Fatalf("no-socket control got an HTTP response: %d", resp.StatusCode)
+		}
+	}
+	noResponse()
+	if requests, connects := trapRequests.Load(), trapConnects.Load(); requests != 1 || connects != 1 {
+		t.Fatalf("no-override control got %d proxy requests and %d API CONNECTs, want one API CONNECT", requests, connects)
+	}
 	socket := filepath.Join(missing, githubSessionSocket)
 	config := fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\ntelemetry: disabled\n", socket)
 	if err := os.WriteFile(filepath.Join(missing, "config.yml"), []byte(config), 0600); err != nil {
@@ -124,17 +149,14 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
 		t.Fatalf("no-socket control found a socket path: %v", err)
 	}
-	out, err := set(missing, pilotDirectToken, "api", "--include", strings.TrimPrefix(pilotPath, "/"))
-	if err == nil {
-		t.Fatal("stock gh succeeded without its configured socket")
-	}
-	if resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(out)), nil); err == nil {
-		resp.Body.Close()
-		t.Fatalf("no-socket control got an HTTP response: %d", resp.StatusCode)
+	noResponse()
+	if n := trapRequests.Load(); n != 1 {
+		t.Fatalf("configured missing socket fell back to the CONNECT trap: %d requests, want the one control request", n)
 	}
 	if len(upstream.Requests()) != count {
 		t.Fatal("no socket control reached the stand")
 	}
+	t.Log("no socket override reached the non-forwarding CONNECT trap; configuring a missing socket did not")
 	id, key := rig.NewSession(t, rig.Operator)
 	readGrant, err := githubSessionRelease(t.Context(), c, &fileSigner{key: key, enrollmentID: id}, pilotReadProfile, []string{"https://github.com/" + pilotRepo}, "")
 	if err != nil {
@@ -237,6 +259,9 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	}
 	if n := len(upstream.Requests()); n != count+4 {
 		t.Fatalf("shutdown: %d total upstream requests; want %d", n, count+4)
+	}
+	if n := trapRequests.Load(); n != 1 {
+		t.Fatalf("stock gh made an extra CONNECT trap request with the relay configured: %d", n)
 	}
 }
 
@@ -424,8 +449,8 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatal("the CLI config has no sentinel")
 			}
 			client := socketGitHubSessionClient(dir)
-			read := func() (int, error) {
-				r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.github.com"+pilotPath, nil)
+			read := func(ctx context.Context) (int, error) {
+				r, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://api.github.com"+pilotPath, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -438,22 +463,43 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				got.Body.Close()
 				return got.StatusCode, nil
 			}
-			if status, err := read(); status != http.StatusOK || err != nil {
+			if status, err := read(t.Context()); status != http.StatusOK || err != nil {
 				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 			}
 			if mode == "revoke" {
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
 					t.Fatal(err)
 				}
-				if status, err := read(); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
+				if status, err := read(t.Context()); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
 					t.Fatalf("revoked read: status=%d, error=%v, stand requests=%d; want 502 and no added stand request", status, err, len(upstream.Requests()))
 				}
+			}
+			type exitObservation struct {
+				at   time.Time
+				code int
+			}
+			var exits <-chan exitObservation
+			if mode == "deadline" {
+				result := make(chan exitObservation, 1)
+				waited := make(chan struct{})
+				go func() {
+					_ = cmd.Wait()
+					result <- exitObservation{time.Now(), cmd.ProcessState.ExitCode()}
+					close(waited)
+				}()
+				t.Cleanup(func() {
+					_ = cmd.Process.Kill()
+					<-waited
+				})
+				exits = result
 			}
 			select {
 			case id := <-replaced:
 				if id != first.id {
 					t.Fatal("the successor did not name the current grant")
 				}
+			case outcome := <-exits:
+				t.Fatalf("unrenewable session exited before its successor request: exit=%d", outcome.code)
 			case <-time.After(time.Until(expires) + time.Second):
 				t.Fatal("the relay did not request a successor before expiration")
 			}
@@ -466,21 +512,42 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				}
 				return
 			}
-			// Check beyond the broker's stored original deadline. The process must either
-			// carry a read under another grant or have stopped; a stale socket is not success.
-			if delay := time.Until(expires) + 100*time.Millisecond; delay > 0 {
-				<-time.After(delay)
-			}
 			if mode == "deadline" {
-				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
-					t.Fatalf("unrenewable session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
+				live, cancel := context.WithDeadline(t.Context(), expires)
+				status, err := read(live)
+				cancel()
+				seen := upstream.Requests()
+				if status != http.StatusOK || err != nil || !time.Now().Before(expires) || len(seen) != 2 ||
+					seen[0].Header.Get("Authorization") == "" || seen[0].Header.Get("Authorization") != seen[1].Header.Get("Authorization") {
+					t.Fatalf("current grant did not carry a second read before the deadline while the successor was outstanding: status=%d, error=%v, stand requests=%d", status, err, len(seen))
 				}
-				if status, err := read(); status != 0 || err == nil {
+				t.Log("the original grant carried a read while the successor request was outstanding")
+				latest := expires.Add(3 * time.Second)
+				select {
+				case outcome := <-exits:
+					if outcome.at.Before(expires) {
+						t.Fatalf("unrenewable session exited before the grant deadline: exit=%d, early by %s", outcome.code, expires.Sub(outcome.at))
+					}
+					if outcome.at.After(latest) {
+						t.Fatalf("unrenewable session exited %s after its deadline, outside the shutdown bound", outcome.at.Sub(expires))
+					}
+					if outcome.code != 1 {
+						t.Fatalf("unrenewable session exit=%d, want 1", outcome.code)
+					}
+					t.Logf("the relay exited with failure %s after its grant deadline", outcome.at.Sub(expires))
+				case <-time.After(time.Until(latest)):
+					t.Fatal("unrenewable session did not exit within the shutdown bound at the deadline")
+				}
+				if status, err := read(t.Context()); status != 0 || err == nil {
 					t.Fatalf("a stale socket still answered %d, %v", status, err)
 				}
 				return
 			}
-			if status, err := read(); status != http.StatusOK || err != nil {
+			// On successful renewal, exercise the socket past the old grant's deadline.
+			if delay := time.Until(expires) + 100*time.Millisecond; delay > 0 {
+				<-time.After(delay)
+			}
+			if status, err := read(t.Context()); status != http.StatusOK || err != nil {
 				t.Fatalf("no read after the original grant expired: %d, %v", status, err)
 			}
 			current, _, err := c.Self(t.Context(), signer)
