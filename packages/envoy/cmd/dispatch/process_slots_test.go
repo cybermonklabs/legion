@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
@@ -183,6 +184,7 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
+	waitStarted := time.Now()
 	if err := s.pool.take(n); err != nil {
 		if n > testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than "+
@@ -195,6 +197,9 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
 			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
 			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
+	}
+	if wait := time.Since(waitStarted); wait >= 100*time.Millisecond {
+		t.Logf("twobuild timing: reserve %d process slots %s", n, wait)
 	}
 	own := line[0]
 	s.mu.Lock()

@@ -277,6 +277,8 @@ func waitForExcerptSettlement(t *testing.T, label string, database *store.Store,
 // that build reads, and refs.DriftedExcerptsAt would list that document for good.
 func waitForExcerptSettlementAs(t *testing.T, label string, database *store.Store, withOwed bool, docIDs []string, processes ...*dispatchProcess) {
 	t.Helper()
+	began := time.Now()
+	defer func() { t.Logf("twobuild timing: %s excerpt settlement %s", label, time.Since(began)) }()
 	ctx := context.Background()
 	checkForms := hasTable(t, database, "refs_forms_owed")
 	testwait.Until(t, label+": the database to settle (no drifted excerpt, each document indexed at its latest version, no refs_forms_owed row for them)", func() (withOutput[string], bool) {

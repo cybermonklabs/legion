@@ -280,6 +280,8 @@ const owedWork = `
 // update wakes the server's normal sweep; the wait still observes the server empty the queue.
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
+	began := time.Now()
+	defer func() { t.Logf("twobuild timing: owed work %s", time.Since(began)) }()
 	ctx := context.Background()
 	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [10]int
