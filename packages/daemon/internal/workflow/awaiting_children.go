@@ -235,7 +235,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		s.issue.Status = status
 	}
 	if writeStatus {
-		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored)
+		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false)
 	} else {
 		// putScopeAt would write the new phase's status too; this root's promotion owns it.
 		s.issue, err = e.putStanding(ctx, tx, s.issue, at, heldAt)
@@ -677,12 +677,12 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		report, err := e.acceptedReport(ctx, tx, issue, w)
+		report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}
 		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
-		if report.Role == "" {
+		if !stepBefore {
 			hold.Cause = "the task, whose first step is accepting, waited in accepting for the architect's sign-off"
 		}
 		hold.Task = task(issue, at, report, "")
@@ -932,7 +932,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if status != "" {
 		back.issue.Status = status
 	}
-	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored); err != nil {
+	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
