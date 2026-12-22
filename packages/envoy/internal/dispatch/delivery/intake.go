@@ -592,16 +592,16 @@ const deliveryFallbackGeneration = 2
 
 // deliveryFallbackConfig is config, the delivery durable's config a take-over would create it
 // with, as generation 2 shipped it: one filter subject over all of GitHub's lane,
-// notifications.github.>, in place of githubIntakeSubjects, stamped generation 2. A take-over
-// creates the durable with it while the connection's grant refuses config (heldDurable.fallback),
-// as a grant from before generation 3 does: it admits only a create that names its filter in its
-// subject, and a consumer of several filter subjects is created on a subject naming none
-// (natsgrant.Dispatch). Under it the durable hears the copies of CI deliveries too, which the
-// intake acknowledges unread (intakeKey wants no ci subject), as it did at generation 2, and a
-// reader of the durable's filters sees that it takes them. A build of generation 2 keeps such a
-// durable as its own.
+// bus.DispatchDeliveryFallbackFilter, in place of githubIntakeSubjects, stamped generation 2. A
+// take-over creates the durable with it while the connection's grant refuses config
+// (heldDurable.fallback), as a grant from before generation 3 does: it admits only a create that
+// names its filter in its subject, and a consumer of several filter subjects is created on a
+// subject naming none (natsgrant.Dispatch). Under it the durable hears the copies of CI deliveries
+// too, which the intake acknowledges unread (intakeKey wants no ci subject), as it did at
+// generation 2, and a reader of the durable's filters sees that it takes them. A build of
+// generation 2 keeps such a durable as its own, and the operator's census keeps it too.
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubject = bus.DispatchDeliveryFallbackFilter
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
 	return config

@@ -352,6 +352,12 @@ func DispatchDeliveryFilters() []string {
 	return contracts.GithubWebhookFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
 }
 
+// DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of
+// GitHub's lane, which the intake creates the durable with while its connection's grant refuses
+// DispatchDeliveryFilters (internal/dispatch/delivery, deliveryFallbackConfig); the operator's
+// census keeps the durable in either form.
+const DispatchDeliveryFallbackFilter = contracts.GithubTopicPrefix + ">"
+
 // DispatchJobFilter is the subject Dispatch's job intake consumes: a deploy run's job events.
 const DispatchJobFilter = NotificationTopicPrefix + "github.*.*.job.>"
 

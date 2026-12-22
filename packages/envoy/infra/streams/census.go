@@ -102,9 +102,15 @@ type ConsumerSet struct {
 // subject the build carries, acknowledged one at a time, delivering under nats.go's _INBOX or, for
 // an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix); Dispatch's three
 // durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
-// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); the OSS Verify runner's durable
-// (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement under the filters
-// the deployment's Job chooses; ClickHouse's durable (bus.ClickHouseDurable), in the shape a
+// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer), and the delivery durable also in the
+// fallback form its intake creates while its grant refuses the shape's filters, one push consumer
+// over bus.DispatchDeliveryFallbackFilter; the merge bot's runner durable
+// (bus.DispatchMergeBotRunnerDurable), a pull consumer with explicit acknowledgement under the run
+// subject of its deployment's project token, which the census does not know; the OSS Verify
+// runner's durable (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement
+// under the filters the deployment's Job chooses; the consumer drill's durable
+// (natsgrant.ConsumerDrillDurable), a pull consumer with explicit acknowledgement under the
+// filters its job chooses; ClickHouse's durable (bus.ClickHouseDurable), in the shape a
 // listener's start creates it (bus.ClickHouseDurableConfig), a pull consumer with explicit
 // acknowledgement over the build's ClickHouse filters; this build's retention durable
 // (bus.RetentionDurable), in the shape a session listener's start creates it
@@ -115,9 +121,9 @@ type ConsumerSet struct {
 // including Dispatch's CI revisions pull durable; the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
-// or any listener machine's edge prefix. A push consumer under any of the OSS Verify, ClickHouse,
-// retention or proof-frontier names takes no shape: a deliver subject is its creator's choosing,
-// so it is removed.
+// or any listener machine's edge prefix. A push consumer under any of the merge bot runner, OSS
+// Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape: a deliver
+// subject is its creator's choosing, so it is removed.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -136,7 +142,9 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Push: true, Inboxes: edges[index : index+1 : index+1], AckPolicy: nats.AckExplicitPolicy,
 		})
 	}
-	for _, config := range []nats.ConsumerConfig{bus.DispatchDeliveryConsumer(), bus.DispatchJobConsumer(), bus.DispatchLegionStateConsumer()} {
+	fallback := bus.DispatchDeliveryConsumer()
+	fallback.FilterSubject, fallback.FilterSubjects = bus.DispatchDeliveryFallbackFilter, nil
+	for _, config := range []nats.ConsumerConfig{bus.DispatchDeliveryConsumer(), fallback, bus.DispatchJobConsumer(), bus.DispatchLegionStateConsumer()} {
 		shapes = append(shapes, ConsumerShape{
 			Stream: bus.Stream, Name: config.Durable, FilterSubjects: filterSubjects(config),
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
@@ -144,7 +152,9 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	}
 	clickHouse, retention := bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
 	shapes = append(shapes,
+		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: natsgrant.ConsumerDrillDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: clickHouse.Durable, FilterSubjects: filterSubjects(clickHouse), AckPolicy: clickHouse.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: retention.Durable, FilterSubjects: filterSubjects(retention), AckPolicy: retention.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Family: proofFrontierFilter, AckPolicy: nats.AckExplicitPolicy},
@@ -386,36 +396,18 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 	return report, nil
 }
 
-// keptStream is the declared stream named name, or a protected stream with no configuration of
-// the build's: the records bucket, which the writer hold's create-bucket step makes, the retained
-// task stream, or one of the intake's stores (intakeStreams), which its provisioning makes, not
-// streams update. An active declaration always takes precedence.
+// keptStream is the declared stream named name, the intake's stores among them (rows of the
+// topology table), or a protected stream with no configuration of the build's: the records
+// bucket, which the writer hold's create-bucket step makes, or the retained task stream. An active
+// declaration always takes precedence.
 func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
 	if stream, ok := streamset.Find(declared, name); ok {
 		return stream, true
 	}
-	if name == recordsStream || name == retainedTaskStream || slices.Contains(intakeStreams(), name) {
+	if name == recordsStream || name == retainedTaskStream {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
 	return streamset.Stream{}, false
-}
-
-// intakeStreams are the streams of the intake's stores (stores.Declared): its delivery stream and
-// the OBJ_ stream of its body store. A census that removed them would take every delivery and body
-// the receiver acknowledged.
-func intakeStreams() []string {
-	var names []string
-	for _, store := range stores.Declared(stores.Copies) {
-		switch {
-		case store.Stream != nil:
-			names = append(names, store.Stream.Name)
-		case store.KeyValue != nil:
-			names = append(names, "KV_"+store.KeyValue.Bucket)
-		case store.Object != nil:
-			names = append(names, "OBJ_"+store.Object.Bucket)
-		}
-	}
-	return names
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a

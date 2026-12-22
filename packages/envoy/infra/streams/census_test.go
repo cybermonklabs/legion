@@ -312,10 +312,11 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 	require.Equal(t, "revision three", string(remaining[1].Data))
 }
 
-// The census keeps the intake's stores (stores.Declared), which its provisioning makes and no
-// streams update declares: the delivery stream with its two route durables, and the body store
-// with a reader's ordered consumer. A census that removed them would take every delivery and body
-// the receiver acknowledged. Two censuses change nothing, and every store, durable and body stays.
+// The census keeps the intake's stores (stores.Declared), rows of the topology table that the
+// declared set holds and the census hub makes with it: the delivery stream with its two route
+// durables, and the body store with a reader's ordered consumer. A census that removed them would
+// take every delivery and body the receiver acknowledged. Two censuses change nothing, and every
+// store, durable and body stays.
 func TestTheCensusKeepsTheIntakeStores(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -327,26 +328,19 @@ func TestTheCensusKeepsTheIntakeStores(t *testing.T) {
 	for _, store := range stores.Declared(1) {
 		switch {
 		case store.Stream != nil:
-			config := *store.Stream
-			// The census hub holds no stream of the declared size, and the census reads no limit
-			// of a store it keeps.
-			config.MaxBytes = 1 << 20
-			_, err := c.js.AddStream(&config, natsgo.Context(ctx))
-			require.NoError(t, err)
+			name := store.Stream.Name
 			for _, durable := range store.Consumers {
-				_, err := c.js.AddConsumer(config.Name, &durable, natsgo.Context(ctx))
+				_, err := c.js.AddConsumer(name, &durable, natsgo.Context(ctx))
 				require.NoError(t, err)
-				durables[config.Name] = append(durables[config.Name], durable.Durable)
+				durables[name] = append(durables[name], durable.Durable)
 			}
 		case store.Object != nil:
-			config := *store.Object
-			config.MaxBytes = 1 << 20
 			var err error
-			body, err = c.js.CreateObjectStore(&config)
-			require.NoError(t, err)
+			body, err = c.js.ObjectStore(store.Object.Bucket)
+			require.NoError(t, err, "the census hub did not make the declared body store")
 			_, err = body.PutBytes("body", []byte("a stored body"))
 			require.NoError(t, err)
-			bodiesStream = "OBJ_" + config.Bucket
+			bodiesStream = "OBJ_" + store.Object.Bucket
 		}
 	}
 	require.Len(t, durables, 1, "stores.Declared names no delivery stream with durables")
@@ -626,6 +620,37 @@ func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
 	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
 }
 
+// Dispatch's delivery durable in the fallback form its intake creates while its grant refuses the
+// shape's several filters (bus.DispatchDeliveryConsumer with the one filter
+// bus.DispatchDeliveryFallbackFilter, and a reply inbox of its own) survives the census. Control:
+// a census whose declared consumers leave that form out removes the durable, naming its filter
+// subjects. It fails when the declared set lacks the fallback form, or when the intake's fallback
+// takes another filter.
+func TestStreamsCensusKeepsTheDeliveryDurablesFallbackForm(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	fallback := bus.DispatchDeliveryConsumer()
+	fallback.FilterSubject, fallback.FilterSubjects = bus.DispatchDeliveryFallbackFilter, nil
+	fallback.DeliverSubject = natsgo.NewInbox()
+	_, err := c.js.AddConsumer(bus.Stream, &fallback)
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable, "the census removed the delivery durable's fallback form")
+
+	in := c.input()
+	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool {
+		return shape.Name == bus.DispatchDeliveryDurable && slices.Equal(shape.FilterSubjects, []string{bus.DispatchDeliveryFallbackFilter})
+	})
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	requireFinding(t, report.Failures, bus.Stream, bus.DispatchDeliveryDurable, "its filter subjects are")
+	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable, "control: a census without the fallback form kept the durable")
+}
+
 // The session listener's retention durable, made as a listener's start makes it
 // (bus.RetentionDurableConfig, named bus.RetentionDurable), survives the census on a notification
 // stream that runs interest retention, with the events only it keeps: two events stored on a
@@ -700,19 +725,22 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 	return info
 }
 
-// The census keeps the durables of the notification stream that natsgrant's grants read and no
-// Envoy program makes, each with its ack floor, delivery and pending count: the OSS Verify runner's
-// ossv-find-builder, a pull consumer with explicit acknowledgement under the filter its Job chose,
-// and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement and its
-// project's one filter. Under the proof-frontier prefix it removes, naming why, a durable of any
-// other shape: one filtered to another project's events, one with two filters, a push one, and one
-// whose suffix is no project key. A second census changes nothing.
+// The census keeps the durables of the notification stream that natsgrant's grants read and that
+// no listener or intake makes, each with its ack floor, delivery and pending count: the OSS Verify
+// runner's ossv-find-builder, the consumer drill's clickhouse-drill and the merge bot's
+// merge-bot-runner-events, each a pull consumer with explicit acknowledgement under the filter its
+// maker chose, and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement
+// and its project's one filter. Under the proof-frontier prefix it removes, naming why, a durable
+// of any other shape: one filtered to another project's events, one with two filters, a push one,
+// and one whose suffix is no project key. A second census changes nothing.
 func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	frontier := natsgrant.ProofFrontierDurablePrefix + "EXAMPLE"
 	kept := []*natsgo.ConsumerInfo{
 		c.pullWithAFloor(t, natsgrant.OSSVFindDurable, "notifications.github.example.>", "notifications.github.example.push"),
+		c.pullWithAFloor(t, natsgrant.ConsumerDrillDurable, "notifications.github.drill.>", "notifications.github.drill.push"),
+		c.pullWithAFloor(t, bus.DispatchMergeBotRunnerDurable, "notifications.legion.EXAMPLE.mergebot.run.>", "notifications.legion.EXAMPLE.mergebot.run.started"),
 		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
 	}
 	removed := map[string]struct {

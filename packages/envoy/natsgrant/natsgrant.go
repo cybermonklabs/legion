@@ -741,8 +741,9 @@ type NotificationDurable struct {
 // NotificationDurables are the durables of the notification stream that this package's grants
 // name, each grant building its subjects from these names: each listener's, the family of
 // consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); Dispatch's
-// (DispatchDurables); the OSS Verify runner's (OSSVFindDurable); ClickHouse's
-// (bus.ClickHouseDurable, which ClickHouse and ConsumerAge read); and each proof-frontier
+// (DispatchDurables) and its merge bot's runner durable (bus.DispatchMergeBotRunnerDurable); the
+// OSS Verify runner's (OSSVFindDurable); ClickHouse's (bus.ClickHouseDurable, which ClickHouse and
+// ConsumerAge read); the consumer drill's (ConsumerDrillDurable); and each proof-frontier
 // project's, the family of ProofFrontierDurablePrefix. A grant that reaches the stream's
 // consumers by a wildcard (a session's, a daemon's) names none of them. The writer hold's census
 // deletes every consumer of the stream it does not declare (packages/envoy/infra/streams), so it
@@ -752,7 +753,8 @@ func NotificationDurables() []NotificationDurable {
 	for _, durable := range DispatchDurables() {
 		durables = append(durables, NotificationDurable{Name: durable})
 	}
-	return append(durables, NotificationDurable{Name: OSSVFindDurable}, NotificationDurable{Name: bus.ClickHouseDurable},
+	return append(durables, NotificationDurable{Name: bus.DispatchMergeBotRunnerDurable}, NotificationDurable{Name: OSSVFindDurable},
+		NotificationDurable{Name: bus.ClickHouseDurable}, NotificationDurable{Name: ConsumerDrillDurable},
 		NotificationDurable{Name: ProofFrontierDurablePrefix, Family: true})
 }
 
@@ -1369,6 +1371,10 @@ func ConsumerAge() Permissions {
 // ConsumerDrillInbox is the drill service's inbox prefix (nats.CustomInboxPrefix) under ReplyRoot.
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 
+// ConsumerDrillDurable is the one durable of the notification stream the consumer drill manages
+// (ConsumerDrill).
+const ConsumerDrillDurable = "clickhouse-drill"
+
 // ConsumerDrill is the grant for the consumer-drill service. It can create, update, inspect or
 // delete clickhouse-drill on the notification stream and read that stream's info and stored
 // messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
@@ -1378,7 +1384,7 @@ const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 // recreate that consumer at any time. It can also choose where the server sends an API
 // reply (see operatorReleased).
 func ConsumerDrill() Permissions {
-	const durable = bus.Stream + ".clickhouse-drill"
+	const durable = bus.Stream + "." + ConsumerDrillDurable
 	return Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + durable,

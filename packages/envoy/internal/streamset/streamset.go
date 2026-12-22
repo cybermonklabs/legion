@@ -79,11 +79,13 @@ type Stream struct {
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
 // bus.ListenerBuckets in its order, the webhook redelivery bucket, each row of the topology table
-// (topology.Declared), in the table's order, and the hold's barrier. A table row keeps the table's
-// settings at the deployment's copies, as every other stream does, so the held operator's streams
-// update makes it once the topology service can make no stream. No private-projects stream is
-// declared: the privacy answer is Dispatch's, read through the broker, so a
-// KV_envoy_private_projects is undeclared like any other stream.
+// (topology.Declared), in the table's order, and the hold's barrier. A table row is a stream, a
+// bucket's KV_ stream or an object store's OBJ_ stream (the intake's body store), named and
+// configured as the table gives it (topology.Store.Name and Config); it keeps the table's settings
+// at the deployment's copies, as every other stream does, so the held operator's streams update
+// makes it once the topology service can make no stream. No private-projects stream is declared:
+// the privacy answer is Dispatch's, read through the broker, so a KV_envoy_private_projects is
+// undeclared like any other stream.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
@@ -93,10 +95,13 @@ func Declared(s Settings) []Stream {
 		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
 	for _, row := range topology.Declared() {
-		if row.Stream != nil {
+		switch {
+		case row.Stream != nil:
 			row.Stream.Replicas = s.replicas()
-		} else {
+		case row.Bucket != nil:
 			row.Bucket.Replicas = s.replicas()
+		case row.Object != nil:
+			row.Object.Replicas = s.replicas()
 		}
 		streams = append(streams, Stream{Name: row.Name(), Protected: row.Name() != MeasureStream, Bucket: row.Bucket, Config: row.Config(), Row: &row})
 	}

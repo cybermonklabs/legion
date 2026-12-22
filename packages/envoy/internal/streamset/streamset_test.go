@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // deployed is stream as the build makes it, at replicas copies: the info a deployment that has
@@ -79,4 +80,26 @@ func TestDeclaredTaskBucketKeepsItsConfiguration(t *testing.T) {
 		}, stream.Bucket)
 		require.Equal(t, streamset.BucketStreamConfig(stream.Bucket), stream.Config)
 	}
+}
+
+// Every row of the topology table is declared under its own name, the intake's body store among
+// them: an object store, declared as its OBJ_ stream with the configuration the table gives it
+// (topology.Store.Config) at the deployment's copies, protected, with no bucket. It fails when
+// Declared drops a row, or reads an object store's row as a bucket's, which panics.
+func TestDeclaredHoldsEveryTopologyRowTheObjectStoreAmongThem(t *testing.T) {
+	t.Parallel()
+	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	for _, row := range topology.Declared() {
+		stream, ok := streamset.Find(declared, row.Name())
+		require.True(t, ok, "the topology row %s is not declared", row.Name())
+		require.NotNil(t, stream.Row, "%s is declared without its topology row", row.Name())
+	}
+	bodies, ok := streamset.Find(declared, "OBJ_"+topology.IntakeBodiesBucket)
+	require.True(t, ok, "the intake's body store is not declared")
+	require.True(t, bodies.Protected)
+	require.Nil(t, bodies.Bucket)
+	require.NotNil(t, bodies.Row.Object)
+	require.Equal(t, bodies.Row.Config(), bodies.Config)
+	require.Equal(t, 3, bodies.Config.Replicas)
+	require.Equal(t, []string{"$O." + topology.IntakeBodiesBucket + ".C.>", "$O." + topology.IntakeBodiesBucket + ".M.>"}, bodies.Config.Subjects)
 }
