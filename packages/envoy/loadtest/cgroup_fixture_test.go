@@ -13,8 +13,8 @@ import (
 
 // The window of the cgroup tests: 10 minutes from 12:00:00.
 var (
-	cgWinStart = time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	cgWinEnd   = cgWinStart.Add(10 * time.Minute)
+	curveCGStart = time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	curveCGEnd   = curveCGStart.Add(10 * time.Minute)
 )
 
 // cgSeries is a role's samples as the cluster sampler writes them: every 5 s from `from` to `to`
@@ -57,7 +57,7 @@ func cgLine(at time.Time, role, pod string, usage, throttled int64, cpuMax strin
 func cgStepDir(t *testing.T, lines []string) (dir, samples string) {
 	t.Helper()
 	dir = t.TempDir()
-	meta, err := json.Marshal(metaFile{Step: "cg", WindowStart: cgWinStart, WindowEnd: cgWinEnd})
+	meta, err := json.Marshal(metaFile{Step: "cg", WindowStart: curveCGStart, WindowEnd: curveCGEnd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,6 @@ func mergeLines(t *testing.T, lines []string) (cgroupFile, string) {
 
 // The default series: from 2 minutes before the window, 3 s off its grid, to 7 s after it.
 func defaultSeries(role string, cores float64) cgSeries {
-	return cgSeries{role: role, pod: role + "-0", from: cgWinStart.Add(-123 * time.Second), to: cgWinEnd.Add(7 * time.Second),
+	return cgSeries{role: role, pod: role + "-0", from: curveCGStart.Add(-123 * time.Second), to: curveCGEnd.Add(7 * time.Second),
 		cores: cores, usage0: 5e9, cpuMax: "1600000 100000", memory: 3 << 30, inact: 1 << 30}
 }

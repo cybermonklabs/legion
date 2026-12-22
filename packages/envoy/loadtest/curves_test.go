@@ -585,7 +585,7 @@ func TestCgroupMergeGivesEachMinute(t *testing.T) {
 	// The samples are at :02, :07, ... of each minute; the hole drops 12:03:02 to 12:03:42, so the
 	// pair 12:02:57-12:03:47 is 50 s apart and reaches into minute 2.
 	hole := func(at time.Time) bool {
-		return at.After(cgWinStart.Add(180*time.Second)) && at.Before(cgWinStart.Add(225*time.Second))
+		return at.After(curveCGStart.Add(180*time.Second)) && at.Before(curveCGStart.Add(225*time.Second))
 	}
 	cf, _ = mergeLines(t, defaultSeries("dispatch", 2).lines(hole, nil))
 	mins = cf.Roles["dispatch"].Minutes
