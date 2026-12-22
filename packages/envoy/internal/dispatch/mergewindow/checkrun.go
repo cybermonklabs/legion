@@ -213,18 +213,29 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it: its issue at its board rank, and, where the issue
-// inherits a higher rank from an unfinished issue that waits on it through blocked_by, that issue
-// at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
-// which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
-// the run to every reader of the repository, so it names nothing of an issue of a private project,
-// neither its key nor its board rank: "an issue of a private project, inheriting the rank of ACME-1
-// at board rank A, which waits on it through blocked_by" where the pull request's own issue is of
-// one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
-// it through blocked_by" where the issue it inherits from is.
-func rankText(r DeliveryRank) string {
+// rankText is a rank as a line prints it, private saying whether the repository is private: its
+// issue at its board rank, and, where the issue inherits a higher rank from an unfinished issue
+// that waits on it through blocked_by, that issue at its board rank, as in "ACME-3 at board rank V,
+// inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by"; "no
+// Dispatch issue"; or the fact not read. GitHub shows the run to every reader of the repository,
+// so it names nothing of an issue of a private project, neither its key nor its board rank: "an
+// issue of a private project, inheriting the rank of ACME-1 at board rank A, which waits on it
+// through blocked_by" where the pull request's own issue is of one, and "ACME-3 at board rank V,
+// inheriting a higher rank from an unfinished issue that waits on it through blocked_by" where the
+// issue it inherits from is. On a public repository, whose run anyone may read, a pull request
+// whose own issue is of a private project and one with no Dispatch issue both print
+// noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
+// (admissionRank).
+func rankText(r DeliveryRank, private bool) string {
+	if !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private) {
+		return noPublicIssue
+	}
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
 }
+
+// noPublicIssue is the rank text of a public repository's pull request that has no Dispatch issue
+// a reader of the repository may see (rankText).
+const noPublicIssue = "no public Dispatch issue"
 
 // rankWords is rankText with each place written by place, which answers false for an issue whose
 // place the text must not name, and the text then names nothing of that issue.
@@ -253,7 +264,7 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 // ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
 // at the rank of #2 above it".
 func (w *window) effectiveRankText(i int, ranks []int) string {
-	text := rankText(w.prs[i].Rank)
+	text := rankText(w.prs[i].Rank, w.s.Private)
 	lenders := ranks[1:]
 	if len(lenders) == 0 {
 		return text
