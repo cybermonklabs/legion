@@ -15,6 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+const closeBasisPreviewText = " A status change may carry external_links, repo or parent only with dry_run: true. " +
+	"Dispatch checks the proposed comparison basis without storing any discovery or changing the issue. " +
+	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
+
 const issueCloseChecksText = " A close of an issue with a merged pull request is refused with " +
 	"409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
 	"does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
@@ -66,20 +70,94 @@ func (a closeCheckInputs) equal(b closeCheckInputs) bool {
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
 }
 
+type closeBasisEdit struct {
+	repo, parent           *string
+	namesRepo, namesParent bool
+	links                  *[]string
+}
+
+func (input statusChangeInput) proposedCloseBasis() (*closeBasisEdit, error) {
+	if input.ExternalLinks == nil && input.Repo == nil && input.Parent == nil {
+		return nil, nil
+	}
+	if !input.DryRun {
+		return nil, errorf(apicode.StatusChangeInput, "external_links, repo and parent require dry_run on a status change")
+	}
+	repo, namesRepo, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
+	if err != nil {
+		return nil, err
+	}
+	parent, namesParent, err := parseIssueParent(input.Parent)
+	if err != nil {
+		return nil, err
+	}
+	edit := &closeBasisEdit{repo: repo, parent: parent, namesRepo: namesRepo, namesParent: namesParent}
+	if input.ExternalLinks != nil {
+		urls := make([]string, len(*input.ExternalLinks))
+		for i, link := range *input.ExternalLinks {
+			if err := validateExternalURL(link.URL); err != nil {
+				return nil, err
+			}
+			urls[i] = link.URL
+		}
+		edit.links = &urls
+	}
+	return edit, nil
+}
+
+func closeBasisChanged(key string) error {
+	return errorf(apicode.IssueCloseBasisChanged,
+		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
+}
+
+func (s *server) refuseProposedCloseBasis(ctx context.Context, key string, edit closeBasisEdit) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	if _, held, err := s.verificationDocument(ctx, pool, key, ""); err != nil || !held {
+		return err
+	}
+	before, err := s.readCloseCheckBasis(ctx, pool, key)
+	if err != nil {
+		return err
+	}
+	repo, err := refs.IssueRepositoryAfter(ctx, pool, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
+	if err != nil {
+		return err
+	}
+	heads, err := s.deps.Attributor.HeadsAttributedAfter(ctx, pool, key, repo, edit.links)
+	if err != nil {
+		return err
+	}
+	if hasMergedCloseHead(heads) && !before.equal(closeCheckBasisOf(repo, heads)) {
+		return closeBasisChanged(key)
+	}
+	return nil
+}
+
+func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
+	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
+}
+
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
 	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{})
 	if err != nil {
 		return basis, err
 	}
-	if !slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open }) {
+	if !hasMergedCloseHead(heads) {
 		return basis, nil
 	}
-	basis.merged = true
 	repo, err := refs.IssueRepository(ctx, q, key)
 	if err != nil {
 		return basis, err
 	}
+	return closeCheckBasisOf(repo, heads), nil
+}
+
+func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
+	basis := closeCheckBasis{merged: true}
 	if repo != nil {
 		basis.repo = *repo
 	}
@@ -98,7 +176,7 @@ func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string)
 	slices.SortFunc(basis.heads, func(a, b closeCheckHead) int {
 		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number))
 	})
-	return basis, nil
+	return basis
 }
 
 func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string) (closeCheckInputs, error) {
@@ -281,9 +359,17 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	if run.change.dryRun {
+		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
+	}
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue
+		}
+		if step.key == run.key && run.change.closeEdit != nil {
+			if err := run.server.refuseProposedCloseBasis(ctx, step.key, *run.change.closeEdit); err != nil {
+				return err
+			}
 		}
 		read, err := run.server.readCloseChecks(ctx, step.key)
 		if err != nil {

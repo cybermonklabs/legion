@@ -297,14 +297,18 @@ const (
 // candidate keys of a pull request to hold its issue to the repository it is in, so the results
 // read, the pull-request head attribution and the repositories a project's credentials may name
 // can never disagree with the issue page.
-var IssueRepoTerms = `repo_chain as (
-		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
-		from subjects s join issues i on i.key = s.key
+var IssueRepoTerms = issueRepoTermsFrom("subjects s join issues i on i.key = s.key")
+
+func issueRepoTermsFrom(from string) string {
+	return `repo_chain as (
+		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
+		from ` + from + `
 		union all
 		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
 		from repo_chain c join issues p on p.key = c.parent_key and ` + IssueParentInProject + `
 		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issueRepoAnswer
+}
 
 // IssueRepoTermsOn are IssueRepoTerms over chain, an IssueChainTerm the statement defines before
 // them, rather than over a walk of their own: repo_chain keeps the rows of chain that
@@ -470,6 +474,30 @@ var issueRepositoryQuery = `
 	select ` + IssueRepoColumns + `
 	from issues i ` + IssueRepoJoin + `
 	where i.key = $1`
+
+var issueRepositoryAfterQuery = `
+	with recursive projected as (
+		select key, project_key,
+		       case when $2::boolean then $3::text else repo end as repo,
+		       case when $4::boolean then $5::text else parent_key end as parent_key
+		from issues where key = $1
+	), ` + issueRepoTermsFrom("projected i") + `
+	select ` + IssueRepoResolved + `, ` + IssueRepoTooDeep + `
+	from projected i ` + IssueRepoJoin
+
+// IssueRepositoryAfter resolves a proposed edit using the same repository walk as IssueRepository.
+// A named nil field clears that value instead of retaining the issue's current value.
+func IssueRepositoryAfter(ctx context.Context, q store.Queryer, key string, namesRepo bool, repo *string, namesParent bool, parent *string) (*string, error) {
+	var resolved *string
+	var tooDeep bool
+	if err := q.QueryRow(ctx, issueRepositoryAfterQuery, key, namesRepo, repo, namesParent, parent).Scan(&resolved, &tooDeep); err != nil {
+		return nil, fmt.Errorf("resolve the proposed repository of %s: %w", key, err)
+	}
+	if tooDeep {
+		return nil, errIssueRepoTooDeep(key)
+	}
+	return resolved, nil
+}
 
 // IssueRepository is the repository the issue key resolves to, read through q: its own, the
 // nearest one above it on `child_of` in its own project, or its project's default repository;

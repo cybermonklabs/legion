@@ -64,7 +64,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+
 			"resuming status-change form across server builds but does not add an ancestor move. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
-			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
+			"the progress of a keyed attempt. A dry run returns the plan without writing."+closeBasisPreviewText+" "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Dispatch checks permission for each "+
 			"planned status change before writing anything and checks again under each step's locks. "+

@@ -12,9 +12,9 @@ import (
 
 // TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange reflects over the JSON
 // members of updateIssueInput and sends each beside status and a status-change option (dry_run,
-// then include_children) on PATCH /api/v2/issues/{key}. Every member except status,
-// expected_sequence and actor must answer 400 STATUS_CHANGE_INPUT and change nothing. Any member
-// updateIssueInput gains enters this walk the moment it is declared.
+// then include_children) on PATCH /api/v2/issues/{key}. The comparison inputs are accepted only
+// on a dry run. Other non-status fields answer 400 STATUS_CHANGE_INPUT. Neither a preview nor a
+// refusal changes the issue. Newly declared PATCH members enter the walk automatically.
 func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -118,10 +118,14 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 				name:        value,
 			}
 			resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+target.Key, body, "alice")
-			code, _ := refusalOf(t, resp)
-			if resp.Code != http.StatusBadRequest || code != "STATUS_CHANGE_INPUT" {
-				t.Errorf("PATCH /api/v2/issues/%s with %s (%s): status=%d code=%q body=%s, want 400 STATUS_CHANGE_INPUT",
-					target.Key, name, mode.name, resp.Code, code, resp.Body.String())
+			if mode.option == "dry_run" && (name == "external_links" || name == "repo" || name == "parent") {
+				requireTaken(t, "preview with "+name, resp, http.StatusOK)
+			} else {
+				code, _ := refusalOf(t, resp)
+				if resp.Code != http.StatusBadRequest || code != "STATUS_CHANGE_INPUT" {
+					t.Errorf("PATCH /api/v2/issues/%s with %s (%s): status=%d code=%q body=%s, want 400 STATUS_CHANGE_INPUT",
+						target.Key, name, mode.name, resp.Code, code, resp.Body.String())
+				}
 			}
 
 			readResp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+target.Key, nil, "alice")

@@ -232,6 +232,72 @@ func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *tes
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Preview a close that links merged work").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	const url = "https://github.com/acme/gadgets/pull/5"
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, legionStatusChangePath(issue)},
+		{http.MethodPatch, "/api/v2/issues/" + issue},
+	} {
+		t.Run(route.method, func(t *testing.T) {
+			fields := map[string]any{"status": "done", "dry_run": true}
+			requireTaken(t, "preview without the proposed link",
+				dispatchRequest(t, handler, route.method, route.path, fields, "alice"), http.StatusOK)
+			fields["external_links"] = []map[string]string{{"url": url}}
+			refusal := dispatchRequest(t, handler, route.method, route.path, fields, "alice")
+			closeCheckRefusal(t, refusal, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+			closeCheckNoChanges(t, refusal)
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 0 {
+		t.Fatalf("dry run stored %d links, want none", got)
+	}
+
+	linkPullRequests(t, handler, issue, url)
+	sameBasis := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), map[string]any{
+		"status": "done", "dry_run": true, "external_links": []map[string]string{{"url": url}},
+	}, "alice")
+	closeCheckRefusal(t, sameBasis, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	closeCheckNoChanges(t, sameBasis)
+}
+
+func TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Preview a changed repository").Key
+	parentAnswer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "CLOSE", "title": "Parent in a different repository", "repo": "acme/gadgets"}, "alice")
+	requireTaken(t, "create prospective parent", parentAnswer, http.StatusCreated)
+	parent := decodeBody[model.Issue](t, parentAnswer).Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	linkPullRequests(t, handler, issue, "https://github.com/acme/widgets/pull/5")
+	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+	path := legionStatusChangePath(issue)
+	requireTaken(t, "same-repository link is not a merged basis by itself", dispatchRequest(t, handler, http.MethodPost, path,
+		map[string]any{"dry_run": true, "status": "done"}, "alice"), http.StatusOK)
+
+	for field, value := range map[string]string{"repo": "acme/gadgets", "parent": parent} {
+		t.Run(field, func(t *testing.T) {
+			fields := map[string]any{"status": "done", field: value}
+			real := dispatchRequest(t, handler, http.MethodPost, path, fields, "alice")
+			closeCheckRefusal(t, real, http.StatusBadRequest, "STATUS_CHANGE_INPUT", "require dry_run")
+			fields["dry_run"] = true
+			preview := dispatchRequest(t, handler, http.MethodPost, path, fields, "alice")
+			closeCheckRefusal(t, preview, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+			closeCheckNoChanges(t, preview)
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from issues where key = $1 and repo is null and parent_key is null`, issue); got != 1 {
+		t.Fatalf("the dry runs changed the issue's repository or parent")
+	}
+}
+
 func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -765,6 +831,71 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	answer := testwait.Receive(t, "the close to answer after its GitHub read was released", closes)
 	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "manual (unknown, pass_and_fail)")
 	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
+	t.Parallel()
+	var settlement closeCheckBeforeSettlementDocs
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		shutDownAtEnd(t, documents)
+		settlement.API = documents
+		return &settlement
+	})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Replayed close with moving inputs").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", head)
+	attempts := 0
+	settlement.before = func(key string) {
+		if key == issue {
+			attempts++
+			closeCheckResult(t, handler, issue, "k1", "pass", head)
+		}
+	}
+	answer := closeCheckPatch(t, handler, issue, "done")
+	closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+	if attempts != 3 {
+		t.Errorf("close started %d attempts with changing inputs, want three", attempts)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestAStatusChangeDryRunStoresNoHeadItDiscovers(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close discovers a new head").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+	fake.answers(openPullAt(91, issue))
+	forgetCommitPullReads(t, served)
+	before := fake.asks(closeCheckRepo)
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, closeCheckRepo); got != 0 {
+		t.Fatalf("the new head was already stored before the close")
+	}
+	stored := parityStored(t, database)
+	preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
+		map[string]any{"status": "done", "dry_run": true}, "alice")
+	requireTaken(t, "dry run sees the new head without storing it", preview, http.StatusOK)
+	if got := fake.asks(closeCheckRepo) - before; got != 1 {
+		t.Errorf("dry run requested the commit's pull requests %d times, want one", got)
+	}
+	if got := parityStored(t, database); got != stored {
+		t.Fatalf("dry run stored discovery or appended an event:\n%s\nwant unchanged:\n%s", got, stored)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+
+	before = fake.asks(closeCheckRepo)
+
+	requireTaken(t, "close after learning new pull request head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	if got := fake.asks(closeCheckRepo) - before; got != 1 {
+		t.Errorf("close requested the commit's pull requests %d times, want one", got)
+	}
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
+		t.Errorf("close stored %d new heads attributed to %s, want one", got, issue)
+	}
+	closeCheckStatus(t, database, issue, "done", true)
 }
 
 type closeCheckBeforeSettlementDocs struct {

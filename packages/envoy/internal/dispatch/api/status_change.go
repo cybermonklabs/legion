@@ -84,6 +84,10 @@ type statusChangeInput struct {
 	IncludeParent bool `json:"include_parent,omitempty"`
 	// DryRun answers what the call would change, and writes nothing.
 	DryRun bool `json:"dry_run,omitempty"`
+	// These fields preview the comparison basis of a close without changing the issue.
+	ExternalLinks *[]model.ExternalLink `json:"external_links,omitempty"`
+	Repo          json.RawMessage       `json:"repo,omitempty"`
+	Parent        json.RawMessage       `json:"parent,omitempty"`
 	// ExpectedSeq makes the call conditional, as on the PATCH: 409 ISSUE_CHANGED when the
 	// issue's last event is no longer that sequence.
 	ExpectedSeq *int64 `json:"expected_sequence"`
@@ -143,6 +147,7 @@ type statusChange struct {
 	statusChangeOptions
 	dryRun      bool
 	expectedSeq *int64
+	closeEdit   *closeBasisEdit
 }
 
 // parseStatusChange checks the body: a status of the lifecycle, and at most one of the two
@@ -159,6 +164,10 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
+	edit, err := input.proposedCloseBasis()
+	if err != nil {
+		return statusChange{}, err
+	}
 	return statusChange{
 		status: status,
 		statusChangeOptions: statusChangeOptions{
@@ -167,6 +176,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		},
 		dryRun:      input.DryRun,
 		expectedSeq: input.ExpectedSeq,
+		closeEdit:   edit,
 	}, nil
 }
 

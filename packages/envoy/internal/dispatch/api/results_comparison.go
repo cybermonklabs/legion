@@ -380,9 +380,12 @@ type comparedBranchCommit struct {
 	stored delivery.StoredBranchObservation
 }
 
+type readOnlyCheckDiscoveryKey struct{}
+
 func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},

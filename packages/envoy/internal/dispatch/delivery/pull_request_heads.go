@@ -1865,6 +1865,27 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	} else {
 		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
+	return scanAttributedHeads(rows, err, issueKey)
+}
+
+var headsAttributedAfterRead = "with recursive " + linkedPullsTerm(`
+	select url from issue_external_links where issue_key = $1 and not $3::boolean
+	union all
+	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
+	",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
+
+// HeadsAttributedAfter previews a change of the issue's resolved repository or external links.
+// It uses the same stored-head arms and link matching as HeadsAttributedTo.
+func (a *Attributor) HeadsAttributedAfter(ctx context.Context, q store.Queryer, key string, repo *string, links *[]string) ([]AttributedHead, error) {
+	var urls []string
+	if links != nil {
+		urls = *links
+	}
+	rows, err := q.Query(ctx, headsAttributedAfterRead, key, repo, links != nil, urls)
+	return scanAttributedHeads(rows, err, key)
+}
+
+func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}
